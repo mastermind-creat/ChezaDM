@@ -1,17 +1,26 @@
 import { BotType, Message } from "../types";
 
+function buildHeaders(token: string | null): Record<string, string> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    "X-Requested-With": "ChezaDM",
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
+
 export const generateBotResponse = async (
-  token: string,
+  token: string | null,
   roomId: string,
   botType: BotType,
   prompt: string
 ): Promise<Message> => {
   const res = await fetch("/api/ai/bot-reply", {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
-    },
+    credentials: "include",
+    headers: buildHeaders(token),
     body: JSON.stringify({ roomId, botType, prompt }),
   });
 
@@ -23,15 +32,13 @@ export const generateBotResponse = async (
 };
 
 export const checkModeration = async (
-  token: string,
+  token: string | null,
   text: string
 ): Promise<{ safe: boolean; reason?: string }> => {
   const res = await fetch("/api/ai/moderate", {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
-    },
+    credentials: "include",
+    headers: buildHeaders(token),
     body: JSON.stringify({ text }),
   });
 
@@ -42,13 +49,11 @@ export const checkModeration = async (
   return data;
 };
 
-export const polishDraft = async (token: string, text: string): Promise<string> => {
+export const polishDraft = async (token: string | null, text: string): Promise<string> => {
   const res = await fetch("/api/ai/polish", {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
-    },
+    credentials: "include",
+    headers: buildHeaders(token),
     body: JSON.stringify({ text }),
   });
 
@@ -60,17 +65,15 @@ export const polishDraft = async (token: string, text: string): Promise<string> 
 };
 
 export const editChatImage = async (
-  token: string,
+  token: string | null,
   roomId: string,
   base64Image: string,
   prompt: string
 ): Promise<string> => {
   const res = await fetch("/api/ai/edit-image", {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
-    },
+    credentials: "include",
+    headers: buildHeaders(token),
     body: JSON.stringify({ roomId, image: base64Image, prompt }),
   });
 

@@ -5,11 +5,17 @@ import path from 'node:path';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
   addRoomResource,
+  answerTrivia,
+  attemptJoinRoom,
+  authenticateUser,
+  createJoinRequest,
   createMessage,
   createRoom,
   createUserSession,
   deleteMessage,
   deleteRoomResource,
+  deleteSessionByToken,
+  dropOutOfRoom,
   editMessage,
   getRoomById,
   getRoomMemberIds,
@@ -18,14 +24,22 @@ import {
   initDb,
   isPostgresMode,
   isRoomMember,
-  joinRoom,
+  listBroadcastRooms,
+  listRoomJoinRequests,
   listRoomResources,
   listUserRooms,
+  purgeExpiredMessages,
+  registerUserAccount,
   renameRoom,
+  respondToJoinRequest,
   togglePinMessage,
   toggleReaction,
+  toggleSplitPayment,
   updateRoomBots,
+  updateRoomBroadcast,
   updateUserProfile,
+  upgradeGuestAccount,
+  voteIcebreaker,
   votePoll,
 } from './server/db.ts';
 import type { UserRecord } from './server/db.ts';
@@ -37,20 +51,27 @@ import {
   polishDraft,
 } from './server/gemini.ts';
 
-const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD =
   process.env.NODE_ENV === 'production' ||
   process.env.RENDER === 'true' ||
   process.env.npm_lifecycle_event === 'start';
+const PORT =
+  process.env.NGINX_PORT && process.env.PORT === process.env.NGINX_PORT
+    ? Number(process.env.DEFAULT_APP_PORT) || 3000
+    : Number(process.env.PORT) || 3000;
+
+const SESSION_COOKIE_NAME = 'chezadm_session';
 
 interface AuthenticatedRequest extends express.Request {
   auth?: UserRecord;
+  authToken?: string;
 }
 
 interface SocketSession {
   userId: string;
   userName: string;
   avatarUrl: string;
+  vibe: string;
   roomId: string | null;
 }
 
@@ -86,16 +107,79 @@ function extractBearerToken(req: express.Request): string | null {
   return token || null;
 }
 
+function parseCookieToken(cookieHeader?: string): string | null {
+  if (!cookieHeader) return null;
+  const parts = cookieHeader.split(';');
+  for (const part of parts) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = part.slice(0, eqIdx).trim();
+    if (key === SESSION_COOKIE_NAME) {
+      const val = part.slice(eqIdx + 1).trim();
+      if (!val) return null;
+      try {
+        return decodeURIComponent(val);
+      } catch {
+        return val;
+      }
+    }
+  }
+  return null;
+}
+
+function setSessionCookie(res: express.Response, token: string): void {
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=2592000; HttpOnly; Secure; SameSite=None; Partitioned`
+  );
+}
+
+function clearSessionCookie(res: express.Response): void {
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`
+  );
+}
+
+function isSameOriginOrCustomHeader(req: http.IncomingMessage | express.Request): boolean {
+  const customHeader = req.headers['x-requested-with'];
+  if (typeof customHeader === 'string' && customHeader.trim().length > 0) {
+    return true;
+  }
+  const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  const forwardedHost =
+    typeof req.headers['x-forwarded-host'] === 'string'
+      ? req.headers['x-forwarded-host'].split(',')[0].trim().toLowerCase()
+      : '';
+  const host = forwardedHost || (typeof req.headers.host === 'string' ? req.headers.host.trim().toLowerCase() : '');
+  if (!origin || !host) return false;
+  try {
+    return new URL(origin).host.toLowerCase() === host;
+  } catch {
+    return false;
+  }
+}
+
 async function requireAuth(
   req: AuthenticatedRequest,
   res: express.Response,
   next: express.NextFunction
 ): Promise<void> {
-  const token = extractBearerToken(req);
+  const bearerToken = extractBearerToken(req);
+  const cookieToken = parseCookieToken(req.headers.cookie);
+  const token = bearerToken || cookieToken;
   if (!token) {
     res.status(401).json({ error: 'Authentication required' });
     return;
   }
+
+  const isMutating =
+    req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' || req.method === 'DELETE';
+  if (!bearerToken && cookieToken && isMutating && !isSameOriginOrCustomHeader(req)) {
+    res.status(403).json({ error: 'CSRF validation failed' });
+    return;
+  }
+
   try {
     const record = await getUserByToken(token);
     if (!record) {
@@ -103,6 +187,7 @@ async function requireAuth(
       return;
     }
     req.auth = record;
+    req.authToken = token;
     next();
   } catch (err) {
     next(err);
@@ -110,6 +195,7 @@ async function requireAuth(
 }
 
 const app = express();
+app.set('trust proxy', 1);
 app.use(express.json({ limit: '15mb' }));
 
 // Health check
@@ -118,17 +204,122 @@ app.get('/api/health', (_req, res) => {
 });
 
 // Auth & User Profile
+app.post('/api/auth/register', async (req, res, next) => {
+  try {
+    const body = req.body || {};
+    const result = await registerUserAccount({
+      username: typeof body.username === 'string' ? body.username : '',
+      password: typeof body.password === 'string' ? body.password : '',
+      name: typeof body.name === 'string' ? body.name : '',
+      email: typeof body.email === 'string' ? body.email : '',
+      phone: typeof body.phone === 'string' ? body.phone : '',
+      location: typeof body.location === 'string' ? body.location : '',
+      bio: typeof body.bio === 'string' ? body.bio : '',
+      vibe: typeof body.vibe === 'string' ? body.vibe : '',
+      avatarUrl: typeof body.avatarUrl === 'string' ? body.avatarUrl : undefined,
+    });
+
+    if ('error' in result) {
+      res.status(result.code === 'USERNAME_TAKEN' ? 409 : 400).json({ error: result.error });
+      return;
+    }
+
+    setSessionCookie(res, result.token);
+    res.status(201).json({
+      user: result.record.user,
+      theme: result.record.theme,
+      chatBg: result.record.chatBg,
+      token: result.token,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/auth/login', async (req, res, next) => {
+  try {
+    const username = typeof req.body?.username === 'string' ? req.body.username : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const result = await authenticateUser(username, password);
+    if (!result) {
+      res.status(401).json({ error: 'Invalid username or password' });
+      return;
+    }
+
+    setSessionCookie(res, result.token);
+    res.json({
+      user: result.record.user,
+      theme: result.record.theme,
+      chatBg: result.record.chatBg,
+      token: result.token,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 app.post('/api/auth/session', async (req, res, next) => {
   try {
     const name = typeof req.body?.name === 'string' ? req.body.name : '';
     const avatarUrl = typeof req.body?.avatarUrl === 'string' ? req.body.avatarUrl : undefined;
     const { record, token } = await createUserSession(name, avatarUrl);
+    setSessionCookie(res, token);
     res.status(201).json({
       user: record.user,
       theme: record.theme,
       chatBg: record.chatBg,
       token,
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/auth/upgrade', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const body = req.body || {};
+    const result = await upgradeGuestAccount(req.auth!.user.id, {
+      username: typeof body.username === 'string' ? body.username : '',
+      password: typeof body.password === 'string' ? body.password : '',
+      name: typeof body.name === 'string' ? body.name : undefined,
+      email: typeof body.email === 'string' ? body.email : undefined,
+      phone: typeof body.phone === 'string' ? body.phone : undefined,
+      location: typeof body.location === 'string' ? body.location : undefined,
+      bio: typeof body.bio === 'string' ? body.bio : undefined,
+      vibe: typeof body.vibe === 'string' ? body.vibe : undefined,
+      avatarUrl: typeof body.avatarUrl === 'string' ? body.avatarUrl : undefined,
+    });
+
+    if ('error' in result) {
+      const status = result.code === 'USERNAME_TAKEN' ? 409 : result.code === 'NOT_FOUND' ? 404 : 400;
+      res.status(status).json({ error: result.error });
+      return;
+    }
+
+    res.json({
+      user: result.record.user,
+      theme: result.record.theme,
+      chatBg: result.record.chatBg,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/auth/logout', async (req, res, next) => {
+  try {
+    const bearerToken = extractBearerToken(req);
+    const cookieToken = parseCookieToken(req.headers.cookie);
+    if (!bearerToken && cookieToken && !isSameOriginOrCustomHeader(req)) {
+      res.status(403).json({ error: 'CSRF validation failed' });
+      return;
+    }
+    const token = bearerToken || cookieToken;
+    if (token) {
+      await deleteSessionByToken(token);
+    }
+    clearSessionCookie(res);
+    res.json({ ok: true });
   } catch (err) {
     next(err);
   }
@@ -155,7 +346,13 @@ app.patch('/api/users/me', requireAuth, async (req: AuthenticatedRequest, res, n
 
     const updated = await updateUserProfile(record.user.id, {
       name: body.name,
+      username: body.username,
+      email: body.email,
+      phone: body.phone,
+      location: body.location,
+      bio: body.bio,
       avatarUrl: body.avatarUrl,
+      vibe: body.vibe,
       theme: body.theme,
       chatBg: body.chatBg,
       whatsappBot: body.whatsappBot,
@@ -165,11 +362,16 @@ app.patch('/api/users/me', requireAuth, async (req: AuthenticatedRequest, res, n
       res.status(404).json({ error: 'User not found' });
       return;
     }
+    if ('conflict' in updated) {
+      res.status(409).json({ error: updated.error });
+      return;
+    }
 
   for (const [ws, session] of socketSessions.entries()) {
     if (session.userId === updated.user.id) {
       session.userName = updated.user.name;
       session.avatarUrl = updated.user.avatarUrl || '';
+      session.vibe = updated.user.vibe || '';
       if (session.roomId) {
         broadcastToRoom(session.roomId, {
           type: 'PRESENCE_UPDATE',
@@ -194,7 +396,16 @@ app.patch('/api/users/me', requireAuth, async (req: AuthenticatedRequest, res, n
 app.get('/api/rooms', requireAuth, async (req: AuthenticatedRequest, res, next) => {
   try {
     const rooms = await listUserRooms(req.auth!.user.id);
-    res.json({ rooms });
+    res.json({ rooms: attachOnlineCounts(rooms) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/rooms/broadcasts', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const rooms = await listBroadcastRooms(req.auth!.user.id);
+    res.json({ rooms: attachOnlineCounts(rooms) });
   } catch (err) {
     next(err);
   }
@@ -204,8 +415,22 @@ app.post('/api/rooms', requireAuth, async (req: AuthenticatedRequest, res, next)
   try {
     const type = req.body?.type === 'GROUP' ? 'GROUP' : 'PRIVATE';
     const name = typeof req.body?.name === 'string' ? req.body.name : undefined;
-    const room = await createRoom(req.auth!.user.id, type, name);
-    res.status(201).json({ room, messages: [] });
+    const isBroadcast = Boolean(req.body?.isBroadcast);
+    const requiresApproval =
+      typeof req.body?.requiresApproval === 'boolean' ? req.body.requiresApproval : isBroadcast;
+    const broadcastNote =
+      typeof req.body?.broadcastNote === 'string' ? req.body.broadcastNote : '';
+
+    const room = await createRoom(req.auth!.user.id, type, name, {
+      isBroadcast,
+      requiresApproval,
+      broadcastNote,
+    });
+    const enriched = { ...room, onlineCount: getRoomOnlineCount(room.id) };
+    if (enriched.isBroadcast) {
+      broadcastToAllAuthenticated({ type: 'DISCOVER_ROOMS_UPDATED' });
+    }
+    res.status(201).json({ room: enriched, messages: [] });
   } catch (err) {
     next(err);
   }
@@ -219,13 +444,181 @@ app.post('/api/rooms/:roomId/join', requireAuth, async (req: AuthenticatedReques
       return;
     }
 
-    const result = await joinRoom(roomId, req.auth!.user.id);
-    if (!result) {
+    const result = await attemptJoinRoom(roomId, req.auth!.user.id);
+    if (result.status === 'NOT_FOUND') {
       res.status(404).json({ error: 'Room not found. Check the code and try again.' });
       return;
     }
+    if (result.status === 'APPROVAL_REQUIRED') {
+      res.status(403).json({
+        error: 'Permission from the room creator is required to join this room.',
+        requiresPermission: true,
+        room: { ...result.room, onlineCount: getRoomOnlineCount(roomId) },
+        requestStatus: result.requestStatus,
+      });
+      return;
+    }
 
-    res.json(result);
+    res.json({
+      room: { ...result.room, onlineCount: getRoomOnlineCount(roomId) },
+      messages: result.messages,
+      resources: result.resources,
+      joinRequests: result.joinRequests,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.patch('/api/rooms/:roomId/broadcast', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const roomId = String(req.params.roomId || '').trim().toUpperCase();
+    const updated = await updateRoomBroadcast(roomId, req.auth!.user.id, {
+      isBroadcast: typeof req.body?.isBroadcast === 'boolean' ? req.body.isBroadcast : undefined,
+      requiresApproval:
+        typeof req.body?.requiresApproval === 'boolean' ? req.body.requiresApproval : undefined,
+      broadcastNote: typeof req.body?.broadcastNote === 'string' ? req.body.broadcastNote : undefined,
+    });
+    if (!updated) {
+      res.status(403).json({ error: 'Only the room creator or admins can change broadcast settings' });
+      return;
+    }
+    const enriched = { ...updated, onlineCount: getRoomOnlineCount(roomId) };
+    broadcastToRoom(roomId, { type: 'ROOM_UPDATED', room: enriched });
+    broadcastToAllAuthenticated({ type: 'DISCOVER_ROOMS_UPDATED' });
+    res.json({ room: enriched });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/rooms/:roomId/request-join', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const roomId = String(req.params.roomId || '').trim().toUpperCase();
+    const message = typeof req.body?.message === 'string' ? req.body.message : '';
+    const result = await createJoinRequest(roomId, req.auth!.user, message);
+
+    if (result.status === 'NOT_FOUND') {
+      res.status(404).json({ error: 'Room not found' });
+      return;
+    }
+    if (result.status === 'ALREADY_MEMBER') {
+      res.json({
+        alreadyMember: true,
+        room: { ...result.room, onlineCount: getRoomOnlineCount(roomId) },
+      });
+      return;
+    }
+
+    const notifyTargets = new Set<string>([result.room.createdBy, ...result.room.adminIds]);
+    for (const targetId of notifyTargets) {
+      sendToUser(targetId, {
+        type: 'JOIN_REQUEST_RECEIVED',
+        roomId,
+        roomName: result.room.name,
+        request: result.request,
+      });
+    }
+
+    res.status(201).json({
+      status: 'PENDING',
+      request: result.request,
+      room: { ...result.room, onlineCount: getRoomOnlineCount(roomId) },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/rooms/:roomId/requests', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const roomId = String(req.params.roomId || '').trim().toUpperCase();
+    const requests = await listRoomJoinRequests(roomId, req.auth!.user.id);
+    if (!requests) {
+      res.status(403).json({ error: 'Only room admins can view join requests' });
+      return;
+    }
+    res.json({ requests });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post(
+  '/api/rooms/:roomId/requests/:requestId/respond',
+  requireAuth,
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const roomId = String(req.params.roomId || '').trim().toUpperCase();
+      const requestId = String(req.params.requestId || '').trim();
+      const action = req.body?.action === 'approve' ? 'approve' : req.body?.action === 'reject' ? 'reject' : null;
+      if (!action) {
+        res.status(400).json({ error: 'Action must be approve or reject' });
+        return;
+      }
+
+      const result = await respondToJoinRequest(roomId, requestId, req.auth!.user.id, action);
+      if (!result) {
+        res.status(403).json({ error: 'Unable to update join request' });
+        return;
+      }
+
+      const enrichedRoom = { ...result.room, onlineCount: getRoomOnlineCount(roomId) };
+      sendToUser(result.request.userId, {
+        type: 'JOIN_REQUEST_RESOLVED',
+        roomId,
+        roomName: enrichedRoom.name,
+        status: result.request.status,
+        room: enrichedRoom,
+      });
+
+      const notifyTargets = new Set<string>([enrichedRoom.createdBy, ...enrichedRoom.adminIds]);
+      for (const targetId of notifyTargets) {
+        sendToUser(targetId, {
+          type: 'JOIN_REQUEST_HANDLED',
+          roomId,
+          requestId,
+          status: result.request.status,
+        });
+      }
+
+      broadcastToRoom(roomId, { type: 'ROOM_UPDATED', room: enrichedRoom });
+      broadcastToAllAuthenticated({ type: 'DISCOVER_ROOMS_UPDATED' });
+      res.json({ request: result.request, room: enrichedRoom });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+app.post('/api/rooms/:roomId/dropout', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const roomId = String(req.params.roomId || '').trim().toUpperCase();
+    const userId = req.auth!.user.id;
+    const result = await dropOutOfRoom(roomId, userId);
+
+    if ('reason' in result) {
+      res.status(result.reason === 'NOT_FOUND' ? 404 : 400).json({
+        error:
+          result.reason === 'CREATOR_CANNOT_DROPOUT'
+            ? 'Room creators cannot drop out of their own room.'
+            : 'Unable to drop out of room.',
+      });
+      return;
+    }
+
+    const userSet = userSockets.get(userId);
+    if (userSet) {
+      for (const ws of userSet) {
+        const session = socketSessions.get(ws);
+        if (session?.roomId === roomId) {
+          detachSocketFromRoom(ws);
+        }
+      }
+    }
+
+    broadcastToAllAuthenticated({ type: 'DISCOVER_ROOMS_UPDATED' });
+    res.json({ ok: true });
   } catch (err) {
     next(err);
   }
@@ -452,7 +845,7 @@ const socketSessions = new Map<WebSocket, SocketSession>();
 function getRoomOnlineUsers(roomId: string) {
   const sockets = roomSockets.get(roomId);
   if (!sockets) return [];
-  const seen = new Map<string, { id: string; name: string; avatarUrl: string }>();
+  const seen = new Map<string, { id: string; name: string; avatarUrl: string; vibe: string }>();
   for (const ws of sockets) {
     if (ws.readyState !== WebSocket.OPEN) continue;
     const session = socketSessions.get(ws);
@@ -461,15 +854,44 @@ function getRoomOnlineUsers(roomId: string) {
         id: session.userId,
         name: session.userName,
         avatarUrl: session.avatarUrl,
+        vibe: session.vibe || '',
       });
     }
   }
   return Array.from(seen.values());
 }
 
+function getRoomOnlineCount(roomId: string): number {
+  return getRoomOnlineUsers(roomId).length;
+}
+
+function attachOnlineCounts<T extends { id: string }>(rooms: T[]): Array<T & { onlineCount: number }> {
+  return rooms.map((r) => ({ ...r, onlineCount: getRoomOnlineCount(r.id) }));
+}
+
 function sendJson(ws: WebSocket, payload: unknown) {
   if (ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(payload));
+  }
+}
+
+function sendToUser(userId: string, payload: unknown) {
+  const sockets = userSockets.get(userId);
+  if (!sockets) return;
+  const serialized = JSON.stringify(payload);
+  for (const client of sockets) {
+    if (client.readyState === WebSocket.OPEN) {
+      client.send(serialized);
+    }
+  }
+}
+
+function broadcastToAllAuthenticated(payload: unknown) {
+  const serialized = JSON.stringify(payload);
+  for (const [ws] of socketSessions.entries()) {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(serialized);
+    }
   }
 }
 
@@ -523,9 +945,28 @@ function detachSocketFromRoom(ws: WebSocket) {
     roomId,
     onlineUsers: getRoomOnlineUsers(roomId),
   });
+  broadcastToAllAuthenticated({ type: 'DISCOVER_ROOMS_UPDATED' });
 }
 
-wss.on('connection', (ws) => {
+wss.on('connection', (ws, req) => {
+  const cookieToken = parseCookieToken(req.headers.cookie);
+  const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  const forwardedHost =
+    typeof req.headers['x-forwarded-host'] === 'string'
+      ? req.headers['x-forwarded-host'].split(',')[0].trim().toLowerCase()
+      : '';
+  const reqHost =
+    forwardedHost || (typeof req.headers.host === 'string' ? req.headers.host.trim().toLowerCase() : '');
+  const originMatchesHost = (() => {
+    if (!originHeader) return true;
+    if (!reqHost) return false;
+    try {
+      return new URL(originHeader).host.toLowerCase() === reqHost;
+    } catch {
+      return false;
+    }
+  })();
+
   ws.on('message', async (raw) => {
     let data: any;
     try {
@@ -538,7 +979,8 @@ wss.on('connection', (ws) => {
 
     try {
       if (data.type === 'AUTH') {
-        const token = typeof data.token === 'string' ? data.token : '';
+        const bearerToken = typeof data.token === 'string' ? data.token : '';
+        const token = bearerToken || (originMatchesHost && cookieToken ? cookieToken : '');
         const record = await getUserByToken(token);
         if (!record) {
           sendJson(ws, { type: 'AUTH_ERROR', error: 'Invalid session' });
@@ -549,6 +991,7 @@ wss.on('connection', (ws) => {
           userId: record.user.id,
           userName: record.user.name,
           avatarUrl: record.user.avatarUrl || '',
+          vibe: record.user.vibe || '',
           roomId: null,
         });
         if (!userSockets.has(record.user.id)) {
@@ -570,9 +1013,17 @@ wss.on('connection', (ws) => {
           const roomId = typeof data.roomId === 'string' ? data.roomId.trim().toUpperCase() : '';
           if (!roomId) return;
 
-          const joined = await joinRoom(roomId, session.userId);
-          if (!joined) {
+          const joined = await attemptJoinRoom(roomId, session.userId);
+          if (joined.status === 'NOT_FOUND') {
             sendJson(ws, { type: 'ERROR', error: 'Room not found' });
+            return;
+          }
+          if (joined.status === 'APPROVAL_REQUIRED') {
+            sendJson(ws, {
+              type: 'APPROVAL_REQUIRED',
+              room: { ...joined.room, onlineCount: getRoomOnlineCount(roomId) },
+              requestStatus: joined.requestStatus,
+            });
             return;
           }
 
@@ -589,12 +1040,14 @@ wss.on('connection', (ws) => {
           const onlineUsers = getRoomOnlineUsers(roomId);
           sendJson(ws, {
             type: 'ROOM_STATE',
-            room: joined.room,
+            room: { ...joined.room, onlineCount: onlineUsers.length },
             messages: joined.messages,
             resources: joined.resources,
+            joinRequests: joined.joinRequests,
             onlineUsers,
           });
           broadcastToRoom(roomId, { type: 'PRESENCE_UPDATE', roomId, onlineUsers }, ws);
+          broadcastToAllAuthenticated({ type: 'DISCOVER_ROOMS_UPDATED' });
           break;
         }
 
@@ -610,8 +1063,27 @@ wss.on('connection', (ws) => {
           const messageType = typeof data.messageType === 'string' ? data.messageType : 'TEXT';
           const replyTo = typeof data.replyTo === 'string' ? data.replyTo : undefined;
           const clientMessageId = typeof data.id === 'string' ? data.id : undefined;
+          const rawExpires = typeof data.expiresInSec === 'number' ? data.expiresInSec : 0;
+          const expiresAt =
+            Number.isFinite(rawExpires) && rawExpires >= 10 && rawExpires <= 86400
+              ? Date.now() + Math.round(rawExpires) * 1000
+              : null;
 
           if (!content.trim()) return;
+
+          if (
+            messageType === 'TRIVIA' ||
+            messageType === 'SPLIT' ||
+            messageType === 'ICEBREAKER' ||
+            messageType === 'SOUNDBOARD'
+          ) {
+            try {
+              const parsed = JSON.parse(content);
+              if (!parsed || typeof parsed !== 'object') return;
+            } catch {
+              return;
+            }
+          }
 
           const saved = await createMessage({
             id: clientMessageId,
@@ -621,6 +1093,7 @@ wss.on('connection', (ws) => {
             content,
             type: messageType,
             replyTo,
+            expiresAt,
           });
 
           if (!saved) return;
@@ -702,6 +1175,48 @@ wss.on('connection', (ws) => {
           break;
         }
 
+        case 'TRIVIA_ANSWER': {
+          const roomId = session.roomId;
+          if (!roomId) return;
+          const messageId = typeof data.messageId === 'string' ? data.messageId : '';
+          const optionIndex = typeof data.optionIndex === 'number' ? data.optionIndex : -1;
+          const updated = await answerTrivia(
+            roomId,
+            messageId,
+            session.userId,
+            session.userName,
+            optionIndex
+          );
+          if (updated) {
+            broadcastToRoom(roomId, { type: 'MESSAGE_UPDATED', message: updated });
+          }
+          break;
+        }
+
+        case 'SPLIT_TOGGLE': {
+          const roomId = session.roomId;
+          if (!roomId) return;
+          const messageId = typeof data.messageId === 'string' ? data.messageId : '';
+          const updated = await toggleSplitPayment(roomId, messageId, session.userId, session.userName);
+          if (updated) {
+            broadcastToRoom(roomId, { type: 'MESSAGE_UPDATED', message: updated });
+          }
+          break;
+        }
+
+        case 'ICEBREAKER_VOTE': {
+          const roomId = session.roomId;
+          if (!roomId) return;
+          const messageId = typeof data.messageId === 'string' ? data.messageId : '';
+          const side = data.side === 'A' || data.side === 'B' ? data.side : null;
+          if (!side) return;
+          const updated = await voteIcebreaker(roomId, messageId, session.userId, side);
+          if (updated) {
+            broadcastToRoom(roomId, { type: 'MESSAGE_UPDATED', message: updated });
+          }
+          break;
+        }
+
         case 'REACTION': {
           const roomId = session.roomId;
           if (!roomId) return;
@@ -758,10 +1273,16 @@ wss.on('connection', (ws) => {
 async function startServer() {
   await initDb();
 
+  app.use('/api', (err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    console.error('API error:', err);
+    if (res.headersSent) return;
+    res.status(err?.status || 500).json({ error: 'Internal server error' });
+  });
+
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -785,6 +1306,24 @@ async function startServer() {
 
   server.keepAliveTimeout = 120000;
   server.headersTimeout = 120000;
+
+  const expirySweep = setInterval(() => {
+    purgeExpiredMessages()
+      .then((removed) => {
+        if (removed.length === 0) return;
+        const byRoom = new Map<string, string[]>();
+        for (const item of removed) {
+          const list = byRoom.get(item.roomId) || [];
+          list.push(item.id);
+          byRoom.set(item.roomId, list);
+        }
+        for (const [roomId, messageIds] of byRoom.entries()) {
+          broadcastToRoom(roomId, { type: 'MESSAGES_EXPIRED', roomId, messageIds });
+        }
+      })
+      .catch(() => {});
+  }, 15000);
+  expirySweep.unref();
 
   const storageLabel = isPostgresMode() ? 'PostgreSQL' : 'SQLite';
   server.listen(PORT, '0.0.0.0', () => {

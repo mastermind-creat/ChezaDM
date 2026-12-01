@@ -5,14 +5,18 @@ import { Pool } from 'pg';
 import type { PoolClient } from 'pg';
 import type {
   BotType,
+  IcebreakerData,
   Message,
   MessageStatus,
   MessageType,
   PollData,
   Room,
+  RoomJoinRequest,
   RoomResource,
   RoomType,
+  SplitData,
   ThemeType,
+  TriviaData,
   User,
 } from '../types.ts';
 
@@ -67,40 +71,76 @@ function getPostgresSslConfig(connectionString: string): false | { rejectUnautho
   }
 }
 
+function getDatabaseHost(connectionString: string): string {
+  try {
+    return new URL(connectionString).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+function isRenderInternalDatabaseUrl(connectionString: string): boolean {
+  const host = getDatabaseHost(connectionString);
+  return Boolean(host && !host.includes('.') && host !== 'localhost');
+}
+
 export function isPostgresMode(): boolean {
-  return Boolean(process.env.DATABASE_URL && process.env.DATABASE_URL.trim());
+  return Boolean(pgPool);
 }
 
 export async function initDb(): Promise<void> {
   if (initPromise) return initPromise;
   initPromise = (async () => {
     const databaseUrl = process.env.DATABASE_URL?.trim();
-    if (databaseUrl) {
-      pgPool = new Pool({
+    const isHostedOnRender = process.env.RENDER === 'true';
+
+    if (databaseUrl && isRenderInternalDatabaseUrl(databaseUrl) && !isHostedOnRender) {
+      console.warn(
+        `Render internal DATABASE_URL host "${getDatabaseHost(databaseUrl)}" is only reachable inside Render. Falling back to local SQLite for preview.`
+      );
+    } else if (databaseUrl) {
+      const candidatePool = new Pool({
         connectionString: databaseUrl,
         ssl: getPostgresSslConfig(databaseUrl),
         max: 10,
         idleTimeoutMillis: 30000,
-        connectionTimeoutMillis: 15000,
+        connectionTimeoutMillis: 5000,
       });
-      pgPool.on('error', (err) => {
+      candidatePool.on('error', (err) => {
         console.error('Unexpected PostgreSQL pool error:', err.message);
       });
 
-      await pgPool.query(`
+      try {
+        await candidatePool.query(`
         CREATE TABLE IF NOT EXISTS users (
           id TEXT PRIMARY KEY,
           name TEXT NOT NULL,
+          username TEXT,
+          username_lower TEXT,
+          email TEXT NOT NULL DEFAULT '',
+          phone TEXT NOT NULL DEFAULT '',
+          location TEXT NOT NULL DEFAULT '',
+          bio TEXT NOT NULL DEFAULT '',
+          password_hash TEXT NOT NULL DEFAULT '',
           is_anonymous INTEGER NOT NULL DEFAULT 0,
           avatar_url TEXT NOT NULL,
+          vibe TEXT NOT NULL DEFAULT '',
           theme TEXT NOT NULL DEFAULT 'light',
           chat_bg TEXT NOT NULL DEFAULT '',
           wa_bot_enabled INTEGER NOT NULL DEFAULT 0,
           wa_bot_webhook TEXT NOT NULL DEFAULT '',
           wa_bot_api_key TEXT NOT NULL DEFAULT '',
-          token_hash TEXT NOT NULL UNIQUE,
+          token_hash TEXT UNIQUE,
           created_at BIGINT NOT NULL,
           updated_at BIGINT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS user_sessions (
+          token_hash TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          created_at BIGINT NOT NULL,
+          expires_at BIGINT NOT NULL,
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         );
 
         CREATE TABLE IF NOT EXISTS rooms (
@@ -111,6 +151,9 @@ export async function initDb(): Promise<void> {
           created_at BIGINT NOT NULL,
           active_bots TEXT NOT NULL DEFAULT '[]',
           admin_ids TEXT NOT NULL DEFAULT '[]',
+          is_broadcast INTEGER NOT NULL DEFAULT 0,
+          requires_approval INTEGER NOT NULL DEFAULT 0,
+          broadcast_note TEXT NOT NULL DEFAULT '',
           FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE CASCADE
         );
 
@@ -123,6 +166,21 @@ export async function initDb(): Promise<void> {
           FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         );
 
+        CREATE TABLE IF NOT EXISTS room_join_requests (
+          id TEXT PRIMARY KEY,
+          room_id TEXT NOT NULL,
+          user_id TEXT NOT NULL,
+          user_name TEXT NOT NULL,
+          user_avatar TEXT NOT NULL DEFAULT '',
+          message TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'PENDING',
+          created_at BIGINT NOT NULL,
+          updated_at BIGINT NOT NULL,
+          UNIQUE(room_id, user_id),
+          FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE,
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
         CREATE TABLE IF NOT EXISTS messages (
           id TEXT PRIMARY KEY,
           room_id TEXT NOT NULL,
@@ -130,6 +188,7 @@ export async function initDb(): Promise<void> {
           sender_name TEXT NOT NULL,
           content TEXT NOT NULL,
           timestamp BIGINT NOT NULL,
+          expires_at BIGINT,
           type TEXT NOT NULL,
           status TEXT NOT NULL DEFAULT 'SENT',
           is_bot INTEGER NOT NULL DEFAULT 0,
@@ -155,13 +214,41 @@ export async function initDb(): Promise<void> {
           FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
         );
 
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS vibe TEXT NOT NULL DEFAULT '';
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS username TEXT;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS username_lower TEXT;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS email TEXT NOT NULL DEFAULT '';
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS phone TEXT NOT NULL DEFAULT '';
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS location TEXT NOT NULL DEFAULT '';
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS bio TEXT NOT NULL DEFAULT '';
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash TEXT NOT NULL DEFAULT '';
+        ALTER TABLE users ALTER COLUMN token_hash DROP NOT NULL;
+        ALTER TABLE rooms ADD COLUMN IF NOT EXISTS is_broadcast INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE rooms ADD COLUMN IF NOT EXISTS requires_approval INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE rooms ADD COLUMN IF NOT EXISTS broadcast_note TEXT NOT NULL DEFAULT '';
+        ALTER TABLE messages ADD COLUMN IF NOT EXISTS is_pinned INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE messages ADD COLUMN IF NOT EXISTS expires_at BIGINT;
+
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users(username_lower);
+        CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id);
         CREATE INDEX IF NOT EXISTS idx_messages_room_time ON messages(room_id, timestamp);
+        CREATE INDEX IF NOT EXISTS idx_messages_expires ON messages(expires_at);
         CREATE INDEX IF NOT EXISTS idx_room_members_user ON room_members(user_id);
         CREATE INDEX IF NOT EXISTS idx_room_resources_room ON room_resources(room_id, created_at);
-
-        ALTER TABLE messages ADD COLUMN IF NOT EXISTS is_pinned INTEGER NOT NULL DEFAULT 0;
+        CREATE INDEX IF NOT EXISTS idx_join_requests_room_status ON room_join_requests(room_id, status);
       `);
-      return;
+        pgPool = candidatePool;
+        return;
+      } catch (err: any) {
+        await candidatePool.end().catch(() => {});
+        pgPool = null;
+        if (isHostedOnRender || process.env.NODE_ENV === 'production') {
+          throw err;
+        }
+        console.warn(
+          `PostgreSQL unavailable in preview (${err?.code || err?.message || 'connection error'}). Falling back to local SQLite.`
+        );
+      }
     }
 
     const { default: Database } = await import('better-sqlite3');
@@ -182,16 +269,32 @@ export async function initDb(): Promise<void> {
       CREATE TABLE IF NOT EXISTS users (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
+        username TEXT,
+        username_lower TEXT,
+        email TEXT NOT NULL DEFAULT '',
+        phone TEXT NOT NULL DEFAULT '',
+        location TEXT NOT NULL DEFAULT '',
+        bio TEXT NOT NULL DEFAULT '',
+        password_hash TEXT NOT NULL DEFAULT '',
         is_anonymous INTEGER NOT NULL DEFAULT 0,
         avatar_url TEXT NOT NULL,
+        vibe TEXT NOT NULL DEFAULT '',
         theme TEXT NOT NULL DEFAULT 'light',
         chat_bg TEXT NOT NULL DEFAULT '',
         wa_bot_enabled INTEGER NOT NULL DEFAULT 0,
         wa_bot_webhook TEXT NOT NULL DEFAULT '',
         wa_bot_api_key TEXT NOT NULL DEFAULT '',
-        token_hash TEXT NOT NULL UNIQUE,
+        token_hash TEXT UNIQUE,
         created_at BIGINT NOT NULL,
         updated_at BIGINT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS user_sessions (
+        token_hash TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        created_at BIGINT NOT NULL,
+        expires_at BIGINT NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
       );
 
       CREATE TABLE IF NOT EXISTS rooms (
@@ -202,6 +305,9 @@ export async function initDb(): Promise<void> {
         created_at BIGINT NOT NULL,
         active_bots TEXT NOT NULL DEFAULT '[]',
         admin_ids TEXT NOT NULL DEFAULT '[]',
+        is_broadcast INTEGER NOT NULL DEFAULT 0,
+        requires_approval INTEGER NOT NULL DEFAULT 0,
+        broadcast_note TEXT NOT NULL DEFAULT '',
         FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE CASCADE
       );
 
@@ -214,6 +320,21 @@ export async function initDb(): Promise<void> {
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
       );
 
+      CREATE TABLE IF NOT EXISTS room_join_requests (
+        id TEXT PRIMARY KEY,
+        room_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        user_name TEXT NOT NULL,
+        user_avatar TEXT NOT NULL DEFAULT '',
+        message TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'PENDING',
+        created_at BIGINT NOT NULL,
+        updated_at BIGINT NOT NULL,
+        UNIQUE(room_id, user_id),
+        FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+
       CREATE TABLE IF NOT EXISTS messages (
         id TEXT PRIMARY KEY,
         room_id TEXT NOT NULL,
@@ -221,6 +342,7 @@ export async function initDb(): Promise<void> {
         sender_name TEXT NOT NULL,
         content TEXT NOT NULL,
         timestamp BIGINT NOT NULL,
+        expires_at BIGINT,
         type TEXT NOT NULL,
         status TEXT NOT NULL DEFAULT 'SENT',
         is_bot INTEGER NOT NULL DEFAULT 0,
@@ -246,15 +368,59 @@ export async function initDb(): Promise<void> {
         FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
       );
 
+      CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id);
       CREATE INDEX IF NOT EXISTS idx_messages_room_time ON messages(room_id, timestamp);
       CREATE INDEX IF NOT EXISTS idx_room_members_user ON room_members(user_id);
       CREATE INDEX IF NOT EXISTS idx_room_resources_room ON room_resources(room_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_join_requests_room_status ON room_join_requests(room_id, status);
     `);
+
+    const userCols = sqliteDb.prepare("PRAGMA table_info('users')").all() as Array<{ name: string }>;
+    if (!userCols.some((c) => c.name === 'vibe')) {
+      sqliteDb.exec("ALTER TABLE users ADD COLUMN vibe TEXT NOT NULL DEFAULT ''");
+    }
+    if (!userCols.some((c) => c.name === 'username')) {
+      sqliteDb.exec('ALTER TABLE users ADD COLUMN username TEXT');
+    }
+    if (!userCols.some((c) => c.name === 'username_lower')) {
+      sqliteDb.exec('ALTER TABLE users ADD COLUMN username_lower TEXT');
+    }
+    if (!userCols.some((c) => c.name === 'email')) {
+      sqliteDb.exec("ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''");
+    }
+    if (!userCols.some((c) => c.name === 'phone')) {
+      sqliteDb.exec("ALTER TABLE users ADD COLUMN phone TEXT NOT NULL DEFAULT ''");
+    }
+    if (!userCols.some((c) => c.name === 'location')) {
+      sqliteDb.exec("ALTER TABLE users ADD COLUMN location TEXT NOT NULL DEFAULT ''");
+    }
+    if (!userCols.some((c) => c.name === 'bio')) {
+      sqliteDb.exec("ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT ''");
+    }
+    if (!userCols.some((c) => c.name === 'password_hash')) {
+      sqliteDb.exec("ALTER TABLE users ADD COLUMN password_hash TEXT NOT NULL DEFAULT ''");
+    }
+    sqliteDb.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users(username_lower)');
+
+    const roomCols = sqliteDb.prepare("PRAGMA table_info('rooms')").all() as Array<{ name: string }>;
+    if (!roomCols.some((c) => c.name === 'is_broadcast')) {
+      sqliteDb.exec('ALTER TABLE rooms ADD COLUMN is_broadcast INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!roomCols.some((c) => c.name === 'requires_approval')) {
+      sqliteDb.exec('ALTER TABLE rooms ADD COLUMN requires_approval INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!roomCols.some((c) => c.name === 'broadcast_note')) {
+      sqliteDb.exec("ALTER TABLE rooms ADD COLUMN broadcast_note TEXT NOT NULL DEFAULT ''");
+    }
 
     const messageCols = sqliteDb.prepare("PRAGMA table_info('messages')").all() as Array<{ name: string }>;
     if (!messageCols.some((c) => c.name === 'is_pinned')) {
       sqliteDb.exec('ALTER TABLE messages ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0');
     }
+    if (!messageCols.some((c) => c.name === 'expires_at')) {
+      sqliteDb.exec('ALTER TABLE messages ADD COLUMN expires_at BIGINT');
+    }
+    sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_messages_expires ON messages(expires_at)');
   })();
   return initPromise;
 }
@@ -352,12 +518,46 @@ const VALID_MSG_TYPES: ReadonlySet<string> = new Set([
   'AUDIO',
   'FILE',
   'POLL',
+  'TRIVIA',
+  'SPLIT',
+  'ICEBREAKER',
+  'SOUNDBOARD',
   'SYSTEM',
   'STICKER',
 ]);
 
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
 function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `scrypt:${salt}:${derived}`;
+}
+
+function verifyPassword(password: string, stored: string): boolean {
+  if (!stored || !stored.startsWith('scrypt:')) return false;
+  const parts = stored.split(':');
+  if (parts.length !== 3) return false;
+  const [, salt, expectedHex] = parts;
+  if (!salt || !expectedHex) return false;
+  try {
+    const derived = crypto.scryptSync(password, salt, 64);
+    const expected = Buffer.from(expectedHex, 'hex');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
+
+export function normalizeUsername(raw: string): { display: string; lower: string } | null {
+  const trimmed = raw.trim().replace(/^@+/, '');
+  if (!/^[a-zA-Z0-9._-]{3,24}$/.test(trimmed)) return null;
+  return { display: trimmed, lower: trimmed.toLowerCase() };
 }
 
 function generateShortId(length = 6): string {
@@ -393,8 +593,14 @@ function mapUserRow(row: any): UserRecord {
     user: {
       id: row.id,
       name: row.name,
+      username: row.username || undefined,
+      email: row.email || '',
+      phone: row.phone || '',
+      location: row.location || '',
+      bio: row.bio || '',
       isAnonymous: Boolean(row.is_anonymous),
       avatarUrl: row.avatar_url,
+      vibe: row.vibe || '',
       whatsappBot: {
         enabled: Boolean(row.wa_bot_enabled),
         webhookUrl: row.wa_bot_webhook || '',
@@ -427,6 +633,27 @@ function mapRoomRow(row: any): Room {
     createdAt: Number(row.created_at),
     activeBots,
     adminIds,
+    isBroadcast: Boolean(row.is_broadcast),
+    requiresApproval: Boolean(row.requires_approval),
+    broadcastNote: row.broadcast_note || '',
+    creatorName: row.creator_name || undefined,
+    memberCount: typeof row.member_count !== 'undefined' ? Number(row.member_count) : undefined,
+  };
+}
+
+function mapJoinRequestRow(row: any): RoomJoinRequest {
+  const status =
+    row.status === 'APPROVED' || row.status === 'REJECTED' ? row.status : 'PENDING';
+  return {
+    id: row.id,
+    roomId: row.room_id,
+    userId: row.user_id,
+    userName: row.user_name,
+    userAvatar: row.user_avatar || '',
+    message: row.message || '',
+    status,
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
   };
 }
 
@@ -444,6 +671,7 @@ function mapMessageRow(row: any): Message {
     senderName: row.sender_name,
     content: row.content,
     timestamp: Number(row.timestamp),
+    expiresAt: row.expires_at ? Number(row.expires_at) : undefined,
     type: (VALID_MSG_TYPES.has(row.type) ? row.type : 'TEXT') as MessageType,
     status: (row.status || 'SENT') as MessageStatus,
     isBot: Boolean(row.is_bot),
@@ -470,32 +698,248 @@ function mapResourceRow(row: any): RoomResource {
   };
 }
 
+async function issueSessionToken(exec: SqlExecutor, userId: string): Promise<string> {
+  const token = crypto.randomBytes(32).toString('hex');
+  const tokenHash = hashToken(token);
+  const now = Date.now();
+  await exec.run(
+    `INSERT INTO user_sessions (token_hash, user_id, created_at, expires_at)
+     VALUES (?, ?, ?, ?)`,
+    [tokenHash, userId, now, now + SESSION_TTL_MS]
+  );
+  return token;
+}
+
 export async function createUserSession(
   name: string,
   avatarUrl?: string
 ): Promise<{ record: UserRecord; token: string }> {
   await initDb();
-  const exec = getDefaultExecutor();
-  const cleanName = name.trim().slice(0, 40) || 'Guest';
-  const isAnonymous = !name.trim();
-  const safeAvatar =
-    avatarUrl && (avatarUrl.startsWith('https://') || avatarUrl.startsWith('data:image/'))
-      ? avatarUrl
-      : `https://api.dicebear.com/9.x/avataaars/svg?seed=${encodeURIComponent(cleanName)}`;
+  return withTransaction(async (exec) => {
+    const cleanName = name.trim().slice(0, 40) || 'Guest';
+    const isAnonymous = 1;
+    const safeAvatar =
+      avatarUrl && (avatarUrl.startsWith('https://') || avatarUrl.startsWith('data:image/'))
+        ? avatarUrl
+        : `https://api.dicebear.com/9.x/avataaars/svg?seed=${encodeURIComponent(cleanName)}`;
 
-  const id = await generateUniqueUserId(exec);
-  const token = crypto.randomBytes(32).toString('hex');
-  const tokenHash = hashToken(token);
-  const now = Date.now();
+    const id = await generateUniqueUserId(exec);
+    const now = Date.now();
+    const placeholderTokenHash = `session_only_${id}_${crypto.randomBytes(6).toString('hex')}`;
 
-  await exec.run(
-    `INSERT INTO users (id, name, is_anonymous, avatar_url, theme, chat_bg, token_hash, created_at, updated_at)
-     VALUES (?, ?, ?, ?, 'light', '', ?, ?, ?)`,
-    [id, cleanName, isAnonymous ? 1 : 0, safeAvatar, tokenHash, now, now]
-  );
+    await exec.run(
+      `INSERT INTO users (id, name, is_anonymous, avatar_url, theme, chat_bg, token_hash, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'light', '', ?, ?, ?)`,
+      [id, cleanName, isAnonymous, safeAvatar, placeholderTokenHash, now, now]
+    );
 
-  const row = await exec.get('SELECT * FROM users WHERE id = ?', [id]);
-  return { record: mapUserRow(row), token };
+    const token = await issueSessionToken(exec, id);
+    const row = await exec.get('SELECT * FROM users WHERE id = ?', [id]);
+    return { record: mapUserRow(row), token };
+  });
+}
+
+export interface RegisterProfileInput {
+  username: string;
+  password: string;
+  name?: string;
+  email?: string;
+  phone?: string;
+  location?: string;
+  bio?: string;
+  vibe?: string;
+  avatarUrl?: string;
+}
+
+export async function registerUserAccount(
+  input: RegisterProfileInput
+): Promise<
+  | { ok: true; record: UserRecord; token: string }
+  | { ok: false; code: 'INVALID_USERNAME' | 'WEAK_PASSWORD' | 'USERNAME_TAKEN' | 'INVALID_EMAIL'; error: string }
+> {
+  const normalized = normalizeUsername(input.username || '');
+  if (!normalized) {
+    return {
+      ok: false,
+      code: 'INVALID_USERNAME',
+      error: 'Username must be 3–24 characters using letters, numbers, dots, underscores, or hyphens.',
+    };
+  }
+  const password = typeof input.password === 'string' ? input.password : '';
+  if (password.length < 6 || password.length > 128) {
+    return {
+      ok: false,
+      code: 'WEAK_PASSWORD',
+      error: 'Password must be between 6 and 128 characters.',
+    };
+  }
+  const cleanEmail = typeof input.email === 'string' ? input.email.trim().slice(0, 120) : '';
+  if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    return {
+      ok: false,
+      code: 'INVALID_EMAIL',
+      error: 'Please enter a valid email address.',
+    };
+  }
+
+  return withTransaction(async (exec) => {
+    const existing = await exec.get('SELECT id FROM users WHERE username_lower = ?', [normalized.lower]);
+    if (existing) {
+      return {
+        ok: false,
+        code: 'USERNAME_TAKEN',
+        error: 'That username is already registered. Sign in or pick another username.',
+      };
+    }
+
+    const id = await generateUniqueUserId(exec);
+    const displayName = (input.name || '').trim().slice(0, 40) || normalized.display;
+    const cleanPhone = typeof input.phone === 'string' ? input.phone.trim().slice(0, 30) : '';
+    const cleanLocation = typeof input.location === 'string' ? input.location.trim().slice(0, 60) : '';
+    const cleanBio = typeof input.bio === 'string' ? input.bio.trim().slice(0, 160) : '';
+    const cleanVibe = typeof input.vibe === 'string' ? input.vibe.trim().slice(0, 40) : '';
+    const safeAvatar =
+      input.avatarUrl && (input.avatarUrl.startsWith('https://') || input.avatarUrl.startsWith('data:image/'))
+        ? input.avatarUrl
+        : `https://api.dicebear.com/9.x/avataaars/svg?seed=${encodeURIComponent(normalized.display)}`;
+
+    const passwordHash = hashPassword(password);
+    const now = Date.now();
+    const placeholderTokenHash = `session_only_${id}_${crypto.randomBytes(6).toString('hex')}`;
+
+    await exec.run(
+      `INSERT INTO users (
+         id, name, username, username_lower, email, phone, location, bio, vibe,
+         password_hash, is_anonymous, avatar_url, theme, chat_bg, token_hash, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'light', '', ?, ?, ?)`,
+      [
+        id,
+        displayName,
+        normalized.display,
+        normalized.lower,
+        cleanEmail,
+        cleanPhone,
+        cleanLocation,
+        cleanBio,
+        cleanVibe,
+        passwordHash,
+        safeAvatar,
+        placeholderTokenHash,
+        now,
+        now,
+      ]
+    );
+
+    const token = await issueSessionToken(exec, id);
+    const row = await exec.get('SELECT * FROM users WHERE id = ?', [id]);
+    return { ok: true, record: mapUserRow(row), token };
+  });
+}
+
+export async function authenticateUser(
+  username: string,
+  password: string
+): Promise<{ record: UserRecord; token: string } | null> {
+  const normalized = normalizeUsername(username || '');
+  if (!normalized || typeof password !== 'string' || !password) return null;
+
+  return withTransaction(async (exec) => {
+    const row = await exec.get('SELECT * FROM users WHERE username_lower = ?', [normalized.lower]);
+    if (!row || !row.password_hash) return null;
+    if (!verifyPassword(password, row.password_hash)) return null;
+
+    const token = await issueSessionToken(exec, row.id);
+    return { record: mapUserRow(row), token };
+  });
+}
+
+export async function upgradeGuestAccount(
+  userId: string,
+  input: RegisterProfileInput
+): Promise<
+  | { ok: true; record: UserRecord }
+  | { ok: false; code: 'NOT_FOUND' | 'INVALID_USERNAME' | 'WEAK_PASSWORD' | 'USERNAME_TAKEN' | 'INVALID_EMAIL'; error: string }
+> {
+  const normalized = normalizeUsername(input.username || '');
+  if (!normalized) {
+    return {
+      ok: false,
+      code: 'INVALID_USERNAME',
+      error: 'Username must be 3–24 characters using letters, numbers, dots, underscores, or hyphens.',
+    };
+  }
+  const password = typeof input.password === 'string' ? input.password : '';
+  if (password.length < 6 || password.length > 128) {
+    return {
+      ok: false,
+      code: 'WEAK_PASSWORD',
+      error: 'Password must be between 6 and 128 characters.',
+    };
+  }
+  const cleanEmail = typeof input.email === 'string' ? input.email.trim().slice(0, 120) : '';
+  if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    return {
+      ok: false,
+      code: 'INVALID_EMAIL',
+      error: 'Please enter a valid email address.',
+    };
+  }
+
+  return withTransaction(async (exec) => {
+    const current = await exec.get('SELECT * FROM users WHERE id = ?', [userId]);
+    if (!current) {
+      return { ok: false, code: 'NOT_FOUND', error: 'User not found' };
+    }
+
+    const conflict = await exec.get(
+      'SELECT id FROM users WHERE username_lower = ? AND id != ?',
+      [normalized.lower, userId]
+    );
+    if (conflict) {
+      return {
+        ok: false,
+        code: 'USERNAME_TAKEN',
+        error: 'That username is already registered. Pick another username.',
+      };
+    }
+
+    const nextName = (input.name || '').trim().slice(0, 40) || current.name || normalized.display;
+    const nextPhone = typeof input.phone === 'string' ? input.phone.trim().slice(0, 30) : current.phone || '';
+    const nextLocation =
+      typeof input.location === 'string' ? input.location.trim().slice(0, 60) : current.location || '';
+    const nextBio = typeof input.bio === 'string' ? input.bio.trim().slice(0, 160) : current.bio || '';
+    const nextVibe = typeof input.vibe === 'string' ? input.vibe.trim().slice(0, 40) : current.vibe || '';
+    const nextAvatar =
+      input.avatarUrl && (input.avatarUrl.startsWith('https://') || input.avatarUrl.startsWith('data:image/'))
+        ? input.avatarUrl
+        : current.avatar_url;
+
+    const passwordHash = hashPassword(password);
+
+    await exec.run(
+      `UPDATE users
+       SET name = ?, username = ?, username_lower = ?, email = ?, phone = ?, location = ?,
+           bio = ?, vibe = ?, avatar_url = ?, password_hash = ?, is_anonymous = 0, updated_at = ?
+       WHERE id = ?`,
+      [
+        nextName,
+        normalized.display,
+        normalized.lower,
+        cleanEmail || current.email || '',
+        nextPhone,
+        nextLocation,
+        nextBio,
+        nextVibe,
+        nextAvatar,
+        passwordHash,
+        Date.now(),
+        userId,
+      ]
+    );
+
+    const updated = await exec.get('SELECT * FROM users WHERE id = ?', [userId]);
+    return { ok: true, record: mapUserRow(updated) };
+  });
 }
 
 export async function getUserByToken(token: string): Promise<UserRecord | null> {
@@ -503,24 +947,88 @@ export async function getUserByToken(token: string): Promise<UserRecord | null> 
   await initDb();
   const exec = getDefaultExecutor();
   const tokenHash = hashToken(token);
-  const row = await exec.get('SELECT * FROM users WHERE token_hash = ?', [tokenHash]);
-  return row ? mapUserRow(row) : null;
+  const now = Date.now();
+  const sessionRow = await exec.get(
+    `SELECT u.*
+     FROM user_sessions s
+     INNER JOIN users u ON u.id = s.user_id
+     WHERE s.token_hash = ? AND s.expires_at > ?`,
+    [tokenHash, now]
+  );
+  if (sessionRow) return mapUserRow(sessionRow);
+
+  const legacyRow = await exec.get('SELECT * FROM users WHERE token_hash = ?', [tokenHash]);
+  return legacyRow ? mapUserRow(legacyRow) : null;
+}
+
+export async function deleteSessionByToken(token: string): Promise<void> {
+  if (!token) return;
+  await initDb();
+  const exec = getDefaultExecutor();
+  const tokenHash = hashToken(token);
+  await exec.run('DELETE FROM user_sessions WHERE token_hash = ?', [tokenHash]);
+  await exec.run('UPDATE users SET token_hash = NULL WHERE token_hash = ?', [tokenHash]);
 }
 
 export async function updateUserProfile(
   userId: string,
   updates: {
     name?: string;
+    username?: string;
+    email?: string;
+    phone?: string;
+    location?: string;
+    bio?: string;
     avatarUrl?: string;
+    vibe?: string;
     theme?: string;
     chatBg?: string;
     whatsappBot?: { enabled?: boolean; webhookUrl?: string; apiKey?: string };
   }
-): Promise<UserRecord | null> {
+): Promise<UserRecord | { conflict: true; error: string } | null> {
   await initDb();
   const exec = getDefaultExecutor();
   const existing = await exec.get('SELECT * FROM users WHERE id = ?', [userId]);
   if (!existing) return null;
+
+  let nextUsername = existing.username || null;
+  let nextUsernameLower = existing.username_lower || null;
+  if (typeof updates.username === 'string' && updates.username.trim()) {
+    const normalized = normalizeUsername(updates.username);
+    if (!normalized) {
+      return {
+        conflict: true,
+        error: 'Username must be 3–24 characters using letters, numbers, dots, underscores, or hyphens.',
+      };
+    }
+    const taken = await exec.get(
+      'SELECT id FROM users WHERE username_lower = ? AND id != ?',
+      [normalized.lower, userId]
+    );
+    if (taken) {
+      return { conflict: true, error: 'That username is already taken.' };
+    }
+    nextUsername = normalized.display;
+    nextUsernameLower = normalized.lower;
+  }
+
+  let nextEmail = existing.email || '';
+  if (typeof updates.email === 'string') {
+    const cleanEmail = updates.email.trim().slice(0, 120);
+    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return { conflict: true, error: 'Please enter a valid email address.' };
+    }
+    nextEmail = cleanEmail;
+  }
+
+  const nextPhone =
+    typeof updates.phone === 'string' ? updates.phone.trim().slice(0, 30) : existing.phone || '';
+  const nextLocation =
+    typeof updates.location === 'string'
+      ? updates.location.trim().slice(0, 60)
+      : existing.location || '';
+  const nextBio =
+    typeof updates.bio === 'string' ? updates.bio.trim().slice(0, 160) : existing.bio || '';
 
   const nextName =
     typeof updates.name === 'string' && updates.name.trim()
@@ -532,6 +1040,9 @@ export async function updateUserProfile(
     (updates.avatarUrl.startsWith('https://') || updates.avatarUrl.startsWith('data:image/'))
       ? updates.avatarUrl
       : existing.avatar_url;
+
+  const nextVibe =
+    typeof updates.vibe === 'string' ? updates.vibe.trim().slice(0, 40) : existing.vibe || '';
 
   const nextTheme =
     typeof updates.theme === 'string' && VALID_THEMES.has(updates.theme)
@@ -563,12 +1074,20 @@ export async function updateUserProfile(
 
   await exec.run(
     `UPDATE users
-     SET name = ?, avatar_url = ?, theme = ?, chat_bg = ?,
+     SET name = ?, username = ?, username_lower = ?, email = ?, phone = ?, location = ?, bio = ?,
+         avatar_url = ?, vibe = ?, theme = ?, chat_bg = ?,
          wa_bot_enabled = ?, wa_bot_webhook = ?, wa_bot_api_key = ?, updated_at = ?
      WHERE id = ?`,
     [
       nextName,
+      nextUsername,
+      nextUsernameLower,
+      nextEmail,
+      nextPhone,
+      nextLocation,
+      nextBio,
       nextAvatar,
+      nextVibe,
       nextTheme,
       nextChatBg,
       nextWaEnabled,
@@ -586,7 +1105,8 @@ export async function updateUserProfile(
 export async function createRoom(
   userId: string,
   type: 'PRIVATE' | 'GROUP',
-  customName?: string
+  customName?: string,
+  options?: { isBroadcast?: boolean; requiresApproval?: boolean; broadcastNote?: string }
 ): Promise<Room> {
   return withTransaction(async (exec) => {
     const id = await generateUniqueRoomId(exec);
@@ -599,11 +1119,22 @@ export async function createRoom(
           : 'Group Space';
     const now = Date.now();
     const adminIds = JSON.stringify([userId]);
+    const isBroadcast = options?.isBroadcast ? 1 : 0;
+    const requiresApproval =
+      typeof options?.requiresApproval === 'boolean'
+        ? options.requiresApproval
+          ? 1
+          : 0
+        : isBroadcast;
+    const broadcastNote =
+      typeof options?.broadcastNote === 'string'
+        ? options.broadcastNote.trim().slice(0, 120)
+        : '';
 
     await exec.run(
-      `INSERT INTO rooms (id, name, type, created_by, created_at, active_bots, admin_ids)
-       VALUES (?, ?, ?, ?, ?, '[]', ?)`,
-      [id, name, safeType, userId, now, adminIds]
+      `INSERT INTO rooms (id, name, type, created_by, created_at, active_bots, admin_ids, is_broadcast, requires_approval, broadcast_note)
+       VALUES (?, ?, ?, ?, ?, '[]', ?, ?, ?, ?)`,
+      [id, name, safeType, userId, now, adminIds, isBroadcast, requiresApproval, broadcastNote]
     );
 
     await exec.run(
@@ -613,20 +1144,67 @@ export async function createRoom(
       [id, userId, now]
     );
 
-    const row = await exec.get('SELECT * FROM rooms WHERE id = ?', [id]);
-    return mapRoomRow(row);
+    const row = await exec.get(
+      `SELECT r.*, u.name AS creator_name,
+              (SELECT COUNT(*) FROM room_members rm WHERE rm.room_id = r.id) AS member_count
+       FROM rooms r
+       LEFT JOIN users u ON u.id = r.created_by
+       WHERE r.id = ?`,
+      [id]
+    );
+    return { ...mapRoomRow(row), isMember: true };
   });
 }
 
-export async function joinRoom(
+export async function attemptJoinRoom(
   roomId: string,
   userId: string
-): Promise<{ room: Room; messages: Message[]; resources: RoomResource[] } | null> {
+): Promise<
+  | { status: 'NOT_FOUND' }
+  | {
+      status: 'APPROVAL_REQUIRED';
+      room: Room;
+      requestStatus: 'NONE' | 'PENDING' | 'REJECTED';
+    }
+  | {
+      status: 'JOINED';
+      room: Room;
+      messages: Message[];
+      resources: RoomResource[];
+      joinRequests: RoomJoinRequest[];
+    }
+> {
   await initDb();
   const exec = getDefaultExecutor();
   const cleanId = roomId.trim().toUpperCase();
-  const roomRow = await exec.get('SELECT * FROM rooms WHERE id = ?', [cleanId]);
-  if (!roomRow) return null;
+  const roomRow = await exec.get(
+    `SELECT r.*, u.name AS creator_name,
+            (SELECT COUNT(*) FROM room_members rm WHERE rm.room_id = r.id) AS member_count
+     FROM rooms r
+     LEFT JOIN users u ON u.id = r.created_by
+     WHERE r.id = ?`,
+    [cleanId]
+  );
+  if (!roomRow) return { status: 'NOT_FOUND' };
+
+  const room = mapRoomRow(roomRow);
+  const alreadyMember = await isRoomMember(cleanId, userId);
+
+  if (!alreadyMember && room.createdBy !== userId && room.requiresApproval) {
+    const reqRow = await exec.get<{ status: string }>(
+      'SELECT status FROM room_join_requests WHERE room_id = ? AND user_id = ?',
+      [cleanId, userId]
+    );
+    if (!reqRow || reqRow.status !== 'APPROVED') {
+      const reqStatus =
+        reqRow?.status === 'PENDING' || reqRow?.status === 'REJECTED' ? reqRow.status : 'NONE';
+      return {
+        status: 'APPROVAL_REQUIRED',
+        room: { ...room, isMember: false, requestStatus: reqStatus },
+        requestStatus: reqStatus,
+      };
+    }
+  }
 
   await exec.run(
     `INSERT INTO room_members (room_id, user_id, joined_at)
@@ -635,9 +1213,10 @@ export async function joinRoom(
     [cleanId, userId, Date.now()]
   );
 
+  const now = Date.now();
   const messageRows = await exec.all(
-    'SELECT * FROM messages WHERE room_id = ? ORDER BY timestamp ASC LIMIT 250',
-    [cleanId]
+    'SELECT * FROM messages WHERE room_id = ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY timestamp ASC LIMIT 250',
+    [cleanId, now]
   );
 
   const resourceRows = await exec.all(
@@ -645,10 +1224,34 @@ export async function joinRoom(
     [cleanId]
   );
 
+  const isAdmin = room.createdBy === userId || room.adminIds.includes(userId);
+  const joinRequestRows = isAdmin
+    ? await exec.all(
+        "SELECT * FROM room_join_requests WHERE room_id = ? AND status = 'PENDING' ORDER BY created_at ASC",
+        [cleanId]
+      )
+    : [];
+
   return {
-    room: mapRoomRow(roomRow),
+    status: 'JOINED',
+    room: { ...room, isMember: true },
     messages: messageRows.map(mapMessageRow),
     resources: resourceRows.map(mapResourceRow),
+    joinRequests: joinRequestRows.map(mapJoinRequestRow),
+  };
+}
+
+export async function joinRoom(
+  roomId: string,
+  userId: string
+): Promise<{ room: Room; messages: Message[]; resources: RoomResource[]; joinRequests: RoomJoinRequest[] } | null> {
+  const result = await attemptJoinRoom(roomId, userId);
+  if (result.status !== 'JOINED') return null;
+  return {
+    room: result.room,
+    messages: result.messages,
+    resources: result.resources,
+    joinRequests: result.joinRequests,
   };
 }
 
@@ -682,18 +1285,26 @@ export async function getRoomWithMessages(
   const exec = getDefaultExecutor();
   const cleanId = roomId.trim().toUpperCase();
   if (!(await isRoomMember(cleanId, userId))) return null;
-  const roomRow = await exec.get('SELECT * FROM rooms WHERE id = ?', [cleanId]);
-  if (!roomRow) return null;
-  const messageRows = await exec.all(
-    'SELECT * FROM messages WHERE room_id = ? ORDER BY timestamp ASC LIMIT 250',
+  const roomRow = await exec.get(
+    `SELECT r.*, u.name AS creator_name,
+            (SELECT COUNT(*) FROM room_members rm WHERE rm.room_id = r.id) AS member_count
+     FROM rooms r
+     LEFT JOIN users u ON u.id = r.created_by
+     WHERE r.id = ?`,
     [cleanId]
+  );
+  if (!roomRow) return null;
+  const now = Date.now();
+  const messageRows = await exec.all(
+    'SELECT * FROM messages WHERE room_id = ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY timestamp ASC LIMIT 250',
+    [cleanId, now]
   );
   const resourceRows = await exec.all(
     'SELECT * FROM room_resources WHERE room_id = ? ORDER BY created_at DESC LIMIT 100',
     [cleanId]
   );
   return {
-    room: mapRoomRow(roomRow),
+    room: { ...mapRoomRow(roomRow), isMember: true },
     messages: messageRows.map(mapMessageRow),
     resources: resourceRows.map(mapResourceRow),
   };
@@ -702,7 +1313,14 @@ export async function getRoomWithMessages(
 export async function getRoomById(roomId: string): Promise<Room | null> {
   await initDb();
   const exec = getDefaultExecutor();
-  const row = await exec.get('SELECT * FROM rooms WHERE id = ?', [roomId.trim().toUpperCase()]);
+  const row = await exec.get(
+    `SELECT r.*, u.name AS creator_name,
+            (SELECT COUNT(*) FROM room_members rm WHERE rm.room_id = r.id) AS member_count
+     FROM rooms r
+     LEFT JOIN users u ON u.id = r.created_by
+     WHERE r.id = ?`,
+    [roomId.trim().toUpperCase()]
+  );
   return row ? mapRoomRow(row) : null;
 }
 
@@ -710,14 +1328,239 @@ export async function listUserRooms(userId: string): Promise<Room[]> {
   await initDb();
   const exec = getDefaultExecutor();
   const rows = await exec.all(
-    `SELECT r.* FROM rooms r
+    `SELECT r.*, u.name AS creator_name,
+            (SELECT COUNT(*) FROM room_members rm2 WHERE rm2.room_id = r.id) AS member_count
+     FROM rooms r
      INNER JOIN room_members rm ON rm.room_id = r.id
+     LEFT JOIN users u ON u.id = r.created_by
      WHERE rm.user_id = ?
      ORDER BY r.created_at DESC
      LIMIT 25`,
     [userId]
   );
-  return rows.map(mapRoomRow);
+  return rows.map((row) => ({ ...mapRoomRow(row), isMember: true }));
+}
+
+export async function listBroadcastRooms(userId: string): Promise<Room[]> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const rows = await exec.all(
+    `SELECT r.*, u.name AS creator_name,
+            (SELECT COUNT(*) FROM room_members rm WHERE rm.room_id = r.id) AS member_count,
+            EXISTS(SELECT 1 FROM room_members rm_me WHERE rm_me.room_id = r.id AND rm_me.user_id = ?) AS is_me_member,
+            (SELECT req.status FROM room_join_requests req WHERE req.room_id = r.id AND req.user_id = ?) AS my_request_status
+     FROM rooms r
+     LEFT JOIN users u ON u.id = r.created_by
+     WHERE r.is_broadcast = 1
+     ORDER BY r.created_at DESC
+     LIMIT 40`,
+    [userId, userId]
+  );
+
+  return rows.map((row) => {
+    const reqStatus =
+      row.my_request_status === 'PENDING' ||
+      row.my_request_status === 'APPROVED' ||
+      row.my_request_status === 'REJECTED'
+        ? row.my_request_status
+        : 'NONE';
+    return {
+      ...mapRoomRow(row),
+      isMember: Boolean(row.is_me_member),
+      requestStatus: reqStatus,
+    };
+  });
+}
+
+export async function updateRoomBroadcast(
+  roomId: string,
+  userId: string,
+  input: { isBroadcast?: boolean; requiresApproval?: boolean; broadcastNote?: string }
+): Promise<Room | null> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const cleanId = roomId.trim().toUpperCase();
+  const roomRow = await exec.get('SELECT * FROM rooms WHERE id = ?', [cleanId]);
+  if (!roomRow) return null;
+
+  const room = mapRoomRow(roomRow);
+  if (room.createdBy !== userId && !room.adminIds.includes(userId)) {
+    return null;
+  }
+
+  const nextBroadcast =
+    typeof input.isBroadcast === 'boolean'
+      ? input.isBroadcast
+        ? 1
+        : 0
+      : roomRow.is_broadcast;
+  const nextApproval =
+    typeof input.requiresApproval === 'boolean'
+      ? input.requiresApproval
+        ? 1
+        : 0
+      : roomRow.requires_approval;
+  const nextNote =
+    typeof input.broadcastNote === 'string'
+      ? input.broadcastNote.trim().slice(0, 120)
+      : roomRow.broadcast_note || '';
+
+  await exec.run(
+    'UPDATE rooms SET is_broadcast = ?, requires_approval = ?, broadcast_note = ? WHERE id = ?',
+    [nextBroadcast, nextApproval, nextNote, cleanId]
+  );
+
+  return getRoomById(cleanId);
+}
+
+export async function createJoinRequest(
+  roomId: string,
+  user: { id: string; name: string; avatarUrl?: string },
+  message?: string
+): Promise<
+  | { status: 'NOT_FOUND' }
+  | { status: 'ALREADY_MEMBER'; room: Room }
+  | { status: 'PENDING'; request: RoomJoinRequest; room: Room }
+> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const cleanId = roomId.trim().toUpperCase();
+  const room = await getRoomById(cleanId);
+  if (!room) return { status: 'NOT_FOUND' };
+
+  if (await isRoomMember(cleanId, user.id)) {
+    return { status: 'ALREADY_MEMBER', room: { ...room, isMember: true } };
+  }
+
+  const now = Date.now();
+  const id = crypto.randomUUID();
+  const cleanMsg = typeof message === 'string' ? message.trim().slice(0, 120) : '';
+  const avatar = user.avatarUrl || '';
+
+  await exec.run(
+    `INSERT INTO room_join_requests (id, room_id, user_id, user_name, user_avatar, message, status, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)
+     ON CONFLICT (room_id, user_id) DO UPDATE SET
+       user_name = excluded.user_name,
+       user_avatar = excluded.user_avatar,
+       message = excluded.message,
+       status = 'PENDING',
+       updated_at = excluded.updated_at`,
+    [id, cleanId, user.id, user.name, avatar, cleanMsg, now, now]
+  );
+
+  const row = await exec.get(
+    'SELECT * FROM room_join_requests WHERE room_id = ? AND user_id = ?',
+    [cleanId, user.id]
+  );
+  return {
+    status: 'PENDING',
+    request: mapJoinRequestRow(row),
+    room,
+  };
+}
+
+export async function listRoomJoinRequests(
+  roomId: string,
+  userId: string
+): Promise<RoomJoinRequest[] | null> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const cleanId = roomId.trim().toUpperCase();
+  const room = await getRoomById(cleanId);
+  if (!room) return null;
+  if (room.createdBy !== userId && !room.adminIds.includes(userId)) {
+    return null;
+  }
+  const rows = await exec.all(
+    "SELECT * FROM room_join_requests WHERE room_id = ? AND status = 'PENDING' ORDER BY created_at ASC",
+    [cleanId]
+  );
+  return rows.map(mapJoinRequestRow);
+}
+
+export async function respondToJoinRequest(
+  roomId: string,
+  requestId: string,
+  responderId: string,
+  action: 'approve' | 'reject'
+): Promise<{ request: RoomJoinRequest; room: Room } | null> {
+  const cleanId = roomId.trim().toUpperCase();
+  if (action !== 'approve' && action !== 'reject') return null;
+
+  return withTransaction(async (exec) => {
+    const roomRow = await exec.get('SELECT * FROM rooms WHERE id = ?', [cleanId]);
+    if (!roomRow) return null;
+    const room = mapRoomRow(roomRow);
+    if (room.createdBy !== responderId && !room.adminIds.includes(responderId)) {
+      return null;
+    }
+
+    const reqRow = await exec.get(
+      'SELECT * FROM room_join_requests WHERE id = ? AND room_id = ?',
+      [requestId, cleanId]
+    );
+    if (!reqRow) return null;
+
+    const nextStatus = action === 'approve' ? 'APPROVED' : 'REJECTED';
+    const now = Date.now();
+
+    await exec.run(
+      'UPDATE room_join_requests SET status = ?, updated_at = ? WHERE id = ? AND room_id = ?',
+      [nextStatus, now, requestId, cleanId]
+    );
+
+    if (action === 'approve') {
+      await exec.run(
+        `INSERT INTO room_members (room_id, user_id, joined_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT (room_id, user_id) DO NOTHING`,
+        [cleanId, reqRow.user_id, now]
+      );
+    }
+
+    const updatedReq = await exec.get('SELECT * FROM room_join_requests WHERE id = ?', [requestId]);
+    const refreshedRoom = await exec.get(
+      `SELECT r.*, u.name AS creator_name,
+              (SELECT COUNT(*) FROM room_members rm WHERE rm.room_id = r.id) AS member_count
+       FROM rooms r
+       LEFT JOIN users u ON u.id = r.created_by
+       WHERE r.id = ?`,
+      [cleanId]
+    );
+    return {
+      request: mapJoinRequestRow(updatedReq),
+      room: mapRoomRow(refreshedRoom),
+    };
+  });
+}
+
+export async function dropOutOfRoom(
+  roomId: string,
+  userId: string
+): Promise<{ ok: true; room: Room } | { ok: false; reason: 'NOT_FOUND' | 'NOT_MEMBER' | 'CREATOR_CANNOT_DROPOUT' }> {
+  const cleanId = roomId.trim().toUpperCase();
+  return withTransaction(async (exec) => {
+    const roomRow = await exec.get('SELECT * FROM rooms WHERE id = ?', [cleanId]);
+    if (!roomRow) return { ok: false, reason: 'NOT_FOUND' };
+    const room = mapRoomRow(roomRow);
+    if (room.createdBy === userId) {
+      return { ok: false, reason: 'CREATOR_CANNOT_DROPOUT' };
+    }
+
+    const memberRow = await exec.get(
+      'SELECT 1 FROM room_members WHERE room_id = ? AND user_id = ?',
+      [cleanId, userId]
+    );
+    if (!memberRow) return { ok: false, reason: 'NOT_MEMBER' };
+
+    await exec.run('DELETE FROM room_members WHERE room_id = ? AND user_id = ?', [cleanId, userId]);
+    await exec.run('DELETE FROM room_join_requests WHERE room_id = ? AND user_id = ?', [
+      cleanId,
+      userId,
+    ]);
+    return { ok: true, room };
+  });
 }
 
 export async function renameRoom(roomId: string, userId: string, newName: string): Promise<Room | null> {
@@ -774,6 +1617,7 @@ export async function createMessage(params: {
   content: string;
   type?: string;
   replyTo?: string;
+  expiresAt?: number | null;
   isBot?: boolean;
   botType?: string;
 }): Promise<Message | null> {
@@ -792,11 +1636,15 @@ export async function createMessage(params: {
 
   const safeType = params.type && VALID_MSG_TYPES.has(params.type) ? params.type : 'TEXT';
   const now = Date.now();
+  const safeExpiresAt =
+    typeof params.expiresAt === 'number' && Number.isFinite(params.expiresAt) && params.expiresAt > now
+      ? Math.round(params.expiresAt)
+      : null;
 
   await exec.run(
     `INSERT INTO messages (
-       id, room_id, sender_id, sender_name, content, timestamp, type, status, is_bot, bot_type, reactions, reply_to, is_edited, is_deleted, is_pinned
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, 'SENT', ?, ?, '{}', ?, 0, 0, 0)`,
+       id, room_id, sender_id, sender_name, content, timestamp, expires_at, type, status, is_bot, bot_type, reactions, reply_to, is_edited, is_deleted, is_pinned
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'SENT', ?, ?, '{}', ?, 0, 0, 0)`,
     [
       msgId,
       cleanRoomId,
@@ -804,6 +1652,7 @@ export async function createMessage(params: {
       params.senderName,
       params.content,
       now,
+      safeExpiresAt,
       safeType,
       params.isBot ? 1 : 0,
       params.botType || null,
@@ -813,6 +1662,19 @@ export async function createMessage(params: {
 
   const row = await exec.get('SELECT * FROM messages WHERE id = ?', [msgId]);
   return mapMessageRow(row);
+}
+
+export async function purgeExpiredMessages(): Promise<Array<{ id: string; roomId: string }>> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const now = Date.now();
+  const expired = await exec.all<{ id: string; room_id: string }>(
+    'SELECT id, room_id FROM messages WHERE expires_at IS NOT NULL AND expires_at <= ?',
+    [now]
+  );
+  if (expired.length === 0) return [];
+  await exec.run('DELETE FROM messages WHERE expires_at IS NOT NULL AND expires_at <= ?', [now]);
+  return expired.map((r) => ({ id: r.id, roomId: r.room_id }));
 }
 
 export async function editMessage(
@@ -830,7 +1692,7 @@ export async function editMessage(
     messageId,
     cleanRoomId,
   ]);
-  if (!row || row.sender_id !== userId || row.is_deleted || row.type === 'POLL') return null;
+  if (!row || row.sender_id !== userId || row.is_deleted || row.type !== 'TEXT') return null;
 
   const trimmed = newContent.trim();
   if (!trimmed) return null;
@@ -937,6 +1799,155 @@ export async function votePoll(
     });
 
     const nextContent = JSON.stringify({ ...poll, options: updatedOptions });
+    await exec.run('UPDATE messages SET content = ? WHERE id = ? AND room_id = ?', [
+      nextContent,
+      messageId,
+      cleanRoomId,
+    ]);
+    const updated = await exec.get('SELECT * FROM messages WHERE id = ?', [messageId]);
+    return updated ? mapMessageRow(updated) : null;
+  });
+}
+
+export async function answerTrivia(
+  roomId: string,
+  messageId: string,
+  userId: string,
+  userName: string,
+  optionIndex: number
+): Promise<Message | null> {
+  const cleanRoomId = roomId.trim().toUpperCase();
+  if (!(await isRoomMember(cleanRoomId, userId))) return null;
+  if (!Number.isInteger(optionIndex) || optionIndex < 0) return null;
+
+  return withTransaction(async (exec) => {
+    const selectSql = pgPool
+      ? 'SELECT * FROM messages WHERE id = ? AND room_id = ? FOR UPDATE'
+      : 'SELECT * FROM messages WHERE id = ? AND room_id = ?';
+    const row = await exec.get(selectSql, [messageId, cleanRoomId]);
+    if (!row || row.is_deleted || row.type !== 'TRIVIA') return null;
+
+    let trivia: TriviaData;
+    try {
+      trivia = JSON.parse(row.content);
+    } catch {
+      return null;
+    }
+
+    if (!Array.isArray(trivia.options) || optionIndex >= trivia.options.length) {
+      return null;
+    }
+
+    const answers = trivia.answers && typeof trivia.answers === 'object' ? { ...trivia.answers } : {};
+    if (answers[userId]) {
+      return mapMessageRow(row);
+    }
+
+    answers[userId] = {
+      optionIndex,
+      userName,
+      isCorrect: optionIndex === trivia.correctIndex,
+    };
+
+    const nextContent = JSON.stringify({ ...trivia, answers });
+    await exec.run('UPDATE messages SET content = ? WHERE id = ? AND room_id = ?', [
+      nextContent,
+      messageId,
+      cleanRoomId,
+    ]);
+    const updated = await exec.get('SELECT * FROM messages WHERE id = ?', [messageId]);
+    return updated ? mapMessageRow(updated) : null;
+  });
+}
+
+export async function toggleSplitPayment(
+  roomId: string,
+  messageId: string,
+  userId: string,
+  userName: string
+): Promise<Message | null> {
+  const cleanRoomId = roomId.trim().toUpperCase();
+  if (!(await isRoomMember(cleanRoomId, userId))) return null;
+
+  return withTransaction(async (exec) => {
+    const selectSql = pgPool
+      ? 'SELECT * FROM messages WHERE id = ? AND room_id = ? FOR UPDATE'
+      : 'SELECT * FROM messages WHERE id = ? AND room_id = ?';
+    const row = await exec.get(selectSql, [messageId, cleanRoomId]);
+    if (!row || row.is_deleted || row.type !== 'SPLIT') return null;
+
+    let split: SplitData;
+    try {
+      split = JSON.parse(row.content);
+    } catch {
+      return null;
+    }
+
+    const list = Array.isArray(split.participants) ? [...split.participants] : [];
+    const existingIdx = list.findIndex((p) => p.userId === userId);
+    const now = Date.now();
+    if (existingIdx !== -1) {
+      list[existingIdx] = {
+        ...list[existingIdx],
+        userName,
+        paid: !list[existingIdx].paid,
+        updatedAt: now,
+      };
+    } else {
+      list.push({
+        userId,
+        userName,
+        paid: true,
+        updatedAt: now,
+      });
+    }
+
+    const nextContent = JSON.stringify({ ...split, participants: list });
+    await exec.run('UPDATE messages SET content = ? WHERE id = ? AND room_id = ?', [
+      nextContent,
+      messageId,
+      cleanRoomId,
+    ]);
+    const updated = await exec.get('SELECT * FROM messages WHERE id = ?', [messageId]);
+    return updated ? mapMessageRow(updated) : null;
+  });
+}
+
+export async function voteIcebreaker(
+  roomId: string,
+  messageId: string,
+  userId: string,
+  side: 'A' | 'B'
+): Promise<Message | null> {
+  const cleanRoomId = roomId.trim().toUpperCase();
+  if (!(await isRoomMember(cleanRoomId, userId))) return null;
+  if (side !== 'A' && side !== 'B') return null;
+
+  return withTransaction(async (exec) => {
+    const selectSql = pgPool
+      ? 'SELECT * FROM messages WHERE id = ? AND room_id = ? FOR UPDATE'
+      : 'SELECT * FROM messages WHERE id = ? AND room_id = ?';
+    const row = await exec.get(selectSql, [messageId, cleanRoomId]);
+    if (!row || row.is_deleted || row.type !== 'ICEBREAKER') return null;
+
+    let data: IcebreakerData;
+    try {
+      data = JSON.parse(row.content);
+    } catch {
+      return null;
+    }
+
+    const curA = Array.isArray(data.votesA) ? data.votesA : [];
+    const curB = Array.isArray(data.votesB) ? data.votesB : [];
+    const wasA = curA.includes(userId);
+    const wasB = curB.includes(userId);
+
+    let nextA = curA.filter((id) => id !== userId);
+    let nextB = curB.filter((id) => id !== userId);
+    if (side === 'A' && !wasA) nextA.push(userId);
+    if (side === 'B' && !wasB) nextB.push(userId);
+
+    const nextContent = JSON.stringify({ ...data, votesA: nextA, votesB: nextB });
     await exec.run('UPDATE messages SET content = ? WHERE id = ? AND room_id = ?', [
       nextContent,
       messageId,

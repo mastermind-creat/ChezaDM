@@ -6,11 +6,14 @@ import {
   Bell,
   Bot,
   Check,
+  Clock,
   Copy,
   Download,
   FileText,
   Film,
+  Flame,
   FolderOpen,
+  Gamepad2,
   Image as ImageIcon,
   Loader2,
   Mic,
@@ -18,28 +21,45 @@ import {
   Pencil,
   Pin,
   PinOff,
+  Play,
+  Receipt,
   Reply,
   Search,
   Send,
   Sparkles,
   Square,
   Trash2,
+  Trophy,
+  UserCheck,
   Users,
+  Volume2,
   Wand2,
   Wifi,
   WifiOff,
   X,
+  XCircle,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useNotifications } from '../context/NotificationContext';
-import { MessageType, Message, BotType, PollData } from '../types';
+import {
+  MessageType,
+  Message,
+  BotType,
+  PollData,
+  TriviaData,
+  SplitData,
+  IcebreakerData,
+  SoundboardData,
+} from '../types';
 import { THEMES, BOTS, getChatBgStyle } from '../constants';
+import { SOUNDBOARD_EFFECTS, playSoundEffect } from '../utils/soundEffects';
 import { MatrixBackground } from './MatrixBackground';
 import { StarfieldBackground } from './StarfieldBackground';
 import { BotControl } from './BotControl';
 import { NotificationCenter } from './NotificationCenter';
 import { ResourceVaultModal } from './ResourceVaultModal';
 import { PollModal } from './PollModal';
+import { FunActivityModal } from './FunActivityModal';
 import { RoomInfoModal } from './RoomInfoModal';
 import { BotIcon, REACTION_ITEMS, ReactionIcon } from './Icons';
 
@@ -63,6 +83,10 @@ export const ChatRoom: React.FC = () => {
     deleteMessage,
     togglePin,
     voteOnPoll,
+    submitTriviaAnswer,
+    toggleSplitPaid,
+    voteOnIcebreaker,
+    sendSoundEffect,
     leaveRoom,
     addReaction,
     onlineUsers,
@@ -72,21 +96,28 @@ export const ChatRoom: React.FC = () => {
     theme,
     chatBg,
     isRoomAdmin,
+    joinRequests,
+    respondJoinRequest,
     triggerBot,
     polishMessage,
     editImageWithAI,
   } = useApp();
-  const { unreadCount, notify } = useNotifications();
+  const { unreadCount, prefs, notify } = useNotifications();
 
   const [inputText, setInputText] = useState('');
   const [showAttachMenu, setShowAttachMenu] = useState(false);
+  const [showSoundboard, setShowSoundboard] = useState(false);
   const [showBotControl, setShowBotControl] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
   const [showResources, setShowResources] = useState(false);
   const [showPollModal, setShowPollModal] = useState(false);
+  const [showFunModal, setShowFunModal] = useState(false);
+  const [funModalTab, setFunModalTab] = useState<'trivia' | 'split' | 'icebreaker'>('trivia');
   const [showRoomInfo, setShowRoomInfo] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [ghostSeconds, setGhostSeconds] = useState<0 | 60 | 600 | 3600>(0);
+  const [nowTick, setNowTick] = useState(() => Date.now());
 
   const [replyTo, setReplyTo] = useState<Message | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -99,6 +130,7 @@ export const ChatRoom: React.FC = () => {
   const [aiError, setAiError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [hasUnreadBelow, setHasUnreadBelow] = useState(false);
+  const [handlingReqId, setHandlingReqId] = useState<string | null>(null);
 
   // Voice Note Recording State
   const [isRecording, setIsRecording] = useState(false);
@@ -113,9 +145,43 @@ export const ChatRoom: React.FC = () => {
   const typingTimeoutRef = useRef<number | null>(null);
   const isNearBottomRef = useRef(true);
   const prevMsgCountRef = useRef(messages.length);
+  const seenSoundIdsRef = useRef<Set<string>>(new Set());
+  const soundInitRoomRef = useRef<string | null>(null);
 
   const t = THEMES[theme];
   const onlineCount = Math.max(onlineUsers.length, 1);
+
+  useEffect(() => {
+    if (!currentRoom?.id) return;
+    if (soundInitRoomRef.current !== currentRoom.id) {
+      soundInitRoomRef.current = currentRoom.id;
+      seenSoundIdsRef.current = new Set(messages.map((m) => m.id));
+      return;
+    }
+    for (const m of messages) {
+      if (seenSoundIdsRef.current.has(m.id)) continue;
+      seenSoundIdsRef.current.add(m.id);
+      if (
+        m.type === MessageType.SOUNDBOARD &&
+        !m.isDeleted &&
+        m.senderId !== currentUser?.id &&
+        prefs.soundEnabled
+      ) {
+        try {
+          const parsed = JSON.parse(m.content) as SoundboardData;
+          if (parsed.effectId) playSoundEffect(parsed.effectId);
+        } catch {
+          // ignore malformed sound payload
+        }
+      }
+    }
+  }, [messages, currentRoom?.id, currentUser?.id, prefs.soundEnabled]);
+
+  useEffect(() => {
+    if (!messages.some((m) => typeof m.expiresAt === 'number')) return;
+    const timer = window.setInterval(() => setNowTick(Date.now()), 5000);
+    return () => window.clearInterval(timer);
+  }, [messages]);
 
   const pinnedMessages = useMemo(
     () => messages.filter((m) => m.isPinned && !m.isDeleted),
@@ -197,7 +263,12 @@ export const ChatRoom: React.FC = () => {
       editMessage(editingId, inputText);
       setEditingId(null);
     } else {
-      sendMessage(inputText, MessageType.TEXT, replyTo?.id);
+      sendMessage(
+        inputText,
+        MessageType.TEXT,
+        replyTo?.id,
+        ghostSeconds > 0 ? ghostSeconds : undefined
+      );
     }
     setInputText('');
     setReplyTo(null);
@@ -241,7 +312,7 @@ export const ChatRoom: React.FC = () => {
 
         const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
         const base64 = await fileToBase64(blob);
-        sendMessage(base64, MessageType.AUDIO);
+        sendMessage(base64, MessageType.AUDIO, undefined, ghostSeconds > 0 ? ghostSeconds : undefined);
         isNearBottomRef.current = true;
       };
 
@@ -320,7 +391,9 @@ export const ChatRoom: React.FC = () => {
         type === MessageType.FILE
           ? JSON.stringify({ name: file.name, size: file.size, data: base64 })
           : base64,
-        type
+        type,
+        undefined,
+        ghostSeconds > 0 ? ghostSeconds : undefined
       );
       setShowAttachMenu(false);
       isNearBottomRef.current = true;
@@ -461,6 +534,226 @@ export const ChatRoom: React.FC = () => {
           return <span className="text-xs">Poll unavailable</span>;
         }
       }
+      case MessageType.TRIVIA: {
+        try {
+          const trivia = JSON.parse(msg.content) as TriviaData;
+          const myAnswer = currentUser ? trivia.answers?.[currentUser.id] : undefined;
+          const answerList = Object.values(trivia.answers || {});
+          const correctCount = answerList.filter((a) => a.isCorrect).length;
+          return (
+            <div className="min-w-[250px] sm:min-w-[300px] space-y-2.5">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="inline-flex items-center gap-1.5 font-semibold opacity-90">
+                  <Trophy className="w-3.5 h-3.5" />
+                  <span>{trivia.category || 'Trivia'}</span>
+                </span>
+                <span className="font-mono tabular-nums opacity-75">{trivia.points || 100} pts</span>
+              </div>
+              <p className="font-bold text-sm leading-snug">{trivia.question}</p>
+              <div className="space-y-1.5">
+                {trivia.options.map((opt, idx) => {
+                  const isCorrectOpt = idx === trivia.correctIndex;
+                  const isMyPick = myAnswer?.optionIndex === idx;
+                  let btnStyle = 'border-black/15 bg-black/10 hover:bg-black/15';
+                  if (myAnswer) {
+                    if (isCorrectOpt) {
+                      btnStyle = 'border-emerald-400 bg-emerald-500/25';
+                    } else if (isMyPick) {
+                      btnStyle = 'border-rose-400 bg-rose-500/25';
+                    } else {
+                      btnStyle = 'border-black/10 bg-black/5 opacity-70';
+                    }
+                  }
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      disabled={!!myAnswer}
+                      onClick={() => submitTriviaAnswer(msg.id, idx)}
+                      className={`w-full text-left rounded-xl border px-3 py-2 text-xs font-semibold transition-colors flex items-center justify-between gap-2 ${btnStyle}`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <span className="font-mono opacity-75">{String.fromCharCode(65 + idx)}.</span>
+                        <span className="truncate">{opt}</span>
+                      </span>
+                      {myAnswer && isCorrectOpt && <Check className="w-3.5 h-3.5 shrink-0" />}
+                      {myAnswer && isMyPick && !isCorrectOpt && <XCircle className="w-3.5 h-3.5 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[11px] opacity-75 font-mono tabular-nums">
+                {myAnswer
+                  ? myAnswer.isCorrect
+                    ? `Correct! +${trivia.points || 100} pts · `
+                    : 'Nice try · '
+                  : 'Tap an option to lock in · '}
+                {correctCount}/{answerList.length} right
+              </p>
+            </div>
+          );
+        } catch {
+          return <span className="text-xs">Trivia unavailable</span>;
+        }
+      }
+      case MessageType.SPLIT: {
+        try {
+          const split = JSON.parse(msg.content) as SplitData;
+          const participants = Array.isArray(split.participants) ? split.participants : [];
+          const paidCount = participants.filter((p) => p.paid).length;
+          const targetPeople = Math.max(2, split.targetPeople || 2);
+          const share = split.totalAmount / targetPeople;
+          const collected = Math.min(split.totalAmount, paidCount * share);
+          const pct = Math.min(100, Math.round((paidCount / targetPeople) * 100));
+          const meParticipant = currentUser
+            ? participants.find((p) => p.userId === currentUser.id)
+            : undefined;
+          const iPaid = Boolean(meParticipant?.paid);
+
+          return (
+            <div className="min-w-[250px] sm:min-w-[300px] space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Receipt className="w-4 h-4 shrink-0" />
+                  <p className="font-bold text-sm truncate">{split.title}</p>
+                </div>
+                <span className="text-xs font-mono font-bold tabular-nums shrink-0">
+                  {split.currency} {split.totalAmount.toLocaleString()}
+                </span>
+              </div>
+
+              <div className="space-y-1">
+                <div className="h-2 w-full rounded-full bg-black/15 overflow-hidden">
+                  <div
+                    className="h-full bg-emerald-400 transition-all duration-300"
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
+                <div className="flex items-center justify-between text-[11px] opacity-80 font-mono tabular-nums">
+                  <span>
+                    {split.currency} {share.toLocaleString(undefined, { maximumFractionDigits: 2 })} each
+                  </span>
+                  <span>
+                    {paidCount}/{targetPeople} paid ({split.currency} {collected.toLocaleString(undefined, { maximumFractionDigits: 0 })})
+                  </span>
+                </div>
+              </div>
+
+              {participants.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {participants.map((p) => (
+                    <span
+                      key={p.userId}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-medium ${
+                        p.paid ? 'bg-emerald-500/20' : 'bg-black/15 opacity-75'
+                      }`}
+                    >
+                      {p.paid && <Check className="w-3 h-3" />}
+                      <span>{p.userName}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => toggleSplitPaid(msg.id)}
+                className={`w-full min-h-[38px] rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                  iPaid
+                    ? 'border-emerald-400/70 bg-emerald-500/20'
+                    : 'border-black/15 bg-black/10 hover:bg-black/15'
+                }`}
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>{iPaid ? 'Marked as Paid (Tap to Undo)' : 'Mark My Share Paid'}</span>
+              </button>
+            </div>
+          );
+        } catch {
+          return <span className="text-xs">Bill split unavailable</span>;
+        }
+      }
+      case MessageType.ICEBREAKER: {
+        try {
+          const ice = JSON.parse(msg.content) as IcebreakerData;
+          const countA = ice.votesA?.length || 0;
+          const countB = ice.votesB?.length || 0;
+          const total = countA + countB;
+          const pctA = total > 0 ? Math.round((countA / total) * 100) : 0;
+          const pctB = total > 0 ? Math.round((countB / total) * 100) : 0;
+          const myA = currentUser ? ice.votesA?.includes(currentUser.id) : false;
+          const myB = currentUser ? ice.votesB?.includes(currentUser.id) : false;
+
+          return (
+            <div className="min-w-[240px] sm:min-w-[290px] space-y-2.5">
+              <div className="flex items-center gap-1.5 text-xs font-semibold opacity-85">
+                <Flame className="w-3.5 h-3.5" />
+                <span>Would you rather</span>
+              </div>
+              <p className="font-bold text-sm leading-snug">{ice.prompt}</p>
+              <div className="space-y-1.5">
+                {[
+                  { side: 'A' as const, label: ice.optionA, count: countA, pct: pctA, active: myA },
+                  { side: 'B' as const, label: ice.optionB, count: countB, pct: pctB, active: myB },
+                ].map((opt) => (
+                  <button
+                    key={opt.side}
+                    type="button"
+                    onClick={() => voteOnIcebreaker(msg.id, opt.side)}
+                    className={`w-full text-left relative overflow-hidden rounded-xl border px-3 py-2.5 transition-colors ${
+                      opt.active
+                        ? 'border-white/60 bg-black/20'
+                        : 'border-black/15 bg-black/10 hover:bg-black/15'
+                    }`}
+                  >
+                    <div
+                      className="absolute inset-y-0 left-0 bg-white/15 transition-all duration-300"
+                      style={{ width: `${opt.pct}%` }}
+                    />
+                    <div className="relative flex items-center justify-between gap-2 text-xs font-semibold">
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        <span className="font-mono opacity-75">{opt.side}.</span>
+                        <span className="truncate">{opt.label}</span>
+                      </span>
+                      <span className="font-mono tabular-nums shrink-0">
+                        {opt.pct}% · {opt.count}
+                      </span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          );
+        } catch {
+          return <span className="text-xs">Icebreaker unavailable</span>;
+        }
+      }
+      case MessageType.SOUNDBOARD: {
+        try {
+          const cue = JSON.parse(msg.content) as SoundboardData;
+          return (
+            <div className="flex items-center gap-3 min-w-[190px]">
+              <div className="w-9 h-9 rounded-xl bg-black/15 flex items-center justify-center shrink-0">
+                <Volume2 className="w-4 h-4" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <p className="text-xs font-bold truncate">{cue.label}</p>
+                <p className="text-[11px] opacity-75">Sound cue</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => playSoundEffect(cue.effectId)}
+                className="min-h-[34px] px-2.5 rounded-lg bg-black/15 hover:bg-black/25 text-xs font-semibold inline-flex items-center gap-1 transition-colors"
+              >
+                <Play className="w-3 h-3 fill-current" />
+                <span>Play</span>
+              </button>
+            </div>
+          );
+        } catch {
+          return <span className="text-xs">Sound cue</span>;
+        }
+      }
       case MessageType.FILE:
         try {
           const f = JSON.parse(msg.content);
@@ -511,7 +804,8 @@ export const ChatRoom: React.FC = () => {
         <div className="flex items-center gap-2 min-w-0">
           <button
             onClick={leaveRoom}
-            aria-label="Leave room"
+            aria-label="Step out to rooms"
+            title="Step out to rooms (you can rejoin anytime)"
             className={`lg:hidden min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/5 ${t.text} transition-colors`}
           >
             <ArrowLeft className="w-5 h-5" />
@@ -568,10 +862,15 @@ export const ChatRoom: React.FC = () => {
 
           <button
             onClick={() => setShowRoomInfo(true)}
-            aria-label="Room members and info"
-            className={`hidden sm:flex min-w-[40px] min-h-[40px] items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/5 ${t.text}`}
+            aria-label="Room members and broadcast controls"
+            className={`relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/5 ${t.text}`}
           >
             <Users className="w-4 h-4" />
+            {isRoomAdmin && joinRequests.length > 0 && (
+              <span className="absolute top-1.5 right-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#007BFF] text-white text-[10px] font-bold tabular-nums flex items-center justify-center">
+                {joinRequests.length}
+              </span>
+            )}
           </button>
 
           {isRoomAdmin && (
@@ -644,6 +943,70 @@ export const ChatRoom: React.FC = () => {
         </div>
       )}
 
+      {/* Pending Join Request Banner (Creator / Admin) */}
+      {isRoomAdmin && joinRequests.length > 0 && currentRoom && (
+        <div
+          className={`px-4 py-2.5 border-b ${t.border} ${t.surface} z-10 flex flex-wrap items-center justify-between gap-2.5`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <UserCheck className="w-4 h-4 text-[#007BFF] shrink-0" />
+            <div className="min-w-0">
+              <p className={`text-xs font-bold truncate ${t.text}`}>
+                {joinRequests[0].userName} wants to join
+                {joinRequests.length > 1 ? ` (+${joinRequests.length - 1} more)` : ''}
+              </p>
+              {joinRequests[0].message && (
+                <p className={`text-[11px] truncate ${t.muted}`}>{joinRequests[0].message}</p>
+              )}
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {joinRequests.length > 1 && (
+              <button
+                type="button"
+                onClick={() => setShowRoomInfo(true)}
+                className={`min-h-[36px] px-2.5 rounded-lg border ${t.border} ${t.card} ${t.text} text-xs font-semibold`}
+              >
+                View all
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={handlingReqId === joinRequests[0].id}
+              onClick={async () => {
+                const reqId = joinRequests[0].id;
+                setHandlingReqId(reqId);
+                try {
+                  await respondJoinRequest(currentRoom.id, reqId, 'approve');
+                } finally {
+                  setHandlingReqId(null);
+                }
+              }}
+              className="min-h-[36px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1 disabled:opacity-50"
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span>Approve</span>
+            </button>
+            <button
+              type="button"
+              disabled={handlingReqId === joinRequests[0].id}
+              onClick={async () => {
+                const reqId = joinRequests[0].id;
+                setHandlingReqId(reqId);
+                try {
+                  await respondJoinRequest(currentRoom.id, reqId, 'reject');
+                } finally {
+                  setHandlingReqId(null);
+                }
+              }}
+              className={`min-h-[36px] px-2.5 rounded-lg border ${t.border} ${t.card} text-rose-500 text-xs font-semibold disabled:opacity-50`}
+            >
+              Decline
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Pinned Message Banner */}
       {pinnedMessages.length > 0 && (
         <div
@@ -661,7 +1024,15 @@ export const ChatRoom: React.FC = () => {
               <span className={`text-xs truncate ${t.muted}`}>
                 {pinnedMessages[pinnedMessages.length - 1].type === MessageType.POLL
                   ? 'Interactive poll'
-                  : pinnedMessages[pinnedMessages.length - 1].content}
+                  : pinnedMessages[pinnedMessages.length - 1].type === MessageType.TRIVIA
+                    ? 'Trivia challenge'
+                    : pinnedMessages[pinnedMessages.length - 1].type === MessageType.SPLIT
+                      ? 'Shared bill split'
+                      : pinnedMessages[pinnedMessages.length - 1].type === MessageType.ICEBREAKER
+                        ? 'Group icebreaker'
+                        : pinnedMessages[pinnedMessages.length - 1].type === MessageType.SOUNDBOARD
+                          ? 'Sound cue'
+                          : pinnedMessages[pinnedMessages.length - 1].content}
               </span>
             </div>
           </button>
@@ -683,6 +1054,7 @@ export const ChatRoom: React.FC = () => {
         onClick={() => {
           setContextMenu(null);
           setShowAttachMenu(false);
+          setShowSoundboard(false);
         }}
       >
         {displayedMessages.length === 0 && (
@@ -774,6 +1146,16 @@ export const ChatRoom: React.FC = () => {
                   {renderMessageContent(msg)}
 
                   <div className="mt-1.5 flex items-center justify-end gap-1.5">
+                    {msg.expiresAt && msg.expiresAt > nowTick && (
+                      <span className="inline-flex items-center gap-0.5 text-[10px] opacity-75 font-mono tabular-nums">
+                        <Clock className="w-2.5 h-2.5" />
+                        <span>
+                          {msg.expiresAt - nowTick < 60000
+                            ? `${Math.max(1, Math.ceil((msg.expiresAt - nowTick) / 1000))}s`
+                            : `${Math.ceil((msg.expiresAt - nowTick) / 60000)}m`}
+                        </span>
+                      </span>
+                    )}
                     {msg.isPinned && <Pin className="w-3 h-3 opacity-75" />}
                     <span className="text-[11px] opacity-65 font-mono tabular-nums">
                       {new Date(msg.timestamp).toLocaleTimeString([], {
@@ -973,18 +1355,111 @@ export const ChatRoom: React.FC = () => {
             </div>
           </div>
         ) : (
-          <div className="flex items-end gap-2">
-            <div className="relative">
+          <div className="flex items-end gap-1.5 sm:gap-2">
+            <div className="relative flex items-center gap-1">
               <button
-                onClick={() => setShowAttachMenu(!showAttachMenu)}
+                onClick={() => {
+                  setShowAttachMenu(!showAttachMenu);
+                  setShowSoundboard(false);
+                }}
                 aria-label="Attach or create"
                 className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/5 transition-colors ${t.text}`}
               >
                 <Paperclip className="w-5 h-5" />
               </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setFunModalTab('trivia');
+                  setShowFunModal(true);
+                  setShowAttachMenu(false);
+                  setShowSoundboard(false);
+                }}
+                aria-label="Group games and split bill"
+                title="Trivia, Split Bill & Icebreakers"
+                className={`hidden sm:flex min-w-[40px] min-h-[44px] items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/5 transition-colors ${t.text}`}
+              >
+                <Gamepad2 className="w-5 h-5 text-[#007BFF]" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowSoundboard(!showSoundboard);
+                  setShowAttachMenu(false);
+                }}
+                aria-label="Soundboard drops"
+                title="Soundboard"
+                className={`min-w-[40px] min-h-[44px] flex items-center justify-center rounded-xl transition-colors ${
+                  showSoundboard
+                    ? 'bg-[#007BFF] text-white'
+                    : `hover:bg-black/5 dark:hover:bg-white/5 ${t.text}`
+                }`}
+              >
+                <Volume2 className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setGhostSeconds((prev) =>
+                    prev === 0 ? 60 : prev === 60 ? 600 : prev === 600 ? 3600 : 0
+                  )
+                }
+                aria-label="Toggle disappearing message timer"
+                title={
+                  ghostSeconds === 0
+                    ? 'Ghost Mode: Off (tap to set auto-delete timer)'
+                    : `Ghost Mode: messages disappear after ${
+                        ghostSeconds === 60 ? '1m' : ghostSeconds === 600 ? '10m' : '1h'
+                      }`
+                }
+                className={`min-w-[40px] min-h-[44px] px-2 flex items-center justify-center gap-1 rounded-xl text-xs font-mono font-semibold transition-colors ${
+                  ghostSeconds > 0
+                    ? 'bg-amber-500/15 text-amber-500 border border-amber-500/30'
+                    : `hover:bg-black/5 dark:hover:bg-white/5 ${t.muted}`
+                }`}
+              >
+                <Clock className="w-4 h-4" />
+                {ghostSeconds > 0 && (
+                  <span className="tabular-nums">
+                    {ghostSeconds === 60 ? '1m' : ghostSeconds === 600 ? '10m' : '1h'}
+                  </span>
+                )}
+              </button>
+
+              {showSoundboard && (
+                <div
+                  className={`absolute bottom-14 left-0 ${t.card} shadow-xl rounded-2xl p-2 w-64 border ${t.border} animate-slide-up z-50`}
+                >
+                  <p className={`text-[11px] font-semibold px-2 py-1 ${t.muted}`}>
+                    Drop a live sound cue
+                  </p>
+                  <div className="grid grid-cols-2 gap-1.5 mt-1">
+                    {SOUNDBOARD_EFFECTS.map((fx) => (
+                      <button
+                        key={fx.id}
+                        type="button"
+                        onClick={() => {
+                          if (prefs.soundEnabled) playSoundEffect(fx.id);
+                          sendSoundEffect(fx.id, fx.label);
+                          setShowSoundboard(false);
+                          isNearBottomRef.current = true;
+                        }}
+                        className={`min-h-[42px] px-2.5 py-2 rounded-xl border ${t.border} ${t.surface} hover:border-[#007BFF] text-left transition-colors`}
+                      >
+                        <p className={`text-xs font-semibold truncate ${t.text}`}>{fx.label}</p>
+                        <p className={`text-[10px] truncate ${t.muted}`}>{fx.hint}</p>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {showAttachMenu && (
                 <div
-                  className={`absolute bottom-14 left-0 ${t.card} shadow-xl rounded-2xl p-1.5 w-48 border ${t.border} animate-slide-up flex flex-col z-50`}
+                  className={`absolute bottom-14 left-0 ${t.card} shadow-xl rounded-2xl p-1.5 w-52 border ${t.border} animate-slide-up flex flex-col z-50`}
                 >
                   {[
                     { icon: ImageIcon, label: 'Photo', id: 'f-img', accept: 'image/*', type: MessageType.IMAGE },
@@ -1020,6 +1495,28 @@ export const ChatRoom: React.FC = () => {
                   >
                     <BarChart3 className="w-4 h-4 text-emerald-500" />
                     <span className="text-xs font-medium">Create poll</span>
+                  </button>
+                  <button
+                    onClick={() => {
+                      setShowAttachMenu(false);
+                      setFunModalTab('trivia');
+                      setShowFunModal(true);
+                    }}
+                    className={`min-h-[44px] flex items-center px-3 gap-3 hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors ${t.text}`}
+                  >
+                    <Trophy className="w-4 h-4 text-amber-500" />
+                    <span className="text-xs font-medium">Trivia & Games</span>
+                  </button>
+                  <button
+                    onClick={() => {
+                      setShowAttachMenu(false);
+                      setFunModalTab('split');
+                      setShowFunModal(true);
+                    }}
+                    className={`min-h-[44px] flex items-center px-3 gap-3 hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors ${t.text}`}
+                  >
+                    <Receipt className="w-4 h-4 text-[#007BFF]" />
+                    <span className="text-xs font-medium">Split a bill</span>
                   </button>
                   <button
                     onClick={() => {
@@ -1096,6 +1593,12 @@ export const ChatRoom: React.FC = () => {
       {showNotifications && <NotificationCenter onClose={() => setShowNotifications(false)} />}
       {showResources && <ResourceVaultModal onClose={() => setShowResources(false)} />}
       {showPollModal && <PollModal onClose={() => setShowPollModal(false)} />}
+      {showFunModal && (
+        <FunActivityModal
+          initialTab={funModalTab}
+          onClose={() => setShowFunModal(false)}
+        />
+      )}
       {showRoomInfo && <RoomInfoModal onClose={() => setShowRoomInfo(false)} />}
 
       {imageToEdit && (

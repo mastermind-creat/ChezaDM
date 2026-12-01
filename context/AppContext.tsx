@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, ReactNode, useRe
 import {
   User,
   Room,
+  RoomJoinRequest,
   RoomResource,
   Message,
   MessageType,
@@ -10,6 +11,10 @@ import {
   MessageStatus,
   ThemeType,
   PollData,
+  TriviaData,
+  SplitData,
+  IcebreakerData,
+  SoundboardData,
 } from '../types';
 import { generateUUID } from '../utils';
 import { editChatImage, generateBotResponse, polishDraft } from '../services/geminiService';
@@ -19,28 +24,96 @@ export interface OnlineUser {
   id: string;
   name: string;
   avatarUrl: string;
+  vibe?: string;
+}
+
+export interface CreateRoomOptions {
+  name?: string;
+  isBroadcast?: boolean;
+  requiresApproval?: boolean;
+  broadcastNote?: string;
+}
+
+export interface PendingPermissionState {
+  room: Room;
+  requestStatus: 'NONE' | 'PENDING' | 'REJECTED';
+}
+
+export interface RegisterAccountInput {
+  username: string;
+  password: string;
+  name: string;
+  email?: string;
+  phone?: string;
+  location?: string;
+  bio?: string;
+  vibe?: string;
+  avatarUrl?: string;
+}
+
+export interface UpgradeAccountInput {
+  username: string;
+  password: string;
+  name?: string;
+  email?: string;
+  phone?: string;
+  location?: string;
+  bio?: string;
+  vibe?: string;
+  avatarUrl?: string;
 }
 
 interface AppContextType {
   currentUser: User | null;
+  isRestoringSession: boolean;
   currentRoom: Room | null;
   recentRooms: Room[];
+  broadcastRooms: Room[];
+  joinRequests: RoomJoinRequest[];
+  pendingPermissionRoom: PendingPermissionState | null;
+  clearPendingPermission: () => void;
+  clearConnectionError: () => void;
+  refreshRooms: () => Promise<void>;
   unreadByRoom: Record<string, number>;
   messages: Message[];
   resources: RoomResource[];
+  registerAccount: (input: RegisterAccountInput) => Promise<void>;
+  signIn: (username: string, password: string) => Promise<void>;
+  upgradeAccount: (input: UpgradeAccountInput) => Promise<void>;
   login: (name: string, avatarUrl?: string) => Promise<void>;
-  logout: () => void;
+  logout: () => Promise<void>;
   updateUser: (updates: Partial<User>) => Promise<void>;
-  createRoom: (type: RoomType) => Promise<void>;
+  createRoom: (type: RoomType, options?: CreateRoomOptions) => Promise<void>;
   joinRoom: (roomId: string) => Promise<void>;
+  requestJoinRoom: (roomId: string, message?: string) => Promise<void>;
+  respondJoinRequest: (roomId: string, requestId: string, action: 'approve' | 'reject') => Promise<void>;
+  updateBroadcastSettings: (input: {
+    isBroadcast?: boolean;
+    requiresApproval?: boolean;
+    broadcastNote?: string;
+  }) => Promise<void>;
+  dropOutRoom: (roomId?: string) => Promise<void>;
   leaveRoom: () => void;
   renameCurrentRoom: (name: string) => Promise<void>;
-  sendMessage: (content: string, type?: MessageType, replyTo?: string) => void;
+  sendMessage: (content: string, type?: MessageType, replyTo?: string, expiresInSec?: number) => void;
   editMessage: (messageId: string, newContent: string) => void;
   deleteMessage: (messageId: string) => void;
   togglePin: (messageId: string) => void;
   createPoll: (question: string, options: string[]) => void;
   voteOnPoll: (messageId: string, optionId: string) => void;
+  launchTrivia: (input: {
+    category: string;
+    question: string;
+    options: string[];
+    correctIndex: number;
+    points?: number;
+  }) => void;
+  submitTriviaAnswer: (messageId: string, optionIndex: number) => void;
+  createSplitBill: (title: string, totalAmount: number, currency: string, targetPeople: number) => void;
+  toggleSplitPaid: (messageId: string) => void;
+  launchIcebreaker: (input: { prompt: string; optionA: string; optionB: string }) => void;
+  voteOnIcebreaker: (messageId: string, side: 'A' | 'B') => void;
+  sendSoundEffect: (effectId: string, label: string) => void;
   addResource: (input: { title: string; url: string; note?: string; announce?: boolean }) => Promise<void>;
   removeResource: (resourceId: string) => Promise<void>;
   addBotToRoom: (botType: BotType) => Promise<void>;
@@ -64,14 +137,31 @@ interface AppContextType {
   setChatBg: (url: string) => void;
 }
 
+function buildAuthHeaders(token: string | null, withJson = false): Record<string, string> {
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'ChezaDM',
+  };
+  if (withJson) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
+
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
 export const AppProvider = ({ children }: { children: ReactNode }) => {
   const { notify } = useNotifications();
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [isRestoringSession, setIsRestoringSession] = useState(true);
   const [currentRoom, setCurrentRoom] = useState<Room | null>(null);
   const [recentRooms, setRecentRooms] = useState<Room[]>([]);
+  const [broadcastRooms, setBroadcastRooms] = useState<Room[]>([]);
+  const [joinRequests, setJoinRequests] = useState<RoomJoinRequest[]>([]);
+  const [pendingPermissionRoom, setPendingPermissionRoom] = useState<PendingPermissionState | null>(null);
   const [unreadByRoom, setUnreadByRoom] = useState<Record<string, number>>({});
   const [messages, setMessages] = useState<Message[]>([]);
   const [resources, setResources] = useState<RoomResource[]>([]);
@@ -129,7 +219,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   }, []);
 
   const connectWebSocket = useCallback(
-    (token: string) => {
+    (userId: string, token: string | null) => {
       if (wsRef.current) {
         wsRef.current.onclose = null;
         wsRef.current.close();
@@ -145,7 +235,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       wsRef.current = ws;
 
       ws.onopen = () => {
-        ws.send(JSON.stringify({ type: 'AUTH', token }));
+        ws.send(JSON.stringify(token ? { type: 'AUTH', token } : { type: 'AUTH' }));
       };
 
       ws.onmessage = (event) => {
@@ -167,6 +257,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           case 'ROOM_STATE': {
             if (data.room) {
               setCurrentRoom(data.room);
+              setPendingPermissionRoom(null);
               setUnreadByRoom((prev) => {
                 if (!prev[data.room.id]) return prev;
                 const next = { ...prev };
@@ -176,6 +267,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             }
             if (Array.isArray(data.messages)) setMessages(data.messages);
             if (Array.isArray(data.resources)) setResources(data.resources);
+            setJoinRequests(Array.isArray(data.joinRequests) ? data.joinRequests : []);
             if (Array.isArray(data.onlineUsers)) {
               onlineUsersRef.current = data.onlineUsers;
               setOnlineUsers(data.onlineUsers);
@@ -189,7 +281,93 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             }
             if (data.room) {
               setRecentRooms((prev) => prev.map((r) => (r.id === data.room.id ? data.room : r)));
+              setBroadcastRooms((prev) => prev.map((r) => (r.id === data.room.id ? data.room : r)));
             }
+            break;
+          }
+          case 'DISCOVER_ROOMS_UPDATED': {
+            if (currentUserIdRef.current) {
+              const headers = buildAuthHeaders(authTokenRef.current);
+              fetch('/api/rooms', { credentials: 'include', headers })
+                .then((r) => (r.ok ? r.json() : null))
+                .then((d) => {
+                  if (d?.rooms) setRecentRooms(d.rooms);
+                })
+                .catch(() => {});
+              fetch('/api/rooms/broadcasts', { credentials: 'include', headers })
+                .then((r) => (r.ok ? r.json() : null))
+                .then((d) => {
+                  if (d?.rooms) setBroadcastRooms(d.rooms);
+                })
+                .catch(() => {});
+            }
+            break;
+          }
+          case 'JOIN_REQUEST_RECEIVED': {
+            const reqItem = data.request as RoomJoinRequest | undefined;
+            if (!reqItem) break;
+            if (data.roomId === currentRoomIdRef.current) {
+              setJoinRequests((prev) => [reqItem, ...prev.filter((r) => r.id !== reqItem.id)]);
+            }
+            notify({
+              kind: 'info',
+              title: `${reqItem.userName} wants to join`,
+              body: reqItem.message
+                ? `${data.roomName || data.roomId}: ${reqItem.message}`
+                : `Waiting for approval in ${data.roomName || data.roomId}`,
+              roomId: data.roomId,
+            });
+            break;
+          }
+          case 'JOIN_REQUEST_HANDLED': {
+            if (data.roomId === currentRoomIdRef.current && data.requestId) {
+              setJoinRequests((prev) => prev.filter((r) => r.id !== data.requestId));
+            }
+            break;
+          }
+          case 'JOIN_REQUEST_RESOLVED': {
+            if (currentUserIdRef.current) {
+              const headers = buildAuthHeaders(authTokenRef.current);
+              fetch('/api/rooms', { credentials: 'include', headers })
+                .then((r) => (r.ok ? r.json() : null))
+                .then((d) => {
+                  if (d?.rooms) setRecentRooms(d.rooms);
+                })
+                .catch(() => {});
+              fetch('/api/rooms/broadcasts', { credentials: 'include', headers })
+                .then((r) => (r.ok ? r.json() : null))
+                .then((d) => {
+                  if (d?.rooms) setBroadcastRooms(d.rooms);
+                })
+                .catch(() => {});
+            }
+            setPendingPermissionRoom((prev) => {
+              if (!prev || prev.room.id !== data.roomId) return prev;
+              if (data.status === 'APPROVED') return null;
+              return { ...prev, requestStatus: 'REJECTED' };
+            });
+            notify({
+              kind: data.status === 'APPROVED' ? 'success' : 'info',
+              title:
+                data.status === 'APPROVED'
+                  ? `Approved for ${data.roomName || data.roomId}`
+                  : `Request declined for ${data.roomName || data.roomId}`,
+              body:
+                data.status === 'APPROVED'
+                  ? 'You now have permission to enter the room.'
+                  : 'The room creator declined this request.',
+              roomId: data.roomId,
+            });
+            break;
+          }
+          case 'APPROVAL_REQUIRED': {
+            if (data.room) {
+              setPendingPermissionRoom({
+                room: data.room,
+                requestStatus: data.requestStatus || 'NONE',
+              });
+            }
+            setIsConnecting(false);
             break;
           }
           case 'PRESENCE_UPDATE': {
@@ -253,7 +431,15 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                 ? message.content
                 : message.type === MessageType.POLL
                   ? 'Created a poll'
-                  : `Shared ${String(message.type || 'media').toLowerCase()}`;
+                  : message.type === MessageType.TRIVIA
+                    ? 'Started a trivia challenge'
+                    : message.type === MessageType.SPLIT
+                      ? 'Shared a bill split'
+                      : message.type === MessageType.ICEBREAKER
+                        ? 'Dropped an icebreaker'
+                        : message.type === MessageType.SOUNDBOARD
+                          ? 'Played a sound cue'
+                          : `Shared ${String(message.type || 'media').toLowerCase()}`;
             notify({
               kind: message.isBot ? 'bot' : 'message',
               title: `${message.senderName} · ${roomName || roomId}`,
@@ -265,10 +451,17 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           case 'MESSAGE_EDIT':
           case 'MESSAGE_DELETE':
           case 'MESSAGE_PIN':
-          case 'POLL_VOTE': {
+          case 'POLL_VOTE':
+          case 'MESSAGE_UPDATED': {
             const updated = data.message as Message;
             if (!updated || updated.roomId !== currentRoomIdRef.current) return;
             setMessages((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+            break;
+          }
+          case 'MESSAGES_EXPIRED': {
+            if (data.roomId !== currentRoomIdRef.current || !Array.isArray(data.messageIds)) return;
+            const expiredSet = new Set<string>(data.messageIds);
+            setMessages((prev) => prev.filter((m) => !expiredSet.has(m.id)));
             break;
           }
           case 'RESOURCE_ADDED': {
@@ -315,10 +508,10 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
       ws.onclose = () => {
         setWsConnected(false);
-        if (authTokenRef.current === token) {
+        if (currentUserIdRef.current === userId) {
           reconnectTimerRef.current = window.setTimeout(() => {
-            if (authTokenRef.current === token) {
-              connectWebSocket(token);
+            if (currentUserIdRef.current === userId) {
+              connectWebSocket(userId, authTokenRef.current);
             }
           }, 2000);
         }
@@ -328,7 +521,8 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   );
 
   useEffect(() => {
-    if (!authToken) {
+    const uid = currentUser?.id;
+    if (!uid) {
       if (wsRef.current) {
         wsRef.current.onclose = null;
         wsRef.current.close();
@@ -338,7 +532,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       return;
     }
 
-    connectWebSocket(authToken);
+    connectWebSocket(uid, authToken);
 
     return () => {
       if (reconnectTimerRef.current) {
@@ -350,21 +544,172 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         wsRef.current = null;
       }
     };
-  }, [authToken, connectWebSocket]);
+  }, [currentUser?.id, authToken, connectWebSocket]);
 
-  const fetchRecentRooms = useCallback(async (token: string) => {
-    try {
-      const res = await fetch('/api/rooms', {
-        headers: { Authorization: `Bearer ${token}` },
+  useEffect(() => {
+    const hasExpiring = messages.some((m) => typeof m.expiresAt === 'number');
+    if (!hasExpiring) return;
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      setMessages((prev) => {
+        const filtered = prev.filter((m) => !m.expiresAt || m.expiresAt > now);
+        return filtered.length === prev.length ? prev : filtered;
       });
-      if (res.ok) {
-        const data = await res.json();
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [messages]);
+
+  const fetchRecentRooms = useCallback(async (token: string | null) => {
+    try {
+      const headers = buildAuthHeaders(token);
+      const [roomsRes, broadcastsRes] = await Promise.all([
+        fetch('/api/rooms', { credentials: 'include', headers }),
+        fetch('/api/rooms/broadcasts', { credentials: 'include', headers }),
+      ]);
+      if (roomsRes.ok) {
+        const data = await roomsRes.json();
         setRecentRooms(data.rooms || []);
+      }
+      if (broadcastsRes.ok) {
+        const bData = await broadcastsRes.json();
+        setBroadcastRooms(bData.rooms || []);
       }
     } catch {
       // ignore transient errors
     }
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/auth/me', {
+          credentials: 'include',
+          headers: buildAuthHeaders(null),
+        });
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
+        if (cancelled || !data?.user) return;
+        setCurrentUser(data.user);
+        if (data.theme) setTheme(data.theme);
+        if (typeof data.chatBg === 'string') setChatBgState(data.chatBg);
+        await fetchRecentRooms(null);
+      } catch {
+        // no active session
+      } finally {
+        if (!cancelled) setIsRestoringSession(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [fetchRecentRooms]);
+
+  const refreshRooms = useCallback(async () => {
+    if (!currentUser) return;
+    await fetchRecentRooms(authToken);
+  }, [currentUser, authToken, fetchRecentRooms]);
+
+  const clearPendingPermission = useCallback(() => {
+    setPendingPermissionRoom(null);
+  }, []);
+
+  const clearConnectionError = useCallback(() => {
+    setConnectionError(null);
+  }, []);
+
+  const registerAccount = async (input: RegisterAccountInput) => {
+    setIsConnecting(true);
+    setConnectionError(null);
+    try {
+      const res = await fetch('/api/auth/register', {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildAuthHeaders(null, true),
+        body: JSON.stringify(input),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Registration failed');
+      }
+      setAuthToken(data.token || null);
+      setCurrentUser(data.user);
+      if (data.theme) setTheme(data.theme);
+      if (typeof data.chatBg === 'string') setChatBgState(data.chatBg);
+      await fetchRecentRooms(data.token || null);
+      notify({
+        kind: 'success',
+        title: `Karibu, ${data.user.name}`,
+        body: 'Profile created and saved. You stay signed in automatically.',
+        skipInbox: true,
+      });
+    } catch (err: any) {
+      const msg = err?.message || 'Unable to create profile';
+      setConnectionError(msg);
+      notify({ kind: 'error', title: 'Registration failed', body: msg, skipInbox: true });
+    } finally {
+      setIsConnecting(false);
+    }
+  };
+
+  const signIn = async (username: string, password: string) => {
+    setIsConnecting(true);
+    setConnectionError(null);
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildAuthHeaders(null, true),
+        body: JSON.stringify({ username, password }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Invalid username or password');
+      }
+      setAuthToken(data.token || null);
+      setCurrentUser(data.user);
+      if (data.theme) setTheme(data.theme);
+      if (typeof data.chatBg === 'string') setChatBgState(data.chatBg);
+      await fetchRecentRooms(data.token || null);
+      notify({
+        kind: 'success',
+        title: `Welcome back, ${data.user.name}`,
+        body: 'Your profile and active rooms have been restored.',
+        skipInbox: true,
+      });
+    } catch (err: any) {
+      const msg = err?.message || 'Unable to sign in';
+      setConnectionError(msg);
+      notify({ kind: 'error', title: 'Sign-in failed', body: msg, skipInbox: true });
+    } finally {
+      setIsConnecting(false);
+    }
+  };
+
+  const upgradeAccount = async (input: UpgradeAccountInput) => {
+    if (!currentUser) return;
+    const res = await fetch('/api/auth/upgrade', {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildAuthHeaders(authToken, true),
+      body: JSON.stringify(input),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      const msg = data.error || 'Could not upgrade account';
+      notify({ kind: 'error', title: 'Upgrade failed', body: msg, skipInbox: true });
+      throw new Error(msg);
+    }
+    setCurrentUser(data.user);
+    if (data.theme) setTheme(data.theme);
+    if (typeof data.chatBg === 'string') setChatBgState(data.chatBg);
+    notify({
+      kind: 'success',
+      title: 'Profile saved',
+      body: `Account @${data.user.username} is now permanently saved.`,
+      skipInbox: true,
+    });
+  };
 
   const login = async (name: string, avatarUrl?: string) => {
     setIsConnecting(true);
@@ -372,22 +717,23 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     try {
       const res = await fetch('/api/auth/session', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: buildAuthHeaders(null, true),
         body: JSON.stringify({ name, avatarUrl }),
       });
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.error || 'Failed to sign in');
       }
-      setAuthToken(data.token);
+      setAuthToken(data.token || null);
       setCurrentUser(data.user);
       if (data.theme) setTheme(data.theme);
       if (typeof data.chatBg === 'string') setChatBgState(data.chatBg);
-      await fetchRecentRooms(data.token);
+      await fetchRecentRooms(data.token || null);
       notify({
         kind: 'success',
         title: `Welcome, ${data.user.name}`,
-        body: 'Session ready. Create or join a room to start chatting.',
+        body: 'Guest session ready. You can save your profile in Settings anytime.',
         skipInbox: true,
       });
     } catch (err: any) {
@@ -399,11 +745,23 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     }
   };
 
-  const logout = () => {
+  const logout = async () => {
+    try {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildAuthHeaders(authToken),
+      });
+    } catch {
+      // ignore network error on logout
+    }
     setAuthToken(null);
     setCurrentUser(null);
     setCurrentRoom(null);
     setRecentRooms([]);
+    setBroadcastRooms([]);
+    setJoinRequests([]);
+    setPendingPermissionRoom(null);
     setUnreadByRoom({});
     setMessages([]);
     setResources([]);
@@ -414,39 +772,44 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   };
 
   const updateUser = async (updates: Partial<User>) => {
-    if (!authToken || !currentUser) return;
+    if (!currentUser) return;
+    const prevUser = currentUser;
     const optimistic = { ...currentUser, ...updates };
     setCurrentUser(optimistic);
     try {
       const res = await fetch('/api/users/me', {
         method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
+        credentials: 'include',
+        headers: buildAuthHeaders(authToken, true),
         body: JSON.stringify(updates),
       });
       if (res.ok) {
         const data = await res.json();
         setCurrentUser(data.user);
       } else {
+        setCurrentUser(prevUser);
         const errData = await res.json().catch(() => ({}));
-        notify({ kind: 'error', title: 'Profile update failed', body: errData.error || 'Could not save changes' });
+        const msg = errData.error || 'Could not save changes';
+        notify({ kind: 'error', title: 'Profile update failed', body: msg });
+        throw new Error(msg);
       }
-    } catch {
+    } catch (err: any) {
+      setCurrentUser(prevUser);
+      if (err?.message && err.message !== 'Failed to fetch') {
+        throw err;
+      }
       notify({ kind: 'error', title: 'Profile update failed', body: 'Network error saving changes' });
+      throw new Error('Network error saving changes');
     }
   };
 
   const setAppTheme = (t: ThemeType) => {
     setTheme(t);
-    if (authToken) {
+    if (currentUser) {
       fetch('/api/users/me', {
         method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
+        credentials: 'include',
+        headers: buildAuthHeaders(authToken, true),
         body: JSON.stringify({ theme: t }),
       }).catch(() => {});
     }
@@ -454,30 +817,35 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
   const setChatBg = (url: string) => {
     setChatBgState(url);
-    if (authToken) {
+    if (currentUser) {
       fetch('/api/users/me', {
         method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
+        credentials: 'include',
+        headers: buildAuthHeaders(authToken, true),
         body: JSON.stringify({ chatBg: url }),
       }).catch(() => {});
     }
   };
 
-  const createRoom = async (type: RoomType) => {
-    if (!authToken) return;
+  const createRoom = async (type: RoomType, options?: CreateRoomOptions) => {
+    if (!currentUser) return;
     setIsConnecting(true);
     setConnectionError(null);
     try {
       const res = await fetch('/api/rooms', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({ type }),
+        credentials: 'include',
+        headers: buildAuthHeaders(authToken, true),
+        body: JSON.stringify({
+          type,
+          name: options?.name?.trim() || undefined,
+          isBroadcast: Boolean(options?.isBroadcast),
+          requiresApproval:
+            typeof options?.requiresApproval === 'boolean'
+              ? options.requiresApproval
+              : Boolean(options?.isBroadcast),
+          broadcastNote: options?.broadcastNote?.trim() || '',
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -486,12 +854,19 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       setCurrentRoom(data.room);
       setMessages(data.messages || []);
       setResources([]);
+      setJoinRequests([]);
+      setPendingPermissionRoom(null);
       setRecentRooms((prev) => [data.room, ...prev.filter((r) => r.id !== data.room.id)]);
+      if (data.room.isBroadcast) {
+        fetchRecentRooms(authToken);
+      }
       sendWs({ type: 'JOIN_ROOM', roomId: data.room.id });
       notify({
         kind: 'success',
         title: `${data.room.name} created`,
-        body: `Invite code: ${data.room.id}`,
+        body: data.room.isBroadcast
+          ? `Live broadcast started · Code: ${data.room.id}`
+          : `Invite code: ${data.room.id}`,
         roomId: data.room.id,
         skipInbox: true,
       });
@@ -505,7 +880,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   };
 
   const joinRoom = async (roomId: string) => {
-    if (!authToken) return;
+    if (!currentUser) return;
     const cleanId = roomId.trim().toUpperCase();
     if (!cleanId) return;
 
@@ -514,17 +889,31 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     try {
       const res = await fetch(`/api/rooms/${encodeURIComponent(cleanId)}/join`, {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${authToken}`,
-        },
+        credentials: 'include',
+        headers: buildAuthHeaders(authToken),
       });
       const data = await res.json();
+      if (res.status === 403 && data.requiresPermission && data.room) {
+        setPendingPermissionRoom({
+          room: data.room,
+          requestStatus: data.requestStatus || 'NONE',
+        });
+        notify({
+          kind: 'info',
+          title: 'Creator permission required',
+          body: `${data.room.name} requires approval before joining.`,
+          skipInbox: true,
+        });
+        return;
+      }
       if (!res.ok) {
         throw new Error(data.error || 'Room not found');
       }
+      setPendingPermissionRoom(null);
       setCurrentRoom(data.room);
       setMessages(data.messages || []);
       setResources(data.resources || []);
+      setJoinRequests(Array.isArray(data.joinRequests) ? data.joinRequests : []);
       setUnreadByRoom((prev) => {
         if (!prev[data.room.id]) return prev;
         const next = { ...prev };
@@ -542,28 +931,178 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     }
   };
 
+  const requestJoinRoom = async (roomId: string, message?: string) => {
+    if (!currentUser) return;
+    const cleanId = roomId.trim().toUpperCase();
+    if (!cleanId) return;
+
+    const res = await fetch(`/api/rooms/${encodeURIComponent(cleanId)}/request-join`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildAuthHeaders(authToken, true),
+      body: JSON.stringify({ message: message?.trim() || '' }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      const msg = data.error || 'Could not send join request';
+      notify({ kind: 'error', title: 'Request failed', body: msg, skipInbox: true });
+      throw new Error(msg);
+    }
+
+    if (data.alreadyMember) {
+      await joinRoom(cleanId);
+      return;
+    }
+
+    setPendingPermissionRoom((prev) =>
+      data.room
+        ? { room: data.room, requestStatus: 'PENDING' }
+        : prev && prev.room.id === cleanId
+          ? { ...prev, requestStatus: 'PENDING' }
+          : prev
+    );
+    setBroadcastRooms((prev) =>
+      prev.map((r) => (r.id === cleanId ? { ...r, requestStatus: 'PENDING' } : r))
+    );
+    notify({
+      kind: 'success',
+      title: 'Permission requested',
+      body: `Waiting for creator approval to join ${data.room?.name || cleanId}.`,
+      skipInbox: true,
+    });
+  };
+
+  const respondJoinRequest = async (
+    roomId: string,
+    requestId: string,
+    action: 'approve' | 'reject'
+  ) => {
+    if (!currentUser) return;
+    const res = await fetch(
+      `/api/rooms/${encodeURIComponent(roomId)}/requests/${encodeURIComponent(requestId)}/respond`,
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildAuthHeaders(authToken, true),
+        body: JSON.stringify({ action }),
+      }
+    );
+    const data = await res.json();
+    if (!res.ok) {
+      notify({
+        kind: 'error',
+        title: 'Action failed',
+        body: data.error || 'Could not update join request',
+        skipInbox: true,
+      });
+      throw new Error(data.error || 'Could not update join request');
+    }
+    setJoinRequests((prev) => prev.filter((r) => r.id !== requestId));
+    if (data.room) {
+      if (data.room.id === currentRoomIdRef.current) {
+        setCurrentRoom(data.room);
+      }
+      setRecentRooms((prev) => prev.map((r) => (r.id === data.room.id ? data.room : r)));
+    }
+    notify({
+      kind: 'success',
+      title: action === 'approve' ? 'Member approved' : 'Request declined',
+      body:
+        action === 'approve'
+          ? `${data.request?.userName || 'Member'} can now enter the room.`
+          : `${data.request?.userName || 'Request'} was declined.`,
+      skipInbox: true,
+    });
+  };
+
+  const updateBroadcastSettings = async (input: {
+    isBroadcast?: boolean;
+    requiresApproval?: boolean;
+    broadcastNote?: string;
+  }) => {
+    if (!currentUser || !currentRoom) return;
+    const res = await fetch(`/api/rooms/${encodeURIComponent(currentRoom.id)}/broadcast`, {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: buildAuthHeaders(authToken, true),
+      body: JSON.stringify(input),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Unable to update broadcast settings');
+    }
+    setCurrentRoom(data.room);
+    setRecentRooms((prev) => prev.map((r) => (r.id === data.room.id ? data.room : r)));
+    fetchRecentRooms(authToken);
+    notify({
+      kind: 'success',
+      title: data.room.isBroadcast ? 'Room broadcast live' : 'Broadcast paused',
+      body: data.room.isBroadcast
+        ? data.room.requiresApproval
+          ? 'Visible in Live Rooms · Creator permission required'
+          : 'Visible in Live Rooms · Open entry'
+        : 'Room hidden from Live Rooms directory.',
+      skipInbox: true,
+    });
+  };
+
+  const dropOutRoom = async (roomId?: string) => {
+    const targetId = (roomId || currentRoom?.id || '').trim().toUpperCase();
+    if (!currentUser || !targetId) return;
+    const res = await fetch(`/api/rooms/${encodeURIComponent(targetId)}/dropout`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildAuthHeaders(authToken),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      const msg = data.error || 'Unable to drop out of room';
+      notify({ kind: 'error', title: 'Drop out failed', body: msg, skipInbox: true });
+      throw new Error(msg);
+    }
+
+    if (currentRoomIdRef.current === targetId) {
+      sendWs({ type: 'LEAVE_ROOM' });
+      setCurrentRoom(null);
+      setMessages([]);
+      setResources([]);
+      setJoinRequests([]);
+      onlineUsersRef.current = [];
+      setOnlineUsers([]);
+      setTypingUsers({});
+    }
+
+    setRecentRooms((prev) => prev.filter((r) => r.id !== targetId));
+    await fetchRecentRooms(authToken);
+    notify({
+      kind: 'info',
+      title: 'Dropped out of room',
+      body: 'If the room is broadcasted, you can request permission to rejoin anytime.',
+      skipInbox: true,
+    });
+  };
+
   const leaveRoom = () => {
     sendWs({ type: 'LEAVE_ROOM' });
     setCurrentRoom(null);
     setMessages([]);
     setResources([]);
+    setJoinRequests([]);
     onlineUsersRef.current = [];
     setOnlineUsers([]);
     setTypingUsers({});
     setIsConnecting(false);
-    if (authToken) {
+    if (currentUser) {
       fetchRecentRooms(authToken);
     }
   };
 
   const renameCurrentRoom = async (name: string) => {
-    if (!authToken || !currentRoom || !name.trim()) return;
+    if (!currentUser || !currentRoom || !name.trim()) return;
     const res = await fetch(`/api/rooms/${encodeURIComponent(currentRoom.id)}`, {
       method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${authToken}`,
-      },
+      credentials: 'include',
+      headers: buildAuthHeaders(authToken, true),
       body: JSON.stringify({ name: name.trim() }),
     });
     const data = await res.json();
@@ -575,16 +1114,28 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     notify({ kind: 'success', title: 'Room renamed', body: `Updated to "${data.room.name}"`, skipInbox: true });
   };
 
-  const sendMessage = (content: string, type: MessageType = MessageType.TEXT, replyTo?: string) => {
+  const sendMessage = (
+    content: string,
+    type: MessageType = MessageType.TEXT,
+    replyTo?: string,
+    expiresInSec?: number
+  ) => {
     if (!currentUser || !currentRoom || !content.trim()) return;
     const id = generateUUID();
+    const now = Date.now();
+    const expiresAt =
+      typeof expiresInSec === 'number' && expiresInSec >= 10
+        ? now + Math.round(expiresInSec) * 1000
+        : undefined;
+
     const optimisticMsg: Message = {
       id,
       roomId: currentRoom.id,
       senderId: currentUser.id,
       senderName: currentUser.name,
       content,
-      timestamp: Date.now(),
+      timestamp: now,
+      expiresAt,
       type,
       status: MessageStatus.SENT,
       reactions: {},
@@ -598,6 +1149,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       content,
       messageType: type,
       replyTo,
+      expiresInSec,
     });
   };
 
@@ -639,19 +1191,97 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     sendWs({ type: 'POLL_VOTE', messageId, optionId });
   };
 
+  const launchTrivia = (input: {
+    category: string;
+    question: string;
+    options: string[];
+    correctIndex: number;
+    points?: number;
+  }) => {
+    const cleanQ = input.question.trim();
+    const cleanOpts = input.options.map((o) => o.trim()).filter(Boolean);
+    if (!cleanQ || cleanOpts.length < 2) return;
+    const payload: TriviaData = {
+      category: input.category.trim() || 'General',
+      question: cleanQ,
+      options: cleanOpts,
+      correctIndex: Math.max(0, Math.min(input.correctIndex, cleanOpts.length - 1)),
+      points: input.points || 100,
+      answers: {},
+    };
+    sendMessage(JSON.stringify(payload), MessageType.TRIVIA);
+  };
+
+  const submitTriviaAnswer = (messageId: string, optionIndex: number) => {
+    sendWs({ type: 'TRIVIA_ANSWER', messageId, optionIndex });
+  };
+
+  const createSplitBill = (
+    title: string,
+    totalAmount: number,
+    currency: string,
+    targetPeople: number
+  ) => {
+    const cleanTitle = title.trim();
+    if (!cleanTitle || !Number.isFinite(totalAmount) || totalAmount <= 0) return;
+    const payload: SplitData = {
+      title: cleanTitle,
+      totalAmount: Math.round(totalAmount * 100) / 100,
+      currency: currency.trim() || 'KES',
+      targetPeople: Math.max(2, Math.min(50, Math.round(targetPeople) || 2)),
+      participants: currentUser
+        ? [
+            {
+              userId: currentUser.id,
+              userName: currentUser.name,
+              paid: true,
+              updatedAt: Date.now(),
+            },
+          ]
+        : [],
+    };
+    sendMessage(JSON.stringify(payload), MessageType.SPLIT);
+  };
+
+  const toggleSplitPaid = (messageId: string) => {
+    sendWs({ type: 'SPLIT_TOGGLE', messageId });
+  };
+
+  const launchIcebreaker = (input: { prompt: string; optionA: string; optionB: string }) => {
+    const prompt = input.prompt.trim();
+    const optionA = input.optionA.trim();
+    const optionB = input.optionB.trim();
+    if (!prompt || !optionA || !optionB) return;
+    const payload: IcebreakerData = {
+      prompt,
+      optionA,
+      optionB,
+      votesA: [],
+      votesB: [],
+    };
+    sendMessage(JSON.stringify(payload), MessageType.ICEBREAKER);
+  };
+
+  const voteOnIcebreaker = (messageId: string, side: 'A' | 'B') => {
+    sendWs({ type: 'ICEBREAKER_VOTE', messageId, side });
+  };
+
+  const sendSoundEffect = (effectId: string, label: string) => {
+    const payload: SoundboardData = { effectId, label };
+    sendMessage(JSON.stringify(payload), MessageType.SOUNDBOARD);
+  };
+
   const addResource = async (input: {
     title: string;
     url: string;
     note?: string;
     announce?: boolean;
   }) => {
-    if (!authToken || !currentRoom) return;
+    if (!currentUser || !currentRoom) return;
     const res = await fetch(`/api/rooms/${encodeURIComponent(currentRoom.id)}/resources`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${authToken}`,
-      },
+      credentials: 'include',
+      headers: buildAuthHeaders(authToken, true),
       body: JSON.stringify({
         title: input.title,
         url: input.url,
@@ -682,12 +1312,13 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   };
 
   const removeResource = async (resourceId: string) => {
-    if (!authToken || !currentRoom) return;
+    if (!currentUser || !currentRoom) return;
     const res = await fetch(
       `/api/rooms/${encodeURIComponent(currentRoom.id)}/resources/${encodeURIComponent(resourceId)}`,
       {
         method: 'DELETE',
-        headers: { Authorization: `Bearer ${authToken}` },
+        credentials: 'include',
+        headers: buildAuthHeaders(authToken),
       }
     );
     if (res.ok) {
@@ -713,15 +1344,13 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   };
 
   const updateRoomBotsOnServer = async (nextBots: BotType[]) => {
-    if (!authToken || !currentRoom) return;
+    if (!currentUser || !currentRoom) return;
     setCurrentRoom({ ...currentRoom, activeBots: nextBots });
     try {
       const res = await fetch(`/api/rooms/${encodeURIComponent(currentRoom.id)}/bots`, {
         method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
+        credentials: 'include',
+        headers: buildAuthHeaders(authToken, true),
         body: JSON.stringify({ activeBots: nextBots }),
       });
       if (res.ok) {
@@ -745,7 +1374,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   };
 
   const triggerBot = async (botType: BotType, prompt: string) => {
-    if (!authToken || !currentRoom) return;
+    if (!currentUser || !currentRoom) return;
     const msg = await generateBotResponse(authToken, currentRoom.id, botType, prompt);
     if (msg) {
       setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
@@ -753,12 +1382,12 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   };
 
   const polishMessage = async (text: string): Promise<string> => {
-    if (!authToken) return text;
+    if (!currentUser) return text;
     return polishDraft(authToken, text);
   };
 
   const editImageWithAI = async (image: string, prompt: string) => {
-    if (!authToken || !currentRoom) return;
+    if (!currentUser || !currentRoom) return;
     const edited = await editChatImage(authToken, currentRoom.id, image, prompt);
     if (edited) {
       sendMessage(edited, MessageType.IMAGE);
@@ -784,16 +1413,30 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     <AppContext.Provider
       value={{
         currentUser,
+        isRestoringSession,
         currentRoom,
         recentRooms,
+        broadcastRooms,
+        joinRequests,
+        pendingPermissionRoom,
+        clearPendingPermission,
+        clearConnectionError,
+        refreshRooms,
         unreadByRoom,
         messages,
         resources,
+        registerAccount,
+        signIn,
+        upgradeAccount,
         login,
         logout,
         updateUser,
         createRoom,
         joinRoom,
+        requestJoinRoom,
+        respondJoinRequest,
+        updateBroadcastSettings,
+        dropOutRoom,
         leaveRoom,
         renameCurrentRoom,
         sendMessage,
@@ -802,6 +1445,13 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         togglePin,
         createPoll,
         voteOnPoll,
+        launchTrivia,
+        submitTriviaAnswer,
+        createSplitBill,
+        toggleSplitPaid,
+        launchIcebreaker,
+        voteOnIcebreaker,
+        sendSoundEffect,
         addResource,
         removeResource,
         addBotToRoom,

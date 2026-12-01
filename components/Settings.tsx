@@ -1,12 +1,19 @@
 import React, { useState, useRef } from 'react';
 import {
+  AtSign,
   Bell,
   BellOff,
   Camera,
   Check,
   Copy,
+  Eye,
+  EyeOff,
   LogOut,
+  Mail,
+  MapPin,
   MessageCircle,
+  Phone,
+  ShieldCheck,
   Volume2,
   VolumeX,
   X,
@@ -15,6 +22,7 @@ import { useApp } from '../context/AppContext';
 import { useNotifications } from '../context/NotificationContext';
 import { ThemeType } from '../types';
 import { THEMES, CHAT_BGS } from '../constants';
+import { VIBE_PRESETS } from '../data/funPrompts';
 import { ThemeIcon } from './Icons';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -32,9 +40,25 @@ const fileToBase64 = (file: File): Promise<string> => {
 };
 
 export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
-  const { theme, setAppTheme, currentUser, updateUser, chatBg, setChatBg, logout } = useApp();
+  const { theme, setAppTheme, currentUser, updateUser, upgradeAccount, chatBg, setChatBg, logout } = useApp();
   const { prefs, desktopPermission, toggleSound, toggleDesktopAlerts, notify } = useNotifications();
   const [profileName, setProfileName] = useState(currentUser?.name || '');
+  const [profileUsername, setProfileUsername] = useState(currentUser?.username || '');
+  const [profileEmail, setProfileEmail] = useState(currentUser?.email || '');
+  const [profilePhone, setProfilePhone] = useState(currentUser?.phone || '');
+  const [profileLocation, setProfileLocation] = useState(currentUser?.location || '');
+  const [profileBio, setProfileBio] = useState(currentUser?.bio || '');
+  const [profileVibe, setProfileVibe] = useState(currentUser?.vibe || '');
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+
+  // Guest-to-registered account upgrade state
+  const [upgradeUsername, setUpgradeUsername] = useState('');
+  const [upgradePassword, setUpgradePassword] = useState('');
+  const [showUpgradePassword, setShowUpgradePassword] = useState(false);
+  const [upgradeError, setUpgradeError] = useState<string | null>(null);
+  const [isUpgrading, setIsUpgrading] = useState(false);
+
   const [waConfig, setWaConfig] = useState(
     currentUser?.whatsappBot || { apiKey: '', webhookUrl: '', enabled: false }
   );
@@ -45,14 +69,79 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
 
   const handleNameBlur = () => {
     if (profileName.trim() && profileName.trim() !== currentUser?.name) {
-      updateUser({ name: profileName.trim() });
+      updateUser({ name: profileName.trim() }).catch(() => {});
+    }
+  };
+
+  const handleVibeBlur = () => {
+    if (profileVibe.trim() !== (currentUser?.vibe || '')) {
+      updateUser({ vibe: profileVibe.trim() }).catch(() => {});
     }
   };
 
   const handleSaveAll = async () => {
-    await updateUser({ name: profileName.trim() || currentUser?.name, whatsappBot: waConfig });
-    notify({ kind: 'success', title: 'Settings saved', body: 'Your profile preferences have been updated.', skipInbox: true });
-    onClose();
+    setProfileError(null);
+    setIsSaving(true);
+    try {
+      await updateUser({
+        name: profileName.trim() || currentUser?.name,
+        username: !currentUser?.isAnonymous && profileUsername.trim()
+          ? profileUsername.trim().replace(/^@+/, '')
+          : undefined,
+        email: profileEmail.trim(),
+        phone: profilePhone.trim(),
+        location: profileLocation.trim(),
+        bio: profileBio.trim(),
+        vibe: profileVibe.trim(),
+        whatsappBot: waConfig,
+      });
+      notify({
+        kind: 'success',
+        title: 'Settings saved',
+        body: 'Your profile preferences have been updated.',
+        skipInbox: true,
+      });
+      onClose();
+    } catch (err: any) {
+      setProfileError(err?.message || 'Could not update profile');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleUpgradeSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setUpgradeError(null);
+    const cleanUsername = upgradeUsername.trim().replace(/^@+/, '');
+    if (!/^[a-zA-Z0-9._-]{3,24}$/.test(cleanUsername)) {
+      setUpgradeError('Username must be 3-24 characters using letters, numbers, ., _, or -.');
+      return;
+    }
+    if (upgradePassword.length < 6) {
+      setUpgradeError('Password must be at least 6 characters.');
+      return;
+    }
+    setIsUpgrading(true);
+    try {
+      await upgradeAccount({
+        username: cleanUsername,
+        password: upgradePassword,
+        name: profileName.trim() || currentUser?.name,
+        email: profileEmail.trim() || undefined,
+        phone: profilePhone.trim() || undefined,
+        location: profileLocation.trim() || undefined,
+        bio: profileBio.trim() || undefined,
+        vibe: profileVibe.trim() || undefined,
+        avatarUrl: currentUser?.avatarUrl,
+      });
+      setProfileUsername(cleanUsername);
+      setUpgradeUsername('');
+      setUpgradePassword('');
+    } catch (err: any) {
+      setUpgradeError(err?.message || 'Failed to save account');
+    } finally {
+      setIsUpgrading(false);
+    }
   };
 
   const handleAvatarChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -145,6 +234,172 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                 </div>
               </div>
             </div>
+
+            <div className="mt-4 space-y-3">
+              {!currentUser?.isAnonymous && (
+                <div>
+                  <label className={`block text-xs font-medium ${t.muted} mb-1`}>Username</label>
+                  <div className="relative">
+                    <AtSign className={`w-4 h-4 ${t.muted} absolute left-3.5 top-1/2 -translate-y-1/2`} />
+                    <input
+                      type="text"
+                      value={profileUsername}
+                      onChange={(e) => setProfileUsername(e.target.value)}
+                      placeholder="username"
+                      className={`w-full pl-9 pr-4 py-2.5 rounded-xl font-medium text-xs border outline-none focus:border-[#007BFF] transition-colors ${t.border} ${t.input} ${t.text}`}
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label className={`block text-xs font-medium ${t.muted} mb-1`}>Email</label>
+                <div className="relative">
+                  <Mail className={`w-4 h-4 ${t.muted} absolute left-3.5 top-1/2 -translate-y-1/2`} />
+                  <input
+                    type="email"
+                    value={profileEmail}
+                    onChange={(e) => setProfileEmail(e.target.value)}
+                    placeholder="you@example.com"
+                    className={`w-full pl-9 pr-4 py-2.5 rounded-xl font-medium text-xs border outline-none focus:border-[#007BFF] transition-colors ${t.border} ${t.input} ${t.text}`}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className={`block text-xs font-medium ${t.muted} mb-1`}>Phone</label>
+                  <div className="relative">
+                    <Phone className={`w-4 h-4 ${t.muted} absolute left-3.5 top-1/2 -translate-y-1/2`} />
+                    <input
+                      type="tel"
+                      value={profilePhone}
+                      onChange={(e) => setProfilePhone(e.target.value)}
+                      placeholder="+254 7..."
+                      className={`w-full pl-9 pr-3 py-2.5 rounded-xl font-medium text-xs border outline-none focus:border-[#007BFF] transition-colors ${t.border} ${t.input} ${t.text}`}
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className={`block text-xs font-medium ${t.muted} mb-1`}>Location</label>
+                  <div className="relative">
+                    <MapPin className={`w-4 h-4 ${t.muted} absolute left-3.5 top-1/2 -translate-y-1/2`} />
+                    <input
+                      type="text"
+                      value={profileLocation}
+                      onChange={(e) => setProfileLocation(e.target.value)}
+                      placeholder="Nairobi, KE"
+                      className={`w-full pl-9 pr-3 py-2.5 rounded-xl font-medium text-xs border outline-none focus:border-[#007BFF] transition-colors ${t.border} ${t.input} ${t.text}`}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <label className={`block text-xs font-medium ${t.muted} mb-1`}>Bio</label>
+                <input
+                  type="text"
+                  maxLength={200}
+                  value={profileBio}
+                  onChange={(e) => setProfileBio(e.target.value)}
+                  placeholder="Tell people a bit about yourself"
+                  className={`w-full px-4 py-2.5 rounded-xl font-medium text-xs border outline-none focus:border-[#007BFF] transition-colors ${t.border} ${t.input} ${t.text}`}
+                />
+              </div>
+
+              <div className="space-y-2">
+                <label className={`block text-xs font-medium ${t.muted}`}>Status / Vibe</label>
+                <input
+                  type="text"
+                  maxLength={40}
+                  value={profileVibe}
+                  onChange={(e) => setProfileVibe(e.target.value)}
+                  onBlur={handleVibeBlur}
+                  placeholder="What are you up to right now?"
+                  className={`w-full px-4 py-2.5 rounded-xl font-medium text-xs border outline-none focus:border-[#007BFF] transition-colors ${t.border} ${t.input} ${t.text}`}
+                />
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  {VIBE_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => {
+                        setProfileVibe(preset);
+                        updateUser({ vibe: preset }).catch(() => {});
+                      }}
+                      className={`px-2.5 py-1.5 rounded-xl text-[11px] font-medium border transition-colors ${
+                        profileVibe === preset
+                          ? 'border-[#007BFF] bg-blue-500/10 text-[#007BFF]'
+                          : `${t.border} ${t.surface} ${t.muted} hover:opacity-80`
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {profileError && (
+                <p className="text-rose-500 text-xs font-medium">{profileError}</p>
+              )}
+            </div>
+
+            {currentUser?.isAnonymous && (
+              <form
+                onSubmit={handleUpgradeSubmit}
+                className={`mt-5 p-4 rounded-2xl ${t.surface} border border-[#007BFF]/35 space-y-3`}
+              >
+                <div className="flex items-start gap-2.5">
+                  <ShieldCheck className="w-4 h-4 text-[#007BFF] shrink-0 mt-0.5" />
+                  <div>
+                    <h4 className={`text-xs font-bold ${t.text}`}>Save Account Permanently</h4>
+                    <p className={`text-[11px] ${t.muted}`}>
+                      Add a username and password so you keep your rooms and profile across devices and logins.
+                    </p>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="relative">
+                    <AtSign className={`w-3.5 h-3.5 ${t.muted} absolute left-3 top-1/2 -translate-y-1/2`} />
+                    <input
+                      type="text"
+                      required
+                      placeholder="Choose username"
+                      value={upgradeUsername}
+                      onChange={(e) => setUpgradeUsername(e.target.value)}
+                      className={`w-full pl-8 pr-3 py-2.5 rounded-xl text-xs font-medium border outline-none focus:border-[#007BFF] ${t.border} ${t.card} ${t.text}`}
+                    />
+                  </div>
+                  <div className="relative">
+                    <input
+                      type={showUpgradePassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      placeholder="Password (6+ chars)"
+                      value={upgradePassword}
+                      onChange={(e) => setUpgradePassword(e.target.value)}
+                      className={`w-full pl-3 pr-9 py-2.5 rounded-xl text-xs font-medium border outline-none focus:border-[#007BFF] ${t.border} ${t.card} ${t.text}`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowUpgradePassword((prev) => !prev)}
+                      aria-label={showUpgradePassword ? 'Hide password' : 'Show password'}
+                      className={`absolute right-1.5 top-1/2 -translate-y-1/2 w-7 h-7 flex items-center justify-center ${t.muted}`}
+                    >
+                      {showUpgradePassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
+                </div>
+                {upgradeError && <p className="text-rose-500 text-xs font-medium">{upgradeError}</p>}
+                <button
+                  type="submit"
+                  disabled={isUpgrading}
+                  className="w-full min-h-[44px] py-2.5 px-4 bg-[#007BFF] hover:bg-blue-600 text-white text-xs font-semibold rounded-xl transition-colors disabled:opacity-50"
+                >
+                  {isUpgrading ? 'Saving Account...' : 'Save Username & Password'}
+                </button>
+              </form>
+            )}
           </section>
 
           {/* Notifications Section */}
@@ -298,10 +553,11 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
           <div className="pt-2 space-y-2.5">
             <button
               onClick={handleSaveAll}
-              className="w-full min-h-[48px] py-3 px-4 bg-[#007BFF] hover:bg-blue-600 text-white font-semibold text-sm rounded-2xl transition-colors flex items-center justify-center gap-2"
+              disabled={isSaving}
+              className="w-full min-h-[48px] py-3 px-4 bg-[#007BFF] hover:bg-blue-600 text-white font-semibold text-sm rounded-2xl transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
             >
               <Check className="w-4 h-4" />
-              <span>Save Changes</span>
+              <span>{isSaving ? 'Saving...' : 'Save Changes'}</span>
             </button>
             <button
               onClick={logout}
