@@ -992,6 +992,7 @@ const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws' });
 
 const roomSockets = new Map<string, Set<WebSocket>>();
+const roomTypingSockets = new Map<string, Map<string, Set<WebSocket>>>();
 const userSockets = new Map<string, Set<WebSocket>>();
 const socketSessions = new Map<WebSocket, SocketSession>();
 
@@ -1063,6 +1064,46 @@ function broadcastToRoom(roomId: string, payload: unknown, excludeWs?: WebSocket
   }
 }
 
+function updateRoomTypingState(
+  roomId: string,
+  userId: string,
+  ws: WebSocket,
+  isTyping: boolean,
+  excludeWs?: WebSocket
+) {
+  let roomUsers = roomTypingSockets.get(roomId);
+  let userSocketsForTyping = roomUsers?.get(userId);
+
+  if (isTyping) {
+    if (!roomUsers) {
+      roomUsers = new Map();
+      roomTypingSockets.set(roomId, roomUsers);
+    }
+    if (!userSocketsForTyping) {
+      userSocketsForTyping = new Set();
+      roomUsers.set(userId, userSocketsForTyping);
+    }
+    userSocketsForTyping.add(ws);
+  } else {
+    userSocketsForTyping?.delete(ws);
+    if (userSocketsForTyping?.size === 0) roomUsers?.delete(userId);
+    if (roomUsers?.size === 0) roomTypingSockets.delete(roomId);
+  }
+
+  broadcastToRoom(
+    roomId,
+    {
+      type: 'TYPING_INDICATOR',
+      roomId,
+      userId,
+      userName: socketSessions.get(ws)?.userName || '',
+      userUsername: socketSessions.get(ws)?.userUsername || '',
+      isTyping: Boolean(roomTypingSockets.get(roomId)?.get(userId)?.size),
+    },
+    excludeWs
+  );
+}
+
 async function notifyOffscreenRoomMembers(roomId: string, roomName: string, message: any, senderId: string) {
   const memberIds = await getRoomMemberIds(roomId);
   const serialized = JSON.stringify({
@@ -1089,6 +1130,7 @@ function detachSocketFromRoom(ws: WebSocket) {
   const session = socketSessions.get(ws);
   if (!session || !session.roomId) return;
   const roomId = session.roomId;
+  updateRoomTypingState(roomId, session.userId, ws, false, ws);
   const set = roomSockets.get(roomId);
   if (set) {
     set.delete(ws);
@@ -1421,17 +1463,7 @@ wss.on('connection', (ws, req) => {
           const roomId = session.roomId;
           if (!roomId) return;
           const isTyping = Boolean(data.isTyping);
-          broadcastToRoom(
-            roomId,
-            {
-              type: 'TYPING_INDICATOR',
-              userId: session.userId,
-              userName: session.userName,
-              userUsername: session.userUsername,
-              isTyping,
-            },
-            ws
-          );
+          updateRoomTypingState(roomId, session.userId, ws, isTyping, ws);
           break;
         }
       }

@@ -202,6 +202,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
   useEffect(() => {
     currentRoomIdRef.current = currentRoom?.id || null;
+    setTypingUsers({});
   }, [currentRoom?.id]);
 
   useEffect(() => {
@@ -318,6 +319,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           case 'ROOM_STATE': {
             if (data.room) {
               setCurrentRoom(data.room);
+              setTypingUsers({});
               setPendingPermissionRoom(null);
               setUnreadByRoom((prev) => {
                 if (!prev[data.room.id]) return prev;
@@ -599,6 +601,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             break;
           }
           case 'TYPING_INDICATOR': {
+            if (data.roomId !== currentRoomIdRef.current) return;
             const { userId, userName, userUsername, isTyping } = data;
             setTypingUsers((prev) => {
               const next = { ...prev };
