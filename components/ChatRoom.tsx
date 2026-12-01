@@ -1,49 +1,198 @@
-
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import {
+  ArrowDown,
+  ArrowLeft,
+  BarChart3,
+  Bell,
+  Bot,
+  Check,
+  Copy,
+  Download,
+  FileText,
+  Film,
+  FolderOpen,
+  Image as ImageIcon,
+  Loader2,
+  Mic,
+  Paperclip,
+  Pencil,
+  Pin,
+  PinOff,
+  Reply,
+  Search,
+  Send,
+  Sparkles,
+  Square,
+  Trash2,
+  Users,
+  Wand2,
+  Wifi,
+  WifiOff,
+  X,
+} from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { MessageType, Message } from '../types';
-import { editChatImage } from '../services/geminiService';
-import { THEMES } from '../constants';
+import { useNotifications } from '../context/NotificationContext';
+import { MessageType, Message, BotType, PollData } from '../types';
+import { THEMES, BOTS, getChatBgStyle } from '../constants';
 import { MatrixBackground } from './MatrixBackground';
 import { StarfieldBackground } from './StarfieldBackground';
+import { BotControl } from './BotControl';
+import { NotificationCenter } from './NotificationCenter';
+import { ResourceVaultModal } from './ResourceVaultModal';
+import { PollModal } from './PollModal';
+import { RoomInfoModal } from './RoomInfoModal';
+import { BotIcon, REACTION_ITEMS, ReactionIcon } from './Icons';
 
-const fileToBase64 = (file: File): Promise<string> => {
+const fileToBase64 = (file: File | Blob): Promise<string> => {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.readAsDataURL(file);
     reader.onload = () => resolve(reader.result as string);
-    reader.onerror = error => reject(error);
+    reader.onerror = (error) => reject(error);
   });
 };
 
 export const ChatRoom: React.FC = () => {
-  const { 
-    currentRoom, messages, currentUser, sendMessage, editMessage, deleteMessage,
-    leaveRoom, addReaction, peers, sendTypingSignal, typingUsers, theme, chatBg, isRoomAdmin
+  const {
+    currentRoom,
+    messages,
+    resources,
+    currentUser,
+    sendMessage,
+    editMessage,
+    deleteMessage,
+    togglePin,
+    voteOnPoll,
+    leaveRoom,
+    addReaction,
+    onlineUsers,
+    wsConnected,
+    sendTypingSignal,
+    typingUsers,
+    theme,
+    chatBg,
+    isRoomAdmin,
+    triggerBot,
+    polishMessage,
+    editImageWithAI,
   } = useApp();
-  
+  const { unreadCount, notify } = useNotifications();
+
   const [inputText, setInputText] = useState('');
   const [showAttachMenu, setShowAttachMenu] = useState(false);
+  const [showBotControl, setShowBotControl] = useState(false);
+  const [showNotifications, setShowNotifications] = useState(false);
+  const [showResources, setShowResources] = useState(false);
+  const [showPollModal, setShowPollModal] = useState(false);
+  const [showRoomInfo, setShowRoomInfo] = useState(false);
+  const [showSearch, setShowSearch] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+
   const [replyTo, setReplyTo] = useState<Message | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [contextMenu, setContextMenu] = useState<{ x: number, y: number, msg: Message } | null>(null);
-  const [imageToEdit, setImageToEdit] = useState<{id: string, content: string} | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; msg: Message } | null>(null);
+  const [imageToEdit, setImageToEdit] = useState<{ id: string; content: string } | null>(null);
   const [editPrompt, setEditPrompt] = useState('');
   const [isEditingImage, setIsEditingImage] = useState(false);
+  const [isPolishing, setIsPolishing] = useState(false);
+  const [isBotThinking, setIsBotThinking] = useState<string | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [hasUnreadBelow, setHasUnreadBelow] = useState(false);
 
+  // Voice Note Recording State
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recordTimerRef = useRef<number | null>(null);
+  const cancelledRecordRef = useRef(false);
+
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const typingTimeoutRef = useRef<number | null>(null);
+  const isNearBottomRef = useRef(true);
+  const prevMsgCountRef = useRef(messages.length);
+
   const t = THEMES[theme];
-  const isConnected = peers.length > 0;
+  const onlineCount = Math.max(onlineUsers.length, 1);
+
+  const pinnedMessages = useMemo(
+    () => messages.filter((m) => m.isPinned && !m.isDeleted),
+    [messages]
+  );
+
+  const resourceBadgeCount = useMemo(() => {
+    const msgMediaCount = messages.filter(
+      (m) =>
+        !m.isDeleted &&
+        (m.type === MessageType.FILE ||
+          m.type === MessageType.IMAGE ||
+          m.type === MessageType.VIDEO ||
+          m.type === MessageType.AUDIO)
+    ).length;
+    return resources.length + msgMediaCount;
+  }, [resources.length, messages]);
+
+  const displayedMessages = useMemo(() => {
+    if (!showSearch || !searchQuery.trim()) return messages;
+    const q = searchQuery.trim().toLowerCase();
+    return messages.filter(
+      (m) =>
+        !m.isDeleted &&
+        (m.content.toLowerCase().includes(q) || m.senderName.toLowerCase().includes(q))
+    );
+  }, [messages, showSearch, searchQuery]);
+
+  const scrollToBottom = (behavior: ScrollBehavior = 'smooth') => {
+    messagesEndRef.current?.scrollIntoView({ behavior });
+    setHasUnreadBelow(false);
+  };
+
+  const scrollToMessage = (messageId: string) => {
+    const el = document.getElementById(`msg-${messageId}`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  };
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const isNewMessage = messages.length > prevMsgCountRef.current;
+    prevMsgCountRef.current = messages.length;
+
+    if (isNearBottomRef.current) {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+      setHasUnreadBelow(false);
+    } else if (isNewMessage) {
+      setHasUnreadBelow(true);
+    }
   }, [messages, typingUsers, replyTo]);
+
+  useEffect(() => {
+    return () => {
+      if (typingTimeoutRef.current) window.clearTimeout(typingTimeoutRef.current);
+      if (recordTimerRef.current) window.clearInterval(recordTimerRef.current);
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop();
+      }
+    };
+  }, []);
+
+  const handleScroll = () => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distanceFromBottom < 120;
+    isNearBottomRef.current = nearBottom;
+    if (nearBottom && hasUnreadBelow) {
+      setHasUnreadBelow(false);
+    }
+  };
 
   const handleSend = (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (!inputText.trim() || !isConnected) return;
-    
+    if (!inputText.trim()) return;
+
     if (editingId) {
       editMessage(editingId, inputText);
       setEditingId(null);
@@ -53,12 +202,91 @@ export const ChatRoom: React.FC = () => {
     setInputText('');
     setReplyTo(null);
     sendTypingSignal(false);
+    isNearBottomRef.current = true;
+  };
+
+  const startVoiceRecording = async () => {
+    if (isRecording) return;
+    if (!navigator.mediaDevices?.getUserMedia) {
+      notify({
+        kind: 'error',
+        title: 'Microphone unavailable',
+        body: 'Voice recording is not supported in this browser.',
+        skipInbox: true,
+      });
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+      audioChunksRef.current = [];
+      cancelledRecordRef.current = false;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
+      };
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((track) => track.stop());
+        if (recordTimerRef.current) {
+          window.clearInterval(recordTimerRef.current);
+          recordTimerRef.current = null;
+        }
+        setIsRecording(false);
+        setRecordSeconds(0);
+
+        if (cancelledRecordRef.current || audioChunksRef.current.length === 0) return;
+
+        const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        const base64 = await fileToBase64(blob);
+        sendMessage(base64, MessageType.AUDIO);
+        isNearBottomRef.current = true;
+      };
+
+      recorder.start();
+      setIsRecording(true);
+      setRecordSeconds(0);
+      recordTimerRef.current = window.setInterval(() => {
+        setRecordSeconds((s) => s + 1);
+      }, 1000);
+    } catch {
+      notify({
+        kind: 'error',
+        title: 'Microphone permission needed',
+        body: 'Allow microphone access to record voice notes.',
+        skipInbox: true,
+      });
+    }
+  };
+
+  const stopVoiceRecording = (cancel = false) => {
+    cancelledRecordRef.current = cancel;
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    } else {
+      setIsRecording(false);
+      setRecordSeconds(0);
+    }
+  };
+
+  const formatSeconds = (sec: number) => {
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${m}:${s < 10 ? '0' : ''}${s}`;
   };
 
   const handleCopyCode = () => {
     if (!currentRoom) return;
     navigator.clipboard.writeText(currentRoom.id);
     setCopied(true);
+    notify({
+      kind: 'success',
+      title: 'Invite code copied',
+      body: `Share ${currentRoom.id} so others can join.`,
+      skipInbox: true,
+    });
     setTimeout(() => setCopied(false), 2000);
   };
 
@@ -70,7 +298,7 @@ export const ChatRoom: React.FC = () => {
   };
 
   const handleEdit = (msg: Message) => {
-    if (msg.senderId !== currentUser?.id || msg.isDeleted) return;
+    if (msg.senderId !== currentUser?.id || msg.isDeleted || msg.type === MessageType.POLL) return;
     setEditingId(msg.id);
     setInputText(msg.content);
     setReplyTo(null);
@@ -85,249 +313,842 @@ export const ChatRoom: React.FC = () => {
 
   const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>, type: MessageType) => {
     const file = e.target.files?.[0];
-    if (!file || !isConnected) return;
+    if (!file) return;
     try {
-        const base64 = await fileToBase64(file);
-        sendMessage(type === MessageType.FILE ? JSON.stringify({ name: file.name, size: file.size, data: base64 }) : base64, type);
-        setShowAttachMenu(false);
-    } catch (err) { console.error("File error", err); }
-  };
-
-  const renderMessageContent = (msg: Message) => {
-    if (msg.isDeleted) return <p className="italic opacity-50 text-xs">This message was deleted</p>;
-    switch (msg.type) {
-        case MessageType.IMAGE:
-            return (
-                <div className="relative group/image">
-                    <img src={msg.content} className="max-w-full max-h-80 object-cover rounded-xl shadow-md" loading="lazy" />
-                    <button onClick={() => setImageToEdit({id: msg.id, content: msg.content})} className="absolute top-2 right-2 bg-white/90 backdrop-blur-md p-2 rounded-full text-[10px] font-black opacity-0 group-hover/image:opacity-100 transition-all transform hover:scale-110 shadow-lg text-cheza-blue">✨ MAGIC EDIT</button>
-                </div>
-            );
-        case MessageType.FILE:
-            try {
-                const f = JSON.parse(msg.content);
-                return <div className="flex items-center space-x-3 p-3 rounded-xl bg-black/5 border border-black/5">
-                  <div className="text-2xl">📄</div>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-xs font-black truncate">{f.name}</p>
-                    <p className="text-[9px] opacity-40 uppercase">{(f.size / 1024).toFixed(1)} KB</p>
-                  </div>
-                  <a href={f.data} download={f.name} className="p-2 hover:bg-black/10 rounded-full transition">⬇️</a>
-                </div>;
-            } catch { return <span>File error</span>; }
-        default:
-            return <p className="whitespace-pre-wrap leading-relaxed text-sm font-bold tracking-tight">{msg.content}{msg.isEdited && <span className="ml-1 text-[8px] opacity-40 uppercase tracking-tighter">(edited)</span>}</p>;
+      const base64 = await fileToBase64(file);
+      sendMessage(
+        type === MessageType.FILE
+          ? JSON.stringify({ name: file.name, size: file.size, data: base64 })
+          : base64,
+        type
+      );
+      setShowAttachMenu(false);
+      isNearBottomRef.current = true;
+    } catch (err) {
+      console.error('File error', err);
     }
   };
 
+  const handlePolishDraft = async () => {
+    if (!inputText.trim() || isPolishing) return;
+    setIsPolishing(true);
+    setAiError(null);
+    try {
+      const polished = await polishMessage(inputText);
+      setInputText(polished);
+    } catch (err: any) {
+      setAiError(err?.message || 'Could not polish message');
+    } finally {
+      setIsPolishing(false);
+    }
+  };
+
+  const handleTriggerBot = async (botType: BotType) => {
+    if (isBotThinking) return;
+    const latestTextMsg = [...messages]
+      .reverse()
+      .find((m) => !m.isBot && !m.isDeleted && m.type === MessageType.TEXT);
+    const prompt =
+      inputText.trim() ||
+      latestTextMsg?.content ||
+      (botType === BotType.MEME
+        ? 'Tell me a funny Kenyan joke!'
+        : botType === BotType.SUMMARY
+          ? 'Summarize our chat'
+          : 'Say sasa and help out!');
+
+    if (inputText.trim()) {
+      sendMessage(inputText.trim(), MessageType.TEXT);
+      setInputText('');
+    }
+
+    setIsBotThinking(botType);
+    setAiError(null);
+    try {
+      await triggerBot(botType, prompt);
+    } catch (err: any) {
+      setAiError(err?.message || 'Bot request failed');
+    } finally {
+      setIsBotThinking(null);
+    }
+  };
+
+  const renderMessageContent = (msg: Message) => {
+    if (msg.isDeleted) return <p className="italic opacity-60 text-xs">This message was deleted</p>;
+    switch (msg.type) {
+      case MessageType.IMAGE:
+        return (
+          <div className="relative group/image">
+            {msg.content ? (
+              <img
+                src={msg.content}
+                referrerPolicy="no-referrer"
+                className="max-w-full max-h-80 object-cover rounded-xl"
+                loading="lazy"
+                alt="Shared media"
+              />
+            ) : null}
+            <button
+              onClick={() => setImageToEdit({ id: msg.id, content: msg.content })}
+              className="mt-2 inline-flex items-center gap-1.5 bg-black/15 hover:bg-black/25 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors"
+            >
+              <Wand2 className="w-3.5 h-3.5" />
+              <span>Edit image</span>
+            </button>
+          </div>
+        );
+      case MessageType.VIDEO:
+        return msg.content ? (
+          <video src={msg.content} controls className="max-w-full max-h-80 rounded-xl" />
+        ) : null;
+      case MessageType.AUDIO:
+        return msg.content ? (
+          <div className="flex flex-col gap-1.5 min-w-[220px]">
+            <div className="flex items-center gap-2 text-xs opacity-80">
+              <Mic className="w-3.5 h-3.5" />
+              <span>Voice note</span>
+            </div>
+            <audio controls src={msg.content} className="w-full h-9" />
+          </div>
+        ) : null;
+      case MessageType.POLL: {
+        try {
+          const poll = JSON.parse(msg.content) as PollData;
+          const totalVotes = poll.options.reduce((acc, o) => acc + o.votes.length, 0);
+          return (
+            <div className="min-w-[240px] sm:min-w-[280px] space-y-2.5">
+              <div className="flex items-center gap-2">
+                <BarChart3 className="w-4 h-4 shrink-0" />
+                <p className="font-bold text-sm">{poll.question}</p>
+              </div>
+              <div className="space-y-1.5">
+                {poll.options.map((opt) => {
+                  const pct = totalVotes > 0 ? Math.round((opt.votes.length / totalVotes) * 100) : 0;
+                  const votedByMe = currentUser ? opt.votes.includes(currentUser.id) : false;
+                  return (
+                    <button
+                      key={opt.id}
+                      onClick={() => voteOnPoll(msg.id, opt.id)}
+                      className={`w-full text-left relative overflow-hidden rounded-xl border px-3 py-2.5 transition-colors ${
+                        votedByMe
+                          ? 'border-white/60 bg-black/20'
+                          : 'border-black/15 bg-black/10 hover:bg-black/15'
+                      }`}
+                    >
+                      <div
+                        className="absolute inset-y-0 left-0 bg-white/15 transition-all duration-300"
+                        style={{ width: `${pct}%` }}
+                      />
+                      <div className="relative flex items-center justify-between gap-2 text-xs font-semibold">
+                        <span className="truncate flex items-center gap-1.5">
+                          {votedByMe && <Check className="w-3.5 h-3.5 shrink-0" />}
+                          <span>{opt.text}</span>
+                        </span>
+                        <span className="font-mono tabular-nums shrink-0">
+                          {pct}% · {opt.votes.length}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[11px] opacity-75 font-mono tabular-nums">
+                {totalVotes} {totalVotes === 1 ? 'vote' : 'votes'}
+              </p>
+            </div>
+          );
+        } catch {
+          return <span className="text-xs">Poll unavailable</span>;
+        }
+      }
+      case MessageType.FILE:
+        try {
+          const f = JSON.parse(msg.content);
+          return (
+            <div className="flex items-center gap-3 p-3 rounded-xl bg-black/10 border border-black/10">
+              <FileText className="w-6 h-6 shrink-0 opacity-85" />
+              <div className="flex-1 min-w-0">
+                <p className="text-xs font-semibold truncate">{f.name}</p>
+                <p className="text-[11px] opacity-70 tabular-nums">{(f.size / 1024).toFixed(1)} KB</p>
+              </div>
+              <a
+                href={f.data}
+                download={f.name}
+                aria-label={`Download ${f.name}`}
+                className="min-w-[36px] min-h-[36px] flex items-center justify-center hover:bg-black/15 rounded-lg transition-colors"
+              >
+                <Download className="w-4 h-4" />
+              </a>
+            </div>
+          );
+        } catch {
+          return <span className="text-xs">Unable to read attachment</span>;
+        }
+      default:
+        return (
+          <p className="whitespace-pre-wrap leading-relaxed text-sm font-medium break-words">
+            {msg.content}
+            {msg.isEdited && <span className="ml-1.5 text-[11px] opacity-65">(edited)</span>}
+          </p>
+        );
+    }
+  };
+
+  const activeBots = (currentRoom?.activeBots || []).filter((b) => b !== BotType.MODERATOR);
+  const bgStyle = getChatBgStyle(chatBg);
+
   return (
-    <div className={`flex flex-col h-full ${t.bg} transition-all duration-300 relative overflow-hidden`}>
-      {/* Background Layers */}
+    <div className={`flex flex-col h-full w-full ${t.bg} transition-colors duration-300 relative overflow-hidden`}>
       {theme === 'matrix' && <MatrixBackground />}
       {theme === 'midnight' && !chatBg && <StarfieldBackground />}
-      
-      {chatBg && (
-        <div 
-          className="absolute inset-0 opacity-25 pointer-events-none transition-all duration-1000 z-0 bg-center bg-cover" 
-          style={{ backgroundImage: `url(${chatBg})` }}
-        ></div>
-      )}
-      
-      <header className={`${t.card} p-4 border-b ${t.border} flex items-center justify-between z-20 shadow-lg backdrop-blur-xl bg-opacity-90`}>
-        <div className="flex items-center space-x-3">
-          <button onClick={leaveRoom} className={`p-2 ${t.text} rounded-xl transition hover:bg-black/5 active:scale-90`}>
-            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2.5} stroke="currentColor" className="w-5 h-5"><path strokeLinecap="round" strokeLinejoin="round" d="M10.5 19.5L3 12m0 0l7.5-7.5M3 12h18" /></svg>
+
+      {bgStyle && <div className="absolute inset-0 pointer-events-none z-0" style={bgStyle} />}
+
+      {/* Compact Sticky Header */}
+      <header
+        className={`${t.card} px-3 sm:px-4 h-16 border-b ${t.border} flex items-center justify-between gap-2 z-20 shrink-0`}
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <button
+            onClick={leaveRoom}
+            aria-label="Leave room"
+            className={`lg:hidden min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/5 ${t.text} transition-colors`}
+          >
+            <ArrowLeft className="w-5 h-5" />
           </button>
-          <div className="flex flex-col">
-            <h1 className={`font-black text-base ${t.text} leading-none mb-1 truncate max-w-[120px]`}>{currentRoom?.name}</h1>
-            <div className="flex items-center space-x-1.5">
-                <span className={`w-2 h-2 rounded-full ${isConnected ? 'bg-green-500 shadow-[0_0_8px_#22c55e]' : 'bg-orange-500 animate-pulse shadow-[0_0_8px_#f97316]'}`}></span>
-                <span className={`text-[8px] font-black uppercase tracking-widest opacity-60 ${t.text}`}>
-                  {isConnected ? `${peers.length + 1} ONLINE` : 'WAITING FOR PEER'}
-                </span>
+          <button
+            onClick={() => setShowRoomInfo(true)}
+            className="text-left min-w-0 rounded-xl px-2 py-1 hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+          >
+            <h1 className={`font-bold text-sm sm:text-base ${t.text} truncate`}>
+              {currentRoom?.name}
+            </h1>
+            <div className={`flex items-center gap-1.5 text-xs ${t.muted}`}>
+              {wsConnected ? (
+                <Wifi className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+              ) : (
+                <WifiOff className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+              )}
+              <span className="tabular-nums truncate">
+                {wsConnected ? `${onlineCount} online` : 'Reconnecting...'}
+              </span>
+              <span aria-hidden="true" className="hidden sm:inline">
+                ·
+              </span>
+              <span className="font-mono hidden sm:inline">{currentRoom?.id}</span>
             </div>
-          </div>
+          </button>
         </div>
-        <div className="flex items-center space-x-2">
-            <button 
-              onClick={handleCopyCode}
-              className={`flex items-center space-x-2 px-3 py-1.5 rounded-xl border ${t.border} ${copied ? 'bg-green-500 text-white' : 'bg-black/5 ' + t.text} transition-all active:scale-95`}
+
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            onClick={() => {
+              setShowSearch(!showSearch);
+              setSearchQuery('');
+            }}
+            aria-label="Search messages"
+            className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl transition-colors ${
+              showSearch ? 'bg-[#007BFF] text-white' : `hover:bg-black/5 dark:hover:bg-white/5 ${t.text}`
+            }`}
+          >
+            <Search className="w-4 h-4" />
+          </button>
+
+          <button
+            onClick={() => setShowResources(true)}
+            aria-label="Open shared resources"
+            className={`relative min-h-[40px] px-2.5 rounded-xl border ${t.border} ${t.surface} ${t.text} text-xs font-semibold hover:opacity-85 transition-opacity flex items-center gap-1.5 whitespace-nowrap`}
+          >
+            <FolderOpen className="w-4 h-4 text-[#007BFF]" />
+            <span className="hidden md:inline">Resources</span>
+            {resourceBadgeCount > 0 && (
+              <span className="font-mono tabular-nums">{resourceBadgeCount}</span>
+            )}
+          </button>
+
+          <button
+            onClick={() => setShowRoomInfo(true)}
+            aria-label="Room members and info"
+            className={`hidden sm:flex min-w-[40px] min-h-[40px] items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/5 ${t.text}`}
+          >
+            <Users className="w-4 h-4" />
+          </button>
+
+          {isRoomAdmin && (
+            <button
+              onClick={() => setShowBotControl(true)}
+              aria-label="Manage AI assistants"
+              className={`min-h-[40px] px-2.5 rounded-xl border ${t.border} ${t.surface} ${t.text} text-xs font-semibold hover:opacity-85 transition-opacity flex items-center gap-1.5 whitespace-nowrap`}
             >
-              <span className="text-[10px] font-black tracking-tighter">{copied ? 'COPIED!' : currentRoom?.id}</span>
-              {!copied && <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-3 h-3"><path strokeLinecap="round" strokeLinejoin="round" d="M15.75 17.25v3.375c0 .621-.504 1.125-1.125 1.125h-9.75a1.125 1.125 0 01-1.125-1.125V7.875c0-.621.504-1.125 1.125-1.125H6.75a9.06 9.06 0 011.5.124m7.5 10.376h3.375c.621 0 1.125-.504 1.125-1.125V11.25c0-4.46-3.243-8.161-7.5-8.876a9.06 9.06 0 00-1.5-.124H9.375c-.621 0-1.125.504-1.125 1.125v3.5m7.5 10.375H9.375a1.125 1.125 0 01-1.125-1.125v-9.25m12 6.625v-1.875a3.375 3.375 0 00-3.375-3.375h-1.5a1.125 1.125 0 01-1.125-1.125v-1.5a3.375 3.375 0 00-3.375-3.375H9.75" /></svg>}
+              <Bot className="w-4 h-4 text-[#007BFF]" />
+              <span className="hidden xl:inline">Assistants</span>
+              {currentRoom?.activeBots.length ? (
+                <span className="font-mono tabular-nums">{currentRoom.activeBots.length}</span>
+              ) : null}
             </button>
+          )}
+
+          <button
+            onClick={() => setShowNotifications(true)}
+            aria-label="Open notifications"
+            className={`relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/5 ${t.text} transition-colors`}
+          >
+            <Bell className="w-4 h-4" />
+            {unreadCount > 0 && (
+              <span className="absolute top-1.5 right-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#007BFF] text-white text-[10px] font-bold tabular-nums flex items-center justify-center">
+                {unreadCount > 9 ? '9+' : unreadCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            onClick={handleCopyCode}
+            aria-label="Copy room invite code"
+            className={`hidden sm:flex min-h-[40px] items-center gap-1.5 px-3 rounded-xl border ${t.border} ${
+              copied ? 'bg-emerald-600 text-white border-emerald-600' : `${t.surface} ${t.text}`
+            } text-xs font-semibold transition-colors whitespace-nowrap`}
+          >
+            {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+            <span className="font-mono">{copied ? 'Copied' : currentRoom?.id}</span>
+          </button>
         </div>
       </header>
 
-      <div className="flex-1 overflow-y-auto px-4 py-8 space-y-6 z-10 scroll-smooth" onClick={() => { setContextMenu(null); setShowAttachMenu(false); }}>
-        {!isConnected && messages.length === 0 && (
-          <div className="flex flex-col items-center justify-center h-full space-y-6 animate-pop-in">
-            <div className={`p-8 rounded-[2.5rem] ${t.card} border-2 border-dashed ${t.border} text-center shadow-2xl backdrop-blur-md bg-opacity-80 max-w-xs mx-auto`}>
-               <div className="w-16 h-16 bg-cheza-blue/10 rounded-2xl flex items-center justify-center text-3xl mx-auto mb-4 animate-bounce-short">📡</div>
-               <h3 className={`text-xl font-black mb-2 ${t.text}`}>Invite Your Friend</h3>
-               <p className={`text-xs opacity-50 font-bold mb-6 leading-relaxed ${t.text}`}>Share this 6-character short code to start a secure P2P handshake.</p>
-               
-               <div className="relative group mb-6" onClick={handleCopyCode}>
-                  <div className={`p-5 rounded-2xl bg-black/5 font-black text-3xl tracking-[0.2em] border-2 border-transparent group-hover:border-cheza-blue transition-all cursor-pointer ${t.text}`}>
-                    {currentRoom?.id}
-                  </div>
-                  <div className="absolute -top-3 left-1/2 -translate-x-1/2 bg-cheza-blue text-white text-[8px] px-2 py-1 rounded-full font-black uppercase tracking-widest opacity-0 group-hover:opacity-100 transition-opacity">Copy Code</div>
-               </div>
+      {/* Search Bar */}
+      {showSearch && (
+        <div className={`px-4 py-2.5 border-b ${t.border} ${t.card} z-20 flex items-center gap-2`}>
+          <Search className={`w-4 h-4 ${t.muted} shrink-0`} />
+          <input
+            type="text"
+            autoFocus
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search messages or senders in this room..."
+            className={`flex-1 bg-transparent text-xs font-medium outline-none ${t.text}`}
+          />
+          {searchQuery && (
+            <span className={`text-xs font-mono tabular-nums ${t.muted}`}>
+              {displayedMessages.length} matches
+            </span>
+          )}
+          <button
+            onClick={() => {
+              setShowSearch(false);
+              setSearchQuery('');
+            }}
+            aria-label="Close search"
+            className={`p-1 rounded-lg hover:bg-black/5 ${t.muted}`}
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
-               <button 
-                onClick={handleCopyCode}
-                className="w-full py-3 bg-cheza-blue text-white rounded-xl font-black text-xs uppercase tracking-widest shadow-lg active:scale-95 transition-all"
-               >
-                 {copied ? 'Copied Successfully!' : 'Copy Invite Code'}
-               </button>
+      {/* Pinned Message Banner */}
+      {pinnedMessages.length > 0 && (
+        <div
+          className={`px-4 py-2 border-b ${t.border} ${t.surface} z-10 flex items-center justify-between gap-3`}
+        >
+          <button
+            onClick={() => scrollToMessage(pinnedMessages[pinnedMessages.length - 1].id)}
+            className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
+          >
+            <Pin className="w-3.5 h-3.5 text-[#007BFF] shrink-0" />
+            <div className="min-w-0">
+              <span className={`text-xs font-semibold mr-1.5 ${t.text}`}>
+                Pinned · {pinnedMessages[pinnedMessages.length - 1].senderName}:
+              </span>
+              <span className={`text-xs truncate ${t.muted}`}>
+                {pinnedMessages[pinnedMessages.length - 1].type === MessageType.POLL
+                  ? 'Interactive poll'
+                  : pinnedMessages[pinnedMessages.length - 1].content}
+              </span>
             </div>
-            <p className={`text-[10px] font-black uppercase tracking-[0.3em] opacity-30 ${t.text}`}>Searching for signal...</p>
+          </button>
+          <button
+            onClick={() => togglePin(pinnedMessages[pinnedMessages.length - 1].id)}
+            aria-label="Unpin message"
+            className={`min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg hover:bg-black/5 ${t.muted}`}
+          >
+            <PinOff className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Message Feed */}
+      <div
+        ref={scrollContainerRef}
+        onScroll={handleScroll}
+        className="flex-1 overflow-y-auto px-4 sm:px-6 py-6 space-y-4 z-10 scroll-smooth relative"
+        onClick={() => {
+          setContextMenu(null);
+          setShowAttachMenu(false);
+        }}
+      >
+        {displayedMessages.length === 0 && (
+          <div className="flex flex-col items-center justify-center h-full animate-pop-in">
+            {searchQuery.trim() ? (
+              <p className={`text-sm ${t.muted}`}>No messages match "{searchQuery}".</p>
+            ) : (
+              <div className={`p-7 rounded-3xl ${t.card} border ${t.border} text-center shadow-sm max-w-sm w-full`}>
+                <div className="w-12 h-12 bg-blue-500/10 text-[#007BFF] rounded-2xl flex items-center justify-center mx-auto mb-4">
+                  <Copy className="w-5 h-5" />
+                </div>
+                <h3 className={`text-lg font-bold mb-1.5 ${t.text}`}>Invite others to this room</h3>
+                <p className={`text-xs ${t.muted} mb-5 leading-relaxed`}>
+                  Share this code so friends can join immediately, or start posting messages, files, voice notes, and polls.
+                </p>
+
+                <button
+                  onClick={handleCopyCode}
+                  className={`w-full p-4 rounded-2xl ${t.surface} border ${t.border} hover:border-[#007BFF] transition-colors mb-3`}
+                >
+                  <span className={`font-mono font-bold text-2xl tracking-[0.2em] ${t.text}`}>
+                    {currentRoom?.id}
+                  </span>
+                </button>
+
+                <button
+                  onClick={handleCopyCode}
+                  className="w-full min-h-[44px] py-2.5 px-4 bg-[#007BFF] hover:bg-blue-600 text-white rounded-xl font-semibold text-sm transition-colors flex items-center justify-center gap-2"
+                >
+                  {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                  <span>{copied ? 'Code copied' : 'Copy invite code'}</span>
+                </button>
+              </div>
+            )}
           </div>
         )}
 
-        {messages.map((msg, i) => {
+        {displayedMessages.map((msg) => {
           const isMe = msg.senderId === currentUser?.id;
-          const repliedMsg = msg.replyTo ? messages.find(m => m.id === msg.replyTo) : null;
+          const repliedMsg = msg.replyTo ? messages.find((m) => m.id === msg.replyTo) : null;
+          const reactionEntries = Object.entries(msg.reactions || {}) as [string, string[]][];
+
           return (
-            <div key={msg.id} className={`flex w-full ${isMe ? 'justify-end' : 'justify-start'} group/msg transition-all duration-300`}>
-              <div 
-                className={`max-w-[85%] flex flex-col ${isMe ? 'items-end' : 'items-start'}`}
-                onContextMenu={(e) => { e.preventDefault(); setContextMenu({ x: e.clientX, y: e.clientY, msg }); }}
+            <div
+              id={`msg-${msg.id}`}
+              key={msg.id}
+              className={`flex w-full ${isMe ? 'justify-end' : 'justify-start'} group/msg`}
+            >
+              <div
+                className={`max-w-[85%] sm:max-w-[70%] flex flex-col ${isMe ? 'items-end' : 'items-start'}`}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setContextMenu({ x: e.clientX, y: e.clientY, msg });
+                }}
               >
                 {repliedMsg && (
-                    <div className={`mb-1 px-3 py-2 rounded-t-2xl text-[10px] bg-black/10 border-l-4 border-cheza-blue opacity-80 max-w-full truncate ${t.text} backdrop-blur-sm`}>
-                        <span className="font-black text-cheza-blue mr-1">{repliedMsg.senderName}:</span>{repliedMsg.content}
-                    </div>
+                  <div
+                    className={`mb-1 px-3 py-1.5 rounded-xl text-xs ${t.surface} border ${t.border} max-w-full truncate ${t.muted}`}
+                  >
+                    <span className={`font-semibold mr-1.5 ${t.text}`}>{repliedMsg.senderName}:</span>
+                    {repliedMsg.content}
+                  </div>
                 )}
-                <div className={`relative px-4 py-3 rounded-2xl shadow-sm transition-all duration-200 transform hover:scale-[1.01] ${isMe ? t.bubbleMe + ' rounded-tr-none' : t.bubbleThem + ' rounded-tl-none'} backdrop-blur-md bg-opacity-95`}>
-                  {!isMe && <p className={`text-[10px] font-black mb-1.5 uppercase tracking-tighter ${theme === 'matrix' ? 'text-green-300' : 'text-cheza-blue'}`}>{msg.senderName}</p>}
+
+                <div
+                  className={`relative px-4 py-3 rounded-2xl ${
+                    isMe ? `${t.bubbleMe} rounded-tr-sm` : `${t.bubbleThem} rounded-tl-sm`
+                  }`}
+                >
+                  {!isMe && (
+                    <div className="flex items-center gap-1.5 mb-1">
+                      {msg.isBot && msg.botType && (
+                        <BotIcon type={msg.botType} className="w-3.5 h-3.5 text-emerald-500" />
+                      )}
+                      <p
+                        className={`text-xs font-semibold ${
+                          msg.isBot
+                            ? 'text-emerald-500'
+                            : theme === 'matrix'
+                              ? 'text-emerald-300'
+                              : 'text-[#007BFF]'
+                        }`}
+                      >
+                        {msg.senderName}
+                      </p>
+                    </div>
+                  )}
+
                   {renderMessageContent(msg)}
-                  <div className={`text-[8px] mt-1.5 flex justify-end opacity-40 font-black uppercase tracking-widest`}>
-                    {new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+
+                  <div className="mt-1.5 flex items-center justify-end gap-1.5">
+                    {msg.isPinned && <Pin className="w-3 h-3 opacity-75" />}
+                    <span className="text-[11px] opacity-65 font-mono tabular-nums">
+                      {new Date(msg.timestamp).toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </span>
                   </div>
                 </div>
+
+                {reactionEntries.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 mt-1.5">
+                    {reactionEntries.map(([key, userIds]) => (
+                      <button
+                        key={key}
+                        onClick={() => addReaction(msg.id, key)}
+                        className={`px-2 py-1 rounded-lg border ${t.border} ${t.card} flex items-center gap-1.5 hover:opacity-80 transition-opacity`}
+                      >
+                        <ReactionIcon reactionKey={key} className="w-3.5 h-3.5" />
+                        <span className={`text-xs font-mono tabular-nums ${t.text}`}>
+                          {userIds.length}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           );
         })}
+
         {Object.values(typingUsers).length > 0 && (
-            <div className={`flex items-center space-x-2 px-2 animate-pulse`}>
-                <div className="flex space-x-1">
-                  <div className="w-1 h-1 bg-cheza-blue rounded-full animate-bounce"></div>
-                  <div className="w-1 h-1 bg-cheza-blue rounded-full animate-bounce [animation-delay:0.2s]"></div>
-                  <div className="w-1 h-1 bg-cheza-blue rounded-full animate-bounce [animation-delay:0.4s]"></div>
-                </div>
-                <span className={`text-[8px] font-black uppercase tracking-widest opacity-40 ${t.text}`}>Typing...</span>
-            </div>
+          <div className={`px-1 text-xs ${t.muted}`}>
+            {Object.values(typingUsers).join(', ')} typing...
+          </div>
         )}
         <div ref={messagesEndRef} />
       </div>
 
-      {contextMenu && (
-          <div className={`fixed z-[100] ${t.card} shadow-2xl rounded-2xl p-1.5 border ${t.border} backdrop-blur-2xl bg-opacity-90 animate-pop-in`} style={{ left: Math.min(contextMenu.x, window.innerWidth - 180), top: Math.min(contextMenu.y, window.innerHeight - 150) }}>
-              <button onClick={() => handleReply(contextMenu.msg)} className={`w-full text-left px-5 py-3 text-xs font-black uppercase tracking-widest ${t.text} hover:bg-black/5 rounded-xl transition`}>Reply</button>
-              {contextMenu.msg.senderId === currentUser?.id && !contextMenu.msg.isDeleted && (
-                  <>
-                      <button onClick={() => handleEdit(contextMenu.msg)} className={`w-full text-left px-5 py-3 text-xs font-black uppercase tracking-widest ${t.text} hover:bg-black/5 rounded-xl transition`}>Edit</button>
-                      <button onClick={() => handleDelete(contextMenu.msg)} className="w-full text-left px-5 py-3 text-xs font-black uppercase tracking-widest text-red-500 hover:bg-red-50 rounded-xl transition">Delete</button>
-                  </>
-              )}
-          </div>
+      {/* Scroll to Latest Floating Button */}
+      {hasUnreadBelow && (
+        <button
+          onClick={() => scrollToBottom('smooth')}
+          className="absolute bottom-24 right-5 z-30 min-h-[40px] px-3.5 py-2 rounded-xl bg-[#007BFF] text-white text-xs font-semibold shadow-lg flex items-center gap-1.5 hover:bg-blue-600 transition-colors"
+        >
+          <ArrowDown className="w-4 h-4" />
+          <span>New messages</span>
+        </button>
       )}
 
-      <div className={`p-4 ${t.card} border-t ${t.border} z-20 backdrop-blur-xl bg-opacity-95 shadow-[0_-10px_30px_rgba(0,0,0,0.05)]`}>
-        {replyTo && (
-            <div className="mb-3 p-3 bg-black/5 rounded-2xl flex items-center justify-between border-l-4 border-cheza-blue animate-slide-up backdrop-blur-md">
-                <div className="truncate flex-1">
-                    <p className="text-[9px] font-black text-cheza-blue uppercase tracking-widest mb-0.5">Replying to {replyTo.senderName}</p>
-                    <p className={`text-xs truncate opacity-70 font-bold ${t.text}`}>{replyTo.content}</p>
-                </div>
-                <button onClick={() => setReplyTo(null)} className={`ml-3 p-1.5 rounded-full hover:bg-black/5 ${t.text}`}>✕</button>
+      {/* Context Menu */}
+      {contextMenu && (
+        <div
+          className={`fixed z-[100] ${t.card} shadow-xl rounded-2xl p-1.5 border ${t.border} animate-pop-in min-w-[205px]`}
+          style={{
+            left: Math.min(contextMenu.x, window.innerWidth - 220),
+            top: Math.min(contextMenu.y, window.innerHeight - 265),
+          }}
+        >
+          {!contextMenu.msg.isDeleted && (
+            <div className={`flex items-center justify-between px-1.5 py-1.5 border-b ${t.border} mb-1`}>
+              {REACTION_ITEMS.map((item) => (
+                <button
+                  key={item.key}
+                  aria-label={item.label}
+                  onClick={() => {
+                    addReaction(contextMenu.msg.id, item.key);
+                    setContextMenu(null);
+                  }}
+                  className="min-w-[36px] min-h-[36px] flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/5 rounded-lg transition-colors"
+                >
+                  <ReactionIcon reactionKey={item.key} className="w-4 h-4" />
+                </button>
+              ))}
             </div>
-        )}
-        
-        <div className={`flex items-end space-x-3`}>
-          <div className="relative">
-            <button 
-              onClick={() => isConnected && setShowAttachMenu(!showAttachMenu)} 
-              className={`p-3 rounded-2xl hover:bg-black/5 transition-all text-xl active:scale-75 ${t.text} ${!isConnected && 'opacity-20'}`}
-              disabled={!isConnected}
+          )}
+          {!contextMenu.msg.isDeleted && (
+            <button
+              onClick={() => {
+                togglePin(contextMenu.msg.id);
+                setContextMenu(null);
+              }}
+              className={`w-full text-left px-3 py-2.5 text-xs font-medium ${t.text} hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors flex items-center gap-2.5`}
             >
-              📎
+              {contextMenu.msg.isPinned ? <PinOff className="w-4 h-4" /> : <Pin className="w-4 h-4" />}
+              <span>{contextMenu.msg.isPinned ? 'Unpin' : 'Pin message'}</span>
             </button>
-            {showAttachMenu && (
-                <div className={`absolute bottom-16 left-0 ${t.card} shadow-3xl rounded-3xl p-2 w-48 border ${t.border} animate-slide-up flex flex-col z-50 backdrop-blur-2xl`}>
-                    {[
-                      { icon: '🖼️', label: 'Photo', id: 'f-img', accept: 'image/*', type: MessageType.IMAGE },
-                      { icon: '🎥', label: 'Video', id: 'f-vid', accept: 'video/*', type: MessageType.VIDEO },
-                      { icon: '📄', label: 'File', id: 'f-doc', accept: '*', type: MessageType.FILE }
-                    ].map(btn => (
-                      <button key={btn.id} onClick={() => document.getElementById(btn.id)?.click()} className={`flex items-center p-3 space-x-4 hover:bg-black/5 rounded-xl transition group active:scale-95`}>
-                          <span className="text-xl transition-transform group-hover:scale-110">{btn.icon}</span> 
-                          <span className={`text-[10px] font-black uppercase tracking-widest ${t.text}`}>{btn.label}</span>
-                          <input id={btn.id} type="file" accept={btn.accept} className="hidden" onChange={(e) => handleFileSelect(e, btn.type)} />
+          )}
+          <button
+            onClick={() => handleReply(contextMenu.msg)}
+            className={`w-full text-left px-3 py-2.5 text-xs font-medium ${t.text} hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors flex items-center gap-2.5`}
+          >
+            <Reply className="w-4 h-4" />
+            <span>Reply</span>
+          </button>
+          {contextMenu.msg.senderId === currentUser?.id &&
+            !contextMenu.msg.isDeleted &&
+            contextMenu.msg.type === MessageType.TEXT && (
+              <button
+                onClick={() => handleEdit(contextMenu.msg)}
+                className={`w-full text-left px-3 py-2.5 text-xs font-medium ${t.text} hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors flex items-center gap-2.5`}
+              >
+                <Pencil className="w-4 h-4" />
+                <span>Edit</span>
+              </button>
+            )}
+          {contextMenu.msg.senderId === currentUser?.id && !contextMenu.msg.isDeleted && (
+            <button
+              onClick={() => handleDelete(contextMenu.msg)}
+              className="w-full text-left px-3 py-2.5 text-xs font-medium text-rose-500 hover:bg-rose-500/10 rounded-xl transition-colors flex items-center gap-2.5"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>Delete</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Composer */}
+      <div className={`px-4 py-3 ${t.card} border-t ${t.border} z-20 shrink-0`}>
+        {aiError && (
+          <div className="mb-2.5 px-3 py-2 rounded-xl bg-rose-500/10 text-rose-500 text-xs font-medium flex justify-between items-center">
+            <span>{aiError}</span>
+            <button onClick={() => setAiError(null)} aria-label="Dismiss error" className="ml-2 p-1">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {activeBots.length > 0 && (
+          <div className="flex items-center gap-2 overflow-x-auto pb-2.5 scrollbar-hide">
+            {activeBots.map((botKey) => {
+              const bot = BOTS[botKey];
+              const busy = isBotThinking === botKey;
+              return (
+                <button
+                  key={botKey}
+                  onClick={() => handleTriggerBot(botKey)}
+                  disabled={!!isBotThinking}
+                  className={`shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border ${t.border} ${t.surface} hover:border-[#007BFF] transition-colors ${t.text} disabled:opacity-40 whitespace-nowrap`}
+                >
+                  {busy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <BotIcon type={botKey} className="w-3.5 h-3.5 text-[#007BFF]" />
+                  )}
+                  <span>{busy ? 'Thinking...' : bot.name}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {replyTo && (
+          <div
+            className={`mb-2.5 p-3 ${t.surface} rounded-xl border ${t.border} flex items-center justify-between gap-3 animate-slide-up`}
+          >
+            <div className="truncate flex-1">
+              <p className="text-xs font-semibold text-[#007BFF]">Replying to {replyTo.senderName}</p>
+              <p className={`text-xs truncate ${t.muted}`}>{replyTo.content}</p>
+            </div>
+            <button
+              onClick={() => setReplyTo(null)}
+              aria-label="Cancel reply"
+              className={`min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg hover:bg-black/5 ${t.text}`}
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {isRecording ? (
+          <div className={`flex items-center justify-between gap-3 px-4 py-2 rounded-2xl ${t.surface} border border-rose-500/40`}>
+            <div className="flex items-center gap-2.5">
+              <Mic className="w-4 h-4 text-rose-500" />
+              <span className={`text-xs font-semibold ${t.text}`}>Recording voice note</span>
+              <span className={`text-xs font-mono tabular-nums ${t.muted}`}>
+                {formatSeconds(recordSeconds)}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => stopVoiceRecording(true)}
+                className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold ${t.muted} hover:bg-black/5`}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => stopVoiceRecording(false)}
+                className="min-h-[40px] px-3.5 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-semibold flex items-center gap-1.5"
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+                <span>Send</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-end gap-2">
+            <div className="relative">
+              <button
+                onClick={() => setShowAttachMenu(!showAttachMenu)}
+                aria-label="Attach or create"
+                className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/5 transition-colors ${t.text}`}
+              >
+                <Paperclip className="w-5 h-5" />
+              </button>
+              {showAttachMenu && (
+                <div
+                  className={`absolute bottom-14 left-0 ${t.card} shadow-xl rounded-2xl p-1.5 w-48 border ${t.border} animate-slide-up flex flex-col z-50`}
+                >
+                  {[
+                    { icon: ImageIcon, label: 'Photo', id: 'f-img', accept: 'image/*', type: MessageType.IMAGE },
+                    { icon: Film, label: 'Video', id: 'f-vid', accept: 'video/*', type: MessageType.VIDEO },
+                    { icon: FileText, label: 'Document', id: 'f-doc', accept: '*', type: MessageType.FILE },
+                  ].map((btn) => {
+                    const Icon = btn.icon;
+                    return (
+                      <button
+                        key={btn.id}
+                        onClick={() => document.getElementById(btn.id)?.click()}
+                        className={`min-h-[44px] flex items-center px-3 gap-3 hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors ${t.text}`}
+                      >
+                        <Icon className="w-4 h-4 text-[#007BFF]" />
+                        <span className="text-xs font-medium">{btn.label}</span>
+                        <input
+                          id={btn.id}
+                          type="file"
+                          accept={btn.accept}
+                          className="hidden"
+                          onChange={(e) => handleFileSelect(e, btn.type)}
+                        />
                       </button>
-                    ))}
+                    );
+                  })}
+                  <div className={`my-1 border-t ${t.border}`} />
+                  <button
+                    onClick={() => {
+                      setShowAttachMenu(false);
+                      setShowPollModal(true);
+                    }}
+                    className={`min-h-[44px] flex items-center px-3 gap-3 hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors ${t.text}`}
+                  >
+                    <BarChart3 className="w-4 h-4 text-emerald-500" />
+                    <span className="text-xs font-medium">Create poll</span>
+                  </button>
+                  <button
+                    onClick={() => {
+                      setShowAttachMenu(false);
+                      setShowResources(true);
+                    }}
+                    className={`min-h-[44px] flex items-center px-3 gap-3 hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors ${t.text}`}
+                  >
+                    <FolderOpen className="w-4 h-4 text-amber-500" />
+                    <span className="text-xs font-medium">Share resource</span>
+                  </button>
                 </div>
+              )}
+            </div>
+
+            <div
+              className={`${t.input} rounded-2xl flex-1 flex items-center px-4 py-1 border ${t.border} focus-within:border-[#007BFF] transition-colors`}
+            >
+              <textarea
+                rows={1}
+                value={inputText}
+                onChange={(e) => {
+                  setInputText(e.target.value);
+                  sendTypingSignal(true);
+                  if (typingTimeoutRef.current) window.clearTimeout(typingTimeoutRef.current);
+                  typingTimeoutRef.current = window.setTimeout(() => sendTypingSignal(false), 1800);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    handleSend();
+                  }
+                }}
+                placeholder={editingId ? 'Edit message...' : 'Write a message...'}
+                className={`flex-1 bg-transparent py-2.5 outline-none text-sm font-medium placeholder:opacity-50 resize-none max-h-32 ${t.text}`}
+              />
+              {inputText.trim() && (
+                <button
+                  type="button"
+                  onClick={handlePolishDraft}
+                  disabled={isPolishing}
+                  aria-label="Polish message with AI"
+                  className="ml-2 min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[#007BFF] hover:bg-blue-500/10 transition-colors disabled:opacity-40"
+                  title="Polish message"
+                >
+                  {isPolishing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+                </button>
+              )}
+            </div>
+
+            {inputText.trim() ? (
+              <button
+                onClick={handleSend}
+                aria-label="Send message"
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-2xl bg-[#007BFF] hover:bg-blue-600 text-white transition-colors"
+              >
+                <Send className="w-4 h-4" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={startVoiceRecording}
+                aria-label="Record voice note"
+                className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-2xl ${t.surface} border ${t.border} ${t.text} hover:border-[#007BFF] transition-colors`}
+              >
+                <Mic className="w-4 h-4" />
+              </button>
             )}
           </div>
-          <div className={`${t.input} rounded-2xl flex-1 flex items-center px-4 py-1.5 border ${t.border} shadow-inner transition-all focus-within:ring-2 focus-within:ring-cheza-blue focus-within:ring-opacity-20`}>
-            <textarea 
-              rows={1}
-              value={inputText} 
-              onChange={(e) => { 
-                setInputText(e.target.value); 
-                if (isConnected) sendTypingSignal(true); 
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  handleSend();
-                }
-              }}
-              placeholder={isConnected ? "Message..." : "Waiting for peer..."} 
-              className={`flex-1 bg-transparent py-2.5 outline-none text-sm font-bold placeholder:opacity-30 resize-none max-h-32 ${t.text}`}
-              disabled={!isConnected}
-            />
-          </div>
-          <button 
-            onClick={handleSend} 
-            disabled={!inputText.trim() || !isConnected} 
-            className={`p-3.5 rounded-2xl shadow-xl transition-all transform active:scale-90 ${inputText.trim() && isConnected ? t.accent + ' text-white hover:brightness-110' : 'bg-gray-200 text-gray-400 grayscale'}`}
-          >
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" className="w-5 h-5"><path d="M3.478 2.405a.75.75 0 00-.926.94l2.432 7.905H13.5a.75.75 0 010 1.5H4.984l-2.432 7.905a.75.75 0 00.926.94 60.519 60.519 0 0018.445-8.986.75.75 0 000-1.218A60.517 60.517 0 003.478 2.405z" /></svg>
-          </button>
-        </div>
+        )}
       </div>
 
+      {showBotControl && <BotControl onClose={() => setShowBotControl(false)} />}
+      {showNotifications && <NotificationCenter onClose={() => setShowNotifications(false)} />}
+      {showResources && <ResourceVaultModal onClose={() => setShowResources(false)} />}
+      {showPollModal && <PollModal onClose={() => setShowPollModal(false)} />}
+      {showRoomInfo && <RoomInfoModal onClose={() => setShowRoomInfo(false)} />}
+
       {imageToEdit && (
-         <div className="fixed inset-0 z-[100] bg-black/90 backdrop-blur-xl flex items-center justify-center p-6 animate-fade-in">
-            <div className={`${t.card} rounded-[2.5rem] p-8 w-full max-w-sm shadow-3xl border ${t.border}`}>
-                <div className="relative group rounded-2xl overflow-hidden mb-6 shadow-2xl bg-black">
-                    <img src={imageToEdit.content} className="w-full h-48 object-contain" />
-                </div>
-                <input 
-                    type="text" value={editPrompt} onChange={e => setEditPrompt(e.target.value)} 
-                    placeholder="Describe changes..." 
-                    className={`w-full p-4 bg-black/5 rounded-xl mb-6 font-bold outline-none border-2 border-transparent focus:border-cheza-blue transition-all text-sm ${t.text}`} 
+        <div className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className={`${t.card} rounded-3xl p-6 w-full max-w-sm border ${t.border} shadow-2xl`}>
+            <h3 className={`text-base font-bold mb-3 ${t.text}`}>Edit image with AI</h3>
+            <div className="rounded-2xl overflow-hidden mb-4 bg-black">
+              {imageToEdit.content ? (
+                <img
+                  src={imageToEdit.content}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-48 object-contain"
+                  alt="Preview to edit"
                 />
-                <div className="flex space-x-3">
-                    <button onClick={() => setImageToEdit(null)} className={`flex-1 py-3 font-black text-xs uppercase tracking-widest ${t.text} opacity-50`}>Cancel</button>
-                    <button 
-                      onClick={async () => {
-                          setIsEditingImage(true);
-                          const res = await editChatImage(imageToEdit.content, editPrompt);
-                          if (res) sendMessage(res, MessageType.IMAGE);
-                          setIsEditingImage(false); setImageToEdit(null);
-                      }} 
-                      disabled={isEditingImage || !editPrompt.trim()}
-                      className={`flex-1 py-3 bg-cheza-blue text-white rounded-xl font-black text-xs uppercase tracking-widest shadow-xl disabled:opacity-30`}
-                    >
-                      {isEditingImage ? 'Thinking...' : 'Magic Edit'}
-                    </button>
-                </div>
+              ) : null}
             </div>
-         </div>
+            <input
+              type="text"
+              value={editPrompt}
+              onChange={(e) => setEditPrompt(e.target.value)}
+              placeholder="Describe the changes..."
+              className={`w-full px-4 py-3 ${t.input} rounded-xl mb-5 text-sm font-medium outline-none border ${t.border} focus:border-[#007BFF] ${t.text}`}
+            />
+            <div className="flex gap-2.5">
+              <button
+                onClick={() => setImageToEdit(null)}
+                className={`flex-1 min-h-[44px] py-2.5 rounded-xl font-semibold text-sm ${t.surface} ${t.text}`}
+              >
+                Cancel
+              </button>
+              <button
+                onClick={async () => {
+                  setIsEditingImage(true);
+                  setAiError(null);
+                  try {
+                    await editImageWithAI(imageToEdit.content, editPrompt);
+                    setImageToEdit(null);
+                    setEditPrompt('');
+                  } catch (err: any) {
+                    setAiError(err?.message || 'Image edit failed');
+                  } finally {
+                    setIsEditingImage(false);
+                  }
+                }}
+                disabled={isEditingImage || !editPrompt.trim()}
+                className="flex-1 min-h-[44px] py-2.5 bg-[#007BFF] hover:bg-blue-600 text-white rounded-xl font-semibold text-sm disabled:opacity-40 flex items-center justify-center gap-2"
+              >
+                {isEditingImage ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wand2 className="w-4 h-4" />}
+                <span>{isEditingImage ? 'Editing...' : 'Apply'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

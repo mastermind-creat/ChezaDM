@@ -1,0 +1,240 @@
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+
+export type NotificationKind = 'message' | 'presence' | 'bot' | 'success' | 'error' | 'info';
+
+export interface AppNotification {
+  id: string;
+  kind: NotificationKind;
+  title: string;
+  body: string;
+  roomId?: string;
+  timestamp: number;
+  read: boolean;
+}
+
+export interface NotificationPrefs {
+  soundEnabled: boolean;
+  desktopEnabled: boolean;
+}
+
+interface NotifyInput {
+  kind: NotificationKind;
+  title: string;
+  body: string;
+  roomId?: string;
+  silent?: boolean;
+  skipInbox?: boolean;
+}
+
+interface NotificationContextType {
+  toasts: AppNotification[];
+  notifications: AppNotification[];
+  unreadCount: number;
+  prefs: NotificationPrefs;
+  desktopPermission: NotificationPermission | 'unsupported';
+  notify: (input: NotifyInput) => void;
+  dismissToast: (id: string) => void;
+  markAsRead: (id: string) => void;
+  markAllRead: () => void;
+  clearNotifications: () => void;
+  toggleSound: () => void;
+  requestDesktopPermission: () => Promise<void>;
+  toggleDesktopAlerts: () => Promise<void>;
+}
+
+const PREFS_KEY = 'cheza_notif_prefs';
+
+const NotificationContext = createContext<NotificationContextType | undefined>(undefined);
+
+function playNotificationChime(kind: NotificationKind) {
+  try {
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+
+    if (kind === 'error') {
+      osc.frequency.setValueAtTime(320, now);
+      osc.frequency.exponentialRampToValueAtTime(220, now + 0.14);
+    } else if (kind === 'message') {
+      osc.frequency.setValueAtTime(587.33, now);
+      osc.frequency.setValueAtTime(880, now + 0.08);
+    } else {
+      osc.frequency.setValueAtTime(659.25, now);
+    }
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.exponentialRampToValueAtTime(0.08, now + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.22);
+
+    setTimeout(() => {
+      ctx.close().catch(() => {});
+    }, 300);
+  } catch {
+    // Ignore audio context restrictions before user gesture
+  }
+}
+
+export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [toasts, setToasts] = useState<AppNotification[]>([]);
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [prefs, setPrefs] = useState<NotificationPrefs>(() => {
+    try {
+      const saved = localStorage.getItem(PREFS_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        return {
+          soundEnabled: typeof parsed.soundEnabled === 'boolean' ? parsed.soundEnabled : true,
+          desktopEnabled: typeof parsed.desktopEnabled === 'boolean' ? parsed.desktopEnabled : false,
+        };
+      }
+    } catch {
+      // ignore
+    }
+    return { soundEnabled: true, desktopEnabled: false };
+  });
+
+  const [desktopPermission, setDesktopPermission] = useState<NotificationPermission | 'unsupported'>(() =>
+    typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
+  );
+
+  const prefsRef = useRef(prefs);
+  useEffect(() => {
+    prefsRef.current = prefs;
+    try {
+      localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+    } catch {
+      // ignore
+    }
+  }, [prefs]);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const notify = useCallback(
+    ({ kind, title, body, roomId, silent = false, skipInbox = false }: NotifyInput) => {
+      const item: AppNotification = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        kind,
+        title,
+        body,
+        roomId,
+        timestamp: Date.now(),
+        read: false,
+      };
+
+      setToasts((prev) => [item, ...prev].slice(0, 3));
+      window.setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== item.id));
+      }, 4200);
+
+      if (!skipInbox) {
+        setNotifications((prev) => [item, ...prev].slice(0, 50));
+      }
+
+      if (!silent && prefsRef.current.soundEnabled && (kind === 'message' || kind === 'bot' || kind === 'error')) {
+        playNotificationChime(kind);
+      }
+
+      if (
+        prefsRef.current.desktopEnabled &&
+        typeof window !== 'undefined' &&
+        'Notification' in window &&
+        Notification.permission === 'granted' &&
+        document.hidden &&
+        (kind === 'message' || kind === 'bot')
+      ) {
+        try {
+          new Notification(title, {
+            body,
+            icon: '/icon.svg',
+            tag: roomId || 'chezadm',
+          });
+        } catch {
+          // ignore notification failure
+        }
+      }
+    },
+    []
+  );
+
+  const markAsRead = useCallback((id: string) => {
+    setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
+  }, []);
+
+  const markAllRead = useCallback(() => {
+    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+  }, []);
+
+  const clearNotifications = useCallback(() => {
+    setNotifications([]);
+  }, []);
+
+  const toggleSound = useCallback(() => {
+    setPrefs((prev) => ({ ...prev, soundEnabled: !prev.soundEnabled }));
+  }, []);
+
+  const requestDesktopPermission = useCallback(async () => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      setDesktopPermission('unsupported');
+      return;
+    }
+    const result = await Notification.requestPermission();
+    setDesktopPermission(result);
+    if (result === 'granted') {
+      setPrefs((prev) => ({ ...prev, desktopEnabled: true }));
+    }
+  }, []);
+
+  const toggleDesktopAlerts = useCallback(async () => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      setDesktopPermission('unsupported');
+      return;
+    }
+    if (Notification.permission !== 'granted') {
+      await requestDesktopPermission();
+      return;
+    }
+    setPrefs((prev) => ({ ...prev, desktopEnabled: !prev.desktopEnabled }));
+  }, [requestDesktopPermission]);
+
+  const unreadCount = notifications.filter((n) => !n.read).length;
+
+  return (
+    <NotificationContext.Provider
+      value={{
+        toasts,
+        notifications,
+        unreadCount,
+        prefs,
+        desktopPermission,
+        notify,
+        dismissToast,
+        markAsRead,
+        markAllRead,
+        clearNotifications,
+        toggleSound,
+        requestDesktopPermission,
+        toggleDesktopAlerts,
+      }}
+    >
+      {children}
+    </NotificationContext.Provider>
+  );
+};
+
+export const useNotifications = () => {
+  const ctx = useContext(NotificationContext);
+  if (!ctx) throw new Error('useNotifications must be used within NotificationProvider');
+  return ctx;
+};

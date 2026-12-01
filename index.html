@@ -1,24 +1,28 @@
-
 <!DOCTYPE html>
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <title>ChezaDM</title>
-    <meta name="description" content="Secure, fast, Kenyan-style messaging." />
-    
+    <meta name="description" content="A lightweight, mobile-first Kenyan PWA for private and group chats with AI-powered bots." />
+    <meta property="og:title" content="ChezaDM" />
+    <meta property="og:description" content="A lightweight, mobile-first Kenyan PWA for private and group chats with AI-powered bots." />
+
     <!-- PWA Meta Tags -->
     <meta name="theme-color" content="#007BFF" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="ChezaDM" />
-    
-    <link rel="apple-touch-icon" href="https://picsum.photos/id/1/180/180" />
+
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="apple-touch-icon" href="/icon.svg" />
     <link rel="manifest" href="/manifest.json" />
 
-    <!-- PeerJS for P2P -->
-    <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+    <!-- Typography: Plus Jakarta Sans & JetBrains Mono -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
 
     <!-- Tailwind CSS -->
     <script src="https://cdn.tailwindcss.com"></script>
@@ -32,27 +36,31 @@
                 blue: '#007BFF',
                 green: '#00E676',
                 yellow: '#FFC107',
-                black: '#121212',
-                light: '#F8F9FA',
+                black: '#0B111E',
+                light: '#F8FAFC',
               }
             },
             fontFamily: {
-              sans: ['Inter', 'sans-serif'],
+              sans: ['"Plus Jakarta Sans"', 'system-ui', 'sans-serif'],
+              mono: ['"JetBrains Mono"', 'monospace'],
             },
             animation: {
-              'bounce-short': 'bounce 0.5s infinite',
-              'slide-up': 'slideUp 0.3s ease-out',
-              'pop-in': 'popIn 0.2s ease-out',
-              'pulse-fast': 'pulse 1s cubic-bezier(0.4, 0, 0.6, 1) infinite',
+              'slide-up': 'slideUp 0.2s cubic-bezier(0.16, 1, 0.3, 1)',
+              'pop-in': 'popIn 0.18s cubic-bezier(0.16, 1, 0.3, 1)',
+              'toast-in': 'toastIn 0.22s cubic-bezier(0.16, 1, 0.3, 1)',
             },
             keyframes: {
               slideUp: {
-                '0%': { transform: 'translateY(100%)', opacity: '0' },
+                '0%': { transform: 'translateY(16px)', opacity: '0' },
                 '100%': { transform: 'translateY(0)', opacity: '1' },
               },
               popIn: {
-                '0%': { transform: 'scale(0.8)', opacity: '0' },
+                '0%': { transform: 'scale(0.95)', opacity: '0' },
                 '100%': { transform: 'scale(1)', opacity: '1' },
+              },
+              toastIn: {
+                '0%': { transform: 'translateY(-12px) scale(0.97)', opacity: '0' },
+                '100%': { transform: 'translateY(0) scale(1)', opacity: '1' },
               }
             }
           }
@@ -60,33 +68,26 @@
       }
     </script>
     <style>
-      ::-webkit-scrollbar { width: 4px; }
+      ::-webkit-scrollbar { width: 5px; height: 5px; }
       ::-webkit-scrollbar-track { background: transparent; }
-      ::-webkit-scrollbar-thumb { background: #94a3b8; border-radius: 2px; }
+      ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.4); border-radius: 9999px; }
       .pb-safe { padding-bottom: env(safe-area-inset-bottom); }
       .pt-safe { padding-top: env(safe-area-inset-top); }
       .h-safe-top { height: env(safe-area-inset-top); }
       .h-safe-bottom { height: env(safe-area-inset-bottom); }
-      
       body {
         overscroll-behavior-y: none;
+        font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
       }
-
-      /* Smooth message transitions */
-      .message-enter { animation: popIn 0.3s ease-out forwards; }
+      @media (prefers-reduced-motion: reduce) {
+        *, *::before, *::after {
+          animation-duration: 0.01ms !important;
+          transition-duration: 0.01ms !important;
+        }
+      }
     </style>
-  <script type="importmap">
-{
-  "imports": {
-    "react/": "https://aistudiocdn.com/react@^19.2.0/",
-    "react": "https://aistudiocdn.com/react@^19.2.0",
-    "react-dom/": "https://aistudiocdn.com/react-dom@^19.2.0/",
-    "@google/genai": "https://aistudiocdn.com/@google/genai@^1.30.0"
-  }
-}
-</script>
-</head>
-  <body class="bg-cheza-light text-gray-900 dark:bg-cheza-black dark:text-gray-100 antialiased overflow-hidden fixed w-full h-full">
+  </head>
+  <body class="bg-cheza-light text-slate-900 dark:bg-cheza-black dark:text-slate-100 antialiased overflow-hidden fixed w-full h-full">
     <div id="root" class="w-full h-full flex flex-col"></div>
     <script type="module" src="/index.tsx"></script>
   </body>

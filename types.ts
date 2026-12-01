@@ -1,4 +1,3 @@
-
 export interface User {
   id: string;
   name: string;
@@ -17,6 +16,7 @@ export enum MessageType {
   VIDEO = 'VIDEO',
   AUDIO = 'AUDIO',
   FILE = 'FILE',
+  POLL = 'POLL',
   SYSTEM = 'SYSTEM',
   STICKER = 'STICKER',
 }
@@ -24,7 +24,18 @@ export enum MessageType {
 export enum MessageStatus {
   SENT = 'SENT',
   PENDING = 'PENDING',
-  ERROR = 'ERROR'
+  ERROR = 'ERROR',
+}
+
+export interface PollOption {
+  id: string;
+  text: string;
+  votes: string[];
+}
+
+export interface PollData {
+  question: string;
+  options: PollOption[];
 }
 
 export interface Message {
@@ -39,9 +50,22 @@ export interface Message {
   isBot?: boolean;
   botType?: BotType;
   reactions?: Record<string, string[]>;
-  replyTo?: string; // ID of the message being replied to
+  replyTo?: string;
   isEdited?: boolean;
   isDeleted?: boolean;
+  isPinned?: boolean;
+}
+
+export interface RoomResource {
+  id: string;
+  roomId: string;
+  title: string;
+  url: string;
+  note?: string;
+  category: 'link' | 'file' | 'media';
+  addedBy: string;
+  addedByName: string;
+  createdAt: number;
 }
 
 export enum RoomType {
@@ -68,7 +92,7 @@ export enum BotType {
   MEME = 'MEME',
   TRANSLATOR = 'TRANSLATOR',
   SUMMARY = 'SUMMARY',
-  HELPER = 'HELPER'
+  HELPER = 'HELPER',
 }
 
 export interface BotConfig {
@@ -80,13 +104,13 @@ export interface BotConfig {
   triggers?: string[];
 }
 
-export type SignalType = 
-  | 'CHAT_MESSAGE' 
-  | 'TYPING_INDICATOR' 
-  | 'REACTION' 
-  | 'PEER_JOIN' 
-  | 'PEER_LEAVE' 
-  | 'JOIN_REQUEST' 
+export type SignalType =
+  | 'CHAT_MESSAGE'
+  | 'TYPING_INDICATOR'
+  | 'REACTION'
+  | 'PEER_JOIN'
+  | 'PEER_LEAVE'
+  | 'JOIN_REQUEST'
   | 'JOIN_ACCEPTED'
   | 'MESSAGE_EDIT'
   | 'MESSAGE_DELETE';

@@ -1,126 +1,215 @@
-
+import type { CSSProperties } from 'react';
 import { BotConfig, BotType, ThemeType } from './types';
 
-export const APP_NAME = "ChezaDM";
+export const APP_NAME = 'ChezaDM';
 
 export const BOTS: Record<BotType, BotConfig> = {
   [BotType.MODERATOR]: {
     type: BotType.MODERATOR,
-    name: "Linda (Mod)",
-    description: "Filters offensive content.",
-    icon: "🛡️",
-    systemInstruction: "Strict moderator. Return 'SAFE' or a warning."
+    name: 'Linda (Mod)',
+    description: 'Filters offensive content.',
+    icon: 'shield',
+    systemInstruction: "Strict moderator. Return 'SAFE' or a warning.",
   },
   [BotType.TRANSLATOR]: {
     type: BotType.TRANSLATOR,
-    name: "Mtafsiri",
-    description: "Sheng ↔ English.",
-    icon: "🇰🇪",
-    systemInstruction: "Translate Sheng to English or vice-versa."
+    name: 'Mtafsiri',
+    description: 'Sheng & Swahili translator.',
+    icon: 'languages',
+    systemInstruction: 'Translate Sheng to English or vice-versa.',
   },
   [BotType.MEME]: {
     type: BotType.MEME,
-    name: "Cheka",
-    description: "Kenyan jokes.",
-    icon: "😂",
-    systemInstruction: "Funny Kenyan memes and jokes."
+    name: 'Cheka',
+    description: 'Kenyan humor & banter.',
+    icon: 'laugh',
+    systemInstruction: 'Funny Kenyan jokes.',
   },
   [BotType.SUMMARY]: {
     type: BotType.SUMMARY,
-    name: "Recap",
-    description: "Summarizes chat.",
-    icon: "📝",
-    systemInstruction: "Summarize chat in 3 bullets."
+    name: 'Recap',
+    description: 'Summarizes recent chat.',
+    icon: 'file-text',
+    systemInstruction: 'Summarize chat in 3 bullets.',
   },
   [BotType.HELPER]: {
     type: BotType.HELPER,
-    name: "Rafiki",
-    description: "Smart Assistant.",
-    icon: "🤖",
-    systemInstruction: "Smart AI with search."
-  }
+    name: 'Rafiki',
+    description: 'Smart search assistant.',
+    icon: 'bot',
+    systemInstruction: 'Smart AI with search.',
+  },
 };
 
 export interface ThemeConfig {
   bg: string;
   text: string;
+  muted: string;
   accent: string;
   card: string;
+  surface: string;
   bubbleMe: string;
   bubbleThem: string;
   input: string;
   border: string;
+  isDark: boolean;
 }
 
 export const THEMES: Record<ThemeType, ThemeConfig> = {
   light: {
-    bg: 'bg-[#F0F2F5]',
-    text: 'text-gray-900',
+    bg: 'bg-slate-50',
+    text: 'text-slate-900',
+    muted: 'text-slate-500',
     accent: 'bg-[#007BFF]',
     card: 'bg-white',
+    surface: 'bg-slate-100',
     bubbleMe: 'bg-[#007BFF] text-white',
-    bubbleThem: 'bg-white text-gray-900 border border-gray-100',
-    input: 'bg-white',
-    border: 'border-gray-200'
+    bubbleThem: 'bg-white text-slate-900 border border-slate-200',
+    input: 'bg-slate-100',
+    border: 'border-slate-200',
+    isDark: false,
   },
   dark: {
-    bg: 'bg-[#0b141a]',
-    text: 'text-gray-100',
+    bg: 'bg-[#0B111E]',
+    text: 'text-slate-100',
+    muted: 'text-slate-400',
     accent: 'bg-[#007BFF]',
-    card: 'bg-[#1f2c33]',
-    bubbleMe: 'bg-[#005c4b] text-white',
-    bubbleThem: 'bg-[#202c33] text-gray-100',
-    input: 'bg-[#2a3942]',
-    border: 'border-[#313d45]'
+    card: 'bg-[#131C2E]',
+    surface: 'bg-[#1B273E]',
+    bubbleMe: 'bg-[#007BFF] text-white',
+    bubbleThem: 'bg-[#1B273E] text-slate-100 border border-slate-700/70',
+    input: 'bg-[#1B273E]',
+    border: 'border-slate-800',
+    isDark: true,
   },
   kenya: {
-    bg: 'bg-[#f8f5f0]',
+    bg: 'bg-[#F8F6F2]',
     text: 'text-stone-900',
-    accent: 'bg-[#E1302A]',
+    muted: 'text-stone-500',
+    accent: 'bg-[#C8231D]',
     card: 'bg-white',
-    bubbleMe: 'bg-[#E1302A] text-white shadow-lg shadow-red-500/20',
-    bubbleThem: 'bg-[#006600] text-white shadow-lg shadow-green-500/20',
-    input: 'bg-white',
-    border: 'border-[#E1302A]/20'
+    surface: 'bg-stone-100',
+    bubbleMe: 'bg-[#C8231D] text-white',
+    bubbleThem: 'bg-[#0B6623] text-white',
+    input: 'bg-stone-100',
+    border: 'border-stone-200',
+    isDark: false,
   },
   midnight: {
-    bg: 'bg-[#020617]',
+    bg: 'bg-[#050816]',
     text: 'text-slate-100',
-    accent: 'bg-indigo-500',
-    card: 'bg-slate-900/80',
-    bubbleMe: 'bg-indigo-600 text-white shadow-xl shadow-indigo-500/10',
+    muted: 'text-slate-400',
+    accent: 'bg-indigo-600',
+    card: 'bg-slate-900/95',
+    surface: 'bg-slate-800/80',
+    bubbleMe: 'bg-indigo-600 text-white',
     bubbleThem: 'bg-slate-800 text-slate-100 border border-slate-700',
-    input: 'bg-slate-950',
-    border: 'border-slate-800'
+    input: 'bg-slate-900',
+    border: 'border-slate-800',
+    isDark: true,
   },
   sunset: {
-    bg: 'bg-[#fff5f5]',
+    bg: 'bg-[#FFF8F5]',
     text: 'text-orange-950',
-    accent: 'bg-orange-500',
-    card: 'bg-white/80',
-    bubbleMe: 'bg-gradient-to-br from-orange-500 to-rose-500 text-white',
-    bubbleThem: 'bg-orange-50 text-orange-950 border border-orange-100',
-    input: 'bg-white',
-    border: 'border-orange-100'
+    muted: 'text-orange-700/70',
+    accent: 'bg-orange-600',
+    card: 'bg-white',
+    surface: 'bg-orange-50',
+    bubbleMe: 'bg-orange-600 text-white',
+    bubbleThem: 'bg-orange-50 text-orange-950 border border-orange-200/80',
+    input: 'bg-orange-50',
+    border: 'border-orange-200/70',
+    isDark: false,
   },
   matrix: {
     bg: 'bg-black',
-    text: 'text-green-500',
-    accent: 'bg-green-600',
-    card: 'bg-black/90',
-    bubbleMe: 'bg-green-900/30 text-green-400 border border-green-500/40 shadow-[0_0_15px_rgba(34,197,94,0.1)]',
-    bubbleThem: 'bg-zinc-950 text-green-500 border border-green-900/50',
-    input: 'bg-black text-green-500 border-green-900',
-    border: 'border-green-900/50'
-  }
+    text: 'text-emerald-400',
+    muted: 'text-emerald-600',
+    accent: 'bg-emerald-600',
+    card: 'bg-zinc-950',
+    surface: 'bg-emerald-950/30',
+    bubbleMe: 'bg-emerald-900/40 text-emerald-300 border border-emerald-500/40',
+    bubbleThem: 'bg-zinc-900 text-emerald-400 border border-emerald-900/60',
+    input: 'bg-zinc-950 text-emerald-400',
+    border: 'border-emerald-900/50',
+    isDark: true,
+  },
 };
 
-export const CHAT_BGS = [
-  { id: 'none', url: '', label: 'Clean' },
-  { id: 'luxe_gold', url: 'https://media.giphy.com/media/v1.Y2lkPTc5MGI3NjExOHpwaG54Znp3b3J4eWZ4eWZ4eWZ4eWZ4eWZ4eWZ4eWZ4ZSZlcD12MV9pbnRlcm5hbF9naWZfYnlfaWQmY3Q9Zw/3o7TKVUn7iM8FMEU24/giphy.gif', label: 'Luxe Gold' },
-  { id: 'crystal_frost', url: 'https://media.giphy.com/media/v1.Y2lkPTc5MGI3NjExenF2bnJ2amZqOHZnb3p1ZzVndndzZzRyeGZ4eWZ4eWZ4eWZ4eWZ4ZSZlcD12MV9pbnRlcm5hbF9naWZfYnlfaWQmY3Q9Zw/vA5mj9v6Me5tS/giphy.gif', label: 'Crystal Frost' },
-  { id: 'deep_nebula', url: 'https://media.giphy.com/media/v1.Y2lkPTc5MGI3NjExbmZ0bm56eXhjZ3R3Z3B6Z3R3Z3B6Z3R3Z3B6ZyZlcD12MV9pbnRlcm5hbF9naWZfYnlfaWQmY3Q9Zw/3o7TKv6FeYpXmG9WdW/giphy.gif', label: 'Deep Nebula' },
-  { id: 'silk_flow', url: 'https://media.giphy.com/media/v1.Y2lkPTc5MGI3NjExNHUxd2pndnd6Z3R3Z3B6Z3R3Z3B6Z3R3Z3B6ZyZlcD12MV9pbnRlcm5hbF9naWZfYnlfaWQmY3Q9Zw/VseX2p2WvTGlW/giphy.gif', label: 'Silk Flow' },
-  { id: 'cyber_neon', url: 'https://media.giphy.com/media/v1.Y2lkPTc5MGI3NjExcm5vMzl5emh5eHJtZzN6Z3R3Z3B6Z3R3Z3B6Z3R3Z3B6ZyZlcD12MV9pbnRlcm5hbF9naWZfYnlfaWQmY3Q9Zw/A06UFEx8jLU7m/giphy.gif', label: 'Cyber Neon' },
-  { id: 'aura', url: 'https://media.giphy.com/media/v1.Y2lkPTc5MGI3NjExNXpwaG54Znp3b3J4eWZ4eWZ4eWZ4eWZ4eWZ4eWZ4eWZ4ZSZlcD12MV9pbnRlcm5hbF9naWZfYnlfaWQmY3Q9Zw/l41lTfO7K9L2x1rCE/giphy.gif', label: 'Aura Glow' }
+export interface ChatBgOption {
+  id: string;
+  url: string;
+  label: string;
+  previewStyle: string;
+}
+
+export const CHAT_BGS: ChatBgOption[] = [
+  { id: 'none', url: '', label: 'Clean', previewStyle: 'linear-gradient(135deg, #e2e8f0, #cbd5e1)' },
+  {
+    id: 'savanna_mesh',
+    url: 'pattern:savanna',
+    label: 'Savanna',
+    previewStyle: 'radial-gradient(circle at 20% 20%, rgba(0, 123, 255, 0.25), transparent 55%), radial-gradient(circle at 80% 80%, rgba(0, 230, 118, 0.22), transparent 55%), #0f172a',
+  },
+  {
+    id: 'nairobi_grid',
+    url: 'pattern:grid',
+    label: 'Gridlines',
+    previewStyle: 'linear-gradient(to right, rgba(100,116,139,0.18) 1px, transparent 1px), linear-gradient(to bottom, rgba(100,116,139,0.18) 1px, transparent 1px)',
+  },
+  {
+    id: 'cobalt_wave',
+    url: 'pattern:cobalt',
+    label: 'Cobalt',
+    previewStyle: 'linear-gradient(135deg, rgba(0, 123, 255, 0.22), rgba(79, 70, 229, 0.28))',
+  },
+  {
+    id: 'dusk_horizon',
+    url: 'pattern:dusk',
+    label: 'Dusk',
+    previewStyle: 'linear-gradient(160deg, rgba(249, 115, 22, 0.22), rgba(225, 29, 72, 0.20))',
+  },
+  {
+    id: 'dotted_silk',
+    url: 'pattern:dots',
+    label: 'Dotted',
+    previewStyle: 'radial-gradient(rgba(100,116,139,0.35) 1.25px, transparent 1.25px)',
+  },
 ];
+
+export function getChatBgStyle(bgKey: string): CSSProperties | undefined {
+  if (!bgKey) return undefined;
+  switch (bgKey) {
+    case 'pattern:savanna':
+      return {
+        backgroundImage:
+          'radial-gradient(circle at 18% 22%, rgba(0, 123, 255, 0.14), transparent 50%), radial-gradient(circle at 82% 78%, rgba(0, 230, 118, 0.12), transparent 50%)',
+      };
+    case 'pattern:grid':
+      return {
+        backgroundImage:
+          'linear-gradient(to right, rgba(100,116,139,0.08) 1px, transparent 1px), linear-gradient(to bottom, rgba(100,116,139,0.08) 1px, transparent 1px)',
+        backgroundSize: '28px 28px',
+      };
+    case 'pattern:cobalt':
+      return {
+        backgroundImage:
+          'linear-gradient(135deg, rgba(0, 123, 255, 0.12), rgba(79, 70, 229, 0.14))',
+      };
+    case 'pattern:dusk':
+      return {
+        backgroundImage:
+          'linear-gradient(160deg, rgba(249, 115, 22, 0.12), rgba(225, 29, 72, 0.10))',
+      };
+    case 'pattern:dots':
+      return {
+        backgroundImage: 'radial-gradient(rgba(100,116,139,0.20) 1px, transparent 1px)',
+        backgroundSize: '20px 20px',
+      };
+    default:
+      if (bgKey.startsWith('https://')) {
+        return { backgroundImage: `url(${bgKey})`, backgroundSize: 'cover', backgroundPosition: 'center' };
+      }
+      return undefined;
+  }
+}

@@ -1,14 +1,14 @@
-
-import React, { ReactNode, Component } from 'react';
+import React, { ReactNode } from 'react';
+import { AlertTriangle, MessageSquare, RotateCcw } from 'lucide-react';
 import { Layout } from './components/Layout';
 import { Home } from './components/Home';
 import { ChatRoom } from './components/ChatRoom';
+import { ToastContainer } from './components/ToastContainer';
 import { AppProvider, useApp } from './context/AppContext';
+import { NotificationProvider } from './context/NotificationContext';
+import { THEMES } from './constants';
 
-// Define Props and State for ErrorBoundary to ensure TS correctly identifies them
 interface ErrorBoundaryProps {
-  // Fix: Making children mandatory as they are always provided in the usage context.
-  // This resolves the error where children are expected but not found in the props object.
   children: ReactNode;
 }
 
@@ -17,74 +17,110 @@ interface ErrorBoundaryState {
   error: Error | null;
 }
 
-/**
- * ErrorBoundary: A component that catches errors in its subtree.
- * Fixed by using explicit React.Component inheritance and a constructor to ensure 'props' is properly typed.
- */
 class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundaryState> {
-  // Fix: Initializing state via constructor to ensure proper binding of props and state in the class context.
   constructor(props: ErrorBoundaryProps) {
     super(props);
-    this.state = { 
-      hasError: false, 
-      error: null 
+    this.state = {
+      hasError: false,
+      error: null,
     };
   }
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
-    // Update state so the next render will show the fallback UI
     return { hasError: true, error };
   }
 
-  // Handle rendering of either the error fallback or the normal children
   render() {
-    // Destructure state and props for cleaner access and better TS inference
     const { hasError, error } = this.state;
-    // Fix: Accessing this.props is now correctly recognized by the TS compiler.
     const { children } = this.props;
 
     if (hasError) {
       return (
-        <div className="flex flex-col items-center justify-center h-screen p-6 bg-red-50 text-red-900 text-center">
-          <h1 className="text-2xl font-bold mb-2">Something went wrong 😓</h1>
-          <p className="mb-4">We encountered an unexpected error.</p>
-          <pre className="bg-red-100 p-3 rounded text-xs overflow-auto max-w-full text-left mb-4">
+        <div className="flex flex-col items-center justify-center h-screen p-6 bg-slate-50 text-slate-900 text-center">
+          <div className="w-14 h-14 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center mb-4">
+            <AlertTriangle className="w-7 h-7" />
+          </div>
+          <h1 className="text-2xl font-bold mb-2">Something went wrong</h1>
+          <p className="text-sm text-slate-600 mb-4 max-w-sm">
+            An unexpected error interrupted the session.
+          </p>
+          <pre className="bg-slate-100 border border-slate-200 p-3 rounded-xl text-xs overflow-auto max-w-md text-left mb-6 text-slate-700">
             {error?.message}
           </pre>
-          <button 
+          <button
             onClick={() => {
               localStorage.clear();
               window.location.reload();
             }}
-            className="px-6 py-3 bg-red-600 text-white rounded-xl font-bold shadow-lg"
+            className="inline-flex items-center gap-2 px-6 py-3 bg-[#007BFF] text-white rounded-xl font-semibold shadow-sm hover:bg-blue-600 transition-colors"
           >
-            Reset App
+            <RotateCcw className="w-4 h-4" />
+            <span>Reset App</span>
           </button>
         </div>
       );
     }
-    // Return children from props when no error is caught
     return children;
   }
 }
 
+const DesktopEmptyWorkspace: React.FC = () => {
+  const { theme } = useApp();
+  const t = THEMES[theme];
+  return (
+    <div className={`hidden lg:flex flex-1 flex-col items-center justify-center p-12 text-center ${t.bg}`}>
+      <div className={`w-16 h-16 rounded-2xl ${t.surface} border ${t.border} flex items-center justify-center mb-5`}>
+        <MessageSquare className="w-7 h-7 text-[#007BFF]" />
+      </div>
+      <h2 className={`text-xl font-bold mb-2 ${t.text}`}>Select or start a conversation</h2>
+      <p className={`text-sm max-w-sm leading-relaxed ${t.muted}`}>
+        Create a new private or group room from the sidebar, enter an invite code, or reopen one of your recent rooms.
+      </p>
+    </div>
+  );
+};
+
 const AppContent = () => {
-  const { currentRoom } = useApp();
+  const { currentUser, currentRoom } = useApp();
+
+  if (!currentUser) {
+    return (
+      <Layout>
+        <Home />
+      </Layout>
+    );
+  }
 
   return (
     <Layout>
-      {currentRoom ? <ChatRoom /> : <Home />}
+      <div className="flex h-full w-full overflow-hidden">
+        {/* Sidebar on Desktop, Fullscreen on Mobile when no room active */}
+        <div
+          className={`${
+            currentRoom ? 'hidden lg:flex' : 'flex'
+          } w-full lg:w-[360px] xl:w-[400px] lg:shrink-0 h-full flex-col lg:border-r border-slate-200 dark:border-slate-800`}
+        >
+          <Home />
+        </div>
+
+        {/* Main Chat Workspace */}
+        <div className={`${currentRoom ? 'flex' : 'hidden lg:flex'} flex-1 h-full min-w-0`}>
+          {currentRoom ? <ChatRoom /> : <DesktopEmptyWorkspace />}
+        </div>
+      </div>
     </Layout>
   );
 };
 
 const App = () => {
   return (
-    /* Wrap the AppProvider with ErrorBoundary to catch failures in children */
     <ErrorBoundary>
-      <AppProvider>
-        <AppContent />
-      </AppProvider>
+      <NotificationProvider>
+        <AppProvider>
+          <AppContent />
+          <ToastContainer />
+        </AppProvider>
+      </NotificationProvider>
     </ErrorBoundary>
   );
 };

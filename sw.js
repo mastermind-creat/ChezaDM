@@ -33,6 +33,14 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
+  const url = new URL(event.request.url);
+  if (
+    event.request.method !== 'GET' ||
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/ws')
+  ) {
+    return;
+  }
   // Strategy: Network first, then fallback to cache for better update delivery
   event.respondWith(
     fetch(event.request).catch(() => {

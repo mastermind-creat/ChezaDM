@@ -1,8 +1,21 @@
-
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef } from 'react';
+import {
+  Bell,
+  BellOff,
+  Camera,
+  Check,
+  Copy,
+  LogOut,
+  MessageCircle,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { useNotifications } from '../context/NotificationContext';
 import { ThemeType } from '../types';
 import { THEMES, CHAT_BGS } from '../constants';
+import { ThemeIcon } from './Icons';
 
 interface SettingsProps {
   onClose: () => void;
@@ -13,26 +26,31 @@ const fileToBase64 = (file: File): Promise<string> => {
     const reader = new FileReader();
     reader.readAsDataURL(file);
     reader.onload = () => resolve(reader.result as string);
-    reader.onerror = error => reject(error);
+    reader.onerror = (error) => reject(error);
   });
 };
 
 export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
   const { theme, setAppTheme, currentUser, updateUser, chatBg, setChatBg, logout } = useApp();
+  const { prefs, desktopPermission, toggleSound, toggleDesktopAlerts, notify } = useNotifications();
   const [profileName, setProfileName] = useState(currentUser?.name || '');
-  const [waConfig, setWaConfig] = useState(currentUser?.whatsappBot || { apiKey: '', webhookUrl: '', enabled: false });
+  const [waConfig, setWaConfig] = useState(
+    currentUser?.whatsappBot || { apiKey: '', webhookUrl: '', enabled: false }
+  );
+  const [copiedId, setCopiedId] = useState(false);
   const avatarInputRef = useRef<HTMLInputElement>(null);
 
   const t = THEMES[theme];
 
   const handleNameBlur = () => {
-    if (profileName.trim() !== currentUser?.name) {
+    if (profileName.trim() && profileName.trim() !== currentUser?.name) {
       updateUser({ name: profileName.trim() });
     }
   };
 
-  const handleSaveAll = () => {
-    updateUser({ name: profileName, whatsappBot: waConfig });
+  const handleSaveAll = async () => {
+    await updateUser({ name: profileName.trim() || currentUser?.name, whatsappBot: waConfig });
+    notify({ kind: 'success', title: 'Settings saved', body: 'Your profile preferences have been updated.', skipInbox: true });
     onClose();
   };
 
@@ -45,147 +63,240 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
   };
 
   return (
-    <div className="fixed inset-0 z-[200] bg-black/70 backdrop-blur-lg flex items-center justify-center p-4 animate-fade-in">
-      <div className={`w-full max-w-lg ${t.card} rounded-[2.5rem] p-8 shadow-2xl animate-slide-up max-h-[90vh] overflow-y-auto border ${t.border} transition-colors duration-500`}>
-        <div className="flex justify-between items-center mb-8">
-          <h2 className={`text-3xl font-black ${t.text} tracking-tight`}>Settings</h2>
-          <button onClick={onClose} className={`p-2 hover:bg-black/5 rounded-full transition-all ${t.text}`}>
-            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2.5} stroke="currentColor" className="w-6 h-6">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-            </svg>
+    <div
+      className="fixed inset-0 z-[200] bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className={`w-full sm:max-w-lg ${t.card} rounded-t-3xl sm:rounded-3xl p-6 shadow-2xl animate-slide-up max-h-[90vh] overflow-y-auto border ${t.border}`}
+      >
+        <div className="sm:hidden w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-4" />
+
+        <div className="flex justify-between items-center mb-6">
+          <h2 className={`text-xl font-bold ${t.text}`}>Settings</h2>
+          <button
+            onClick={onClose}
+            aria-label="Close settings"
+            className={`min-w-[44px] min-h-[44px] flex items-center justify-center hover:bg-black/5 rounded-xl transition-colors ${t.text}`}
+          >
+            <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="space-y-12">
+        <div className="space-y-8">
           {/* Profile Section */}
           <section>
-            <h3 className={`text-xs font-black uppercase tracking-[0.2em] mb-6 opacity-40 ${t.text}`}>Personalize Profile</h3>
-            <div className="flex flex-col sm:flex-row items-center space-y-4 sm:space-y-0 sm:space-x-8 mb-6">
-                <div className="relative group cursor-pointer" onClick={() => avatarInputRef.current?.click()}>
-                  <div className="absolute inset-0 bg-black/20 opacity-0 group-hover:opacity-100 rounded-[2.5rem] flex items-center justify-center transition-opacity z-10">
-                    <span className="text-white text-xs font-black">EDIT</span>
-                  </div>
-                  <img src={currentUser?.avatarUrl} className="w-32 h-32 rounded-[2.5rem] border-4 border-cheza-blue shadow-2xl bg-white object-cover" alt="Avatar" />
-                  <div className="absolute -bottom-2 -right-2 bg-cheza-blue text-white p-2.5 rounded-full shadow-xl border-2 border-white z-20">
-                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5"><path strokeLinecap="round" strokeLinejoin="round" d="M6.827 6.175A2.31 2.31 0 015.186 7.23c-.38.054-.757.112-1.134.175C2.999 7.58 2.25 8.507 2.25 9.574V18a2.25 2.25 0 002.25 2.25h15a2.25 2.25 0 002.25-2.25V9.574c0-1.067-.75-1.994-1.802-2.169a47.865 47.865 0 00-1.134-.175 2.31 2.31 0 01-1.64-1.055l-.822-1.316a2.192 2.192 0 00-1.736-1.039 48.774 48.774 0 00-5.232 0 2.192 2.192 0 00-1.736 1.039l-.821 1.316z" /><path strokeLinecap="round" strokeLinejoin="round" d="M16.5 12.75a4.5 4.5 0 11-9 0 4.5 4.5 0 019 0zM18.75 10.5h.008v.008h-.008V10.5z" /></svg>
-                  </div>
-                  <input type="file" ref={avatarInputRef} className="hidden" accept="image/*" onChange={handleAvatarChange} />
+            <h3 className={`text-xs font-semibold mb-4 ${t.muted}`}>Profile</h3>
+            <div className="flex flex-col sm:flex-row items-center gap-5">
+              <button
+                type="button"
+                onClick={() => avatarInputRef.current?.click()}
+                className="relative group shrink-0"
+              >
+                <img
+                  src={
+                    currentUser?.avatarUrl ||
+                    `https://api.dicebear.com/9.x/avataaars/svg?seed=${encodeURIComponent(
+                      currentUser?.name || 'guest'
+                    )}`
+                  }
+                  referrerPolicy="no-referrer"
+                  className={`w-24 h-24 rounded-2xl border ${t.border} bg-slate-100 object-cover`}
+                  alt="Avatar"
+                />
+                <div className="absolute -bottom-2 -right-2 bg-[#007BFF] text-white w-8 h-8 rounded-xl flex items-center justify-center shadow-md">
+                  <Camera className="w-4 h-4" />
                 </div>
-                <div className="flex-1 w-full space-y-3">
-                   <p className={`text-[10px] font-black uppercase tracking-widest opacity-40 ${t.text}`}>Display Nickname</p>
-                   <input 
-                      type="text" value={profileName} 
-                      onChange={(e) => setProfileName(e.target.value)}
-                      onBlur={handleNameBlur}
-                      className={`w-full p-4 rounded-2xl font-black border-2 outline-none focus:border-cheza-blue transition-all ${t.border} ${t.input} ${t.text}`} placeholder="Nickname"
-                   />
-                   <div className="flex items-center justify-between">
-                     <p className={`text-[10px] font-black opacity-30 uppercase tracking-tighter ${t.text}`}>UID: {currentUser?.id}</p>
-                     <button onClick={() => navigator.clipboard.writeText(currentUser?.id || '')} className="text-[10px] font-black text-cheza-blue uppercase tracking-widest hover:underline">Copy ID</button>
-                   </div>
+                <input
+                  type="file"
+                  ref={avatarInputRef}
+                  className="hidden"
+                  accept="image/*"
+                  onChange={handleAvatarChange}
+                />
+              </button>
+
+              <div className="flex-1 w-full space-y-2.5">
+                <label className={`block text-xs font-medium ${t.muted}`}>Display nickname</label>
+                <input
+                  type="text"
+                  value={profileName}
+                  onChange={(e) => setProfileName(e.target.value)}
+                  onBlur={handleNameBlur}
+                  className={`w-full px-4 py-3 rounded-xl font-semibold text-sm border outline-none focus:border-[#007BFF] transition-colors ${t.border} ${t.input} ${t.text}`}
+                  placeholder="Nickname"
+                />
+                <div className="flex items-center justify-between pt-1">
+                  <span className={`text-xs font-mono ${t.muted}`}>ID: {currentUser?.id}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(currentUser?.id || '');
+                      setCopiedId(true);
+                      setTimeout(() => setCopiedId(false), 1500);
+                    }}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#007BFF] hover:underline"
+                  >
+                    {copiedId ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedId ? 'Copied' : 'Copy ID'}</span>
+                  </button>
                 </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Notifications Section */}
+          <section className={`p-4 rounded-2xl ${t.surface} border ${t.border} space-y-3`}>
+            <h3 className={`text-xs font-semibold ${t.muted}`}>Notifications</h3>
+            <div className="flex flex-wrap gap-2.5">
+              <button
+                type="button"
+                onClick={toggleSound}
+                className={`flex-1 min-h-[44px] flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold border transition-colors ${
+                  prefs.soundEnabled
+                    ? 'bg-[#007BFF] text-white border-[#007BFF]'
+                    : `${t.card} ${t.text} ${t.border}`
+                }`}
+              >
+                {prefs.soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+                <span>{prefs.soundEnabled ? 'Sound alerts on' : 'Sound muted'}</span>
+              </button>
+
+              {desktopPermission !== 'unsupported' && (
+                <button
+                  type="button"
+                  onClick={toggleDesktopAlerts}
+                  className={`flex-1 min-h-[44px] flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold border transition-colors ${
+                    prefs.desktopEnabled && desktopPermission === 'granted'
+                      ? 'bg-emerald-600 text-white border-emerald-600'
+                      : `${t.card} ${t.text} ${t.border}`
+                  }`}
+                >
+                  {prefs.desktopEnabled && desktopPermission === 'granted' ? (
+                    <Bell className="w-4 h-4" />
+                  ) : (
+                    <BellOff className="w-4 h-4" />
+                  )}
+                  <span>
+                    {desktopPermission === 'denied'
+                      ? 'Blocked in browser'
+                      : prefs.desktopEnabled && desktopPermission === 'granted'
+                        ? 'Desktop alerts on'
+                        : 'Enable desktop alerts'}
+                  </span>
+                </button>
+              )}
             </div>
           </section>
 
           {/* Visual Theme Section */}
           <section>
-            <h3 className={`text-xs font-black uppercase tracking-[0.2em] mb-6 opacity-40 ${t.text}`}>App Experience</h3>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mb-8">
+            <h3 className={`text-xs font-semibold mb-3 ${t.muted}`}>Appearance</h3>
+            <div className="grid grid-cols-3 gap-2.5 mb-6">
               {(Object.keys(THEMES) as ThemeType[]).map((type) => (
                 <button
                   key={type}
+                  type="button"
                   onClick={() => setAppTheme(type)}
-                  className={`flex flex-col items-center justify-center p-4 rounded-3xl border-2 transition-all group ${
-                    theme === type ? 'border-cheza-blue bg-cheza-blue/5' : 'border-transparent bg-black/5 hover:bg-black/10'
+                  className={`min-h-[68px] flex flex-col items-center justify-center p-3 rounded-2xl border transition-colors ${
+                    theme === type
+                      ? 'border-[#007BFF] bg-blue-500/10'
+                      : `${t.border} ${t.surface} hover:opacity-85`
                   }`}
                 >
-                  <div className={`w-10 h-10 rounded-2xl mb-3 shadow-lg flex items-center justify-center transform group-active:scale-90 transition-transform ${THEMES[type].bubbleMe.split(' ')[0]}`}>
-                    {type === 'matrix' ? '01' : type === 'kenya' ? '🇰🇪' : type === 'sunset' ? '☀️' : 'Aa'}
+                  <div className={`mb-1.5 ${theme === type ? 'text-[#007BFF]' : t.text}`}>
+                    <ThemeIcon type={type} className="w-4 h-4" />
                   </div>
-                  <span className={`text-[10px] font-black capitalize tracking-widest ${t.text}`}>{type}</span>
+                  <span className={`text-xs font-medium capitalize ${t.text}`}>{type}</span>
                 </button>
               ))}
             </div>
 
-            <h4 className={`text-[10px] font-black uppercase tracking-widest mb-4 opacity-40 ${t.text}`}>Chat Wallpaper</h4>
-            <div className="flex space-x-4 overflow-x-auto pb-4 scrollbar-hide -mx-2 px-2">
-              {CHAT_BGS.map(bg => (
-                <button 
-                  key={bg.id} onClick={() => setChatBg(bg.url)}
-                  className={`shrink-0 w-28 h-40 rounded-3xl border-4 transition-all relative overflow-hidden transform hover:scale-105 ${chatBg === bg.url ? 'border-cheza-blue shadow-xl' : 'border-transparent opacity-70 hover:opacity-100'}`}
+            <h4 className={`text-xs font-semibold mb-3 ${t.muted}`}>Chat backdrop</h4>
+            <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5">
+              {CHAT_BGS.map((bg) => (
+                <button
+                  key={bg.id}
+                  type="button"
+                  onClick={() => setChatBg(bg.url)}
+                  className={`h-16 rounded-xl border-2 transition-all relative overflow-hidden ${
+                    chatBg === bg.url ? 'border-[#007BFF]' : `${t.border} opacity-80 hover:opacity-100`
+                  }`}
+                  style={{ background: bg.previewStyle }}
                 >
-                  {bg.url ? (
-                    <img src={bg.url} className="absolute inset-0 w-full h-full object-cover" alt={bg.label} />
-                  ) : (
-                    <div className="bg-gradient-to-br from-gray-200 to-gray-400 w-full h-full" />
-                  )}
-                  <div className="absolute inset-0 bg-black/20" />
-                  <span className="absolute bottom-3 left-0 right-0 text-[9px] font-black text-white text-center uppercase tracking-tighter drop-shadow-md">{bg.label}</span>
+                  <span className="absolute inset-x-0 bottom-1 text-[10px] font-semibold text-white drop-shadow text-center">
+                    {bg.label}
+                  </span>
                 </button>
               ))}
             </div>
           </section>
 
-          {/* WhatsApp Bot Section */}
-          <section className={`p-8 rounded-[3rem] ${theme === 'matrix' ? 'bg-green-900/10 border-green-500/20' : theme === 'dark' ? 'bg-green-950/20 border-green-900/40' : 'bg-green-50 border-green-100'} border-2 transition-all duration-500`}>
-            <div className="flex justify-between items-center mb-6">
-              <div className="flex items-center space-x-4">
-                 <div className="w-12 h-12 bg-green-500 rounded-2xl flex items-center justify-center text-white shadow-lg text-2xl">💬</div>
-                 <div>
-                   <h3 className={`text-xl font-black ${t.text}`}>WA Bot Link</h3>
-                   <p className="text-[10px] font-black uppercase tracking-widest opacity-40 text-green-600">Sync with WhatsApp</p>
-                 </div>
+          {/* WhatsApp Bot Link Section */}
+          <section className={`p-5 rounded-2xl ${t.surface} border ${t.border}`}>
+            <div className="flex justify-between items-center">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 bg-emerald-600 rounded-xl flex items-center justify-center text-white">
+                  <MessageCircle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className={`text-sm font-bold ${t.text}`}>WhatsApp Relay</h3>
+                  <p className={`text-xs ${t.muted}`}>Forward outgoing messages to a webhook</p>
+                </div>
               </div>
-              <label className="relative inline-flex items-center cursor-pointer scale-110">
-                <input type="checkbox" checked={waConfig.enabled} onChange={() => setWaConfig({...waConfig, enabled: !waConfig.enabled})} className="sr-only peer" />
-                <div className="w-12 h-6 bg-gray-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-green-500"></div>
+              <label className="relative inline-flex items-center cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={waConfig.enabled}
+                  onChange={() => setWaConfig({ ...waConfig, enabled: !waConfig.enabled })}
+                  className="sr-only peer"
+                />
+                <div className="w-11 h-6 bg-slate-300 dark:bg-slate-700 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-600" />
               </label>
             </div>
-            
-            {waConfig.enabled ? (
-                <div className="space-y-6 mt-8 animate-slide-up">
-                  <div className="relative">
-                    <p className={`text-[10px] font-black uppercase mb-2 opacity-50 ${t.text}`}>Bot API Secret</p>
-                    <input 
-                      type="password" value={waConfig.apiKey} 
-                      onChange={e => setWaConfig({...waConfig, apiKey: e.target.value})} 
-                      className={`w-full p-5 rounded-2xl text-xs font-black border-2 border-green-200 bg-white/50 focus:border-green-500 outline-none transition-all`} placeholder="PASTE KEY HERE" 
-                    />
-                  </div>
-                  <div className="relative">
-                    <p className={`text-[10px] font-black uppercase mb-2 opacity-50 ${t.text}`}>Forwarding Endpoint</p>
-                    <input 
-                      type="text" value={waConfig.webhookUrl} 
-                      onChange={e => setWaConfig({...waConfig, webhookUrl: e.target.value})} 
-                      className={`w-full p-5 rounded-2xl text-xs font-black border-2 border-green-200 bg-white/50 focus:border-green-500 outline-none transition-all`} placeholder="HTTPS://API.MYBOT.COM/HOOK" 
-                    />
-                  </div>
-                  <div className="p-4 bg-green-500/10 rounded-2xl border border-green-500/20">
-                    <p className="text-[10px] font-bold text-green-700 leading-relaxed uppercase">
-                      * Enabled bot will automatically relay your ChezaDM outgoing messages to the configured endpoint.
-                    </p>
-                  </div>
+
+            {waConfig.enabled && (
+              <div className="space-y-3 mt-4 animate-slide-up">
+                <div>
+                  <label className={`block text-xs font-medium mb-1 ${t.muted}`}>Webhook secret</label>
+                  <input
+                    type="password"
+                    value={waConfig.apiKey}
+                    onChange={(e) => setWaConfig({ ...waConfig, apiKey: e.target.value })}
+                    className={`w-full px-3.5 py-2.5 rounded-xl text-xs font-medium border ${t.border} ${t.card} ${t.text} outline-none focus:border-emerald-500`}
+                    placeholder="Optional bearer secret"
+                  />
                 </div>
-            ) : (
-              <p className={`text-xs font-medium opacity-50 mt-4 leading-relaxed ${t.text}`}>
-                Connect your custom WhatsApp bot API to sync messages across platforms. Ideal for Kenyan entrepreneurs and group admins.
-              </p>
+                <div>
+                  <label className={`block text-xs font-medium mb-1 ${t.muted}`}>Endpoint URL</label>
+                  <input
+                    type="text"
+                    value={waConfig.webhookUrl}
+                    onChange={(e) => setWaConfig({ ...waConfig, webhookUrl: e.target.value })}
+                    className={`w-full px-3.5 py-2.5 rounded-xl text-xs font-medium border ${t.border} ${t.card} ${t.text} outline-none focus:border-emerald-500`}
+                    placeholder="https://api.example.com/hook"
+                  />
+                </div>
+              </div>
             )}
           </section>
 
-          <div className="sticky bottom-0 pt-4 bg-inherit pb-4 space-y-4">
-            <button 
+          {/* Actions */}
+          <div className="pt-2 space-y-2.5">
+            <button
               onClick={handleSaveAll}
-              className="w-full py-5 bg-cheza-blue text-white font-black text-xl rounded-[2rem] shadow-2xl transform active:scale-95 transition-all hover:bg-blue-600 flex items-center justify-center space-x-3"
+              className="w-full min-h-[48px] py-3 px-4 bg-[#007BFF] hover:bg-blue-600 text-white font-semibold text-sm rounded-2xl transition-colors flex items-center justify-center gap-2"
             >
-              <span>APPLY CHANGES</span>
-              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={3} stroke="currentColor" className="w-5 h-5"><path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" /></svg>
+              <Check className="w-4 h-4" />
+              <span>Save Changes</span>
             </button>
-            <button 
+            <button
               onClick={logout}
-              className={`w-full py-3 bg-red-500/10 text-red-500 font-black text-xs uppercase tracking-widest rounded-2xl border border-red-500/20 hover:bg-red-500/20 transition-all`}
+              className="w-full min-h-[44px] py-2.5 px-4 bg-rose-500/10 text-rose-500 font-semibold text-xs rounded-2xl border border-rose-500/20 hover:bg-rose-500/15 transition-colors flex items-center justify-center gap-2"
             >
-              Logout / Reset Profile
+              <LogOut className="w-4 h-4" />
+              <span>Sign Out</span>
             </button>
           </div>
         </div>
