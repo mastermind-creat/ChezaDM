@@ -36,7 +36,10 @@ import {
 } from './server/gemini.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
-const IS_PROD = process.env.NODE_ENV === 'production';
+const IS_PROD =
+  process.env.NODE_ENV === 'production' ||
+  process.env.RENDER === 'true' ||
+  process.env.npm_lifecycle_event === 'start';
 
 interface AuthenticatedRequest extends express.Request {
   auth?: UserRecord;
@@ -732,8 +735,13 @@ async function startServer() {
     });
   }
 
+  server.keepAliveTimeout = 120000;
+  server.headersTimeout = 120000;
+
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`ChezaDM Express + WebSocket server running on port ${PORT}`);
+    console.log(
+      `ChezaDM Express + WebSocket server running on port ${PORT} [${IS_PROD ? 'production' : 'development'}]`
+    );
   });
 }
 
