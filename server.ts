@@ -17,6 +17,7 @@ import {
   deleteSessionByToken,
   dropOutOfRoom,
   editMessage,
+  getOrCreateFriendRoom,
   getRoomById,
   getRoomMemberIds,
   getRoomWithMessages,
@@ -27,11 +28,14 @@ import {
   listBroadcastRooms,
   listRoomJoinRequests,
   listRoomResources,
+  listFriends,
   listUserRooms,
   purgeExpiredMessages,
   registerUserAccount,
   renameRoom,
   respondToJoinRequest,
+  respondToFriendRequest,
+  sendFriendRequest,
   togglePinMessage,
   toggleReaction,
   toggleSplitPayment,
@@ -391,6 +395,110 @@ app.patch('/api/users/me', requireAuth, async (req: AuthenticatedRequest, res, n
     next(err);
   }
 });
+
+app.get('/api/friends', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    if (req.auth!.user.isAnonymous) {
+      res.status(403).json({ error: 'Register or sign in to use friends.' });
+      return;
+    }
+    res.json(await listFriends(req.auth!.user.id));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/friends/requests', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    if (req.auth!.user.isAnonymous) {
+      res.status(403).json({ error: 'Register or sign in to add friends.' });
+      return;
+    }
+    const username = typeof req.body?.username === 'string' ? req.body.username : '';
+    const result = await sendFriendRequest(req.auth!.user.id, username);
+    if (result.status !== 'CREATED') {
+      const responses: Record<string, { status: number; error: string }> = {
+        INVALID_USERNAME: { status: 400, error: 'Enter a valid username.' },
+        ACCOUNT_REQUIRED: { status: 403, error: 'Register or sign in to add friends.' },
+        NOT_FOUND: { status: 404, error: 'No registered user has that username.' },
+        SELF: { status: 400, error: 'You cannot add yourself.' },
+        ANONYMOUS: { status: 400, error: 'Guests cannot receive friend requests. Ask them to register first.' },
+        ALREADY_FRIENDS: { status: 409, error: 'You are already friends.' },
+        ALREADY_PENDING: { status: 409, error: 'A friend request is already pending.' },
+        INCOMING_REQUEST: { status: 409, error: 'They already sent you a request. Accept it from Incoming requests.' },
+      };
+      const response = responses[result.status];
+      res.status(response.status).json({ error: response.error });
+      return;
+    }
+
+    if (result.targetId) {
+      sendToUser(result.targetId, {
+        type: 'FRIEND_REQUEST_RECEIVED',
+        senderName: req.auth!.user.name,
+      });
+      sendToUser(req.auth!.user.id, { type: 'FRIENDS_UPDATED' });
+    }
+    res.status(201).json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post(
+  '/api/friends/requests/:friendId/respond',
+  requireAuth,
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      if (req.auth!.user.isAnonymous) {
+        res.status(403).json({ error: 'Register or sign in to manage friend requests.' });
+        return;
+      }
+      const action = req.body?.action;
+      if (action !== 'accept' && action !== 'decline') {
+        res.status(400).json({ error: 'Choose accept or decline.' });
+        return;
+      }
+      const friendId = String(req.params.friendId || '').trim();
+      const updated = await respondToFriendRequest(req.auth!.user.id, friendId, action);
+      if (!updated) {
+        res.status(404).json({ error: 'That incoming friend request is no longer available.' });
+        return;
+      }
+      sendToUser(friendId, { type: 'FRIENDS_UPDATED' });
+      sendToUser(req.auth!.user.id, { type: 'FRIENDS_UPDATED' });
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+app.post(
+  '/api/friends/:friendId/chat',
+  requireAuth,
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      if (req.auth!.user.isAnonymous) {
+        res.status(403).json({ error: 'Register or sign in to start friend chats.' });
+        return;
+      }
+      const friendId = String(req.params.friendId || '').trim();
+      const result = await getOrCreateFriendRoom(req.auth!.user.id, friendId);
+      if (!result) {
+        res.status(403).json({ error: 'You must be friends before starting a direct chat.' });
+        return;
+      }
+      broadcastToAllAuthenticated({ type: 'DISCOVER_ROOMS_UPDATED' });
+      res.json({
+        ...result,
+        room: { ...result.room, onlineCount: getRoomOnlineCount(result.room.id) },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 // Rooms
 app.get('/api/rooms', requireAuth, async (req: AuthenticatedRequest, res, next) => {

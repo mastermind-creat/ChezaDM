@@ -10,6 +10,8 @@ import {
   BotType,
   MessageStatus,
   ThemeType,
+  FriendRequestSummary,
+  FriendSummary,
   PollData,
   TriviaData,
   SplitData,
@@ -68,12 +70,19 @@ interface AppContextType {
   isRestoringSession: boolean;
   currentRoom: Room | null;
   recentRooms: Room[];
+  friends: FriendSummary[];
+  incomingFriendRequests: FriendRequestSummary[];
+  outgoingFriendRequests: FriendRequestSummary[];
   broadcastRooms: Room[];
   joinRequests: RoomJoinRequest[];
   pendingPermissionRoom: PendingPermissionState | null;
   clearPendingPermission: () => void;
   clearConnectionError: () => void;
   refreshRooms: () => Promise<void>;
+  refreshFriends: () => Promise<void>;
+  sendFriendRequest: (username: string) => Promise<void>;
+  respondToFriendRequest: (friendId: string, action: 'accept' | 'decline') => Promise<void>;
+  openFriendChat: (friendId: string) => Promise<void>;
   unreadByRoom: Record<string, number>;
   messages: Message[];
   resources: RoomResource[];
@@ -159,6 +168,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const [isRestoringSession, setIsRestoringSession] = useState(true);
   const [currentRoom, setCurrentRoom] = useState<Room | null>(null);
   const [recentRooms, setRecentRooms] = useState<Room[]>([]);
+  const [friends, setFriends] = useState<FriendSummary[]>([]);
+  const [incomingFriendRequests, setIncomingFriendRequests] = useState<FriendRequestSummary[]>([]);
+  const [outgoingFriendRequests, setOutgoingFriendRequests] = useState<FriendRequestSummary[]>([]);
   const [broadcastRooms, setBroadcastRooms] = useState<Room[]>([]);
   const [joinRequests, setJoinRequests] = useState<RoomJoinRequest[]>([]);
   const [pendingPermissionRoom, setPendingPermissionRoom] = useState<PendingPermissionState | null>(null);
@@ -216,6 +228,27 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       return true;
     }
     return false;
+  }, []);
+
+  const refreshFriends = useCallback(async () => {
+    if (!currentUserIdRef.current) return;
+    const res = await fetch('/api/friends', {
+      credentials: 'include',
+      headers: buildAuthHeaders(authTokenRef.current),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 403) {
+      setFriends([]);
+      setIncomingFriendRequests([]);
+      setOutgoingFriendRequests([]);
+      return;
+    }
+    if (!res.ok) {
+      throw new Error(data.error || 'Could not load friends');
+    }
+    setFriends(Array.isArray(data.friends) ? data.friends : []);
+    setIncomingFriendRequests(Array.isArray(data.incomingRequests) ? data.incomingRequests : []);
+    setOutgoingFriendRequests(Array.isArray(data.outgoingRequests) ? data.outgoingRequests : []);
   }, []);
 
   const connectWebSocket = useCallback(
@@ -301,6 +334,33 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                 })
                 .catch(() => {});
             }
+            break;
+          }
+          case 'FRIEND_REQUEST_RECEIVED': {
+            notify({
+              kind: 'info',
+              title: 'New friend request',
+              body: `${data.senderName || 'Someone'} wants to connect with you.`,
+            });
+            refreshFriends().catch((err) => {
+              notify({
+                kind: 'error',
+                title: 'Could not refresh friends',
+                body: err?.message || 'Try opening the Friends tab again.',
+                skipInbox: true,
+              });
+            });
+            break;
+          }
+          case 'FRIENDS_UPDATED': {
+            refreshFriends().catch((err) => {
+              notify({
+                kind: 'error',
+                title: 'Could not refresh friends',
+                body: err?.message || 'Try opening the Friends tab again.',
+                skipInbox: true,
+              });
+            });
             break;
           }
           case 'JOIN_REQUEST_RECEIVED': {
@@ -517,7 +577,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         }
       };
     },
-    [notify]
+    [notify, refreshFriends]
   );
 
   useEffect(() => {
@@ -609,6 +669,61 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     if (!currentUser) return;
     await fetchRecentRooms(authToken);
   }, [currentUser, authToken, fetchRecentRooms]);
+
+  const sendFriendRequest = async (username: string) => {
+    const res = await fetch('/api/friends/requests', {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildAuthHeaders(authToken, true),
+      body: JSON.stringify({ username }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not send friend request');
+    await refreshFriends();
+    notify({ kind: 'success', title: 'Friend request sent', body: `Request sent to @${username.replace(/^@+/, '')}.`, skipInbox: true });
+  };
+
+  const respondToFriendRequest = async (friendId: string, action: 'accept' | 'decline') => {
+    const res = await fetch(`/api/friends/requests/${encodeURIComponent(friendId)}/respond`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildAuthHeaders(authToken, true),
+      body: JSON.stringify({ action }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not update friend request');
+    await refreshFriends();
+    notify({
+      kind: action === 'accept' ? 'success' : 'info',
+      title: action === 'accept' ? 'Friend added' : 'Request declined',
+      body: action === 'accept' ? 'You can now start a private chat.' : 'The request was removed.',
+      skipInbox: true,
+    });
+  };
+
+  const openFriendChat = async (friendId: string) => {
+    const res = await fetch(`/api/friends/${encodeURIComponent(friendId)}/chat`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildAuthHeaders(authToken, true),
+      body: JSON.stringify({}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not open friend chat');
+    setCurrentRoom(data.room);
+    setMessages(Array.isArray(data.messages) ? data.messages : []);
+    setResources(Array.isArray(data.resources) ? data.resources : []);
+    setJoinRequests([]);
+    setPendingPermissionRoom(null);
+    setUnreadByRoom((prev) => {
+      if (!prev[data.room.id]) return prev;
+      const next = { ...prev };
+      delete next[data.room.id];
+      return next;
+    });
+    setRecentRooms((prev) => [data.room, ...prev.filter((room) => room.id !== data.room.id)]);
+    sendWs({ type: 'JOIN_ROOM', roomId: data.room.id });
+  };
 
   const clearPendingPermission = useCallback(() => {
     setPendingPermissionRoom(null);
@@ -759,6 +874,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     setCurrentUser(null);
     setCurrentRoom(null);
     setRecentRooms([]);
+    setFriends([]);
+    setIncomingFriendRequests([]);
+    setOutgoingFriendRequests([]);
     setBroadcastRooms([]);
     setJoinRequests([]);
     setPendingPermissionRoom(null);
@@ -1123,10 +1241,13 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     if (!currentUser || !currentRoom || !content.trim()) return;
     const id = generateUUID();
     const now = Date.now();
-    const expiresAt =
+    const requestedExpiresAt =
       typeof expiresInSec === 'number' && expiresInSec >= 10
         ? now + Math.round(expiresInSec) * 1000
         : undefined;
+    const expiresAt = currentRoom.isDirect
+      ? Math.min(requestedExpiresAt || now + 48 * 60 * 60 * 1000, now + 48 * 60 * 60 * 1000)
+      : requestedExpiresAt;
 
     const optimisticMsg: Message = {
       id,
@@ -1416,12 +1537,19 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         isRestoringSession,
         currentRoom,
         recentRooms,
+        friends,
+        incomingFriendRequests,
+        outgoingFriendRequests,
         broadcastRooms,
         joinRequests,
         pendingPermissionRoom,
         clearPendingPermission,
         clearConnectionError,
         refreshRooms,
+        refreshFriends,
+        sendFriendRequest,
+        respondToFriendRequest,
+        openFriendChat,
         unreadByRoom,
         messages,
         resources,

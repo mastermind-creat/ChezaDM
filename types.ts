@@ -16,6 +16,18 @@ export interface User {
   };
 }
 
+export interface FriendSummary {
+  id: string;
+  name: string;
+  username: string;
+  avatarUrl?: string;
+  vibe?: string;
+}
+
+export interface FriendRequestSummary extends FriendSummary {
+  createdAt: number;
+}
+
 export enum MessageType {
   TEXT = 'TEXT',
   IMAGE = 'IMAGE',
@@ -141,6 +153,8 @@ export interface Room {
   creatorName?: string;
   isMember?: boolean;
   requestStatus?: 'NONE' | 'PENDING' | 'APPROVED' | 'REJECTED';
+  isDirect?: boolean;
+  directParticipant?: FriendSummary;
 }
 
 export interface RoomJoinRequest {

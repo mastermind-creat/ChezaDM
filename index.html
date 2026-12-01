@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>ChezaDM</title>
     <meta name="description" content="A lightweight, mobile-first Kenyan PWA for private and group chats with AI-powered bots." />
     <meta property="og:title" content="ChezaDM" />
@@ -74,6 +74,8 @@
       .pt-safe { padding-top: env(safe-area-inset-top); }
       .h-safe-top { height: env(safe-area-inset-top); }
       .h-safe-bottom { height: env(safe-area-inset-bottom); }
+      .app-viewport { height: 100vh; height: 100dvh; }
+      #root { min-height: 0; }
       body {
         overscroll-behavior-y: none;
         font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
@@ -86,7 +88,7 @@
       }
     </style>
   </head>
-  <body class="bg-cheza-light text-slate-900 dark:bg-cheza-black dark:text-slate-100 antialiased overflow-hidden fixed w-full h-full">
+  <body class="app-viewport bg-cheza-light text-slate-900 dark:bg-cheza-black dark:text-slate-100 antialiased overflow-hidden fixed w-full">
     <div id="root" class="w-full h-full flex flex-col"></div>
     <script type="module" src="/index.tsx"></script>
   </body>

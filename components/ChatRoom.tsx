@@ -14,9 +14,11 @@ import {
   Flame,
   FolderOpen,
   Gamepad2,
+  Heart,
   Image as ImageIcon,
   Loader2,
   Mic,
+  MessageCircle,
   Paperclip,
   Pencil,
   Pin,
@@ -26,6 +28,7 @@ import {
   Reply,
   Search,
   Send,
+  Share2,
   Sparkles,
   Square,
   Trash2,
@@ -121,6 +124,7 @@ export const ChatRoom: React.FC = () => {
 
   const [replyTo, setReplyTo] = useState<Message | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [reactionPickerId, setReactionPickerId] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; msg: Message } | null>(null);
   const [imageToEdit, setImageToEdit] = useState<{ id: string; content: string } | null>(null);
   const [editPrompt, setEditPrompt] = useState('');
@@ -366,6 +370,23 @@ export const ChatRoom: React.FC = () => {
     setReplyTo(msg);
     setEditingId(null);
     setContextMenu(null);
+  };
+
+  const handleShareMessage = async (msg: Message) => {
+    if (msg.isDeleted || msg.type !== MessageType.TEXT) return;
+    const text = `${msg.senderName}: ${msg.content}`;
+    try {
+      if (typeof navigator.share === 'function') {
+        await navigator.share({ title: `Message from ${msg.senderName}`, text });
+        notify({ kind: 'success', title: 'Message shared', body: 'Your device share sheet handled the message.', skipInbox: true });
+      } else {
+        await navigator.clipboard.writeText(text);
+        notify({ kind: 'success', title: 'Message copied', body: 'Paste it into another app to share.', skipInbox: true });
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      notify({ kind: 'error', title: 'Could not share message', body: 'Check your browser sharing permissions and try again.', skipInbox: true });
+    }
   };
 
   const handleEdit = (msg: Message) => {
@@ -791,7 +812,7 @@ export const ChatRoom: React.FC = () => {
   const bgStyle = getChatBgStyle(chatBg);
 
   return (
-    <div className={`flex flex-col h-full w-full ${t.bg} transition-colors duration-300 relative overflow-hidden`}>
+    <div className={`flex flex-col h-full min-h-0 min-w-0 w-full ${t.bg} transition-colors duration-300 relative overflow-hidden`}>
       {theme === 'matrix' && <MatrixBackground />}
       {theme === 'midnight' && !chatBg && <StarfieldBackground />}
 
@@ -799,7 +820,7 @@ export const ChatRoom: React.FC = () => {
 
       {/* Compact Sticky Header */}
       <header
-        className={`${t.card} px-3 sm:px-4 h-16 border-b ${t.border} flex items-center justify-between gap-2 z-20 shrink-0`}
+        className={`${t.card} px-2 sm:px-4 h-16 border-b ${t.border} flex items-center justify-between gap-1 sm:gap-2 z-20 shrink-0`}
       >
         <div className="flex items-center gap-2 min-w-0">
           <button
@@ -829,7 +850,11 @@ export const ChatRoom: React.FC = () => {
               <span aria-hidden="true" className="hidden sm:inline">
                 ·
               </span>
-              <span className="font-mono hidden sm:inline">{currentRoom?.id}</span>
+              {currentRoom?.isDirect ? (
+                <span className="hidden sm:inline">48h message expiry</span>
+              ) : (
+                <span className="font-mono hidden sm:inline">{currentRoom?.id}</span>
+              )}
             </div>
           </button>
         </div>
@@ -900,7 +925,7 @@ export const ChatRoom: React.FC = () => {
             )}
           </button>
 
-          <button
+          {!currentRoom?.isDirect && <button
             onClick={handleCopyCode}
             aria-label="Copy room invite code"
             className={`hidden sm:flex min-h-[40px] items-center gap-1.5 px-3 rounded-xl border ${t.border} ${
@@ -909,7 +934,7 @@ export const ChatRoom: React.FC = () => {
           >
             {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
             <span className="font-mono">{copied ? 'Copied' : currentRoom?.id}</span>
-          </button>
+          </button>}
         </div>
       </header>
 
@@ -1050,17 +1075,28 @@ export const ChatRoom: React.FC = () => {
       <div
         ref={scrollContainerRef}
         onScroll={handleScroll}
-        className="flex-1 overflow-y-auto px-4 sm:px-6 py-6 space-y-4 z-10 scroll-smooth relative"
+        className="flex-1 min-h-0 min-w-0 overflow-y-auto px-3 sm:px-6 py-3 sm:py-6 space-y-4 z-10 scroll-smooth relative"
         onClick={() => {
           setContextMenu(null);
           setShowAttachMenu(false);
           setShowSoundboard(false);
+          setReactionPickerId(null);
         }}
       >
         {displayedMessages.length === 0 && (
           <div className="flex flex-col items-center justify-center h-full animate-pop-in">
             {searchQuery.trim() ? (
               <p className={`text-sm ${t.muted}`}>No messages match "{searchQuery}".</p>
+            ) : currentRoom?.isDirect ? (
+              <div className={`p-6 rounded-3xl ${t.card} border ${t.border} text-center shadow-sm max-w-sm w-full`}>
+                <div className="w-12 h-12 bg-blue-500/10 text-[#007BFF] rounded-2xl flex items-center justify-center mx-auto mb-4">
+                  <MessageCircle className="w-5 h-5" />
+                </div>
+                <h3 className={`text-lg font-bold mb-1.5 ${t.text}`}>Say hello to {currentRoom.name}</h3>
+                <p className={`text-xs ${t.muted} leading-relaxed`}>
+                  This is your private friend chat. Each message disappears 48 hours after it is sent.
+                </p>
+              </div>
             ) : (
               <div className={`p-7 rounded-3xl ${t.card} border ${t.border} text-center shadow-sm max-w-sm w-full`}>
                 <div className="w-12 h-12 bg-blue-500/10 text-[#007BFF] rounded-2xl flex items-center justify-center mx-auto mb-4">
@@ -1096,6 +1132,7 @@ export const ChatRoom: React.FC = () => {
           const isMe = msg.senderId === currentUser?.id;
           const repliedMsg = msg.replyTo ? messages.find((m) => m.id === msg.replyTo) : null;
           const reactionEntries = Object.entries(msg.reactions || {}) as [string, string[]][];
+          const expiryRemaining = msg.expiresAt ? msg.expiresAt - nowTick : 0;
 
           return (
             <div
@@ -1150,9 +1187,13 @@ export const ChatRoom: React.FC = () => {
                       <span className="inline-flex items-center gap-0.5 text-[10px] opacity-75 font-mono tabular-nums">
                         <Clock className="w-2.5 h-2.5" />
                         <span>
-                          {msg.expiresAt - nowTick < 60000
-                            ? `${Math.max(1, Math.ceil((msg.expiresAt - nowTick) / 1000))}s`
-                            : `${Math.ceil((msg.expiresAt - nowTick) / 60000)}m`}
+                          {expiryRemaining < 60000
+                            ? `${Math.max(1, Math.ceil(expiryRemaining / 1000))}s`
+                            : expiryRemaining < 3600000
+                              ? `${Math.ceil(expiryRemaining / 60000)}m`
+                              : expiryRemaining < 86400000
+                                ? `${Math.ceil(expiryRemaining / 3600000)}h`
+                                : `${Math.ceil(expiryRemaining / 86400000)}d`}
                         </span>
                       </span>
                     )}
@@ -1164,6 +1205,67 @@ export const ChatRoom: React.FC = () => {
                       })}
                     </span>
                   </div>
+                </div>
+
+                <div className="mt-1 flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover/msg:opacity-100 focus-within:opacity-100 transition-opacity">
+                  <button
+                    type="button"
+                    onClick={() => handleReply(msg)}
+                    disabled={msg.isDeleted}
+                    aria-label="Reply to message"
+                    className={`min-w-[36px] min-h-[36px] px-2 rounded-lg flex items-center justify-center gap-1 ${t.muted} hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-40`}
+                  >
+                    <Reply className="w-3.5 h-3.5" />
+                    <span className="text-[10px] font-medium">Reply</span>
+                  </button>
+                  {!msg.isDeleted && (
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setReactionPickerId((id) => (id === msg.id ? null : msg.id));
+                        }}
+                        aria-label="React to message"
+                        aria-expanded={reactionPickerId === msg.id}
+                        className={`min-w-[36px] min-h-[36px] px-2 rounded-lg flex items-center justify-center gap-1 ${t.muted} hover:bg-black/5 dark:hover:bg-white/5`}
+                      >
+                        <Heart className="w-3.5 h-3.5" />
+                        <span className="text-[10px] font-medium">React</span>
+                      </button>
+                      {reactionPickerId === msg.id && (
+                        <div className={`absolute bottom-full left-0 z-30 mb-1 flex items-center gap-0.5 p-1 rounded-xl ${t.card} border ${t.border} shadow-lg`}>
+                          {REACTION_ITEMS.map((item) => (
+                            <button
+                              key={item.key}
+                              type="button"
+                              aria-label={item.label}
+                              title={item.label}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                addReaction(msg.id, item.key);
+                                setReactionPickerId(null);
+                              }}
+                              className={`min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/5`}
+                            >
+                              <ReactionIcon reactionKey={item.key} className="w-4 h-4" />
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {!msg.isDeleted && msg.type === MessageType.TEXT && (
+                    <button
+                      type="button"
+                      onClick={() => handleShareMessage(msg)}
+                      aria-label="Share message"
+                      className={`min-w-[36px] min-h-[36px] px-2 rounded-lg flex items-center justify-center gap-1 ${t.muted} hover:bg-black/5 dark:hover:bg-white/5`}
+                    >
+                      <Share2 className="w-3.5 h-3.5" />
+                      <span className="text-[10px] font-medium">Share</span>
+                    </button>
+                  )}
                 </div>
 
                 {reactionEntries.length > 0 && (
@@ -1275,7 +1377,7 @@ export const ChatRoom: React.FC = () => {
       )}
 
       {/* Composer */}
-      <div className={`px-4 py-3 ${t.card} border-t ${t.border} z-20 shrink-0`}>
+      <div className={`px-2 py-2 sm:px-4 sm:py-3 ${t.card} border-t ${t.border} z-20 shrink-0`}>
         {aiError && (
           <div className="mb-2.5 px-3 py-2 rounded-xl bg-rose-500/10 text-rose-500 text-xs font-medium flex justify-between items-center">
             <span>{aiError}</span>
@@ -1533,7 +1635,7 @@ export const ChatRoom: React.FC = () => {
             </div>
 
             <div
-              className={`${t.input} rounded-2xl flex-1 flex items-center px-4 py-1 border ${t.border} focus-within:border-[#007BFF] transition-colors`}
+              className={`${t.input} rounded-2xl flex-1 min-w-0 flex items-center px-3 sm:px-4 py-1 border ${t.border} focus-within:border-[#007BFF] transition-colors`}
             >
               <textarea
                 rows={1}
@@ -1551,7 +1653,7 @@ export const ChatRoom: React.FC = () => {
                   }
                 }}
                 placeholder={editingId ? 'Edit message...' : 'Write a message...'}
-                className={`flex-1 bg-transparent py-2.5 outline-none text-sm font-medium placeholder:opacity-50 resize-none max-h-32 ${t.text}`}
+                className={`flex-1 min-w-0 bg-transparent py-2.5 outline-none text-sm font-medium placeholder:opacity-50 resize-none max-h-32 ${t.text}`}
               />
               {inputText.trim() && (
                 <button

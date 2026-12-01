@@ -94,18 +94,18 @@ const AppContent = () => {
 
   return (
     <Layout>
-      <div className="flex h-full w-full overflow-hidden">
+      <div className="flex h-full min-h-0 w-full min-w-0 overflow-hidden">
         {/* Sidebar on Desktop, Fullscreen on Mobile when no room active */}
         <div
           className={`${
             currentRoom ? 'hidden lg:flex' : 'flex'
-          } w-full lg:w-[360px] xl:w-[400px] lg:shrink-0 h-full flex-col lg:border-r border-slate-200 dark:border-slate-800`}
+          } w-full min-w-0 lg:w-[360px] xl:w-[400px] lg:shrink-0 h-full min-h-0 flex-col lg:border-r border-slate-200 dark:border-slate-800`}
         >
           <Home />
         </div>
 
         {/* Main Chat Workspace */}
-        <div className={`${currentRoom ? 'flex' : 'hidden lg:flex'} flex-1 h-full min-w-0`}>
+        <div className={`${currentRoom ? 'flex' : 'hidden lg:flex'} flex-1 h-full min-h-0 min-w-0`}>
           {currentRoom ? <ChatRoom /> : <DesktopEmptyWorkspace />}
         </div>
       </div>

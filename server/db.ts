@@ -9,6 +9,8 @@ import type {
   Message,
   MessageStatus,
   MessageType,
+  FriendRequestSummary,
+  FriendSummary,
   PollData,
   Room,
   RoomJoinRequest,
@@ -25,6 +27,23 @@ export interface UserRecord {
   theme: ThemeType;
   chatBg: string;
 }
+
+export interface FriendLists {
+  friends: FriendSummary[];
+  incomingRequests: FriendRequestSummary[];
+  outgoingRequests: FriendRequestSummary[];
+}
+
+export type FriendRequestCreationStatus =
+  | 'CREATED'
+  | 'INVALID_USERNAME'
+  | 'ACCOUNT_REQUIRED'
+  | 'NOT_FOUND'
+  | 'SELF'
+  | 'ANONYMOUS'
+  | 'ALREADY_FRIENDS'
+  | 'ALREADY_PENDING'
+  | 'INCOMING_REQUEST';
 
 interface SqlExecutor {
   get<T = any>(sql: string, params?: unknown[]): Promise<T | undefined>;
@@ -143,6 +162,19 @@ export async function initDb(): Promise<void> {
           FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         );
 
+        CREATE TABLE IF NOT EXISTS friendships (
+          user_a_id TEXT NOT NULL,
+          user_b_id TEXT NOT NULL,
+          requested_by TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'PENDING',
+          created_at BIGINT NOT NULL,
+          updated_at BIGINT NOT NULL,
+          PRIMARY KEY (user_a_id, user_b_id),
+          FOREIGN KEY (user_a_id) REFERENCES users(id) ON DELETE CASCADE,
+          FOREIGN KEY (user_b_id) REFERENCES users(id) ON DELETE CASCADE,
+          FOREIGN KEY (requested_by) REFERENCES users(id) ON DELETE CASCADE
+        );
+
         CREATE TABLE IF NOT EXISTS rooms (
           id TEXT PRIMARY KEY,
           name TEXT NOT NULL,
@@ -154,6 +186,9 @@ export async function initDb(): Promise<void> {
           is_broadcast INTEGER NOT NULL DEFAULT 0,
           requires_approval INTEGER NOT NULL DEFAULT 0,
           broadcast_note TEXT NOT NULL DEFAULT '',
+          is_direct INTEGER NOT NULL DEFAULT 0,
+          direct_user_a TEXT,
+          direct_user_b TEXT,
           FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE CASCADE
         );
 
@@ -226,10 +261,17 @@ export async function initDb(): Promise<void> {
         ALTER TABLE rooms ADD COLUMN IF NOT EXISTS is_broadcast INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE rooms ADD COLUMN IF NOT EXISTS requires_approval INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE rooms ADD COLUMN IF NOT EXISTS broadcast_note TEXT NOT NULL DEFAULT '';
+        ALTER TABLE rooms ADD COLUMN IF NOT EXISTS is_direct INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE rooms ADD COLUMN IF NOT EXISTS direct_user_a TEXT;
+        ALTER TABLE rooms ADD COLUMN IF NOT EXISTS direct_user_b TEXT;
         ALTER TABLE messages ADD COLUMN IF NOT EXISTS is_pinned INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE messages ADD COLUMN IF NOT EXISTS expires_at BIGINT;
 
         CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users(username_lower);
+        CREATE INDEX IF NOT EXISTS idx_friendships_user_a ON friendships(user_a_id, status);
+        CREATE INDEX IF NOT EXISTS idx_friendships_user_b ON friendships(user_b_id, status);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_rooms_direct_pair
+          ON rooms(direct_user_a, direct_user_b) WHERE is_direct = 1;
         CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id);
         CREATE INDEX IF NOT EXISTS idx_messages_room_time ON messages(room_id, timestamp);
         CREATE INDEX IF NOT EXISTS idx_messages_expires ON messages(expires_at);
@@ -297,6 +339,19 @@ export async function initDb(): Promise<void> {
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
       );
 
+      CREATE TABLE IF NOT EXISTS friendships (
+        user_a_id TEXT NOT NULL,
+        user_b_id TEXT NOT NULL,
+        requested_by TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'PENDING',
+        created_at BIGINT NOT NULL,
+        updated_at BIGINT NOT NULL,
+        PRIMARY KEY (user_a_id, user_b_id),
+        FOREIGN KEY (user_a_id) REFERENCES users(id) ON DELETE CASCADE,
+        FOREIGN KEY (user_b_id) REFERENCES users(id) ON DELETE CASCADE,
+        FOREIGN KEY (requested_by) REFERENCES users(id) ON DELETE CASCADE
+      );
+
       CREATE TABLE IF NOT EXISTS rooms (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -308,6 +363,9 @@ export async function initDb(): Promise<void> {
         is_broadcast INTEGER NOT NULL DEFAULT 0,
         requires_approval INTEGER NOT NULL DEFAULT 0,
         broadcast_note TEXT NOT NULL DEFAULT '',
+        is_direct INTEGER NOT NULL DEFAULT 0,
+        direct_user_a TEXT,
+        direct_user_b TEXT,
         FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE CASCADE
       );
 
@@ -369,6 +427,8 @@ export async function initDb(): Promise<void> {
       );
 
       CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id);
+      CREATE INDEX IF NOT EXISTS idx_friendships_user_a ON friendships(user_a_id, status);
+      CREATE INDEX IF NOT EXISTS idx_friendships_user_b ON friendships(user_b_id, status);
       CREATE INDEX IF NOT EXISTS idx_messages_room_time ON messages(room_id, timestamp);
       CREATE INDEX IF NOT EXISTS idx_room_members_user ON room_members(user_id);
       CREATE INDEX IF NOT EXISTS idx_room_resources_room ON room_resources(room_id, created_at);
@@ -412,6 +472,19 @@ export async function initDb(): Promise<void> {
     if (!roomCols.some((c) => c.name === 'broadcast_note')) {
       sqliteDb.exec("ALTER TABLE rooms ADD COLUMN broadcast_note TEXT NOT NULL DEFAULT ''");
     }
+    if (!roomCols.some((c) => c.name === 'is_direct')) {
+      sqliteDb.exec('ALTER TABLE rooms ADD COLUMN is_direct INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!roomCols.some((c) => c.name === 'direct_user_a')) {
+      sqliteDb.exec('ALTER TABLE rooms ADD COLUMN direct_user_a TEXT');
+    }
+    if (!roomCols.some((c) => c.name === 'direct_user_b')) {
+      sqliteDb.exec('ALTER TABLE rooms ADD COLUMN direct_user_b TEXT');
+    }
+    sqliteDb.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_rooms_direct_pair
+      ON rooms(direct_user_a, direct_user_b) WHERE is_direct = 1
+    `);
 
     const messageCols = sqliteDb.prepare("PRAGMA table_info('messages')").all() as Array<{ name: string }>;
     if (!messageCols.some((c) => c.name === 'is_pinned')) {
@@ -627,7 +700,7 @@ function mapRoomRow(row: any): Room {
   }
   return {
     id: row.id,
-    name: row.name,
+    name: row.direct_name || row.name,
     type: row.type as RoomType,
     createdBy: row.created_by,
     createdAt: Number(row.created_at),
@@ -636,6 +709,16 @@ function mapRoomRow(row: any): Room {
     isBroadcast: Boolean(row.is_broadcast),
     requiresApproval: Boolean(row.requires_approval),
     broadcastNote: row.broadcast_note || '',
+    isDirect: Boolean(row.is_direct),
+    directParticipant: row.direct_user_id
+      ? {
+          id: row.direct_user_id,
+          name: row.direct_name || '',
+          username: row.direct_username || '',
+          avatarUrl: row.direct_avatar_url || undefined,
+          vibe: row.direct_vibe || '',
+        }
+      : undefined,
     creatorName: row.creator_name || undefined,
     memberCount: typeof row.member_count !== 'undefined' ? Number(row.member_count) : undefined,
   };
@@ -1102,6 +1185,238 @@ export async function updateUserProfile(
   return updated ? mapUserRow(updated) : null;
 }
 
+function mapFriendSummaryRow(row: any): FriendSummary {
+  return {
+    id: row.id,
+    name: row.name,
+    username: row.username || '',
+    avatarUrl: row.avatar_url || undefined,
+    vibe: row.vibe || '',
+  };
+}
+
+function mapFriendRequestSummaryRow(row: any): FriendRequestSummary {
+  return {
+    ...mapFriendSummaryRow(row),
+    createdAt: Number(row.created_at),
+  };
+}
+
+export async function listFriends(userId: string): Promise<FriendLists> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const friendRows = await exec.all(
+    `SELECT CASE WHEN f.user_a_id = ? THEN ub.id ELSE ua.id END AS id,
+            CASE WHEN f.user_a_id = ? THEN ub.name ELSE ua.name END AS name,
+            CASE WHEN f.user_a_id = ? THEN ub.username ELSE ua.username END AS username,
+            CASE WHEN f.user_a_id = ? THEN ub.avatar_url ELSE ua.avatar_url END AS avatar_url,
+            CASE WHEN f.user_a_id = ? THEN ub.vibe ELSE ua.vibe END AS vibe
+     FROM friendships f
+     INNER JOIN users ua ON ua.id = f.user_a_id
+     INNER JOIN users ub ON ub.id = f.user_b_id
+     WHERE (f.user_a_id = ? OR f.user_b_id = ?) AND f.status = 'ACCEPTED'
+     ORDER BY LOWER(CASE WHEN f.user_a_id = ? THEN ub.name ELSE ua.name END)`,
+    [userId, userId, userId, userId, userId, userId, userId, userId]
+  );
+  const incomingRows = await exec.all(
+    `SELECT CASE WHEN f.requested_by = f.user_a_id THEN ua.id ELSE ub.id END AS id,
+            CASE WHEN f.requested_by = f.user_a_id THEN ua.name ELSE ub.name END AS name,
+            CASE WHEN f.requested_by = f.user_a_id THEN ua.username ELSE ub.username END AS username,
+            CASE WHEN f.requested_by = f.user_a_id THEN ua.avatar_url ELSE ub.avatar_url END AS avatar_url,
+            CASE WHEN f.requested_by = f.user_a_id THEN ua.vibe ELSE ub.vibe END AS vibe,
+            f.created_at
+     FROM friendships f
+     INNER JOIN users ua ON ua.id = f.user_a_id
+     INNER JOIN users ub ON ub.id = f.user_b_id
+     WHERE (f.user_a_id = ? OR f.user_b_id = ?)
+       AND f.status = 'PENDING' AND f.requested_by != ?
+     ORDER BY f.created_at DESC`,
+    [userId, userId, userId]
+  );
+  const outgoingRows = await exec.all(
+    `SELECT CASE WHEN f.requested_by = f.user_a_id THEN ub.id ELSE ua.id END AS id,
+            CASE WHEN f.requested_by = f.user_a_id THEN ub.name ELSE ua.name END AS name,
+            CASE WHEN f.requested_by = f.user_a_id THEN ub.username ELSE ua.username END AS username,
+            CASE WHEN f.requested_by = f.user_a_id THEN ub.avatar_url ELSE ua.avatar_url END AS avatar_url,
+            CASE WHEN f.requested_by = f.user_a_id THEN ub.vibe ELSE ua.vibe END AS vibe,
+            f.created_at
+     FROM friendships f
+     INNER JOIN users ua ON ua.id = f.user_a_id
+     INNER JOIN users ub ON ub.id = f.user_b_id
+     WHERE (f.user_a_id = ? OR f.user_b_id = ?)
+       AND f.status = 'PENDING' AND f.requested_by = ?
+     ORDER BY f.created_at DESC`,
+    [userId, userId, userId]
+  );
+
+  return {
+    friends: friendRows.map(mapFriendSummaryRow),
+    incomingRequests: incomingRows.map(mapFriendRequestSummaryRow),
+    outgoingRequests: outgoingRows.map(mapFriendRequestSummaryRow),
+  };
+}
+
+export async function sendFriendRequest(
+  userId: string,
+  rawUsername: string
+): Promise<{ status: FriendRequestCreationStatus; targetId?: string }> {
+  const normalized = normalizeUsername(rawUsername);
+  if (!normalized) return { status: 'INVALID_USERNAME' };
+
+  return withTransaction(async (exec) => {
+    const sender = await exec.get<{ is_anonymous: number }>(
+      'SELECT is_anonymous FROM users WHERE id = ?',
+      [userId]
+    );
+    if (!sender || Boolean(sender.is_anonymous)) return { status: 'ACCOUNT_REQUIRED' };
+
+    const target = await exec.get<{ id: string; is_anonymous: number }>(
+      'SELECT id, is_anonymous FROM users WHERE username_lower = ?',
+      [normalized.lower]
+    );
+    if (!target) return { status: 'NOT_FOUND' };
+    if (target.id === userId) return { status: 'SELF' };
+    if (Boolean(target.is_anonymous)) return { status: 'ANONYMOUS' };
+
+    const [userA, userB] = [userId, target.id].sort();
+    const existing = await exec.get<{ requested_by: string; status: string }>(
+      'SELECT requested_by, status FROM friendships WHERE user_a_id = ? AND user_b_id = ?',
+      [userA, userB]
+    );
+    if (existing?.status === 'ACCEPTED') return { status: 'ALREADY_FRIENDS', targetId: target.id };
+    if (existing?.status === 'PENDING') {
+      return {
+        status: existing.requested_by === userId ? 'ALREADY_PENDING' : 'INCOMING_REQUEST',
+        targetId: target.id,
+      };
+    }
+
+    const now = Date.now();
+    await exec.run(
+      `INSERT INTO friendships (user_a_id, user_b_id, requested_by, status, created_at, updated_at)
+       VALUES (?, ?, ?, 'PENDING', ?, ?)
+       ON CONFLICT (user_a_id, user_b_id) DO NOTHING`,
+      [userA, userB, userId, now, now]
+    );
+    const saved = await exec.get<{ requested_by: string; status: string }>(
+      'SELECT requested_by, status FROM friendships WHERE user_a_id = ? AND user_b_id = ?',
+      [userA, userB]
+    );
+    if (saved?.status === 'ACCEPTED') return { status: 'ALREADY_FRIENDS', targetId: target.id };
+    return {
+      status: saved?.requested_by === userId ? 'CREATED' : 'INCOMING_REQUEST',
+      targetId: target.id,
+    };
+  });
+}
+
+export async function respondToFriendRequest(
+  userId: string,
+  friendId: string,
+  action: 'accept' | 'decline'
+): Promise<boolean> {
+  if (userId === friendId) return false;
+  const [userA, userB] = [userId, friendId].sort();
+  return withTransaction(async (exec) => {
+    const request = await exec.get<{ requested_by: string; status: string }>(
+      'SELECT requested_by, status FROM friendships WHERE user_a_id = ? AND user_b_id = ?',
+      [userA, userB]
+    );
+    if (!request || request.status !== 'PENDING' || request.requested_by === userId) return false;
+
+    if (action === 'accept') {
+      const result = await exec.run(
+        `UPDATE friendships SET status = 'ACCEPTED', updated_at = ?
+         WHERE user_a_id = ? AND user_b_id = ? AND status = 'PENDING'`,
+        [Date.now(), userA, userB]
+      );
+      return result.changes > 0;
+    }
+
+    const result = await exec.run(
+      `DELETE FROM friendships
+       WHERE user_a_id = ? AND user_b_id = ? AND status = 'PENDING'`,
+      [userA, userB]
+    );
+    return result.changes > 0;
+  });
+}
+
+export async function getOrCreateFriendRoom(
+  userId: string,
+  friendId: string
+): Promise<{ room: Room; messages: Message[]; resources: RoomResource[] } | null> {
+  if (userId === friendId) return null;
+  const [userA, userB] = [userId, friendId].sort();
+
+  return withTransaction(async (exec) => {
+    const friendship = await exec.get<{ status: string }>(
+      'SELECT status FROM friendships WHERE user_a_id = ? AND user_b_id = ?',
+      [userA, userB]
+    );
+    if (friendship?.status !== 'ACCEPTED') return null;
+
+    const candidateId = await generateUniqueRoomId(exec);
+    const now = Date.now();
+    await exec.run(
+      `INSERT INTO rooms (
+         id, name, type, created_by, created_at, active_bots, admin_ids, is_direct, direct_user_a, direct_user_b
+       ) VALUES (?, 'Friend chat', 'PRIVATE', ?, ?, '[]', ?, 1, ?, ?)
+       ON CONFLICT (direct_user_a, direct_user_b) WHERE is_direct = 1 DO NOTHING`,
+      [candidateId, userId, now, JSON.stringify([userA, userB]), userA, userB]
+    );
+
+    const directRoom = await exec.get<{ id: string }>(
+      'SELECT id FROM rooms WHERE is_direct = 1 AND direct_user_a = ? AND direct_user_b = ?',
+      [userA, userB]
+    );
+    if (!directRoom) throw new Error('Could not create or load the friend chat.');
+
+    for (const memberId of [userA, userB]) {
+      await exec.run(
+        `INSERT INTO room_members (room_id, user_id, joined_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT (room_id, user_id) DO NOTHING`,
+        [directRoom.id, memberId, now]
+      );
+    }
+
+    const roomRow = await exec.get(
+      `SELECT r.*, u.name AS creator_name,
+              (SELECT COUNT(*) FROM room_members rm WHERE rm.room_id = r.id) AS member_count,
+              CASE WHEN r.direct_user_a = ? THEN direct_b.id ELSE direct_a.id END AS direct_user_id,
+              CASE WHEN r.direct_user_a = ? THEN direct_b.name ELSE direct_a.name END AS direct_name,
+              CASE WHEN r.direct_user_a = ? THEN direct_b.username ELSE direct_a.username END AS direct_username,
+              CASE WHEN r.direct_user_a = ? THEN direct_b.avatar_url ELSE direct_a.avatar_url END AS direct_avatar_url,
+              CASE WHEN r.direct_user_a = ? THEN direct_b.vibe ELSE direct_a.vibe END AS direct_vibe
+       FROM rooms r
+       LEFT JOIN users u ON u.id = r.created_by
+       LEFT JOIN users direct_a ON direct_a.id = r.direct_user_a
+       LEFT JOIN users direct_b ON direct_b.id = r.direct_user_b
+       WHERE r.id = ?`,
+      [userId, userId, userId, userId, userId, directRoom.id]
+    );
+    if (!roomRow) throw new Error('Could not load the friend chat.');
+
+    const messageRows = await exec.all(
+      `SELECT * FROM messages
+       WHERE room_id = ? AND (expires_at IS NULL OR expires_at > ?)
+       ORDER BY timestamp ASC LIMIT 250`,
+      [directRoom.id, now]
+    );
+    const resourceRows = await exec.all(
+      'SELECT * FROM room_resources WHERE room_id = ? ORDER BY created_at DESC LIMIT 100',
+      [directRoom.id]
+    );
+
+    return {
+      room: { ...mapRoomRow(roomRow), isMember: true },
+      messages: messageRows.map(mapMessageRow),
+      resources: resourceRows.map(mapResourceRow),
+    };
+  });
+}
+
 export async function createRoom(
   userId: string,
   type: 'PRIVATE' | 'GROUP',
@@ -1179,16 +1494,25 @@ export async function attemptJoinRoom(
   const cleanId = roomId.trim().toUpperCase();
   const roomRow = await exec.get(
     `SELECT r.*, u.name AS creator_name,
-            (SELECT COUNT(*) FROM room_members rm WHERE rm.room_id = r.id) AS member_count
+            (SELECT COUNT(*) FROM room_members rm WHERE rm.room_id = r.id) AS member_count,
+            CASE WHEN r.direct_user_a = ? THEN direct_b.id ELSE direct_a.id END AS direct_user_id,
+            CASE WHEN r.direct_user_a = ? THEN direct_b.name ELSE direct_a.name END AS direct_name,
+            CASE WHEN r.direct_user_a = ? THEN direct_b.username ELSE direct_a.username END AS direct_username,
+            CASE WHEN r.direct_user_a = ? THEN direct_b.avatar_url ELSE direct_a.avatar_url END AS direct_avatar_url,
+            CASE WHEN r.direct_user_a = ? THEN direct_b.vibe ELSE direct_a.vibe END AS direct_vibe
      FROM rooms r
      LEFT JOIN users u ON u.id = r.created_by
+     LEFT JOIN users direct_a ON direct_a.id = r.direct_user_a
+     LEFT JOIN users direct_b ON direct_b.id = r.direct_user_b
      WHERE r.id = ?`,
-    [cleanId]
+    [userId, userId, userId, userId, userId, cleanId]
   );
   if (!roomRow) return { status: 'NOT_FOUND' };
 
   const room = mapRoomRow(roomRow);
   const alreadyMember = await isRoomMember(cleanId, userId);
+
+  if (room.isDirect && !alreadyMember) return { status: 'NOT_FOUND' };
 
   if (!alreadyMember && room.createdBy !== userId && room.requiresApproval) {
     const reqRow = await exec.get<{ status: string }>(
@@ -1287,11 +1611,18 @@ export async function getRoomWithMessages(
   if (!(await isRoomMember(cleanId, userId))) return null;
   const roomRow = await exec.get(
     `SELECT r.*, u.name AS creator_name,
-            (SELECT COUNT(*) FROM room_members rm WHERE rm.room_id = r.id) AS member_count
+            (SELECT COUNT(*) FROM room_members rm WHERE rm.room_id = r.id) AS member_count,
+            CASE WHEN r.direct_user_a = ? THEN direct_b.id ELSE direct_a.id END AS direct_user_id,
+            CASE WHEN r.direct_user_a = ? THEN direct_b.name ELSE direct_a.name END AS direct_name,
+            CASE WHEN r.direct_user_a = ? THEN direct_b.username ELSE direct_a.username END AS direct_username,
+            CASE WHEN r.direct_user_a = ? THEN direct_b.avatar_url ELSE direct_a.avatar_url END AS direct_avatar_url,
+            CASE WHEN r.direct_user_a = ? THEN direct_b.vibe ELSE direct_a.vibe END AS direct_vibe
      FROM rooms r
      LEFT JOIN users u ON u.id = r.created_by
+     LEFT JOIN users direct_a ON direct_a.id = r.direct_user_a
+     LEFT JOIN users direct_b ON direct_b.id = r.direct_user_b
      WHERE r.id = ?`,
-    [cleanId]
+    [userId, userId, userId, userId, userId, cleanId]
   );
   if (!roomRow) return null;
   const now = Date.now();
@@ -1330,13 +1661,20 @@ export async function listUserRooms(userId: string): Promise<Room[]> {
   const rows = await exec.all(
     `SELECT r.*, u.name AS creator_name,
             (SELECT COUNT(*) FROM room_members rm2 WHERE rm2.room_id = r.id) AS member_count
+            , CASE WHEN r.direct_user_a = ? THEN direct_b.id ELSE direct_a.id END AS direct_user_id
+            , CASE WHEN r.direct_user_a = ? THEN direct_b.name ELSE direct_a.name END AS direct_name
+            , CASE WHEN r.direct_user_a = ? THEN direct_b.username ELSE direct_a.username END AS direct_username
+            , CASE WHEN r.direct_user_a = ? THEN direct_b.avatar_url ELSE direct_a.avatar_url END AS direct_avatar_url
+            , CASE WHEN r.direct_user_a = ? THEN direct_b.vibe ELSE direct_a.vibe END AS direct_vibe
      FROM rooms r
      INNER JOIN room_members rm ON rm.room_id = r.id
      LEFT JOIN users u ON u.id = r.created_by
+     LEFT JOIN users direct_a ON direct_a.id = r.direct_user_a
+     LEFT JOIN users direct_b ON direct_b.id = r.direct_user_b
      WHERE rm.user_id = ?
      ORDER BY r.created_at DESC
      LIMIT 25`,
-    [userId]
+    [userId, userId, userId, userId, userId, userId]
   );
   return rows.map((row) => ({ ...mapRoomRow(row), isMember: true }));
 }
@@ -1384,7 +1722,7 @@ export async function updateRoomBroadcast(
   if (!roomRow) return null;
 
   const room = mapRoomRow(roomRow);
-  if (room.createdBy !== userId && !room.adminIds.includes(userId)) {
+  if (room.isDirect || (room.createdBy !== userId && !room.adminIds.includes(userId))) {
     return null;
   }
 
@@ -1634,12 +1972,21 @@ export async function createMessage(params: {
     return mapMessageRow(existing);
   }
 
+  const room = await exec.get<{ is_direct: number }>(
+    'SELECT is_direct FROM rooms WHERE id = ?',
+    [cleanRoomId]
+  );
+  if (!room) return null;
+
   const safeType = params.type && VALID_MSG_TYPES.has(params.type) ? params.type : 'TEXT';
   const now = Date.now();
-  const safeExpiresAt =
+  const requestedExpiresAt =
     typeof params.expiresAt === 'number' && Number.isFinite(params.expiresAt) && params.expiresAt > now
       ? Math.round(params.expiresAt)
       : null;
+  const safeExpiresAt = Boolean(room.is_direct)
+    ? Math.min(requestedExpiresAt || now + 48 * 60 * 60 * 1000, now + 48 * 60 * 60 * 1000)
+    : requestedExpiresAt;
 
   await exec.run(
     `INSERT INTO messages (

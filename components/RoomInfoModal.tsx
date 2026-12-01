@@ -183,22 +183,28 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
         </div>
 
         <div className="space-y-6">
-          {/* Invite Code */}
-          <div className={`p-4 rounded-2xl ${t.surface} border ${t.border} flex items-center justify-between`}>
-            <div>
-              <p className={`text-xs ${t.muted}`}>Invite code</p>
-              <p className={`font-mono text-xl font-bold tracking-widest ${t.text}`}>{currentRoom.id}</p>
+          {currentRoom.isDirect ? (
+            <div className={`p-4 rounded-2xl ${t.surface} border ${t.border}`}>
+              <p className={`text-sm font-semibold ${t.text}`}>Private friend chat</p>
+              <p className={`text-xs mt-1 ${t.muted}`}>Each message automatically expires 48 hours after it is sent.</p>
             </div>
-            <button
-              onClick={handleCopy}
-              className={`min-h-[40px] px-3.5 rounded-xl font-semibold text-xs flex items-center gap-1.5 ${
-                copied ? 'bg-emerald-600 text-white' : 'bg-[#007BFF] text-white hover:bg-blue-600'
-              }`}
-            >
-              {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-              <span>{copied ? 'Copied' : 'Copy'}</span>
-            </button>
-          </div>
+          ) : (
+            <div className={`p-4 rounded-2xl ${t.surface} border ${t.border} flex items-center justify-between`}>
+              <div>
+                <p className={`text-xs ${t.muted}`}>Invite code</p>
+                <p className={`font-mono text-xl font-bold tracking-widest ${t.text}`}>{currentRoom.id}</p>
+              </div>
+              <button
+                onClick={handleCopy}
+                className={`min-h-[40px] px-3.5 rounded-xl font-semibold text-xs flex items-center gap-1.5 ${
+                  copied ? 'bg-emerald-600 text-white' : 'bg-[#007BFF] text-white hover:bg-blue-600'
+                }`}
+              >
+                {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copied ? 'Copied' : 'Copy'}</span>
+              </button>
+            </div>
+          )}
 
           {/* Pending Join Requests (Creator / Admin) */}
           {isRoomAdmin && joinRequests.length > 0 && (
@@ -266,7 +272,7 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
           )}
 
           {/* Broadcast & Entry Control (Admin) */}
-          {isRoomAdmin && (
+          {isRoomAdmin && !currentRoom.isDirect && (
             <div className={`p-4 rounded-2xl ${t.surface} border ${t.border} space-y-3`}>
               <div className="flex items-center gap-2">
                 <Radio className="w-4 h-4 text-[#007BFF]" />
