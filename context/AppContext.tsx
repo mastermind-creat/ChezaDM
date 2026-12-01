@@ -10,8 +10,10 @@ import {
   BotType,
   MessageStatus,
   ThemeType,
+  ChatUserProfile,
   FriendRequestSummary,
   FriendSummary,
+  RoomReadReceipt,
   PollData,
   TriviaData,
   SplitData,
@@ -25,6 +27,7 @@ import { useNotifications } from './NotificationContext';
 export interface OnlineUser {
   id: string;
   name: string;
+  username?: string;
   avatarUrl: string;
   vibe?: string;
 }
@@ -83,6 +86,9 @@ interface AppContextType {
   sendFriendRequest: (username: string) => Promise<void>;
   respondToFriendRequest: (friendId: string, action: 'accept' | 'decline') => Promise<void>;
   openFriendChat: (friendId: string) => Promise<void>;
+  getChatProfile: (roomId: string, userId: string) => Promise<ChatUserProfile>;
+  readReceipts: RoomReadReceipt[];
+  markRoomRead: () => void;
   unreadByRoom: Record<string, number>;
   messages: Message[];
   resources: RoomResource[];
@@ -175,6 +181,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const [joinRequests, setJoinRequests] = useState<RoomJoinRequest[]>([]);
   const [pendingPermissionRoom, setPendingPermissionRoom] = useState<PendingPermissionState | null>(null);
   const [unreadByRoom, setUnreadByRoom] = useState<Record<string, number>>({});
+  const [readReceipts, setReadReceipts] = useState<RoomReadReceipt[]>([]);
   const [messages, setMessages] = useState<Message[]>([]);
   const [resources, setResources] = useState<RoomResource[]>([]);
   const [isOnline, setIsOnline] = useState(navigator.onLine);
@@ -251,6 +258,27 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     setOutgoingFriendRequests(Array.isArray(data.outgoingRequests) ? data.outgoingRequests : []);
   }, []);
 
+  const getChatProfile = useCallback(
+    async (roomId: string, userId: string): Promise<ChatUserProfile> => {
+      const res = await fetch(
+        `/api/rooms/${encodeURIComponent(roomId)}/members/${encodeURIComponent(userId)}/profile`,
+        {
+          credentials: 'include',
+          headers: buildAuthHeaders(authToken),
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not load this profile');
+      }
+      if (!data.profile || data.profile.id !== userId) {
+        throw new Error('Could not load this profile');
+      }
+      return data.profile as ChatUserProfile;
+    },
+    [authToken]
+  );
+
   const connectWebSocket = useCallback(
     (userId: string, token: string | null) => {
       if (wsRef.current) {
@@ -299,6 +327,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
               });
             }
             if (Array.isArray(data.messages)) setMessages(data.messages);
+            setReadReceipts(Array.isArray(data.readReceipts) ? data.readReceipts : []);
             if (Array.isArray(data.resources)) setResources(data.resources);
             setJoinRequests(Array.isArray(data.joinRequests) ? data.joinRequests : []);
             if (Array.isArray(data.onlineUsers)) {
@@ -438,7 +467,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                 if (!prevIds.has(user.id) && user.id !== currentUserIdRef.current) {
                   notify({
                     kind: 'presence',
-                    title: `${user.name} joined`,
+                    title: `${user.username ? `@${user.username}` : user.name} joined`,
                     body: `Active in room ${data.roomId}`,
                     roomId: data.roomId,
                     silent: true,
@@ -469,14 +498,38 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
               return [...prev, msg];
             });
 
-            if (msg.senderId !== currentUserIdRef.current && document.hidden) {
+            if (msg.senderId !== currentUserIdRef.current) {
+              const isHidden = document.hidden;
+              if (isHidden) {
+                setUnreadByRoom((prev) => ({
+                  ...prev,
+                  [msg.roomId]: (prev[msg.roomId] || 0) + 1,
+                }));
+              }
               notify({
                 kind: msg.isBot ? 'bot' : 'message',
-                title: msg.senderName,
+                title: msg.senderUsername ? `@${msg.senderUsername}` : msg.senderName,
                 body: msg.type === MessageType.TEXT ? msg.content : `Sent ${msg.type.toLowerCase()}`,
                 roomId: msg.roomId,
+                silent: !isHidden,
+                skipInbox: !isHidden,
               });
             }
+            break;
+          }
+          case 'READ_RECEIPT_UPDATED': {
+            if (
+              data.roomId !== currentRoomIdRef.current ||
+              !data.receipt ||
+              typeof data.receipt.userId !== 'string'
+            ) {
+              return;
+            }
+            const receipt = data.receipt as RoomReadReceipt;
+            setReadReceipts((prev) => [
+              ...prev.filter((item) => item.userId !== receipt.userId),
+              receipt,
+            ]);
             break;
           }
           case 'ROOM_NOTIFICATION': {
@@ -502,7 +555,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                           : `Shared ${String(message.type || 'media').toLowerCase()}`;
             notify({
               kind: message.isBot ? 'bot' : 'message',
-              title: `${message.senderName} · ${roomName || roomId}`,
+              title: `${message.senderUsername ? `@${message.senderUsername}` : message.senderName} · ${roomName || roomId}`,
               body: preview,
               roomId,
             });
@@ -546,10 +599,10 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             break;
           }
           case 'TYPING_INDICATOR': {
-            const { userId, userName, isTyping } = data;
+            const { userId, userName, userUsername, isTyping } = data;
             setTypingUsers((prev) => {
               const next = { ...prev };
-              if (isTyping) next[userId] = userName;
+              if (isTyping) next[userId] = userUsername ? `@${userUsername}` : userName;
               else delete next[userId];
               return next;
             });
@@ -712,6 +765,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     if (!res.ok) throw new Error(data.error || 'Could not open friend chat');
     setCurrentRoom(data.room);
     setMessages(Array.isArray(data.messages) ? data.messages : []);
+    setReadReceipts([]);
     setResources(Array.isArray(data.resources) ? data.resources : []);
     setJoinRequests([]);
     setPendingPermissionRoom(null);
@@ -882,6 +936,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     setPendingPermissionRoom(null);
     setUnreadByRoom({});
     setMessages([]);
+    setReadReceipts([]);
     setResources([]);
     onlineUsersRef.current = [];
     setOnlineUsers([]);
@@ -971,6 +1026,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       }
       setCurrentRoom(data.room);
       setMessages(data.messages || []);
+      setReadReceipts([]);
       setResources([]);
       setJoinRequests([]);
       setPendingPermissionRoom(null);
@@ -1030,6 +1086,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       setPendingPermissionRoom(null);
       setCurrentRoom(data.room);
       setMessages(data.messages || []);
+      setReadReceipts([]);
       setResources(data.resources || []);
       setJoinRequests(Array.isArray(data.joinRequests) ? data.joinRequests : []);
       setUnreadByRoom((prev) => {
@@ -1183,6 +1240,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       sendWs({ type: 'LEAVE_ROOM' });
       setCurrentRoom(null);
       setMessages([]);
+      setReadReceipts([]);
       setResources([]);
       setJoinRequests([]);
       onlineUsersRef.current = [];
@@ -1204,6 +1262,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     sendWs({ type: 'LEAVE_ROOM' });
     setCurrentRoom(null);
     setMessages([]);
+    setReadReceipts([]);
     setResources([]);
     setJoinRequests([]);
     onlineUsersRef.current = [];
@@ -1254,6 +1313,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       roomId: currentRoom.id,
       senderId: currentUser.id,
       senderName: currentUser.name,
+      senderUsername: currentUser.username,
       content,
       timestamp: now,
       expiresAt,
@@ -1527,6 +1587,17 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     sendWs({ type: 'TYPING_INDICATOR', isTyping });
   };
 
+  const markRoomRead = useCallback(() => {
+    if (!currentRoom?.id || !currentUser?.id) return;
+    setUnreadByRoom((prev) => {
+      if (!prev[currentRoom.id]) return prev;
+      const next = { ...prev };
+      delete next[currentRoom.id];
+      return next;
+    });
+    sendWs({ type: 'MARK_ROOM_READ' });
+  }, [currentRoom?.id, currentUser?.id, sendWs]);
+
   const isRoomAdmin = !!(currentUser && currentRoom && currentRoom.adminIds.includes(currentUser.id));
   const peers = onlineUsers.filter((u) => u.id !== currentUser?.id).map((u) => u.id);
 
@@ -1550,7 +1621,10 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         sendFriendRequest,
         respondToFriendRequest,
         openFriendChat,
+        getChatProfile,
         unreadByRoom,
+        readReceipts,
+        markRoomRead,
         messages,
         resources,
         registerAccount,

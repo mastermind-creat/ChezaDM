@@ -28,6 +28,22 @@ export interface FriendRequestSummary extends FriendSummary {
   createdAt: number;
 }
 
+export interface ChatUserProfile {
+  id: string;
+  name: string;
+  username?: string;
+  avatarUrl?: string;
+  bio?: string;
+  location?: string;
+  vibe?: string;
+  isAnonymous: boolean;
+}
+
+export interface RoomReadReceipt {
+  userId: string;
+  lastReadAt: number;
+}
+
 export enum MessageType {
   TEXT = 'TEXT',
   IMAGE = 'IMAGE',
@@ -102,6 +118,7 @@ export interface Message {
   roomId: string;
   senderId: string;
   senderName: string;
+  senderUsername?: string;
   content: string;
   timestamp: number;
   expiresAt?: number;

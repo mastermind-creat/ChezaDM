@@ -5,6 +5,7 @@ import { Pool } from 'pg';
 import type { PoolClient } from 'pg';
 import type {
   BotType,
+  ChatUserProfile,
   IcebreakerData,
   Message,
   MessageStatus,
@@ -14,6 +15,7 @@ import type {
   PollData,
   Room,
   RoomJoinRequest,
+  RoomReadReceipt,
   RoomResource,
   RoomType,
   SplitData,
@@ -201,6 +203,15 @@ export async function initDb(): Promise<void> {
           FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         );
 
+        CREATE TABLE IF NOT EXISTS room_read_receipts (
+          room_id TEXT NOT NULL,
+          user_id TEXT NOT NULL,
+          last_read_at BIGINT NOT NULL,
+          PRIMARY KEY (room_id, user_id),
+          FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE,
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
         CREATE TABLE IF NOT EXISTS room_join_requests (
           id TEXT PRIMARY KEY,
           room_id TEXT NOT NULL,
@@ -221,6 +232,7 @@ export async function initDb(): Promise<void> {
           room_id TEXT NOT NULL,
           sender_id TEXT NOT NULL,
           sender_name TEXT NOT NULL,
+          sender_username TEXT NOT NULL DEFAULT '',
           content TEXT NOT NULL,
           timestamp BIGINT NOT NULL,
           expires_at BIGINT,
@@ -266,6 +278,7 @@ export async function initDb(): Promise<void> {
         ALTER TABLE rooms ADD COLUMN IF NOT EXISTS direct_user_b TEXT;
         ALTER TABLE messages ADD COLUMN IF NOT EXISTS is_pinned INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE messages ADD COLUMN IF NOT EXISTS expires_at BIGINT;
+        ALTER TABLE messages ADD COLUMN IF NOT EXISTS sender_username TEXT NOT NULL DEFAULT '';
 
         CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users(username_lower);
         CREATE INDEX IF NOT EXISTS idx_friendships_user_a ON friendships(user_a_id, status);
@@ -276,6 +289,7 @@ export async function initDb(): Promise<void> {
         CREATE INDEX IF NOT EXISTS idx_messages_room_time ON messages(room_id, timestamp);
         CREATE INDEX IF NOT EXISTS idx_messages_expires ON messages(expires_at);
         CREATE INDEX IF NOT EXISTS idx_room_members_user ON room_members(user_id);
+        CREATE INDEX IF NOT EXISTS idx_room_read_receipts_room ON room_read_receipts(room_id);
         CREATE INDEX IF NOT EXISTS idx_room_resources_room ON room_resources(room_id, created_at);
         CREATE INDEX IF NOT EXISTS idx_join_requests_room_status ON room_join_requests(room_id, status);
       `);
@@ -378,6 +392,15 @@ export async function initDb(): Promise<void> {
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
       );
 
+      CREATE TABLE IF NOT EXISTS room_read_receipts (
+        room_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        last_read_at BIGINT NOT NULL,
+        PRIMARY KEY (room_id, user_id),
+        FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+
       CREATE TABLE IF NOT EXISTS room_join_requests (
         id TEXT PRIMARY KEY,
         room_id TEXT NOT NULL,
@@ -398,6 +421,7 @@ export async function initDb(): Promise<void> {
         room_id TEXT NOT NULL,
         sender_id TEXT NOT NULL,
         sender_name TEXT NOT NULL,
+        sender_username TEXT NOT NULL DEFAULT '',
         content TEXT NOT NULL,
         timestamp BIGINT NOT NULL,
         expires_at BIGINT,
@@ -431,6 +455,7 @@ export async function initDb(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_friendships_user_b ON friendships(user_b_id, status);
       CREATE INDEX IF NOT EXISTS idx_messages_room_time ON messages(room_id, timestamp);
       CREATE INDEX IF NOT EXISTS idx_room_members_user ON room_members(user_id);
+      CREATE INDEX IF NOT EXISTS idx_room_read_receipts_room ON room_read_receipts(room_id);
       CREATE INDEX IF NOT EXISTS idx_room_resources_room ON room_resources(room_id, created_at);
       CREATE INDEX IF NOT EXISTS idx_join_requests_room_status ON room_join_requests(room_id, status);
     `);
@@ -492,6 +517,9 @@ export async function initDb(): Promise<void> {
     }
     if (!messageCols.some((c) => c.name === 'expires_at')) {
       sqliteDb.exec('ALTER TABLE messages ADD COLUMN expires_at BIGINT');
+    }
+    if (!messageCols.some((c) => c.name === 'sender_username')) {
+      sqliteDb.exec("ALTER TABLE messages ADD COLUMN sender_username TEXT NOT NULL DEFAULT ''");
     }
     sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_messages_expires ON messages(expires_at)');
   })();
@@ -752,6 +780,7 @@ function mapMessageRow(row: any): Message {
     roomId: row.room_id,
     senderId: row.sender_id,
     senderName: row.sender_name,
+    senderUsername: row.resolved_sender_username || row.sender_username || undefined,
     content: row.content,
     timestamp: Number(row.timestamp),
     expiresAt: row.expires_at ? Number(row.expires_at) : undefined,
@@ -1399,9 +1428,11 @@ export async function getOrCreateFriendRoom(
     if (!roomRow) throw new Error('Could not load the friend chat.');
 
     const messageRows = await exec.all(
-      `SELECT * FROM messages
-       WHERE room_id = ? AND (expires_at IS NULL OR expires_at > ?)
-       ORDER BY timestamp ASC LIMIT 250`,
+      `SELECT m.*, COALESCE(NULLIF(m.sender_username, ''), u.username, '') AS resolved_sender_username
+       FROM messages m
+       LEFT JOIN users u ON u.id = m.sender_id
+       WHERE m.room_id = ? AND (m.expires_at IS NULL OR m.expires_at > ?)
+       ORDER BY m.timestamp ASC LIMIT 250`,
       [directRoom.id, now]
     );
     const resourceRows = await exec.all(
@@ -1539,7 +1570,11 @@ export async function attemptJoinRoom(
 
   const now = Date.now();
   const messageRows = await exec.all(
-    'SELECT * FROM messages WHERE room_id = ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY timestamp ASC LIMIT 250',
+    `SELECT m.*, COALESCE(NULLIF(m.sender_username, ''), u.username, '') AS resolved_sender_username
+     FROM messages m
+     LEFT JOIN users u ON u.id = m.sender_id
+     WHERE m.room_id = ? AND (m.expires_at IS NULL OR m.expires_at > ?)
+     ORDER BY m.timestamp ASC LIMIT 250`,
     [cleanId, now]
   );
 
@@ -1590,6 +1625,80 @@ export async function isRoomMember(roomId: string, userId: string): Promise<bool
   return Boolean(row);
 }
 
+export async function getRoomMemberProfile(
+  roomId: string,
+  userId: string,
+  viewerId: string
+): Promise<ChatUserProfile | null> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const cleanId = roomId.trim().toUpperCase();
+  const row = await exec.get(
+    `SELECT u.id, u.name, u.username, u.avatar_url, u.bio, u.location, u.vibe, u.is_anonymous
+     FROM room_members viewer_member
+     INNER JOIN room_members target_member
+       ON target_member.room_id = viewer_member.room_id AND target_member.user_id = ?
+     INNER JOIN users u ON u.id = target_member.user_id
+     WHERE viewer_member.room_id = ? AND viewer_member.user_id = ?`,
+    [userId, cleanId, viewerId]
+  );
+  if (!row) return null;
+  return {
+    id: row.id,
+    name: row.name,
+    username: row.username || undefined,
+    avatarUrl: row.avatar_url || undefined,
+    bio: row.bio || undefined,
+    location: row.location || undefined,
+    vibe: row.vibe || undefined,
+    isAnonymous: Boolean(row.is_anonymous),
+  };
+}
+
+export async function getRoomReadReceipts(roomId: string): Promise<RoomReadReceipt[]> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const cleanId = roomId.trim().toUpperCase();
+  const rows = await exec.all<{ user_id: string; last_read_at: number }>(
+    `SELECT receipt.user_id, receipt.last_read_at
+     FROM room_read_receipts receipt
+     INNER JOIN room_members member
+       ON member.room_id = receipt.room_id AND member.user_id = receipt.user_id
+     WHERE receipt.room_id = ?`,
+    [cleanId]
+  );
+  return rows.map((row) => ({
+    userId: row.user_id,
+    lastReadAt: Number(row.last_read_at),
+  }));
+}
+
+export async function markRoomAsRead(
+  roomId: string,
+  userId: string
+): Promise<RoomReadReceipt | null> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const cleanId = roomId.trim().toUpperCase();
+  if (!(await isRoomMember(cleanId, userId))) return null;
+
+  await exec.run(
+    `INSERT INTO room_read_receipts (room_id, user_id, last_read_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT (room_id, user_id) DO UPDATE SET last_read_at =
+       CASE
+         WHEN room_read_receipts.last_read_at < excluded.last_read_at THEN excluded.last_read_at
+         ELSE room_read_receipts.last_read_at
+       END`,
+    [cleanId, userId, Date.now()]
+  );
+  const row = await exec.get<{ last_read_at: number }>(
+    'SELECT last_read_at FROM room_read_receipts WHERE room_id = ? AND user_id = ?',
+    [cleanId, userId]
+  );
+  return row ? { userId, lastReadAt: Number(row.last_read_at) } : null;
+}
+
 export async function getRoomMemberIds(roomId: string): Promise<string[]> {
   await initDb();
   const exec = getDefaultExecutor();
@@ -1627,7 +1736,11 @@ export async function getRoomWithMessages(
   if (!roomRow) return null;
   const now = Date.now();
   const messageRows = await exec.all(
-    'SELECT * FROM messages WHERE room_id = ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY timestamp ASC LIMIT 250',
+    `SELECT m.*, COALESCE(NULLIF(m.sender_username, ''), u.username, '') AS resolved_sender_username
+     FROM messages m
+     LEFT JOIN users u ON u.id = m.sender_id
+     WHERE m.room_id = ? AND (m.expires_at IS NULL OR m.expires_at > ?)
+     ORDER BY m.timestamp ASC LIMIT 250`,
     [cleanId, now]
   );
   const resourceRows = await exec.all(
@@ -1952,6 +2065,7 @@ export async function createMessage(params: {
   roomId: string;
   senderId: string;
   senderName: string;
+  senderUsername?: string;
   content: string;
   type?: string;
   replyTo?: string;
@@ -1990,13 +2104,14 @@ export async function createMessage(params: {
 
   await exec.run(
     `INSERT INTO messages (
-       id, room_id, sender_id, sender_name, content, timestamp, expires_at, type, status, is_bot, bot_type, reactions, reply_to, is_edited, is_deleted, is_pinned
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'SENT', ?, ?, '{}', ?, 0, 0, 0)`,
+       id, room_id, sender_id, sender_name, sender_username, content, timestamp, expires_at, type, status, is_bot, bot_type, reactions, reply_to, is_edited, is_deleted, is_pinned
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'SENT', ?, ?, '{}', ?, 0, 0, 0)`,
     [
       msgId,
       cleanRoomId,
       params.senderId,
       params.senderName,
+      params.senderUsername || '',
       params.content,
       now,
       safeExpiresAt,

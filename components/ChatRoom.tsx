@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
   ArrowDown,
   ArrowLeft,
@@ -6,6 +6,7 @@ import {
   Bell,
   Bot,
   Check,
+  CheckCheck,
   Clock,
   Copy,
   Download,
@@ -34,6 +35,7 @@ import {
   Trash2,
   Trophy,
   UserCheck,
+  UserRound,
   Users,
   Volume2,
   Wand2,
@@ -64,6 +66,7 @@ import { ResourceVaultModal } from './ResourceVaultModal';
 import { PollModal } from './PollModal';
 import { FunActivityModal } from './FunActivityModal';
 import { RoomInfoModal } from './RoomInfoModal';
+import { ChatProfileModal } from './ChatProfileModal';
 import { BotIcon, REACTION_ITEMS, ReactionIcon } from './Icons';
 
 const fileToBase64 = (file: File | Blob): Promise<string> => {
@@ -81,6 +84,8 @@ export const ChatRoom: React.FC = () => {
     messages,
     resources,
     currentUser,
+    readReceipts,
+    markRoomRead,
     sendMessage,
     editMessage,
     deleteMessage,
@@ -117,6 +122,7 @@ export const ChatRoom: React.FC = () => {
   const [showFunModal, setShowFunModal] = useState(false);
   const [funModalTab, setFunModalTab] = useState<'trivia' | 'split' | 'icebreaker'>('trivia');
   const [showRoomInfo, setShowRoomInfo] = useState(false);
+  const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
   const [showSearch, setShowSearch] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [ghostSeconds, setGhostSeconds] = useState<0 | 60 | 600 | 3600>(0);
@@ -151,6 +157,7 @@ export const ChatRoom: React.FC = () => {
   const prevMsgCountRef = useRef(messages.length);
   const seenSoundIdsRef = useRef<Set<string>>(new Set());
   const soundInitRoomRef = useRef<string | null>(null);
+  const lastReadSentRef = useRef<{ roomId: string; timestamp: number }>({ roomId: '', timestamp: 0 });
 
   const t = THEMES[theme];
   const onlineCount = Math.max(onlineUsers.length, 1);
@@ -210,7 +217,11 @@ export const ChatRoom: React.FC = () => {
     return messages.filter(
       (m) =>
         !m.isDeleted &&
-        (m.content.toLowerCase().includes(q) || m.senderName.toLowerCase().includes(q))
+        (
+          m.content.toLowerCase().includes(q) ||
+          m.senderName.toLowerCase().includes(q) ||
+          Boolean(m.senderUsername?.toLowerCase().includes(q))
+        )
     );
   }, [messages, showSearch, searchQuery]);
 
@@ -218,6 +229,42 @@ export const ChatRoom: React.FC = () => {
     messagesEndRef.current?.scrollIntoView({ behavior });
     setHasUnreadBelow(false);
   };
+
+  const markVisibleMessagesRead = useCallback(() => {
+    if (!currentRoom?.id || !currentUser || document.visibilityState !== 'visible') return;
+    const latestIncoming = messages.reduce(
+      (latest, message) =>
+        message.senderId !== currentUser.id && !message.isDeleted
+          ? Math.max(latest, message.timestamp)
+          : latest,
+      0
+    );
+    if (
+      lastReadSentRef.current.roomId === currentRoom.id &&
+      latestIncoming <= lastReadSentRef.current.timestamp
+    ) {
+      return;
+    }
+    if (!latestIncoming) return;
+    lastReadSentRef.current = { roomId: currentRoom.id, timestamp: latestIncoming };
+    markRoomRead();
+  }, [currentRoom?.id, currentUser, markRoomRead, messages]);
+
+  useEffect(() => {
+    lastReadSentRef.current = { roomId: currentRoom?.id || '', timestamp: 0 };
+  }, [currentRoom?.id]);
+
+  useEffect(() => {
+    if (isNearBottomRef.current) markVisibleMessagesRead();
+  }, [messages, markVisibleMessagesRead]);
+
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (!document.hidden && isNearBottomRef.current) markVisibleMessagesRead();
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, [markVisibleMessagesRead]);
 
   const scrollToMessage = (messageId: string) => {
     const el = document.getElementById(`msg-${messageId}`);
@@ -253,7 +300,9 @@ export const ChatRoom: React.FC = () => {
     if (!el) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     const nearBottom = distanceFromBottom < 120;
+    const wasNearBottom = isNearBottomRef.current;
     isNearBottomRef.current = nearBottom;
+    if (nearBottom && !wasNearBottom) markVisibleMessagesRead();
     if (nearBottom && hasUnreadBelow) {
       setHasUnreadBelow(false);
     }
@@ -374,10 +423,11 @@ export const ChatRoom: React.FC = () => {
 
   const handleShareMessage = async (msg: Message) => {
     if (msg.isDeleted || msg.type !== MessageType.TEXT) return;
-    const text = `${msg.senderName}: ${msg.content}`;
+    const senderLabel = msg.senderUsername ? `@${msg.senderUsername}` : msg.senderName;
+    const text = `${senderLabel}: ${msg.content}`;
     try {
       if (typeof navigator.share === 'function') {
-        await navigator.share({ title: `Message from ${msg.senderName}`, text });
+        await navigator.share({ title: `Message from ${senderLabel}`, text });
         notify({ kind: 'success', title: 'Message shared', body: 'Your device share sheet handled the message.', skipInbox: true });
       } else {
         await navigator.clipboard.writeText(text);
@@ -832,12 +882,33 @@ export const ChatRoom: React.FC = () => {
             <ArrowLeft className="w-5 h-5" />
           </button>
           <button
-            onClick={() => setShowRoomInfo(true)}
+            onClick={() => {
+              const profileId = currentRoom?.isDirect ? currentRoom.directParticipant?.id : undefined;
+              if (profileId) setSelectedProfileId(profileId);
+              else setShowRoomInfo(true);
+            }}
             className="text-left min-w-0 rounded-xl px-2 py-1 hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
           >
-            <h1 className={`font-bold text-sm sm:text-base ${t.text} truncate`}>
-              {currentRoom?.name}
-            </h1>
+            <div className="flex items-center gap-2 min-w-0">
+              {currentRoom?.isDirect && (
+                currentRoom.directParticipant?.avatarUrl ? (
+                  <img
+                    src={currentRoom.directParticipant.avatarUrl}
+                    alt=""
+                    className="w-8 h-8 rounded-full object-cover shrink-0"
+                  />
+                ) : (
+                  <span className={`w-8 h-8 rounded-full ${t.surface} ${t.muted} flex items-center justify-center shrink-0`}>
+                    <UserRound className="w-4 h-4" />
+                  </span>
+                )
+              )}
+              <h1 className={`font-bold text-sm sm:text-base ${t.text} truncate`}>
+                {currentRoom?.isDirect && currentRoom.directParticipant?.username
+                  ? `@${currentRoom.directParticipant.username}`
+                  : currentRoom?.name}
+              </h1>
+            </div>
             <div className={`flex items-center gap-1.5 text-xs ${t.muted}`}>
               {wsConnected ? (
                 <Wifi className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
@@ -1044,7 +1115,9 @@ export const ChatRoom: React.FC = () => {
             <Pin className="w-3.5 h-3.5 text-[#007BFF] shrink-0" />
             <div className="min-w-0">
               <span className={`text-xs font-semibold mr-1.5 ${t.text}`}>
-                Pinned · {pinnedMessages[pinnedMessages.length - 1].senderName}:
+                Pinned · {pinnedMessages[pinnedMessages.length - 1].senderUsername
+                  ? `@${pinnedMessages[pinnedMessages.length - 1].senderUsername}`
+                  : pinnedMessages[pinnedMessages.length - 1].senderName}:
               </span>
               <span className={`text-xs truncate ${t.muted}`}>
                 {pinnedMessages[pinnedMessages.length - 1].type === MessageType.POLL
@@ -1130,6 +1203,17 @@ export const ChatRoom: React.FC = () => {
 
         {displayedMessages.map((msg) => {
           const isMe = msg.senderId === currentUser?.id;
+          const senderLabel = msg.senderUsername ? `@${msg.senderUsername}` : msg.senderName;
+          const senderAvatar =
+            currentRoom?.directParticipant?.id === msg.senderId
+              ? currentRoom.directParticipant.avatarUrl
+              : onlineUsers.find((user) => user.id === msg.senderId)?.avatarUrl;
+          const readByCount = isMe
+            ? readReceipts.filter(
+                (receipt) =>
+                  receipt.userId !== currentUser?.id && receipt.lastReadAt >= msg.timestamp
+              ).length
+            : 0;
           const repliedMsg = msg.replyTo ? messages.find((m) => m.id === msg.replyTo) : null;
           const reactionEntries = Object.entries(msg.reactions || {}) as [string, string[]][];
           const expiryRemaining = msg.expiresAt ? msg.expiresAt - nowTick : 0;
@@ -1151,7 +1235,9 @@ export const ChatRoom: React.FC = () => {
                   <div
                     className={`mb-1 px-3 py-1.5 rounded-xl text-xs ${t.surface} border ${t.border} max-w-full truncate ${t.muted}`}
                   >
-                    <span className={`font-semibold mr-1.5 ${t.text}`}>{repliedMsg.senderName}:</span>
+                    <span className={`font-semibold mr-1.5 ${t.text}`}>
+                      {repliedMsg.senderUsername ? `@${repliedMsg.senderUsername}` : repliedMsg.senderName}:
+                    </span>
                     {repliedMsg.content}
                   </div>
                 )}
@@ -1166,8 +1252,12 @@ export const ChatRoom: React.FC = () => {
                       {msg.isBot && msg.botType && (
                         <BotIcon type={msg.botType} className="w-3.5 h-3.5 text-emerald-500" />
                       )}
-                      <p
-                        className={`text-xs font-semibold ${
+                      <button
+                        type="button"
+                        onClick={() => !msg.isBot && setSelectedProfileId(msg.senderId)}
+                        disabled={msg.isBot}
+                        aria-label={`View ${senderLabel}'s profile`}
+                        className={`flex items-center gap-1.5 text-xs font-semibold disabled:cursor-default ${
                           msg.isBot
                             ? 'text-emerald-500'
                             : theme === 'matrix'
@@ -1175,8 +1265,13 @@ export const ChatRoom: React.FC = () => {
                               : 'text-[#007BFF]'
                         }`}
                       >
-                        {msg.senderName}
-                      </p>
+                        {senderAvatar ? (
+                          <img src={senderAvatar} alt="" className="w-5 h-5 rounded-full object-cover" />
+                        ) : (
+                          <UserRound className="w-4 h-4" />
+                        )}
+                        {senderLabel}
+                      </button>
                     </div>
                   )}
 
@@ -1204,6 +1299,16 @@ export const ChatRoom: React.FC = () => {
                         minute: '2-digit',
                       })}
                     </span>
+                    {readByCount > 0 && (
+                      <span
+                        className="inline-flex items-center gap-0.5 text-[10px] text-[#007BFF]"
+                        aria-label={`Seen by ${readByCount}`}
+                        title={`Seen by ${readByCount}`}
+                      >
+                        <CheckCheck className="w-3 h-3" />
+                        <span>{currentRoom?.isDirect ? 'Seen' : `Seen by ${readByCount}`}</span>
+                      </span>
+                    )}
                   </div>
                 </div>
 
@@ -1416,7 +1521,9 @@ export const ChatRoom: React.FC = () => {
             className={`mb-2.5 p-3 ${t.surface} rounded-xl border ${t.border} flex items-center justify-between gap-3 animate-slide-up`}
           >
             <div className="truncate flex-1">
-              <p className="text-xs font-semibold text-[#007BFF]">Replying to {replyTo.senderName}</p>
+              <p className="text-xs font-semibold text-[#007BFF]">
+                Replying to {replyTo.senderUsername ? `@${replyTo.senderUsername}` : replyTo.senderName}
+              </p>
               <p className={`text-xs truncate ${t.muted}`}>{replyTo.content}</p>
             </div>
             <button
@@ -1702,6 +1809,13 @@ export const ChatRoom: React.FC = () => {
         />
       )}
       {showRoomInfo && <RoomInfoModal onClose={() => setShowRoomInfo(false)} />}
+      {selectedProfileId && currentRoom && (
+        <ChatProfileModal
+          roomId={currentRoom.id}
+          userId={selectedProfileId}
+          onClose={() => setSelectedProfileId(null)}
+        />
+      )}
 
       {imageToEdit && (
         <div className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">

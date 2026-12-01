@@ -17,9 +17,11 @@ import {
   deleteSessionByToken,
   dropOutOfRoom,
   editMessage,
+  getRoomMemberProfile,
   getOrCreateFriendRoom,
   getRoomById,
   getRoomMemberIds,
+  getRoomReadReceipts,
   getRoomWithMessages,
   getUserByToken,
   initDb,
@@ -30,6 +32,7 @@ import {
   listRoomResources,
   listFriends,
   listUserRooms,
+  markRoomAsRead,
   purgeExpiredMessages,
   registerUserAccount,
   renameRoom,
@@ -74,6 +77,7 @@ interface AuthenticatedRequest extends express.Request {
 interface SocketSession {
   userId: string;
   userName: string;
+  userUsername: string;
   avatarUrl: string;
   vibe: string;
   roomId: string | null;
@@ -300,6 +304,25 @@ app.post('/api/auth/upgrade', requireAuth, async (req: AuthenticatedRequest, res
       return;
     }
 
+    for (const [ws, session] of socketSessions.entries()) {
+      if (session.userId !== result.record.user.id) continue;
+      session.userName = result.record.user.name;
+      session.userUsername = result.record.user.username || '';
+      session.avatarUrl = result.record.user.avatarUrl || '';
+      session.vibe = result.record.user.vibe || '';
+      if (session.roomId) {
+        broadcastToRoom(
+          session.roomId,
+          {
+            type: 'PRESENCE_UPDATE',
+            roomId: session.roomId,
+            onlineUsers: getRoomOnlineUsers(session.roomId),
+          },
+          ws
+        );
+      }
+    }
+
     res.json({
       user: result.record.user,
       theme: result.record.theme,
@@ -374,6 +397,7 @@ app.patch('/api/users/me', requireAuth, async (req: AuthenticatedRequest, res, n
   for (const [ws, session] of socketSessions.entries()) {
     if (session.userId === updated.user.id) {
       session.userName = updated.user.name;
+      session.userUsername = updated.user.username || '';
       session.avatarUrl = updated.user.avatarUrl || '';
       session.vibe = updated.user.vibe || '';
       if (session.roomId) {
@@ -395,6 +419,27 @@ app.patch('/api/users/me', requireAuth, async (req: AuthenticatedRequest, res, n
     next(err);
   }
 });
+
+app.get(
+  '/api/rooms/:roomId/members/:userId/profile',
+  requireAuth,
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const profile = await getRoomMemberProfile(
+        String(req.params.roomId || ''),
+        String(req.params.userId || ''),
+        req.auth!.user.id
+      );
+      if (!profile) {
+        res.status(404).json({ error: 'Profile not found in this room' });
+        return;
+      }
+      res.json({ profile });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 app.get('/api/friends', requireAuth, async (req: AuthenticatedRequest, res, next) => {
   try {
@@ -953,7 +998,10 @@ const socketSessions = new Map<WebSocket, SocketSession>();
 function getRoomOnlineUsers(roomId: string) {
   const sockets = roomSockets.get(roomId);
   if (!sockets) return [];
-  const seen = new Map<string, { id: string; name: string; avatarUrl: string; vibe: string }>();
+  const seen = new Map<
+    string,
+    { id: string; name: string; username: string; avatarUrl: string; vibe: string }
+  >();
   for (const ws of sockets) {
     if (ws.readyState !== WebSocket.OPEN) continue;
     const session = socketSessions.get(ws);
@@ -961,6 +1009,7 @@ function getRoomOnlineUsers(roomId: string) {
       seen.set(session.userId, {
         id: session.userId,
         name: session.userName,
+        username: session.userUsername,
         avatarUrl: session.avatarUrl,
         vibe: session.vibe || '',
       });
@@ -1098,6 +1147,7 @@ wss.on('connection', (ws, req) => {
         socketSessions.set(ws, {
           userId: record.user.id,
           userName: record.user.name,
+          userUsername: record.user.username || '',
           avatarUrl: record.user.avatarUrl || '',
           vibe: record.user.vibe || '',
           roomId: null,
@@ -1146,6 +1196,8 @@ wss.on('connection', (ws, req) => {
           roomSockets.get(roomId)!.add(ws);
 
           const onlineUsers = getRoomOnlineUsers(roomId);
+          const readReceipt = await markRoomAsRead(roomId, session.userId);
+          const readReceipts = await getRoomReadReceipts(roomId);
           sendJson(ws, {
             type: 'ROOM_STATE',
             room: { ...joined.room, onlineCount: onlineUsers.length },
@@ -1153,7 +1205,15 @@ wss.on('connection', (ws, req) => {
             resources: joined.resources,
             joinRequests: joined.joinRequests,
             onlineUsers,
+            readReceipts,
           });
+          if (readReceipt) {
+            broadcastToRoom(
+              roomId,
+              { type: 'READ_RECEIPT_UPDATED', roomId, receipt: readReceipt },
+              ws
+            );
+          }
           broadcastToRoom(roomId, { type: 'PRESENCE_UPDATE', roomId, onlineUsers }, ws);
           broadcastToAllAuthenticated({ type: 'DISCOVER_ROOMS_UPDATED' });
           break;
@@ -1161,6 +1221,16 @@ wss.on('connection', (ws, req) => {
 
         case 'LEAVE_ROOM': {
           detachSocketFromRoom(ws);
+          break;
+        }
+
+        case 'MARK_ROOM_READ': {
+          const roomId = session.roomId;
+          if (!roomId) return;
+          const receipt = await markRoomAsRead(roomId, session.userId);
+          if (receipt) {
+            broadcastToRoom(roomId, { type: 'READ_RECEIPT_UPDATED', roomId, receipt });
+          }
           break;
         }
 
@@ -1198,6 +1268,7 @@ wss.on('connection', (ws, req) => {
             roomId,
             senderId: session.userId,
             senderName: session.userName,
+            senderUsername: session.userUsername,
             content,
             type: messageType,
             replyTo,
@@ -1210,7 +1281,12 @@ wss.on('connection', (ws, req) => {
           // Notify room members who are currently on another screen/room
           const room = await getRoomById(roomId);
           if (room) {
-            await notifyOffscreenRoomMembers(roomId, room.name, saved, session.userId);
+            await notifyOffscreenRoomMembers(
+              roomId,
+              room.isDirect ? 'Friend chat' : room.name,
+              saved,
+              session.userId
+            );
           }
 
           // Run active Moderator bot check in background if enabled in room
@@ -1351,6 +1427,7 @@ wss.on('connection', (ws, req) => {
               type: 'TYPING_INDICATOR',
               userId: session.userId,
               userName: session.userName,
+              userUsername: session.userUsername,
               isTyping,
             },
             ws

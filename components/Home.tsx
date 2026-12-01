@@ -1365,7 +1365,11 @@ export const Home: React.FC = () => {
                         )}
                       </div>
                       <div className="min-w-0">
-                        <p className={`font-semibold text-sm truncate ${t.text}`}>{room.name}</p>
+                        <p className={`font-semibold text-sm truncate ${t.text}`}>
+                          {room.isDirect && room.directParticipant?.username
+                            ? `@${room.directParticipant.username}`
+                            : room.name}
+                        </p>
                         <p className={`text-xs ${t.muted} flex items-center gap-1.5 tabular-nums truncate`}>
                           <span>{online} online</span>
                           <span aria-hidden="true">·</span>
