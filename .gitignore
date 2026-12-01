@@ -12,6 +12,8 @@ dist
 dist-ssr
 *.local
 data/
+!/data/
+!/data/funPrompts.ts
 *.db
 *.db-shm
 *.db-wal
