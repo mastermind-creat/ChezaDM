@@ -5,7 +5,6 @@ import {
   Bell,
   Camera,
   ChevronRight,
-  Download,
   Hash,
   Lock,
   MessageSquare,
@@ -22,6 +21,7 @@ import { THEMES } from '../constants';
 import { LoadingScreen } from './LoadingScreen';
 import { Settings } from './Settings';
 import { NotificationCenter } from './NotificationCenter';
+import { PWAInstallButton } from './PWAInstallButton';
 
 const fileToBase64 = (file: File): Promise<string> => {
   return new Promise((resolve, reject) => {
@@ -55,7 +55,6 @@ export const Home: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'main' | 'join'>('main');
   const [showSettings, setShowSettings] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
-  const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
 
   const [avatarUrl, setAvatarUrl] = useState(() => getDefaultAvatar('guest'));
   const [customAvatar, setCustomAvatar] = useState(false);
@@ -66,25 +65,6 @@ export const Home: React.FC = () => {
       setAvatarUrl(getDefaultAvatar(username || 'guest'));
     }
   }, [username, currentUser, customAvatar]);
-
-  useEffect(() => {
-    const handleBeforeInstallPrompt = (e: Event) => {
-      e.preventDefault();
-      setDeferredPrompt(e);
-    };
-
-    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-    return () => window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-  }, []);
-
-  const handleInstallClick = async () => {
-    if (!deferredPrompt) return;
-    deferredPrompt.prompt();
-    const { outcome } = await deferredPrompt.userChoice;
-    if (outcome === 'accepted') {
-      setDeferredPrompt(null);
-    }
-  };
 
   const t = THEMES[theme];
 
@@ -188,6 +168,10 @@ export const Home: React.FC = () => {
               <ArrowRight className="w-4 h-4" />
             </button>
           </div>
+
+          <div className="mt-4 flex justify-center">
+            <PWAInstallButton variant="compact" />
+          </div>
         </div>
 
         <input
@@ -225,15 +209,7 @@ export const Home: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
-          {deferredPrompt && (
-            <button
-              onClick={handleInstallClick}
-              aria-label="Install app"
-              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl bg-[#007BFF] text-white hover:bg-blue-600 transition-colors"
-            >
-              <Download className="w-5 h-5" />
-            </button>
-          )}
+          <PWAInstallButton variant="compact" />
           <button
             onClick={() => setShowNotifications(true)}
             aria-label="Open notifications"

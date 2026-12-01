@@ -16,6 +16,7 @@ import { useNotifications } from '../context/NotificationContext';
 import { ThemeType } from '../types';
 import { THEMES, CHAT_BGS } from '../constants';
 import { ThemeIcon } from './Icons';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface SettingsProps {
   onClose: () => void;
@@ -188,6 +189,17 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                 </button>
               )}
             </div>
+          </section>
+
+          {/* App Installation Section */}
+          <section className={`p-4 rounded-2xl ${t.surface} border ${t.border} space-y-3`}>
+            <div>
+              <h3 className={`text-xs font-semibold ${t.muted}`}>App Installation</h3>
+              <p className={`text-xs mt-1 ${t.muted}`}>
+                Install ChezaDM on your phone or desktop for full-screen standalone launch and offline shell support.
+              </p>
+            </div>
+            <PWAInstallButton variant="card" />
           </section>
 
           {/* Visual Theme Section */}

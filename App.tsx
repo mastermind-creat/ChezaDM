@@ -4,6 +4,7 @@ import { Layout } from './components/Layout';
 import { Home } from './components/Home';
 import { ChatRoom } from './components/ChatRoom';
 import { ToastContainer } from './components/ToastContainer';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { AppProvider, useApp } from './context/AppContext';
 import { NotificationProvider } from './context/NotificationContext';
 import { THEMES } from './constants';
@@ -119,6 +120,7 @@ const App = () => {
         <AppProvider>
           <AppContent />
           <ToastContainer />
+          <OfflineIndicator />
         </AppProvider>
       </NotificationProvider>
     </ErrorBoundary>

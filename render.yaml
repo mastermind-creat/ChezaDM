@@ -11,3 +11,11 @@ services:
         value: production
       - key: GEMINI_API_KEY
         sync: false
+      - key: DATABASE_URL
+        fromDatabase:
+          name: chezadm-db
+          property: connectionString
+
+databases:
+  - name: chezadm-db
+    plan: free

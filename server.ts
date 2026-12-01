@@ -15,6 +15,8 @@ import {
   getRoomMemberIds,
   getRoomWithMessages,
   getUserByToken,
+  initDb,
+  isPostgresMode,
   isRoomMember,
   joinRoom,
   listRoomResources,
@@ -84,23 +86,27 @@ function extractBearerToken(req: express.Request): string | null {
   return token || null;
 }
 
-function requireAuth(
+async function requireAuth(
   req: AuthenticatedRequest,
   res: express.Response,
   next: express.NextFunction
-): void {
+): Promise<void> {
   const token = extractBearerToken(req);
   if (!token) {
     res.status(401).json({ error: 'Authentication required' });
     return;
   }
-  const record = getUserByToken(token);
-  if (!record) {
-    res.status(401).json({ error: 'Invalid or expired session' });
-    return;
+  try {
+    const record = await getUserByToken(token);
+    if (!record) {
+      res.status(401).json({ error: 'Invalid or expired session' });
+      return;
+    }
+    req.auth = record;
+    next();
+  } catch (err) {
+    next(err);
   }
-  req.auth = record;
-  next();
 }
 
 const app = express();
@@ -112,16 +118,20 @@ app.get('/api/health', (_req, res) => {
 });
 
 // Auth & User Profile
-app.post('/api/auth/session', (req, res) => {
-  const name = typeof req.body?.name === 'string' ? req.body.name : '';
-  const avatarUrl = typeof req.body?.avatarUrl === 'string' ? req.body.avatarUrl : undefined;
-  const { record, token } = createUserSession(name, avatarUrl);
-  res.status(201).json({
-    user: record.user,
-    theme: record.theme,
-    chatBg: record.chatBg,
-    token,
-  });
+app.post('/api/auth/session', async (req, res, next) => {
+  try {
+    const name = typeof req.body?.name === 'string' ? req.body.name : '';
+    const avatarUrl = typeof req.body?.avatarUrl === 'string' ? req.body.avatarUrl : undefined;
+    const { record, token } = await createUserSession(name, avatarUrl);
+    res.status(201).json({
+      user: record.user,
+      theme: record.theme,
+      chatBg: record.chatBg,
+      token,
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
 app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
@@ -133,27 +143,28 @@ app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
   });
 });
 
-app.patch('/api/users/me', requireAuth, (req: AuthenticatedRequest, res) => {
-  const record = req.auth!;
-  const body = req.body || {};
+app.patch('/api/users/me', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const record = req.auth!;
+    const body = req.body || {};
 
-  if (body.whatsappBot?.webhookUrl && !isSafeExternalWebhookUrl(String(body.whatsappBot.webhookUrl))) {
-    res.status(400).json({ error: 'Invalid or disallowed webhook URL' });
-    return;
-  }
+    if (body.whatsappBot?.webhookUrl && !isSafeExternalWebhookUrl(String(body.whatsappBot.webhookUrl))) {
+      res.status(400).json({ error: 'Invalid or disallowed webhook URL' });
+      return;
+    }
 
-  const updated = updateUserProfile(record.user.id, {
-    name: body.name,
-    avatarUrl: body.avatarUrl,
-    theme: body.theme,
-    chatBg: body.chatBg,
-    whatsappBot: body.whatsappBot,
-  });
+    const updated = await updateUserProfile(record.user.id, {
+      name: body.name,
+      avatarUrl: body.avatarUrl,
+      theme: body.theme,
+      chatBg: body.chatBg,
+      whatsappBot: body.whatsappBot,
+    });
 
-  if (!updated) {
-    res.status(404).json({ error: 'User not found' });
-    return;
-  }
+    if (!updated) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
 
   for (const [ws, session] of socketSessions.entries()) {
     if (session.userId === updated.user.id) {
@@ -174,116 +185,155 @@ app.patch('/api/users/me', requireAuth, (req: AuthenticatedRequest, res) => {
     theme: updated.theme,
     chatBg: updated.chatBg,
   });
+  } catch (err) {
+    next(err);
+  }
 });
 
 // Rooms
-app.get('/api/rooms', requireAuth, (req: AuthenticatedRequest, res) => {
-  const rooms = listUserRooms(req.auth!.user.id);
-  res.json({ rooms });
+app.get('/api/rooms', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const rooms = await listUserRooms(req.auth!.user.id);
+    res.json({ rooms });
+  } catch (err) {
+    next(err);
+  }
 });
 
-app.post('/api/rooms', requireAuth, (req: AuthenticatedRequest, res) => {
-  const type = req.body?.type === 'GROUP' ? 'GROUP' : 'PRIVATE';
-  const name = typeof req.body?.name === 'string' ? req.body.name : undefined;
-  const room = createRoom(req.auth!.user.id, type, name);
-  res.status(201).json({ room, messages: [] });
+app.post('/api/rooms', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const type = req.body?.type === 'GROUP' ? 'GROUP' : 'PRIVATE';
+    const name = typeof req.body?.name === 'string' ? req.body.name : undefined;
+    const room = await createRoom(req.auth!.user.id, type, name);
+    res.status(201).json({ room, messages: [] });
+  } catch (err) {
+    next(err);
+  }
 });
 
-app.post('/api/rooms/:roomId/join', requireAuth, (req: AuthenticatedRequest, res) => {
-  const roomId = String(req.params.roomId || '').trim().toUpperCase();
-  if (!roomId) {
-    res.status(400).json({ error: 'Room code is required' });
-    return;
-  }
+app.post('/api/rooms/:roomId/join', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const roomId = String(req.params.roomId || '').trim().toUpperCase();
+    if (!roomId) {
+      res.status(400).json({ error: 'Room code is required' });
+      return;
+    }
 
-  const result = joinRoom(roomId, req.auth!.user.id);
-  if (!result) {
-    res.status(404).json({ error: 'Room not found. Check the code and try again.' });
-    return;
-  }
+    const result = await joinRoom(roomId, req.auth!.user.id);
+    if (!result) {
+      res.status(404).json({ error: 'Room not found. Check the code and try again.' });
+      return;
+    }
 
-  res.json(result);
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
 });
 
-app.get('/api/rooms/:roomId', requireAuth, (req: AuthenticatedRequest, res) => {
-  const roomId = String(req.params.roomId || '').trim().toUpperCase();
-  const result = getRoomWithMessages(roomId, req.auth!.user.id);
-  if (!result) {
-    res.status(404).json({ error: 'Room not found or access denied' });
-    return;
+app.get('/api/rooms/:roomId', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const roomId = String(req.params.roomId || '').trim().toUpperCase();
+    const result = await getRoomWithMessages(roomId, req.auth!.user.id);
+    if (!result) {
+      res.status(404).json({ error: 'Room not found or access denied' });
+      return;
+    }
+    res.json(result);
+  } catch (err) {
+    next(err);
   }
-  res.json(result);
 });
 
-app.put('/api/rooms/:roomId/bots', requireAuth, (req: AuthenticatedRequest, res) => {
-  const roomId = String(req.params.roomId || '').trim().toUpperCase();
-  const activeBots = Array.isArray(req.body?.activeBots)
-    ? req.body.activeBots.map((b: unknown) => String(b))
-    : [];
+app.put('/api/rooms/:roomId/bots', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const roomId = String(req.params.roomId || '').trim().toUpperCase();
+    const activeBots = Array.isArray(req.body?.activeBots)
+      ? req.body.activeBots.map((b: unknown) => String(b))
+      : [];
 
-  const updated = updateRoomBots(roomId, req.auth!.user.id, activeBots);
-  if (!updated) {
-    res.status(403).json({ error: 'Only room admins can manage bots' });
-    return;
+    const updated = await updateRoomBots(roomId, req.auth!.user.id, activeBots);
+    if (!updated) {
+      res.status(403).json({ error: 'Only room admins can manage bots' });
+      return;
+    }
+
+    broadcastToRoom(roomId, { type: 'BOTS_UPDATED', roomId, activeBots: updated.activeBots });
+    res.json({ room: updated });
+  } catch (err) {
+    next(err);
   }
-
-  broadcastToRoom(roomId, { type: 'BOTS_UPDATED', roomId, activeBots: updated.activeBots });
-  res.json({ room: updated });
 });
 
-app.patch('/api/rooms/:roomId', requireAuth, (req: AuthenticatedRequest, res) => {
-  const roomId = String(req.params.roomId || '').trim().toUpperCase();
-  const name = typeof req.body?.name === 'string' ? req.body.name : '';
-  const updated = renameRoom(roomId, req.auth!.user.id, name);
-  if (!updated) {
-    res.status(403).json({ error: 'Only room admins can rename the room' });
-    return;
+app.patch('/api/rooms/:roomId', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const roomId = String(req.params.roomId || '').trim().toUpperCase();
+    const name = typeof req.body?.name === 'string' ? req.body.name : '';
+    const updated = await renameRoom(roomId, req.auth!.user.id, name);
+    if (!updated) {
+      res.status(403).json({ error: 'Only room admins can rename the room' });
+      return;
+    }
+    broadcastToRoom(roomId, { type: 'ROOM_UPDATED', room: updated });
+    res.json({ room: updated });
+  } catch (err) {
+    next(err);
   }
-  broadcastToRoom(roomId, { type: 'ROOM_UPDATED', room: updated });
-  res.json({ room: updated });
 });
 
-app.get('/api/rooms/:roomId/resources', requireAuth, (req: AuthenticatedRequest, res) => {
-  const roomId = String(req.params.roomId || '').trim().toUpperCase();
-  const resources = listRoomResources(roomId, req.auth!.user.id);
-  if (!resources) {
-    res.status(403).json({ error: 'Access denied to room' });
-    return;
+app.get('/api/rooms/:roomId/resources', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const roomId = String(req.params.roomId || '').trim().toUpperCase();
+    const resources = await listRoomResources(roomId, req.auth!.user.id);
+    if (!resources) {
+      res.status(403).json({ error: 'Access denied to room' });
+      return;
+    }
+    res.json({ resources });
+  } catch (err) {
+    next(err);
   }
-  res.json({ resources });
 });
 
-app.post('/api/rooms/:roomId/resources', requireAuth, (req: AuthenticatedRequest, res) => {
-  const roomId = String(req.params.roomId || '').trim().toUpperCase();
-  const title = typeof req.body?.title === 'string' ? req.body.title : '';
-  const url = typeof req.body?.url === 'string' ? req.body.url : '';
-  const note = typeof req.body?.note === 'string' ? req.body.note : '';
+app.post('/api/rooms/:roomId/resources', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const roomId = String(req.params.roomId || '').trim().toUpperCase();
+    const title = typeof req.body?.title === 'string' ? req.body.title : '';
+    const url = typeof req.body?.url === 'string' ? req.body.url : '';
+    const note = typeof req.body?.note === 'string' ? req.body.note : '';
 
-  const resource = addRoomResource(roomId, req.auth!.user.id, req.auth!.user.name, {
-    title,
-    url,
-    note,
-  });
+    const resource = await addRoomResource(roomId, req.auth!.user.id, req.auth!.user.name, {
+      title,
+      url,
+      note,
+    });
 
-  if (!resource) {
-    res.status(400).json({ error: 'Valid title and http(s) URL are required' });
-    return;
+    if (!resource) {
+      res.status(400).json({ error: 'Valid title and http(s) URL are required' });
+      return;
+    }
+
+    broadcastToRoom(roomId, { type: 'RESOURCE_ADDED', roomId, resource });
+    res.status(201).json({ resource });
+  } catch (err) {
+    next(err);
   }
-
-  broadcastToRoom(roomId, { type: 'RESOURCE_ADDED', roomId, resource });
-  res.status(201).json({ resource });
 });
 
-app.delete('/api/rooms/:roomId/resources/:resourceId', requireAuth, (req: AuthenticatedRequest, res) => {
-  const roomId = String(req.params.roomId || '').trim().toUpperCase();
-  const resourceId = String(req.params.resourceId || '').trim();
-  const deleted = deleteRoomResource(roomId, resourceId, req.auth!.user.id);
-  if (!deleted) {
-    res.status(403).json({ error: 'Unable to remove resource' });
-    return;
+app.delete('/api/rooms/:roomId/resources/:resourceId', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const roomId = String(req.params.roomId || '').trim().toUpperCase();
+    const resourceId = String(req.params.resourceId || '').trim();
+    const deleted = await deleteRoomResource(roomId, resourceId, req.auth!.user.id);
+    if (!deleted) {
+      res.status(403).json({ error: 'Unable to remove resource' });
+      return;
+    }
+    broadcastToRoom(roomId, { type: 'RESOURCE_DELETED', roomId, resourceId });
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
   }
-  broadcastToRoom(roomId, { type: 'RESOURCE_DELETED', roomId, resourceId });
-  res.json({ ok: true });
 });
 
 // Server-side Gemini AI endpoints
@@ -297,7 +347,7 @@ app.post('/api/ai/bot-reply', requireAuth, async (req: AuthenticatedRequest, res
     return;
   }
 
-  const roomData = getRoomWithMessages(roomId, req.auth!.user.id);
+  const roomData = await getRoomWithMessages(roomId, req.auth!.user.id);
   if (!roomData) {
     res.status(403).json({ error: 'Access denied to room' });
     return;
@@ -311,7 +361,7 @@ app.post('/api/ai/bot-reply', requireAuth, async (req: AuthenticatedRequest, res
 
   try {
     const replyText = await generateBotResponse(botType, prompt, roomData.messages);
-    const botMsg = createMessage({
+    const botMsg = await createMessage({
       roomId,
       senderId: `BOT_${botType}`,
       senderName: botMeta.name,
@@ -373,7 +423,7 @@ app.post('/api/ai/edit-image', requireAuth, async (req: AuthenticatedRequest, re
     return;
   }
 
-  if (!isRoomMember(roomId, req.auth!.user.id)) {
+  if (!(await isRoomMember(roomId, req.auth!.user.id))) {
     res.status(403).json({ error: 'Access denied to room' });
     return;
   }
@@ -434,8 +484,8 @@ function broadcastToRoom(roomId: string, payload: unknown, excludeWs?: WebSocket
   }
 }
 
-function notifyOffscreenRoomMembers(roomId: string, roomName: string, message: any, senderId: string) {
-  const memberIds = getRoomMemberIds(roomId);
+async function notifyOffscreenRoomMembers(roomId: string, roomName: string, message: any, senderId: string) {
+  const memberIds = await getRoomMemberIds(roomId);
   const serialized = JSON.stringify({
     type: 'ROOM_NOTIFICATION',
     roomId,
@@ -486,203 +536,208 @@ wss.on('connection', (ws) => {
 
     if (!data || typeof data.type !== 'string') return;
 
-    if (data.type === 'AUTH') {
-      const token = typeof data.token === 'string' ? data.token : '';
-      const record = getUserByToken(token);
-      if (!record) {
-        sendJson(ws, { type: 'AUTH_ERROR', error: 'Invalid session' });
-        ws.close(4001, 'Unauthorized');
-        return;
-      }
-      socketSessions.set(ws, {
-        userId: record.user.id,
-        userName: record.user.name,
-        avatarUrl: record.user.avatarUrl || '',
-        roomId: null,
-      });
-      if (!userSockets.has(record.user.id)) {
-        userSockets.set(record.user.id, new Set());
-      }
-      userSockets.get(record.user.id)!.add(ws);
-      sendJson(ws, { type: 'AUTH_OK', userId: record.user.id });
-      return;
-    }
-
-    const session = socketSessions.get(ws);
-    if (!session) {
-      sendJson(ws, { type: 'ERROR', error: 'Authenticate first' });
-      return;
-    }
-
-    switch (data.type) {
-      case 'JOIN_ROOM': {
-        const roomId = typeof data.roomId === 'string' ? data.roomId.trim().toUpperCase() : '';
-        if (!roomId) return;
-
-        const joined = joinRoom(roomId, session.userId);
-        if (!joined) {
-          sendJson(ws, { type: 'ERROR', error: 'Room not found' });
+    try {
+      if (data.type === 'AUTH') {
+        const token = typeof data.token === 'string' ? data.token : '';
+        const record = await getUserByToken(token);
+        if (!record) {
+          sendJson(ws, { type: 'AUTH_ERROR', error: 'Invalid session' });
+          ws.close(4001, 'Unauthorized');
           return;
         }
-
-        if (session.roomId && session.roomId !== roomId) {
-          detachSocketFromRoom(ws);
-        }
-
-        session.roomId = roomId;
-        if (!roomSockets.has(roomId)) {
-          roomSockets.set(roomId, new Set());
-        }
-        roomSockets.get(roomId)!.add(ws);
-
-        const onlineUsers = getRoomOnlineUsers(roomId);
-        sendJson(ws, {
-          type: 'ROOM_STATE',
-          room: joined.room,
-          messages: joined.messages,
-          resources: joined.resources,
-          onlineUsers,
+        socketSessions.set(ws, {
+          userId: record.user.id,
+          userName: record.user.name,
+          avatarUrl: record.user.avatarUrl || '',
+          roomId: null,
         });
-        broadcastToRoom(roomId, { type: 'PRESENCE_UPDATE', roomId, onlineUsers }, ws);
-        break;
-      }
-
-      case 'LEAVE_ROOM': {
-        detachSocketFromRoom(ws);
-        break;
-      }
-
-      case 'CHAT_MESSAGE': {
-        const roomId = session.roomId;
-        if (!roomId) return;
-        const content = typeof data.content === 'string' ? data.content : '';
-        const messageType = typeof data.messageType === 'string' ? data.messageType : 'TEXT';
-        const replyTo = typeof data.replyTo === 'string' ? data.replyTo : undefined;
-        const clientMessageId = typeof data.id === 'string' ? data.id : undefined;
-
-        if (!content.trim()) return;
-
-        const saved = createMessage({
-          id: clientMessageId,
-          roomId,
-          senderId: session.userId,
-          senderName: session.userName,
-          content,
-          type: messageType,
-          replyTo,
-        });
-
-        if (!saved) return;
-        broadcastToRoom(roomId, { type: 'CHAT_MESSAGE', message: saved });
-
-        // Notify room members who are currently on another screen/room
-        const room = getRoomById(roomId);
-        if (room) {
-          notifyOffscreenRoomMembers(roomId, room.name, saved, session.userId);
+        if (!userSockets.has(record.user.id)) {
+          userSockets.set(record.user.id, new Set());
         }
-
-        // Run active Moderator bot check in background if enabled in room
-        if (room && room.activeBots.includes('MODERATOR' as any) && messageType === 'TEXT') {
-          checkModeration(content)
-            .then((mod) => {
-              if (!mod.safe && mod.reason) {
-                const modMsg = createMessage({
-                  roomId,
-                  senderId: 'BOT_MODERATOR',
-                  senderName: 'Linda (Mod)',
-                  content: mod.reason,
-                  type: 'TEXT',
-                  isBot: true,
-                  botType: 'MODERATOR',
-                });
-                if (modMsg) {
-                  broadcastToRoom(roomId, { type: 'CHAT_MESSAGE', message: modMsg });
-                }
-              }
-            })
-            .catch(() => {});
-        }
-        break;
+        userSockets.get(record.user.id)!.add(ws);
+        sendJson(ws, { type: 'AUTH_OK', userId: record.user.id });
+        return;
       }
 
-      case 'MESSAGE_EDIT': {
-        const roomId = session.roomId;
-        if (!roomId) return;
-        const messageId = typeof data.messageId === 'string' ? data.messageId : '';
-        const content = typeof data.content === 'string' ? data.content : '';
-        const updated = editMessage(roomId, messageId, session.userId, content);
-        if (updated) {
-          broadcastToRoom(roomId, { type: 'MESSAGE_EDIT', message: updated });
-        }
-        break;
+      const session = socketSessions.get(ws);
+      if (!session) {
+        sendJson(ws, { type: 'ERROR', error: 'Authenticate first' });
+        return;
       }
 
-      case 'MESSAGE_DELETE': {
-        const roomId = session.roomId;
-        if (!roomId) return;
-        const messageId = typeof data.messageId === 'string' ? data.messageId : '';
-        const updated = deleteMessage(roomId, messageId, session.userId);
-        if (updated) {
-          broadcastToRoom(roomId, { type: 'MESSAGE_DELETE', message: updated });
-        }
-        break;
-      }
+      switch (data.type) {
+        case 'JOIN_ROOM': {
+          const roomId = typeof data.roomId === 'string' ? data.roomId.trim().toUpperCase() : '';
+          if (!roomId) return;
 
-      case 'MESSAGE_PIN': {
-        const roomId = session.roomId;
-        if (!roomId) return;
-        const messageId = typeof data.messageId === 'string' ? data.messageId : '';
-        const updated = togglePinMessage(roomId, messageId, session.userId);
-        if (updated) {
-          broadcastToRoom(roomId, { type: 'MESSAGE_PIN', message: updated });
-        }
-        break;
-      }
+          const joined = await joinRoom(roomId, session.userId);
+          if (!joined) {
+            sendJson(ws, { type: 'ERROR', error: 'Room not found' });
+            return;
+          }
 
-      case 'POLL_VOTE': {
-        const roomId = session.roomId;
-        if (!roomId) return;
-        const messageId = typeof data.messageId === 'string' ? data.messageId : '';
-        const optionId = typeof data.optionId === 'string' ? data.optionId : '';
-        const updated = votePoll(roomId, messageId, session.userId, optionId);
-        if (updated) {
-          broadcastToRoom(roomId, { type: 'POLL_VOTE', message: updated });
-        }
-        break;
-      }
+          if (session.roomId && session.roomId !== roomId) {
+            detachSocketFromRoom(ws);
+          }
 
-      case 'REACTION': {
-        const roomId = session.roomId;
-        if (!roomId) return;
-        const messageId = typeof data.messageId === 'string' ? data.messageId : '';
-        const emoji = typeof data.emoji === 'string' ? data.emoji : '';
-        const updated = toggleReaction(roomId, messageId, session.userId, emoji);
-        if (updated) {
-          broadcastToRoom(roomId, {
-            type: 'REACTION',
-            messageId: updated.id,
-            reactions: updated.reactions,
+          session.roomId = roomId;
+          if (!roomSockets.has(roomId)) {
+            roomSockets.set(roomId, new Set());
+          }
+          roomSockets.get(roomId)!.add(ws);
+
+          const onlineUsers = getRoomOnlineUsers(roomId);
+          sendJson(ws, {
+            type: 'ROOM_STATE',
+            room: joined.room,
+            messages: joined.messages,
+            resources: joined.resources,
+            onlineUsers,
           });
+          broadcastToRoom(roomId, { type: 'PRESENCE_UPDATE', roomId, onlineUsers }, ws);
+          break;
         }
-        break;
-      }
 
-      case 'TYPING_INDICATOR': {
-        const roomId = session.roomId;
-        if (!roomId) return;
-        const isTyping = Boolean(data.isTyping);
-        broadcastToRoom(
-          roomId,
-          {
-            type: 'TYPING_INDICATOR',
-            userId: session.userId,
-            userName: session.userName,
-            isTyping,
-          },
-          ws
-        );
-        break;
+        case 'LEAVE_ROOM': {
+          detachSocketFromRoom(ws);
+          break;
+        }
+
+        case 'CHAT_MESSAGE': {
+          const roomId = session.roomId;
+          if (!roomId) return;
+          const content = typeof data.content === 'string' ? data.content : '';
+          const messageType = typeof data.messageType === 'string' ? data.messageType : 'TEXT';
+          const replyTo = typeof data.replyTo === 'string' ? data.replyTo : undefined;
+          const clientMessageId = typeof data.id === 'string' ? data.id : undefined;
+
+          if (!content.trim()) return;
+
+          const saved = await createMessage({
+            id: clientMessageId,
+            roomId,
+            senderId: session.userId,
+            senderName: session.userName,
+            content,
+            type: messageType,
+            replyTo,
+          });
+
+          if (!saved) return;
+          broadcastToRoom(roomId, { type: 'CHAT_MESSAGE', message: saved });
+
+          // Notify room members who are currently on another screen/room
+          const room = await getRoomById(roomId);
+          if (room) {
+            await notifyOffscreenRoomMembers(roomId, room.name, saved, session.userId);
+          }
+
+          // Run active Moderator bot check in background if enabled in room
+          if (room && room.activeBots.includes('MODERATOR' as any) && messageType === 'TEXT') {
+            checkModeration(content)
+              .then(async (mod) => {
+                if (!mod.safe && mod.reason) {
+                  const modMsg = await createMessage({
+                    roomId,
+                    senderId: 'BOT_MODERATOR',
+                    senderName: 'Linda (Mod)',
+                    content: mod.reason,
+                    type: 'TEXT',
+                    isBot: true,
+                    botType: 'MODERATOR',
+                  });
+                  if (modMsg) {
+                    broadcastToRoom(roomId, { type: 'CHAT_MESSAGE', message: modMsg });
+                  }
+                }
+              })
+              .catch(() => {});
+          }
+          break;
+        }
+
+        case 'MESSAGE_EDIT': {
+          const roomId = session.roomId;
+          if (!roomId) return;
+          const messageId = typeof data.messageId === 'string' ? data.messageId : '';
+          const content = typeof data.content === 'string' ? data.content : '';
+          const updated = await editMessage(roomId, messageId, session.userId, content);
+          if (updated) {
+            broadcastToRoom(roomId, { type: 'MESSAGE_EDIT', message: updated });
+          }
+          break;
+        }
+
+        case 'MESSAGE_DELETE': {
+          const roomId = session.roomId;
+          if (!roomId) return;
+          const messageId = typeof data.messageId === 'string' ? data.messageId : '';
+          const updated = await deleteMessage(roomId, messageId, session.userId);
+          if (updated) {
+            broadcastToRoom(roomId, { type: 'MESSAGE_DELETE', message: updated });
+          }
+          break;
+        }
+
+        case 'MESSAGE_PIN': {
+          const roomId = session.roomId;
+          if (!roomId) return;
+          const messageId = typeof data.messageId === 'string' ? data.messageId : '';
+          const updated = await togglePinMessage(roomId, messageId, session.userId);
+          if (updated) {
+            broadcastToRoom(roomId, { type: 'MESSAGE_PIN', message: updated });
+          }
+          break;
+        }
+
+        case 'POLL_VOTE': {
+          const roomId = session.roomId;
+          if (!roomId) return;
+          const messageId = typeof data.messageId === 'string' ? data.messageId : '';
+          const optionId = typeof data.optionId === 'string' ? data.optionId : '';
+          const updated = await votePoll(roomId, messageId, session.userId, optionId);
+          if (updated) {
+            broadcastToRoom(roomId, { type: 'POLL_VOTE', message: updated });
+          }
+          break;
+        }
+
+        case 'REACTION': {
+          const roomId = session.roomId;
+          if (!roomId) return;
+          const messageId = typeof data.messageId === 'string' ? data.messageId : '';
+          const emoji = typeof data.emoji === 'string' ? data.emoji : '';
+          const updated = await toggleReaction(roomId, messageId, session.userId, emoji);
+          if (updated) {
+            broadcastToRoom(roomId, {
+              type: 'REACTION',
+              messageId: updated.id,
+              reactions: updated.reactions,
+            });
+          }
+          break;
+        }
+
+        case 'TYPING_INDICATOR': {
+          const roomId = session.roomId;
+          if (!roomId) return;
+          const isTyping = Boolean(data.isTyping);
+          broadcastToRoom(
+            roomId,
+            {
+              type: 'TYPING_INDICATOR',
+              userId: session.userId,
+              userName: session.userName,
+              isTyping,
+            },
+            ws
+          );
+          break;
+        }
       }
+    } catch (err) {
+      console.error('WebSocket handler error:', err);
+      sendJson(ws, { type: 'ERROR', error: 'Request failed' });
     }
   });
 
@@ -701,6 +756,8 @@ wss.on('connection', (ws) => {
 });
 
 async function startServer() {
+  await initDb();
+
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -711,15 +768,6 @@ async function startServer() {
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
-
-    // Serve PWA root assets if not copied into dist
-    app.get('/manifest.json', (_req, res) => {
-      res.sendFile(path.resolve(process.cwd(), 'manifest.json'));
-    });
-    app.get('/sw.js', (_req, res) => {
-      res.setHeader('Content-Type', 'application/javascript');
-      res.sendFile(path.resolve(process.cwd(), 'sw.js'));
-    });
 
     app.use((req, res, next) => {
       if (req.path.startsWith('/api/') || req.path.startsWith('/ws')) {
@@ -738,9 +786,10 @@ async function startServer() {
   server.keepAliveTimeout = 120000;
   server.headersTimeout = 120000;
 
+  const storageLabel = isPostgresMode() ? 'PostgreSQL' : 'SQLite';
   server.listen(PORT, '0.0.0.0', () => {
     console.log(
-      `ChezaDM Express + WebSocket server running on port ${PORT} [${IS_PROD ? 'production' : 'development'}]`
+      `ChezaDM Express + WebSocket server running on port ${PORT} [${IS_PROD ? 'production' : 'development'} | ${storageLabel}]`
     );
   });
 }
