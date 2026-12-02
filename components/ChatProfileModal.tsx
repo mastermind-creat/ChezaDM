@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Loader2, MapPin, UserPlus, UserRound, UserRoundCheck, X } from 'lucide-react';
+import { Check, Loader2, MapPin, UserPlus, UserRoundCheck, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import type { ChatUserProfile } from '../types';
 import { THEMES } from '../constants';
+import { getDefaultAvatarUrl } from '../utils/avatar';
 
 interface ChatProfileModalProps {
   roomId: string;
@@ -104,17 +105,16 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({ roomId, user
             <p className="py-6 text-sm text-rose-500">{error}</p>
           ) : profile ? (
             <>
-              {profile.avatarUrl ? (
-                <img
-                  src={profile.avatarUrl}
-                  alt=""
-                  className="w-20 h-20 rounded-full object-cover mx-auto border-4 border-white/70 dark:border-slate-800 shadow-md"
-                />
-              ) : (
-                <div className={`w-20 h-20 rounded-full mx-auto flex items-center justify-center ${t.surface} ${t.muted}`}>
-                  <UserRound className="w-9 h-9" />
-                </div>
-              )}
+              <img
+                src={
+                  profile.avatarUrl ||
+                  getDefaultAvatarUrl(profile.username || profile.id || profile.name || 'guest')
+                }
+                width={80}
+                height={80}
+                alt={profile.name}
+                className="w-20 h-20 rounded-full object-cover mx-auto border-4 border-white/70 dark:border-slate-800 shadow-md bg-slate-200"
+              />
               <p className={`mt-4 text-lg font-bold ${t.text}`}>{profile.name}</p>
               {profile.username && (
                 <p className="text-sm font-semibold text-[#007BFF]">@{profile.username}</p>

@@ -2,7 +2,8 @@
   "name": "ChezaDM",
   "description": "A lightweight, mobile-first Kenyan PWA for private and group chats with AI-powered bots.",
   "requestFramePermissions": [
-    "microphone"
+    "microphone",
+    "camera"
   ],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

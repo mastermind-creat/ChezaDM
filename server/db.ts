@@ -6,8 +6,11 @@ import type { PoolClient } from 'pg';
 import type {
   BotType,
   ChatUserProfile,
+  DuelData,
   IcebreakerData,
+  LinkPreviewData,
   Message,
+  MessageMeta,
   MessageStatus,
   MessageType,
   FriendRequestSummary,
@@ -15,11 +18,13 @@ import type {
   PollData,
   Room,
   RoomJoinRequest,
+  RoomMemberSummary,
   RoomReadReceipt,
   RoomResource,
   RoomType,
   SplitData,
   ThemeType,
+  TimerData,
   TriviaData,
   User,
 } from '../types.ts';
@@ -206,7 +211,8 @@ export async function initDb(): Promise<void> {
         CREATE TABLE IF NOT EXISTS room_read_receipts (
           room_id TEXT NOT NULL,
           user_id TEXT NOT NULL,
-          last_read_at BIGINT NOT NULL,
+          last_read_at BIGINT NOT NULL DEFAULT 0,
+          last_delivered_at BIGINT NOT NULL DEFAULT 0,
           PRIMARY KEY (room_id, user_id),
           FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE,
           FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -245,7 +251,30 @@ export async function initDb(): Promise<void> {
           is_edited INTEGER NOT NULL DEFAULT 0,
           is_deleted INTEGER NOT NULL DEFAULT 0,
           is_pinned INTEGER NOT NULL DEFAULT 0,
+          is_spoiler INTEGER NOT NULL DEFAULT 0,
+          meta TEXT,
           FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS push_subscriptions (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          endpoint TEXT NOT NULL UNIQUE,
+          p256dh TEXT NOT NULL,
+          auth TEXT NOT NULL,
+          user_agent TEXT NOT NULL DEFAULT '',
+          created_at BIGINT NOT NULL,
+          updated_at BIGINT NOT NULL,
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS link_previews (
+          url TEXT PRIMARY KEY,
+          domain TEXT NOT NULL,
+          title TEXT NOT NULL DEFAULT '',
+          description TEXT NOT NULL DEFAULT '',
+          image TEXT NOT NULL DEFAULT '',
+          cached_at BIGINT NOT NULL
         );
 
         CREATE TABLE IF NOT EXISTS room_resources (
@@ -277,8 +306,11 @@ export async function initDb(): Promise<void> {
         ALTER TABLE rooms ADD COLUMN IF NOT EXISTS direct_user_a TEXT;
         ALTER TABLE rooms ADD COLUMN IF NOT EXISTS direct_user_b TEXT;
         ALTER TABLE messages ADD COLUMN IF NOT EXISTS is_pinned INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE messages ADD COLUMN IF NOT EXISTS is_spoiler INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE messages ADD COLUMN IF NOT EXISTS meta TEXT;
         ALTER TABLE messages ADD COLUMN IF NOT EXISTS expires_at BIGINT;
         ALTER TABLE messages ADD COLUMN IF NOT EXISTS sender_username TEXT NOT NULL DEFAULT '';
+        ALTER TABLE room_read_receipts ADD COLUMN IF NOT EXISTS last_delivered_at BIGINT NOT NULL DEFAULT 0;
 
         CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users(username_lower);
         CREATE INDEX IF NOT EXISTS idx_friendships_user_a ON friendships(user_a_id, status);
@@ -292,6 +324,7 @@ export async function initDb(): Promise<void> {
         CREATE INDEX IF NOT EXISTS idx_room_read_receipts_room ON room_read_receipts(room_id);
         CREATE INDEX IF NOT EXISTS idx_room_resources_room ON room_resources(room_id, created_at);
         CREATE INDEX IF NOT EXISTS idx_join_requests_room_status ON room_join_requests(room_id, status);
+        CREATE INDEX IF NOT EXISTS idx_push_subs_user ON push_subscriptions(user_id);
       `);
         pgPool = candidatePool;
         return;
@@ -395,7 +428,8 @@ export async function initDb(): Promise<void> {
       CREATE TABLE IF NOT EXISTS room_read_receipts (
         room_id TEXT NOT NULL,
         user_id TEXT NOT NULL,
-        last_read_at BIGINT NOT NULL,
+        last_read_at BIGINT NOT NULL DEFAULT 0,
+        last_delivered_at BIGINT NOT NULL DEFAULT 0,
         PRIMARY KEY (room_id, user_id),
         FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE,
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -434,7 +468,30 @@ export async function initDb(): Promise<void> {
         is_edited INTEGER NOT NULL DEFAULT 0,
         is_deleted INTEGER NOT NULL DEFAULT 0,
         is_pinned INTEGER NOT NULL DEFAULT 0,
+        is_spoiler INTEGER NOT NULL DEFAULT 0,
+        meta TEXT,
         FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS push_subscriptions (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        endpoint TEXT NOT NULL UNIQUE,
+        p256dh TEXT NOT NULL,
+        auth TEXT NOT NULL,
+        user_agent TEXT NOT NULL DEFAULT '',
+        created_at BIGINT NOT NULL,
+        updated_at BIGINT NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS link_previews (
+        url TEXT PRIMARY KEY,
+        domain TEXT NOT NULL,
+        title TEXT NOT NULL DEFAULT '',
+        description TEXT NOT NULL DEFAULT '',
+        image TEXT NOT NULL DEFAULT '',
+        cached_at BIGINT NOT NULL
       );
 
       CREATE TABLE IF NOT EXISTS room_resources (
@@ -458,6 +515,7 @@ export async function initDb(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_room_read_receipts_room ON room_read_receipts(room_id);
       CREATE INDEX IF NOT EXISTS idx_room_resources_room ON room_resources(room_id, created_at);
       CREATE INDEX IF NOT EXISTS idx_join_requests_room_status ON room_join_requests(room_id, status);
+      CREATE INDEX IF NOT EXISTS idx_push_subs_user ON push_subscriptions(user_id);
     `);
 
     const userCols = sqliteDb.prepare("PRAGMA table_info('users')").all() as Array<{ name: string }>;
@@ -511,15 +569,26 @@ export async function initDb(): Promise<void> {
       ON rooms(direct_user_a, direct_user_b) WHERE is_direct = 1
     `);
 
+    const receiptCols = sqliteDb.prepare("PRAGMA table_info('room_read_receipts')").all() as Array<{ name: string }>;
+    if (!receiptCols.some((c) => c.name === 'last_delivered_at')) {
+      sqliteDb.exec('ALTER TABLE room_read_receipts ADD COLUMN last_delivered_at BIGINT NOT NULL DEFAULT 0');
+    }
+
     const messageCols = sqliteDb.prepare("PRAGMA table_info('messages')").all() as Array<{ name: string }>;
     if (!messageCols.some((c) => c.name === 'is_pinned')) {
       sqliteDb.exec('ALTER TABLE messages ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!messageCols.some((c) => c.name === 'is_spoiler')) {
+      sqliteDb.exec('ALTER TABLE messages ADD COLUMN is_spoiler INTEGER NOT NULL DEFAULT 0');
     }
     if (!messageCols.some((c) => c.name === 'expires_at')) {
       sqliteDb.exec('ALTER TABLE messages ADD COLUMN expires_at BIGINT');
     }
     if (!messageCols.some((c) => c.name === 'sender_username')) {
       sqliteDb.exec("ALTER TABLE messages ADD COLUMN sender_username TEXT NOT NULL DEFAULT ''");
+    }
+    if (!messageCols.some((c) => c.name === 'meta')) {
+      sqliteDb.exec('ALTER TABLE messages ADD COLUMN meta TEXT');
     }
     sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_messages_expires ON messages(expires_at)');
   })();
@@ -618,14 +687,24 @@ const VALID_MSG_TYPES: ReadonlySet<string> = new Set([
   'VIDEO',
   'AUDIO',
   'FILE',
+  'GIF',
   'POLL',
   'TRIVIA',
   'SPLIT',
   'ICEBREAKER',
   'SOUNDBOARD',
+  'DUEL',
+  'TIMER',
   'SYSTEM',
   'STICKER',
 ]);
+
+function isAllowedAvatarUrl(url?: string): url is string {
+  return Boolean(
+    url &&
+      (url.startsWith('https://') || url.startsWith('data:image/') || url.startsWith('/api/avatars/'))
+  );
+}
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -775,6 +854,15 @@ function mapMessageRow(row: any): Message {
   } catch {
     reactions = {};
   }
+  let meta: MessageMeta | null = null;
+  if (row.meta && typeof row.meta === 'string') {
+    try {
+      const parsed = JSON.parse(row.meta);
+      if (parsed && typeof parsed === 'object') meta = parsed as MessageMeta;
+    } catch {
+      meta = null;
+    }
+  }
   return {
     id: row.id,
     roomId: row.room_id,
@@ -793,6 +881,8 @@ function mapMessageRow(row: any): Message {
     isEdited: Boolean(row.is_edited),
     isDeleted: Boolean(row.is_deleted),
     isPinned: Boolean(row.is_pinned),
+    isSpoiler: Boolean(row.is_spoiler),
+    meta,
   };
 }
 
@@ -828,14 +918,13 @@ export async function createUserSession(
 ): Promise<{ record: UserRecord; token: string }> {
   await initDb();
   return withTransaction(async (exec) => {
+    const id = await generateUniqueUserId(exec);
     const cleanName = name.trim().slice(0, 40) || 'Guest';
     const isAnonymous = 1;
-    const safeAvatar =
-      avatarUrl && (avatarUrl.startsWith('https://') || avatarUrl.startsWith('data:image/'))
-        ? avatarUrl
-        : `https://api.dicebear.com/9.x/avataaars/svg?seed=${encodeURIComponent(cleanName)}`;
+    const safeAvatar = isAllowedAvatarUrl(avatarUrl)
+      ? avatarUrl
+      : `/api/avatars/dicebear/${encodeURIComponent(id)}.svg`;
 
-    const id = await generateUniqueUserId(exec);
     const now = Date.now();
     const placeholderTokenHash = `session_only_${id}_${crypto.randomBytes(6).toString('hex')}`;
 
@@ -910,10 +999,9 @@ export async function registerUserAccount(
     const cleanLocation = typeof input.location === 'string' ? input.location.trim().slice(0, 60) : '';
     const cleanBio = typeof input.bio === 'string' ? input.bio.trim().slice(0, 160) : '';
     const cleanVibe = typeof input.vibe === 'string' ? input.vibe.trim().slice(0, 40) : '';
-    const safeAvatar =
-      input.avatarUrl && (input.avatarUrl.startsWith('https://') || input.avatarUrl.startsWith('data:image/'))
-        ? input.avatarUrl
-        : `https://api.dicebear.com/9.x/avataaars/svg?seed=${encodeURIComponent(normalized.display)}`;
+    const safeAvatar = isAllowedAvatarUrl(input.avatarUrl)
+      ? input.avatarUrl
+      : `/api/avatars/dicebear/${encodeURIComponent(normalized.lower || id)}.svg`;
 
     const passwordHash = hashPassword(password);
     const now = Date.now();
@@ -1021,10 +1109,9 @@ export async function upgradeGuestAccount(
       typeof input.location === 'string' ? input.location.trim().slice(0, 60) : current.location || '';
     const nextBio = typeof input.bio === 'string' ? input.bio.trim().slice(0, 160) : current.bio || '';
     const nextVibe = typeof input.vibe === 'string' ? input.vibe.trim().slice(0, 40) : current.vibe || '';
-    const nextAvatar =
-      input.avatarUrl && (input.avatarUrl.startsWith('https://') || input.avatarUrl.startsWith('data:image/'))
-        ? input.avatarUrl
-        : current.avatar_url;
+    const nextAvatar = isAllowedAvatarUrl(input.avatarUrl)
+      ? input.avatarUrl
+      : current.avatar_url;
 
     const passwordHash = hashPassword(password);
 
@@ -1147,11 +1234,9 @@ export async function updateUserProfile(
       ? updates.name.trim().slice(0, 40)
       : existing.name;
 
-  const nextAvatar =
-    typeof updates.avatarUrl === 'string' &&
-    (updates.avatarUrl.startsWith('https://') || updates.avatarUrl.startsWith('data:image/'))
-      ? updates.avatarUrl
-      : existing.avatar_url;
+  const nextAvatar = isAllowedAvatarUrl(updates.avatarUrl)
+    ? updates.avatarUrl
+    : existing.avatar_url;
 
   const nextVibe =
     typeof updates.vibe === 'string' ? updates.vibe.trim().slice(0, 40) : existing.vibe || '';
@@ -1659,18 +1744,95 @@ export async function getRoomReadReceipts(roomId: string): Promise<RoomReadRecei
   await initDb();
   const exec = getDefaultExecutor();
   const cleanId = roomId.trim().toUpperCase();
-  const rows = await exec.all<{ user_id: string; last_read_at: number }>(
-    `SELECT receipt.user_id, receipt.last_read_at
+  const rows = await exec.all<{
+    user_id: string;
+    user_name: string | null;
+    user_username: string | null;
+    last_read_at: number;
+    last_delivered_at: number;
+  }>(
+    `SELECT receipt.user_id,
+            u.name AS user_name,
+            u.username AS user_username,
+            receipt.last_read_at,
+            receipt.last_delivered_at
      FROM room_read_receipts receipt
      INNER JOIN room_members member
        ON member.room_id = receipt.room_id AND member.user_id = receipt.user_id
+     LEFT JOIN users u ON u.id = receipt.user_id
      WHERE receipt.room_id = ?`,
     [cleanId]
   );
   return rows.map((row) => ({
     userId: row.user_id,
-    lastReadAt: Number(row.last_read_at),
+    userName: row.user_name || undefined,
+    userUsername: row.user_username || undefined,
+    lastDeliveredAt: Math.max(Number(row.last_delivered_at || 0), Number(row.last_read_at || 0)),
+    lastReadAt: Number(row.last_read_at || 0),
   }));
+}
+
+export async function markRoomAsDelivered(
+  roomId: string,
+  userId: string,
+  deliveredAt?: number
+): Promise<RoomReadReceipt | null> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const cleanId = roomId.trim().toUpperCase();
+  if (!(await isRoomMember(cleanId, userId))) return null;
+  const ts = typeof deliveredAt === 'number' && Number.isFinite(deliveredAt) ? deliveredAt : Date.now();
+
+  await exec.run(
+    `INSERT INTO room_read_receipts (room_id, user_id, last_read_at, last_delivered_at)
+     VALUES (?, ?, 0, ?)
+     ON CONFLICT (room_id, user_id) DO UPDATE SET last_delivered_at =
+       CASE
+         WHEN room_read_receipts.last_delivered_at < excluded.last_delivered_at THEN excluded.last_delivered_at
+         ELSE room_read_receipts.last_delivered_at
+       END`,
+    [cleanId, userId, ts]
+  );
+
+  const row = await exec.get<{
+    last_read_at: number;
+    last_delivered_at: number;
+    user_name: string | null;
+    user_username: string | null;
+  }>(
+    `SELECT receipt.last_read_at, receipt.last_delivered_at, u.name AS user_name, u.username AS user_username
+     FROM room_read_receipts receipt
+     LEFT JOIN users u ON u.id = receipt.user_id
+     WHERE receipt.room_id = ? AND receipt.user_id = ?`,
+    [cleanId, userId]
+  );
+  return row
+    ? {
+        userId,
+        userName: row.user_name || undefined,
+        userUsername: row.user_username || undefined,
+        lastDeliveredAt: Math.max(Number(row.last_delivered_at || 0), Number(row.last_read_at || 0)),
+        lastReadAt: Number(row.last_read_at || 0),
+      }
+    : null;
+}
+
+export async function markAllUserRoomsDelivered(
+  userId: string,
+  deliveredAt?: number
+): Promise<Array<{ roomId: string; receipt: RoomReadReceipt }>> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const memberRooms = await exec.all<{ room_id: string }>(
+    'SELECT room_id FROM room_members WHERE user_id = ?',
+    [userId]
+  );
+  const results: Array<{ roomId: string; receipt: RoomReadReceipt }> = [];
+  for (const item of memberRooms) {
+    const receipt = await markRoomAsDelivered(item.room_id, userId, deliveredAt);
+    if (receipt) results.push({ roomId: item.room_id, receipt });
+  }
+  return results;
 }
 
 export async function markRoomAsRead(
@@ -1681,22 +1843,79 @@ export async function markRoomAsRead(
   const exec = getDefaultExecutor();
   const cleanId = roomId.trim().toUpperCase();
   if (!(await isRoomMember(cleanId, userId))) return null;
+  const now = Date.now();
 
   await exec.run(
-    `INSERT INTO room_read_receipts (room_id, user_id, last_read_at)
-     VALUES (?, ?, ?)
-     ON CONFLICT (room_id, user_id) DO UPDATE SET last_read_at =
-       CASE
+    `INSERT INTO room_read_receipts (room_id, user_id, last_read_at, last_delivered_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT (room_id, user_id) DO UPDATE SET
+       last_read_at = CASE
          WHEN room_read_receipts.last_read_at < excluded.last_read_at THEN excluded.last_read_at
          ELSE room_read_receipts.last_read_at
+       END,
+       last_delivered_at = CASE
+         WHEN room_read_receipts.last_delivered_at < excluded.last_delivered_at THEN excluded.last_delivered_at
+         ELSE room_read_receipts.last_delivered_at
        END`,
-    [cleanId, userId, Date.now()]
+    [cleanId, userId, now, now]
   );
-  const row = await exec.get<{ last_read_at: number }>(
-    'SELECT last_read_at FROM room_read_receipts WHERE room_id = ? AND user_id = ?',
+  const row = await exec.get<{
+    last_read_at: number;
+    last_delivered_at: number;
+    user_name: string | null;
+    user_username: string | null;
+  }>(
+    `SELECT receipt.last_read_at, receipt.last_delivered_at, u.name AS user_name, u.username AS user_username
+     FROM room_read_receipts receipt
+     LEFT JOIN users u ON u.id = receipt.user_id
+     WHERE receipt.room_id = ? AND receipt.user_id = ?`,
     [cleanId, userId]
   );
-  return row ? { userId, lastReadAt: Number(row.last_read_at) } : null;
+  return row
+    ? {
+        userId,
+        userName: row.user_name || undefined,
+        userUsername: row.user_username || undefined,
+        lastDeliveredAt: Math.max(Number(row.last_delivered_at || 0), Number(row.last_read_at || 0)),
+        lastReadAt: Number(row.last_read_at || 0),
+      }
+    : null;
+}
+
+export async function listRoomMembers(
+  roomId: string,
+  viewerId: string
+): Promise<RoomMemberSummary[] | null> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const cleanId = roomId.trim().toUpperCase();
+  if (!(await isRoomMember(cleanId, viewerId))) return null;
+  const room = await getRoomById(cleanId);
+  if (!room) return null;
+
+  const rows = await exec.all<{
+    id: string;
+    name: string;
+    username: string | null;
+    avatar_url: string | null;
+    vibe: string | null;
+  }>(
+    `SELECT u.id, u.name, u.username, u.avatar_url, u.vibe
+     FROM room_members rm
+     INNER JOIN users u ON u.id = rm.user_id
+     WHERE rm.room_id = ?
+     ORDER BY rm.joined_at ASC`,
+    [cleanId]
+  );
+  return rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    username: row.username || undefined,
+    avatarUrl: row.avatar_url || undefined,
+    vibe: row.vibe || undefined,
+    isCreator: room.createdBy === row.id,
+    isAdmin: room.createdBy === row.id || room.adminIds.includes(row.id),
+  }));
 }
 
 export async function getRoomMemberIds(roomId: string): Promise<string[]> {
@@ -1986,6 +2205,114 @@ export async function respondToJoinRequest(
   });
 }
 
+export async function addUserToRoomByCreator(
+  roomId: string,
+  creatorId: string,
+  target: { username?: string; userId?: string }
+): Promise<
+  | { ok: true; room: Room; addedUser: FriendSummary }
+  | {
+      ok: false;
+      reason:
+        | 'NOT_FOUND'
+        | 'FORBIDDEN'
+        | 'DIRECT_CHAT'
+        | 'INVALID_TARGET'
+        | 'USER_NOT_FOUND'
+        | 'ALREADY_MEMBER';
+    }
+> {
+  const cleanId = roomId.trim().toUpperCase();
+  return withTransaction(async (exec) => {
+    const roomRow = await exec.get('SELECT * FROM rooms WHERE id = ?', [cleanId]);
+    if (!roomRow) return { ok: false, reason: 'NOT_FOUND' };
+    const room = mapRoomRow(roomRow);
+    if (room.isDirect) return { ok: false, reason: 'DIRECT_CHAT' };
+    if (room.createdBy !== creatorId) return { ok: false, reason: 'FORBIDDEN' };
+
+    let targetRow: any;
+    if (target.userId && target.userId.trim()) {
+      targetRow = await exec.get('SELECT * FROM users WHERE id = ?', [target.userId.trim()]);
+    } else if (target.username && target.username.trim()) {
+      const normalized = normalizeUsername(target.username);
+      if (!normalized) return { ok: false, reason: 'INVALID_TARGET' };
+      targetRow = await exec.get('SELECT * FROM users WHERE username_lower = ?', [normalized.lower]);
+    } else {
+      return { ok: false, reason: 'INVALID_TARGET' };
+    }
+
+    if (!targetRow) return { ok: false, reason: 'USER_NOT_FOUND' };
+    if (targetRow.id === creatorId) return { ok: false, reason: 'ALREADY_MEMBER' };
+
+    const existingMember = await exec.get(
+      'SELECT 1 FROM room_members WHERE room_id = ? AND user_id = ?',
+      [cleanId, targetRow.id]
+    );
+    if (existingMember) return { ok: false, reason: 'ALREADY_MEMBER' };
+
+    const now = Date.now();
+    await exec.run(
+      `INSERT INTO room_members (room_id, user_id, joined_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT (room_id, user_id) DO NOTHING`,
+      [cleanId, targetRow.id, now]
+    );
+    await exec.run(
+      `UPDATE room_join_requests
+       SET status = 'APPROVED', updated_at = ?
+       WHERE room_id = ? AND user_id = ?`,
+      [now, cleanId, targetRow.id]
+    );
+
+    const refreshedRoom = await exec.get(
+      `SELECT r.*, u.name AS creator_name,
+              (SELECT COUNT(*) FROM room_members rm WHERE rm.room_id = r.id) AS member_count
+       FROM rooms r
+       LEFT JOIN users u ON u.id = r.created_by
+       WHERE r.id = ?`,
+      [cleanId]
+    );
+
+    return {
+      ok: true,
+      room: mapRoomRow(refreshedRoom),
+      addedUser: {
+        id: targetRow.id,
+        name: targetRow.name,
+        username: targetRow.username || '',
+        avatarUrl: targetRow.avatar_url || undefined,
+        vibe: targetRow.vibe || '',
+      },
+    };
+  });
+}
+
+export async function endRoomSession(
+  roomId: string,
+  userId: string
+): Promise<
+  | { ok: true; room: Room; memberIds: string[] }
+  | { ok: false; reason: 'NOT_FOUND' | 'FORBIDDEN' | 'DIRECT_CHAT' }
+> {
+  const cleanId = roomId.trim().toUpperCase();
+  return withTransaction(async (exec) => {
+    const roomRow = await exec.get('SELECT * FROM rooms WHERE id = ?', [cleanId]);
+    if (!roomRow) return { ok: false, reason: 'NOT_FOUND' };
+    const room = mapRoomRow(roomRow);
+    if (room.isDirect) return { ok: false, reason: 'DIRECT_CHAT' };
+    if (room.createdBy !== userId) return { ok: false, reason: 'FORBIDDEN' };
+
+    const memberRows = await exec.all<{ user_id: string }>(
+      'SELECT user_id FROM room_members WHERE room_id = ?',
+      [cleanId]
+    );
+    const memberIds = memberRows.map((m) => m.user_id);
+
+    await exec.run('DELETE FROM rooms WHERE id = ?', [cleanId]);
+    return { ok: true, room, memberIds };
+  });
+}
+
 export async function dropOutOfRoom(
   roomId: string,
   userId: string
@@ -2072,6 +2399,8 @@ export async function createMessage(params: {
   expiresAt?: number | null;
   isBot?: boolean;
   botType?: string;
+  isSpoiler?: boolean;
+  meta?: MessageMeta | null;
 }): Promise<Message | null> {
   await initDb();
   const exec = getDefaultExecutor();
@@ -2101,11 +2430,14 @@ export async function createMessage(params: {
   const safeExpiresAt = Boolean(room.is_direct)
     ? Math.min(requestedExpiresAt || now + 48 * 60 * 60 * 1000, now + 48 * 60 * 60 * 1000)
     : requestedExpiresAt;
+  const safeSpoiler =
+    Boolean(params.isSpoiler) && (safeType === 'TEXT' || safeType === 'IMAGE') ? 1 : 0;
+  const serializedMeta = params.meta ? JSON.stringify(params.meta) : null;
 
   await exec.run(
     `INSERT INTO messages (
-       id, room_id, sender_id, sender_name, sender_username, content, timestamp, expires_at, type, status, is_bot, bot_type, reactions, reply_to, is_edited, is_deleted, is_pinned
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'SENT', ?, ?, '{}', ?, 0, 0, 0)`,
+       id, room_id, sender_id, sender_name, sender_username, content, timestamp, expires_at, type, status, is_bot, bot_type, reactions, reply_to, is_edited, is_deleted, is_pinned, is_spoiler, meta
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'SENT', ?, ?, '{}', ?, 0, 0, 0, ?, ?)`,
     [
       msgId,
       cleanRoomId,
@@ -2119,11 +2451,90 @@ export async function createMessage(params: {
       params.isBot ? 1 : 0,
       params.botType || null,
       params.replyTo || null,
+      safeSpoiler,
+      serializedMeta,
     ]
   );
 
   const row = await exec.get('SELECT * FROM messages WHERE id = ?', [msgId]);
   return mapMessageRow(row);
+}
+
+export async function updateMessageMeta(
+  messageId: string,
+  roomId: string,
+  metaPatch: Partial<MessageMeta>
+): Promise<Message | null> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const cleanRoomId = roomId.trim().toUpperCase();
+  const row = await exec.get('SELECT * FROM messages WHERE id = ? AND room_id = ? AND is_deleted = 0', [
+    messageId,
+    cleanRoomId,
+  ]);
+  if (!row) return null;
+
+  let currentMeta: MessageMeta = {};
+  if (row.meta && typeof row.meta === 'string') {
+    try {
+      const parsed = JSON.parse(row.meta);
+      if (parsed && typeof parsed === 'object') currentMeta = parsed;
+    } catch {
+      currentMeta = {};
+    }
+  }
+  const merged = { ...currentMeta, ...metaPatch };
+  await exec.run('UPDATE messages SET meta = ? WHERE id = ? AND room_id = ?', [
+    JSON.stringify(merged),
+    messageId,
+    cleanRoomId,
+  ]);
+  const updated = await exec.get('SELECT * FROM messages WHERE id = ?', [messageId]);
+  return updated ? mapMessageRow(updated) : null;
+}
+
+export async function forwardMessageToRoom(
+  sourceRoomId: string,
+  messageId: string,
+  targetRoomId: string,
+  sender: { id: string; name: string; username?: string }
+): Promise<Message | null> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const cleanSource = sourceRoomId.trim().toUpperCase();
+  const cleanTarget = targetRoomId.trim().toUpperCase();
+
+  if (!(await isRoomMember(cleanSource, sender.id))) return null;
+  if (!(await isRoomMember(cleanTarget, sender.id))) return null;
+
+  const original = await exec.get(
+    'SELECT * FROM messages WHERE id = ? AND room_id = ? AND is_deleted = 0',
+    [messageId, cleanSource]
+  );
+  if (!original) return null;
+
+  const allowedForwardTypes = new Set(['TEXT', 'IMAGE', 'VIDEO', 'AUDIO', 'FILE', 'GIF', 'STICKER']);
+  if (!allowedForwardTypes.has(original.type)) return null;
+
+  let originalMeta: MessageMeta | null = null;
+  if (original.meta && typeof original.meta === 'string') {
+    try {
+      originalMeta = JSON.parse(original.meta);
+    } catch {
+      originalMeta = null;
+    }
+  }
+
+  return createMessage({
+    roomId: cleanTarget,
+    senderId: sender.id,
+    senderName: sender.name,
+    senderUsername: sender.username,
+    content: original.content,
+    type: original.type,
+    isSpoiler: Boolean(original.is_spoiler),
+    meta: originalMeta,
+  });
 }
 
 export async function purgeExpiredMessages(): Promise<Array<{ id: string; roomId: string }>> {
@@ -2518,6 +2929,169 @@ export async function addRoomResource(
   return row ? mapResourceRow(row) : null;
 }
 
+const DUEL_WIN_LINES: number[][] = [
+  [0, 1, 2],
+  [3, 4, 5],
+  [6, 7, 8],
+  [0, 3, 6],
+  [1, 4, 7],
+  [2, 5, 8],
+  [0, 4, 8],
+  [2, 4, 6],
+];
+
+export async function playDuelMove(
+  roomId: string,
+  messageId: string,
+  userId: string,
+  userName: string,
+  cellIndex: number
+): Promise<Message | null> {
+  const cleanRoomId = roomId.trim().toUpperCase();
+  if (!(await isRoomMember(cleanRoomId, userId))) return null;
+  if (!Number.isInteger(cellIndex) || cellIndex < 0 || cellIndex > 8) return null;
+
+  return withTransaction(async (exec) => {
+    const selectSql = pgPool
+      ? 'SELECT * FROM messages WHERE id = ? AND room_id = ? FOR UPDATE'
+      : 'SELECT * FROM messages WHERE id = ? AND room_id = ?';
+    const row = await exec.get(selectSql, [messageId, cleanRoomId]);
+    if (!row || row.is_deleted || row.type !== 'DUEL') return null;
+
+    let duel: DuelData;
+    try {
+      duel = JSON.parse(row.content);
+    } catch {
+      return null;
+    }
+
+    if (duel.winner || !Array.isArray(duel.board) || duel.board.length !== 9) {
+      return mapMessageRow(row);
+    }
+    if (duel.board[cellIndex] !== null) return mapMessageRow(row);
+
+    let nextOpponentId = duel.opponentId;
+    let nextOpponentName = duel.opponentName;
+
+    if (duel.turn === 'X') {
+      if (duel.challengerId !== userId) return null;
+    } else {
+      if (!nextOpponentId) {
+        if (duel.challengerId === userId) return null;
+        nextOpponentId = userId;
+        nextOpponentName = userName;
+      } else if (nextOpponentId !== userId) {
+        return null;
+      }
+    }
+
+    const nextBoard = [...duel.board];
+    nextBoard[cellIndex] = duel.turn;
+
+    let winner: DuelData['winner'] = null;
+    let winLine: number[] | undefined;
+    for (const line of DUEL_WIN_LINES) {
+      const [a, b, c] = line;
+      if (nextBoard[a] && nextBoard[a] === nextBoard[b] && nextBoard[a] === nextBoard[c]) {
+        winner = nextBoard[a];
+        winLine = line;
+        break;
+      }
+    }
+    if (!winner && nextBoard.every((cell) => cell !== null)) {
+      winner = 'DRAW';
+    }
+
+    const nextDuel: DuelData = {
+      ...duel,
+      opponentId: nextOpponentId,
+      opponentName: nextOpponentName,
+      board: nextBoard,
+      turn: winner ? duel.turn : duel.turn === 'X' ? 'O' : 'X',
+      winner,
+      winLine,
+    };
+
+    await exec.run('UPDATE messages SET content = ? WHERE id = ? AND room_id = ?', [
+      JSON.stringify(nextDuel),
+      messageId,
+      cleanRoomId,
+    ]);
+    const updated = await exec.get('SELECT * FROM messages WHERE id = ?', [messageId]);
+    return updated ? mapMessageRow(updated) : null;
+  });
+}
+
+export async function toggleSharedTimer(
+  roomId: string,
+  messageId: string,
+  userId: string,
+  action: 'pause' | 'resume' | 'reset'
+): Promise<Message | null> {
+  const cleanRoomId = roomId.trim().toUpperCase();
+  if (!(await isRoomMember(cleanRoomId, userId))) return null;
+  if (action !== 'pause' && action !== 'resume' && action !== 'reset') return null;
+
+  return withTransaction(async (exec) => {
+    const selectSql = pgPool
+      ? 'SELECT * FROM messages WHERE id = ? AND room_id = ? FOR UPDATE'
+      : 'SELECT * FROM messages WHERE id = ? AND room_id = ?';
+    const row = await exec.get(selectSql, [messageId, cleanRoomId]);
+    if (!row || row.is_deleted || row.type !== 'TIMER') return null;
+
+    let timer: TimerData;
+    try {
+      timer = JSON.parse(row.content);
+    } catch {
+      return null;
+    }
+
+    const room = await getRoomById(cleanRoomId);
+    const isCreatorOrAdmin =
+      timer.createdBy === userId || (room ? room.adminIds.includes(userId) : false);
+    if (!isCreatorOrAdmin) return null;
+
+    const now = Date.now();
+    const durationSec = Math.max(10, Math.min(7200, Math.round(Number(timer.durationSec) || 60)));
+    let nextTimer: TimerData = { ...timer, durationSec };
+
+    if (action === 'pause') {
+      if (typeof timer.pausedRemainingSec === 'number') return mapMessageRow(row);
+      const remainingSec = Math.max(0, Math.ceil((timer.endAt - now) / 1000));
+      nextTimer = {
+        ...timer,
+        pausedRemainingSec: remainingSec,
+      };
+    } else if (action === 'resume') {
+      const remSec =
+        typeof timer.pausedRemainingSec === 'number' && timer.pausedRemainingSec > 0
+          ? timer.pausedRemainingSec
+          : durationSec;
+      nextTimer = {
+        ...timer,
+        startedAt: now,
+        endAt: now + remSec * 1000,
+        pausedRemainingSec: null,
+      };
+    } else if (action === 'reset') {
+      nextTimer = {
+        ...timer,
+        startedAt: now,
+        endAt: now + durationSec * 1000,
+        pausedRemainingSec: null,
+      };
+    }
+
+    await exec.run('UPDATE messages SET content = ? WHERE id = ? AND room_id = ?', [
+      JSON.stringify(nextTimer),
+      messageId,
+      cleanRoomId,
+    ]);
+    const updated = await exec.get('SELECT * FROM messages WHERE id = ?', [messageId]);
+    return updated ? mapMessageRow(updated) : null;
+  });
+}
+
 export async function deleteRoomResource(
   roomId: string,
   resourceId: string,
@@ -2544,3 +3118,113 @@ export async function deleteRoomResource(
   ]);
   return res.changes > 0;
 }
+
+export async function getCachedLinkPreview(url: string): Promise<LinkPreviewData | null> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const row = await exec.get<{
+    url: string;
+    domain: string;
+    title: string;
+    description: string;
+    image: string;
+    cached_at: number;
+  }>('SELECT * FROM link_previews WHERE url = ?', [url]);
+  if (!row) return null;
+  // 24h TTL
+  if (Date.now() - Number(row.cached_at) > 24 * 60 * 60 * 1000) return null;
+  return {
+    url: row.url,
+    domain: row.domain,
+    title: row.title || undefined,
+    description: row.description || undefined,
+    image: row.image || undefined,
+  };
+}
+
+export async function saveCachedLinkPreview(preview: LinkPreviewData): Promise<void> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const now = Date.now();
+  await exec.run(
+    `INSERT INTO link_previews (url, domain, title, description, image, cached_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT (url) DO UPDATE SET
+       domain = excluded.domain,
+       title = excluded.title,
+       description = excluded.description,
+       image = excluded.image,
+       cached_at = excluded.cached_at`,
+    [
+      preview.url,
+      preview.domain,
+      preview.title || '',
+      preview.description || '',
+      preview.image || '',
+      now,
+    ]
+  );
+}
+
+export async function upsertPushSubscription(
+  userId: string,
+  sub: { endpoint: string; p256dh: string; auth: string },
+  userAgent: string
+): Promise<void> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const now = Date.now();
+  const id = crypto.randomUUID();
+  await exec.run(
+    `INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, user_agent, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (endpoint) DO UPDATE SET
+       user_id = excluded.user_id,
+       p256dh = excluded.p256dh,
+       auth = excluded.auth,
+       user_agent = excluded.user_agent,
+       updated_at = excluded.updated_at`,
+    [id, userId, sub.endpoint, sub.p256dh, sub.auth, userAgent.slice(0, 240), now, now]
+  );
+}
+
+export async function removePushSubscription(userId: string, endpoint: string): Promise<void> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  await exec.run('DELETE FROM push_subscriptions WHERE user_id = ? AND endpoint = ?', [
+    userId,
+    endpoint,
+  ]);
+}
+
+export async function deletePushSubscriptionByEndpoint(endpoint: string): Promise<void> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  await exec.run('DELETE FROM push_subscriptions WHERE endpoint = ?', [endpoint]);
+}
+
+export async function getPushSubscriptionsForUsers(
+  userIds: string[]
+): Promise<Array<{ userId: string; endpoint: string; p256dh: string; auth: string }>> {
+  if (userIds.length === 0) return [];
+  await initDb();
+  const exec = getDefaultExecutor();
+  const unique = [...new Set(userIds.filter(Boolean))];
+  const placeholders = unique.map(() => '?').join(',');
+  const rows = await exec.all<{
+    user_id: string;
+    endpoint: string;
+    p256dh: string;
+    auth: string;
+  }>(
+    `SELECT user_id, endpoint, p256dh, auth FROM push_subscriptions WHERE user_id IN (${placeholders})`,
+    unique
+  );
+  return rows.map((r) => ({
+    userId: r.user_id,
+    endpoint: r.endpoint,
+    p256dh: r.p256dh,
+    auth: r.auth,
+  }));
+}
+

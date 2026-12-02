@@ -1,13 +1,16 @@
 import React, { ReactNode } from 'react';
-import { AlertTriangle, MessageSquare, RotateCcw } from 'lucide-react';
+import { AlertTriangle, MessageSquare, Phone, PhoneOff, RotateCcw, Video } from 'lucide-react';
+import { MotionConfig } from 'framer-motion';
 import { Layout } from './components/Layout';
 import { Home } from './components/Home';
 import { ChatRoom } from './components/ChatRoom';
 import { ToastContainer } from './components/ToastContainer';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { CallModal } from './components/CallModal';
 import { AppProvider, useApp } from './context/AppContext';
 import { NotificationProvider } from './context/NotificationContext';
 import { THEMES } from './constants';
+import { getDefaultAvatarUrl } from './utils/avatar';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -113,16 +116,65 @@ const AppContent = () => {
   );
 };
 
+const IncomingCallBanner: React.FC = () => {
+  const { incomingCall, acceptIncomingCall, declineIncomingCall } = useApp();
+  if (!incomingCall) return null;
+
+  return (
+    <div
+      role="alertdialog"
+      aria-label="Incoming call"
+      className="fixed top-4 left-1/2 -translate-x-1/2 z-[265] w-[calc(100%-2rem)] max-w-sm bg-slate-900/95 backdrop-blur-md text-white border border-slate-700 rounded-2xl p-3.5 shadow-2xl flex items-center gap-3 animate-pop-in"
+    >
+      <img
+        src={incomingCall.caller.avatarUrl || getDefaultAvatarUrl(incomingCall.caller.name)}
+        width={44}
+        height={44}
+        alt={incomingCall.caller.name}
+        className="w-11 h-11 rounded-xl object-cover shrink-0 bg-slate-800"
+      />
+      <div className="flex-1 min-w-0">
+        <p className="text-sm font-bold truncate">{incomingCall.caller.name}</p>
+        <p className="text-xs text-slate-300 truncate">
+          Incoming {incomingCall.kind === 'video' ? 'video' : 'voice'} call · {incomingCall.roomName}
+        </p>
+      </div>
+      <div className="flex items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          onClick={declineIncomingCall}
+          aria-label="Decline call"
+          className="w-10 h-10 rounded-xl bg-rose-600 hover:bg-rose-700 flex items-center justify-center transition-colors"
+        >
+          <PhoneOff className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          onClick={() => acceptIncomingCall().catch(() => {})}
+          aria-label="Accept call"
+          className="w-10 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 flex items-center justify-center transition-colors"
+        >
+          {incomingCall.kind === 'video' ? <Video className="w-4 h-4" /> : <Phone className="w-4 h-4" />}
+        </button>
+      </div>
+    </div>
+  );
+};
+
 const App = () => {
   return (
     <ErrorBoundary>
-      <NotificationProvider>
-        <AppProvider>
-          <AppContent />
-          <ToastContainer />
-          <OfflineIndicator />
-        </AppProvider>
-      </NotificationProvider>
+      <MotionConfig reducedMotion="user">
+        <NotificationProvider>
+          <AppProvider>
+            <AppContent />
+            <IncomingCallBanner />
+            <CallModal />
+            <ToastContainer />
+            <OfflineIndicator />
+          </AppProvider>
+        </NotificationProvider>
+      </MotionConfig>
     </ErrorBoundary>
   );
 };

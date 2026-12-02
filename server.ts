@@ -5,6 +5,7 @@ import path from 'node:path';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
   addRoomResource,
+  addUserToRoomByCreator,
   answerTrivia,
   attemptJoinRoom,
   authenticateUser,
@@ -13,10 +14,15 @@ import {
   createRoom,
   createUserSession,
   deleteMessage,
+  deletePushSubscriptionByEndpoint,
   deleteRoomResource,
   deleteSessionByToken,
   dropOutOfRoom,
   editMessage,
+  endRoomSession,
+  forwardMessageToRoom,
+  getCachedLinkPreview,
+  getPushSubscriptionsForUsers,
   getRoomMemberProfile,
   getOrCreateFriendRoom,
   getRoomById,
@@ -29,27 +35,37 @@ import {
   isRoomMember,
   listBroadcastRooms,
   listRoomJoinRequests,
+  listRoomMembers,
   listRoomResources,
   listFriends,
   listUserRooms,
+  markAllUserRoomsDelivered,
+  markRoomAsDelivered,
   markRoomAsRead,
+  playDuelMove,
   purgeExpiredMessages,
   registerUserAccount,
+  removePushSubscription,
   renameRoom,
   respondToJoinRequest,
   respondToFriendRequest,
+  saveCachedLinkPreview,
   sendFriendRequest,
   togglePinMessage,
   toggleReaction,
+  toggleSharedTimer,
   toggleSplitPayment,
+  updateMessageMeta,
   updateRoomBots,
   updateRoomBroadcast,
   updateUserProfile,
   upgradeGuestAccount,
+  upsertPushSubscription,
   voteIcebreaker,
   votePoll,
 } from './server/db.ts';
 import type { UserRecord } from './server/db.ts';
+import type { MessageMeta, Room } from './types.ts';
 import {
   checkModeration,
   editChatImage,
@@ -57,6 +73,19 @@ import {
   getBotMeta,
   polishDraft,
 } from './server/gemini.ts';
+import {
+  createLiveKitCallToken,
+  extractFirstHttpUrl,
+  fetchCachedDicebearAvatar,
+  fetchGiphyGifs,
+  fetchSafeLinkPreview,
+  getVapidPublicKey,
+  readLocalMediaUpload,
+  resolveImageInputToDataUrl,
+  saveLocalMediaUpload,
+  sendWebPushBatch,
+  signCloudinaryUploadParams,
+} from './server/mediaAndPush.ts';
 
 const IS_PROD =
   process.env.NODE_ENV === 'production' ||
@@ -204,7 +233,14 @@ async function requireAuth(
 
 const app = express();
 app.set('trust proxy', 1);
-app.use(express.json({ limit: '15mb' }));
+const jsonMiddleware = express.json({ limit: '15mb' });
+app.use((req, res, next) => {
+  if (req.path === '/api/uploads/local') {
+    next();
+    return;
+  }
+  jsonMiddleware(req, res, next);
+});
 
 // Health check
 app.get('/api/health', (_req, res) => {
@@ -534,9 +570,23 @@ app.post(
         res.status(403).json({ error: 'You must be friends before starting a direct chat.' });
         return;
       }
+      const deliveredReceipt = await markRoomAsDelivered(result.room.id, req.auth!.user.id);
+      if (deliveredReceipt) {
+        broadcastToRoom(result.room.id, {
+          type: 'READ_RECEIPT_UPDATED',
+          roomId: result.room.id,
+          receipt: deliveredReceipt,
+        });
+      }
+      const [readReceipts, members] = await Promise.all([
+        getRoomReadReceipts(result.room.id),
+        listRoomMembers(result.room.id, req.auth!.user.id),
+      ]);
       broadcastToAllAuthenticated({ type: 'DISCOVER_ROOMS_UPDATED' });
       res.json({
         ...result,
+        readReceipts,
+        members: members || [],
         room: { ...result.room, onlineCount: getRoomOnlineCount(result.room.id) },
       });
     } catch (err) {
@@ -549,6 +599,14 @@ app.post(
 app.get('/api/rooms', requireAuth, async (req: AuthenticatedRequest, res, next) => {
   try {
     const rooms = await listUserRooms(req.auth!.user.id);
+    const updatedDeliveries = await markAllUserRoomsDelivered(req.auth!.user.id);
+    for (const item of updatedDeliveries) {
+      broadcastToRoom(item.roomId, {
+        type: 'READ_RECEIPT_UPDATED',
+        roomId: item.roomId,
+        receipt: item.receipt,
+      });
+    }
     res.json({ rooms: attachOnlineCounts(rooms) });
   } catch (err) {
     next(err);
@@ -579,11 +637,12 @@ app.post('/api/rooms', requireAuth, async (req: AuthenticatedRequest, res, next)
       requiresApproval,
       broadcastNote,
     });
+    const members = await listRoomMembers(room.id, req.auth!.user.id);
     const enriched = { ...room, onlineCount: getRoomOnlineCount(room.id) };
     if (enriched.isBroadcast) {
       broadcastToAllAuthenticated({ type: 'DISCOVER_ROOMS_UPDATED' });
     }
-    res.status(201).json({ room: enriched, messages: [] });
+    res.status(201).json({ room: enriched, messages: [], members: members || [] });
   } catch (err) {
     next(err);
   }
@@ -612,11 +671,26 @@ app.post('/api/rooms/:roomId/join', requireAuth, async (req: AuthenticatedReques
       return;
     }
 
+    const delivered = await markRoomAsDelivered(roomId, req.auth!.user.id);
+    if (delivered) {
+      broadcastToRoom(roomId, {
+        type: 'READ_RECEIPT_UPDATED',
+        roomId,
+        receipt: delivered,
+      });
+    }
+    const [readReceipts, members] = await Promise.all([
+      getRoomReadReceipts(roomId),
+      listRoomMembers(roomId, req.auth!.user.id),
+    ]);
+
     res.json({
       room: { ...result.room, onlineCount: getRoomOnlineCount(roomId) },
       messages: result.messages,
       resources: result.resources,
       joinRequests: result.joinRequests,
+      readReceipts,
+      members: members || [],
     });
   } catch (err) {
     next(err);
@@ -738,6 +812,171 @@ app.post(
       broadcastToRoom(roomId, { type: 'ROOM_UPDATED', room: enrichedRoom });
       broadcastToAllAuthenticated({ type: 'DISCOVER_ROOMS_UPDATED' });
       res.json({ request: result.request, room: enrichedRoom });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+app.get('/api/rooms/:roomId/members', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const roomId = String(req.params.roomId || '').trim().toUpperCase();
+    const members = await listRoomMembers(roomId, req.auth!.user.id);
+    if (!members) {
+      res.status(403).json({ error: 'Access denied to room members' });
+      return;
+    }
+    res.json({ members });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/rooms/:roomId/members', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const roomId = String(req.params.roomId || '').trim().toUpperCase();
+    const username = typeof req.body?.username === 'string' ? req.body.username : undefined;
+    const userId = typeof req.body?.userId === 'string' ? req.body.userId : undefined;
+
+    const result = await addUserToRoomByCreator(roomId, req.auth!.user.id, { username, userId });
+    if (!result.ok && 'reason' in result) {
+      const errMap: Record<string, { status: number; error: string }> = {
+        NOT_FOUND: { status: 404, error: 'Room not found' },
+        FORBIDDEN: { status: 403, error: 'Only the room creator can add people to this room.' },
+        DIRECT_CHAT: { status: 400, error: 'Cannot add members to a direct friend chat.' },
+        INVALID_TARGET: { status: 400, error: 'Enter a valid username to add.' },
+        USER_NOT_FOUND: { status: 404, error: 'No registered user found with that username.' },
+        ALREADY_MEMBER: { status: 409, error: 'That user is already in this room.' },
+      };
+      const mapped = errMap[result.reason] || { status: 400, error: 'Unable to add user' };
+      res.status(mapped.status).json({ error: mapped.error });
+      return;
+    }
+    if (!result.ok) {
+      res.status(400).json({ error: 'Unable to add user' });
+      return;
+    }
+
+    const enrichedRoom = { ...result.room, onlineCount: getRoomOnlineCount(roomId) };
+    const members = (await listRoomMembers(roomId, req.auth!.user.id)) || [];
+
+    const addedLabel = result.addedUser.username
+      ? `@${result.addedUser.username}`
+      : result.addedUser.name;
+    const creatorLabel = req.auth!.user.username
+      ? `@${req.auth!.user.username}`
+      : req.auth!.user.name;
+
+    const sysMsg = await createMessage({
+      roomId,
+      senderId: req.auth!.user.id,
+      senderName: req.auth!.user.name,
+      senderUsername: req.auth!.user.username,
+      content: `${creatorLabel} added ${addedLabel} to the room`,
+      type: 'SYSTEM',
+    });
+    if (sysMsg) {
+      broadcastToRoom(roomId, { type: 'CHAT_MESSAGE', message: sysMsg });
+    }
+
+    sendToUser(result.addedUser.id, {
+      type: 'ADDED_TO_ROOM',
+      room: enrichedRoom,
+      addedByName: creatorLabel,
+    });
+    broadcastToRoom(roomId, { type: 'ROOM_UPDATED', room: enrichedRoom, members });
+    broadcastToAllAuthenticated({ type: 'DISCOVER_ROOMS_UPDATED' });
+    res.status(201).json({ room: enrichedRoom, addedUser: result.addedUser, members });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/rooms/:roomId', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const roomId = String(req.params.roomId || '').trim().toUpperCase();
+    const result = await endRoomSession(roomId, req.auth!.user.id);
+    if (!result.ok && 'reason' in result) {
+      const errMap: Record<string, { status: number; error: string }> = {
+        NOT_FOUND: { status: 404, error: 'Room not found' },
+        FORBIDDEN: { status: 403, error: 'Only the room creator can end this session.' },
+        DIRECT_CHAT: { status: 400, error: 'Friend chats expire automatically after 48 hours.' },
+      };
+      const mapped = errMap[result.reason] || { status: 400, error: 'Unable to end session' };
+      res.status(mapped.status).json({ error: mapped.error });
+      return;
+    }
+    if (!result.ok) {
+      res.status(400).json({ error: 'Unable to end session' });
+      return;
+    }
+
+    const endedPayload = {
+      type: 'ROOM_ENDED',
+      roomId,
+      roomName: result.room.name,
+      endedById: req.auth!.user.id,
+      endedByName: req.auth!.user.username ? `@${req.auth!.user.username}` : req.auth!.user.name,
+    };
+
+    const sockets = roomSockets.get(roomId);
+    if (sockets) {
+      for (const client of Array.from(sockets)) {
+        const session = socketSessions.get(client);
+        if (session) session.roomId = null;
+        sendJson(client, endedPayload);
+      }
+      roomSockets.delete(roomId);
+    }
+    roomTypingSockets.delete(roomId);
+
+    for (const memberId of result.memberIds) {
+      sendToUser(memberId, endedPayload);
+    }
+
+    broadcastToAllAuthenticated({ type: 'DISCOVER_ROOMS_UPDATED' });
+    res.json({ ok: true, roomId });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post(
+  '/api/rooms/:roomId/messages/:messageId/forward',
+  requireAuth,
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const sourceRoomId = String(req.params.roomId || '').trim().toUpperCase();
+      const messageId = String(req.params.messageId || '').trim();
+      const targetRoomId =
+        typeof req.body?.targetRoomId === 'string' ? req.body.targetRoomId.trim().toUpperCase() : '';
+      if (!targetRoomId) {
+        res.status(400).json({ error: 'Target room is required' });
+        return;
+      }
+
+      const forwarded = await forwardMessageToRoom(sourceRoomId, messageId, targetRoomId, {
+        id: req.auth!.user.id,
+        name: req.auth!.user.name,
+        username: req.auth!.user.username,
+      });
+      if (!forwarded) {
+        res.status(403).json({ error: 'Unable to forward that message to the chosen chat.' });
+        return;
+      }
+
+      broadcastToRoom(targetRoomId, { type: 'CHAT_MESSAGE', message: forwarded });
+      await markConnectedMembersDelivered(targetRoomId, req.auth!.user.id, forwarded.timestamp);
+      const targetRoom = await getRoomById(targetRoomId);
+      if (targetRoom) {
+        await notifyOffscreenRoomMembers(
+          targetRoomId,
+          targetRoom.isDirect ? 'Friend chat' : targetRoom.name,
+          forwarded,
+          req.auth!.user.id
+        );
+      }
+      res.status(201).json({ message: forwarded });
     } catch (err) {
       next(err);
     }
@@ -975,7 +1214,12 @@ app.post('/api/ai/edit-image', requireAuth, async (req: AuthenticatedRequest, re
   }
 
   try {
-    const editedImage = await editChatImage(image, prompt);
+    const resolvedDataUrl = await resolveImageInputToDataUrl(image);
+    if (!resolvedDataUrl) {
+      res.status(400).json({ error: 'Unsupported or unreachable image for AI editing' });
+      return;
+    }
+    const editedImage = await editChatImage(resolvedDataUrl, prompt);
     if (!editedImage) {
       res.status(502).json({ error: 'Image editor did not return an image' });
       return;
@@ -984,6 +1228,245 @@ app.post('/api/ai/edit-image', requireAuth, async (req: AuthenticatedRequest, re
   } catch (err: any) {
     console.error('Gemini image edit error:', err);
     res.status(502).json({ error: err?.message || 'Failed to edit image' });
+  }
+});
+
+// DiceBear Cached Avatar Proxy
+app.get('/api/avatars/dicebear/:seed', async (req, res, next) => {
+  try {
+    const rawSeed = String(req.params.seed || 'guest').replace(/\.svg$/i, '');
+    const svg = await fetchCachedDicebearAvatar(rawSeed);
+    res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(svg);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Giphy API v1 Backend Proxy
+app.get('/api/giphy/trending', requireAuth, async (req, res, next) => {
+  try {
+    const offset = typeof req.query.offset === 'string' ? req.query.offset : '';
+    const limit = Number(req.query.limit) || 20;
+    const result = await fetchGiphyGifs({ mode: 'trending', offset, limit });
+    if (!result.ok && 'unconfigured' in result && result.unconfigured) {
+      res.status(503).json({ error: result.error, unconfigured: true });
+      return;
+    }
+    if (!result.ok && 'error' in result) {
+      res.status(502).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/giphy/search', requireAuth, async (req, res, next) => {
+  try {
+    const query = typeof req.query.q === 'string' ? req.query.q : '';
+    const offset = typeof req.query.offset === 'string' ? req.query.offset : '';
+    const limit = Number(req.query.limit) || 20;
+    const result = await fetchGiphyGifs({
+      mode: query.trim() ? 'search' : 'trending',
+      query,
+      offset,
+      limit,
+    });
+    if (!result.ok && 'unconfigured' in result && result.unconfigured) {
+      res.status(503).json({ error: result.error, unconfigured: true });
+      return;
+    }
+    if (!result.ok && 'error' in result) {
+      res.status(502).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// SSRF-Protected Link Preview Endpoint (cached by URL)
+app.post('/api/link-preview', requireAuth, async (req, res, next) => {
+  try {
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    const extracted = extractFirstHttpUrl(rawUrl);
+    if (!extracted) {
+      res.json({ preview: null });
+      return;
+    }
+    const cached = await getCachedLinkPreview(extracted);
+    if (cached) {
+      res.json({ preview: cached });
+      return;
+    }
+    const fetched = await fetchSafeLinkPreview(extracted);
+    if (fetched) {
+      await saveCachedLinkPreview(fetched);
+    }
+    res.json({ preview: fetched });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Signed Upload Params (Cloudinary signed upload; local authenticated upload fallback)
+app.post('/api/uploads/cloudinary-sign', requireAuth, (req, res) => {
+  const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType : '';
+  const fileSize = Number(req.body?.fileSize || 0);
+  const kind =
+    req.body?.kind === 'image' ||
+    req.body?.kind === 'video' ||
+    req.body?.kind === 'audio' ||
+    req.body?.kind === 'file'
+      ? req.body.kind
+      : undefined;
+
+  const signed = signCloudinaryUploadParams({ mimeType, fileSize, kind });
+  if (!signed.ok && 'error' in signed) {
+    res.status(signed.status).json({ error: signed.error });
+    return;
+  }
+  res.json(signed);
+});
+
+app.post(
+  '/api/uploads/local',
+  requireAuth,
+  express.raw({ type: () => true, limit: '11mb' }),
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const mimeType = String(req.headers['x-file-mime'] || 'application/octet-stream');
+      const rawName = String(req.headers['x-file-name'] || 'upload');
+      let fileName = rawName;
+      try {
+        fileName = decodeURIComponent(rawName);
+      } catch {
+        fileName = rawName;
+      }
+
+      const saved = await saveLocalMediaUpload({
+        buffer,
+        mimeType,
+        fileName,
+      });
+      res.status(201).json({ file: saved });
+    } catch (err: any) {
+      if (err?.status === 400) {
+        res.status(400).json({ error: err.message });
+        return;
+      }
+      next(err);
+    }
+  }
+);
+
+app.get('/api/uploads/files/:id', async (req, res, next) => {
+  try {
+    const id = String(req.params.id || '');
+    const asset = await readLocalMediaUpload(id);
+    if (!asset) {
+      res.status(404).json({ error: 'File not found' });
+      return;
+    }
+    res.setHeader('Content-Type', asset.mimeType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    const isInlineMedia =
+      asset.mimeType.startsWith('image/') ||
+      asset.mimeType.startsWith('audio/') ||
+      asset.mimeType.startsWith('video/');
+    if (!isInlineMedia) {
+      const safeDownloadName = asset.name.replace(/["\\\r\n]/g, '_');
+      res.setHeader('Content-Disposition', `attachment; filename="${safeDownloadName}"`);
+    }
+    res.sendFile(asset.filePath);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Web Push Notifications (VAPID)
+app.get('/api/push/vapid-public-key', requireAuth, (_req, res) => {
+  const publicKey = getVapidPublicKey();
+  res.json({ enabled: Boolean(publicKey), publicKey });
+});
+
+app.post('/api/push/subscribe', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const endpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint.trim() : '';
+    const p256dh = typeof req.body?.keys?.p256dh === 'string' ? req.body.keys.p256dh.trim() : '';
+    const auth = typeof req.body?.keys?.auth === 'string' ? req.body.keys.auth.trim() : '';
+    if (!endpoint || !p256dh || !auth) {
+      res.status(400).json({ error: 'Invalid push subscription payload' });
+      return;
+    }
+    try {
+      const parsed = new URL(endpoint);
+      if (parsed.protocol !== 'https:') {
+        res.status(400).json({ error: 'Push endpoint must use HTTPS' });
+        return;
+      }
+    } catch {
+      res.status(400).json({ error: 'Invalid push endpoint URL' });
+      return;
+    }
+    const userAgent = String(req.headers['user-agent'] || '');
+    await upsertPushSubscription(req.auth!.user.id, { endpoint, p256dh, auth }, userAgent);
+    res.status(201).json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/push/subscribe', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const endpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint.trim() : '';
+    if (!endpoint) {
+      res.status(400).json({ error: 'Push endpoint is required' });
+      return;
+    }
+    await removePushSubscription(req.auth!.user.id, endpoint);
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// LiveKit Voice/Video Call Token
+app.post('/api/livekit/token', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const roomId = typeof req.body?.roomId === 'string' ? req.body.roomId.trim().toUpperCase() : '';
+    if (!roomId) {
+      res.status(400).json({ error: 'roomId is required' });
+      return;
+    }
+    if (!(await isRoomMember(roomId, req.auth!.user.id))) {
+      res.status(403).json({ error: 'You are not a member of this room' });
+      return;
+    }
+    const result = await createLiveKitCallToken({
+      roomId,
+      userId: req.auth!.user.id,
+      displayName: req.auth!.user.username
+        ? `@${req.auth!.user.username}`
+        : req.auth!.user.name,
+    });
+    if (!result.ok && 'error' in result) {
+      res.status(result.configured ? 500 : 503).json({
+        error: result.error,
+        unconfigured: !result.configured,
+      });
+      return;
+    }
+    res.json(result);
+  } catch (err) {
+    next(err);
   }
 });
 
@@ -1104,6 +1587,189 @@ function updateRoomTypingState(
   );
 }
 
+async function markConnectedMembersDelivered(roomId: string, senderId: string, timestamp: number) {
+  const memberIds = await getRoomMemberIds(roomId);
+  for (const memberId of memberIds) {
+    if (memberId === senderId) continue;
+    const sockets = userSockets.get(memberId);
+    if (!sockets || sockets.size === 0) continue;
+    let hasOpenSocket = false;
+    for (const client of sockets) {
+      if (client.readyState === WebSocket.OPEN) {
+        hasOpenSocket = true;
+        break;
+      }
+    }
+    if (!hasOpenSocket) continue;
+    const receipt = await markRoomAsDelivered(roomId, memberId, timestamp);
+    if (receipt) {
+      broadcastToRoom(roomId, {
+        type: 'READ_RECEIPT_UPDATED',
+        roomId,
+        receipt,
+      });
+    }
+  }
+}
+
+function hasOpenUserSocket(userId: string): boolean {
+  const sockets = userSockets.get(userId);
+  if (!sockets || sockets.size === 0) return false;
+  for (const client of sockets) {
+    if (client.readyState === WebSocket.OPEN) return true;
+  }
+  return false;
+}
+
+function isSafeMetaUrl(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048) return false;
+  if (trimmed.startsWith('/api/uploads/files/')) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeMessageMeta(raw: any): MessageMeta | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const out: MessageMeta = {};
+
+  if (raw.gif && typeof raw.gif === 'object' && isSafeMetaUrl(raw.gif.url)) {
+    out.gif = {
+      id: typeof raw.gif.id === 'string' ? raw.gif.id.slice(0, 64) : undefined,
+      url: raw.gif.url.trim(),
+      previewUrl: isSafeMetaUrl(raw.gif.previewUrl) ? raw.gif.previewUrl.trim() : undefined,
+      width: Number.isFinite(Number(raw.gif.width)) ? Number(raw.gif.width) : undefined,
+      height: Number.isFinite(Number(raw.gif.height)) ? Number(raw.gif.height) : undefined,
+      title: typeof raw.gif.title === 'string' ? raw.gif.title.slice(0, 140) : undefined,
+    };
+  }
+
+  if (raw.file && typeof raw.file === 'object' && isSafeMetaUrl(raw.file.url)) {
+    const waveform = Array.isArray(raw.file.waveform)
+      ? raw.file.waveform
+          .slice(0, 64)
+          .map((n: unknown) => Math.max(0, Math.min(1, Number(n) || 0)))
+      : undefined;
+    out.file = {
+      name: typeof raw.file.name === 'string' ? raw.file.name.slice(0, 140) : 'Attachment',
+      size: Math.max(0, Number(raw.file.size) || 0),
+      mimeType:
+        typeof raw.file.mimeType === 'string'
+          ? raw.file.mimeType.slice(0, 120)
+          : 'application/octet-stream',
+      url: raw.file.url.trim(),
+      publicId:
+        typeof raw.file.publicId === 'string' ? raw.file.publicId.slice(0, 180) : undefined,
+      resourceType:
+        typeof raw.file.resourceType === 'string' ? raw.file.resourceType.slice(0, 24) : undefined,
+      durationSec: Number.isFinite(Number(raw.file.durationSec))
+        ? Math.max(0, Math.min(180, Number(raw.file.durationSec)))
+        : undefined,
+      waveform,
+    };
+  }
+
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+function extractMentionedUsernames(content: string): Set<string> {
+  const mentioned = new Set<string>();
+  const regex = /(?:^|\s)@([a-zA-Z0-9._-]{3,24})\b/g;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(content)) !== null) {
+    mentioned.add(match[1].toLowerCase());
+  }
+  return mentioned;
+}
+
+async function resolveAndAttachLinkPreview(roomId: string, message: any) {
+  if (!message || message.type !== 'TEXT' || message.isSpoiler || !message.content) return;
+  const extracted = extractFirstHttpUrl(message.content);
+  if (!extracted) return;
+
+  try {
+    let preview = await getCachedLinkPreview(extracted);
+    if (!preview) {
+      preview = await fetchSafeLinkPreview(extracted);
+      if (preview) {
+        await saveCachedLinkPreview(preview);
+      }
+    }
+    if (!preview) return;
+    const updated = await updateMessageMeta(message.id, roomId, { linkPreview: preview });
+    if (updated) {
+      broadcastToRoom(roomId, { type: 'MESSAGE_UPDATED', message: updated });
+    }
+  } catch {
+    // Fail silently to plain link
+  }
+}
+
+async function dispatchOfflinePushNotifications(room: Room, message: any, senderId: string) {
+  if (!getVapidPublicKey()) return;
+  if (!message || message.type === 'SYSTEM' || message.isBot) return;
+
+  let offlineTargets: string[] = [];
+
+  if (room.isDirect) {
+    const memberIds = await getRoomMemberIds(room.id);
+    offlineTargets = memberIds.filter((id) => id !== senderId && !hasOpenUserSocket(id));
+  } else {
+    const mentions = extractMentionedUsernames(String(message.content || ''));
+    if (mentions.size === 0) return;
+    const members = (await listRoomMembers(room.id, senderId)) || [];
+    offlineTargets = members
+      .filter(
+        (m) =>
+          m.id !== senderId &&
+          Boolean(m.username) &&
+          mentions.has(m.username!.toLowerCase()) &&
+          !hasOpenUserSocket(m.id)
+      )
+      .map((m) => m.id);
+  }
+
+  if (offlineTargets.length === 0) return;
+
+  const subs = await getPushSubscriptionsForUsers(offlineTargets);
+  if (subs.length === 0) return;
+
+  const senderLabel = message.senderUsername ? `@${message.senderUsername}` : message.senderName;
+  const previewBody =
+    message.isSpoiler
+      ? 'Sent a spoiler message'
+      : message.type === 'IMAGE'
+        ? 'Sent a photo'
+        : message.type === 'GIF'
+          ? 'Sent a GIF'
+          : message.type === 'AUDIO'
+            ? 'Sent a voice note'
+            : message.type === 'FILE'
+              ? `Shared a file: ${message.meta?.file?.name || 'Attachment'}`
+              : String(message.content || '').slice(0, 140);
+
+  const title = room.isDirect ? senderLabel : `${senderLabel} mentioned you in ${room.name}`;
+
+  await sendWebPushBatch(
+    subs,
+    {
+      title,
+      body: previewBody,
+      roomId: room.id,
+      messageId: message.id,
+      url: `/?room=${encodeURIComponent(room.id)}`,
+    },
+    async (expiredEndpoint) => {
+      await deletePushSubscriptionByEndpoint(expiredEndpoint);
+    }
+  );
+}
+
 async function notifyOffscreenRoomMembers(roomId: string, roomName: string, message: any, senderId: string) {
   const memberIds = await getRoomMemberIds(roomId);
   const serialized = JSON.stringify({
@@ -1199,6 +1865,17 @@ wss.on('connection', (ws, req) => {
         }
         userSockets.get(record.user.id)!.add(ws);
         sendJson(ws, { type: 'AUTH_OK', userId: record.user.id });
+        markAllUserRoomsDelivered(record.user.id)
+          .then((deliveries) => {
+            for (const item of deliveries) {
+              broadcastToRoom(item.roomId, {
+                type: 'READ_RECEIPT_UPDATED',
+                roomId: item.roomId,
+                receipt: item.receipt,
+              });
+            }
+          })
+          .catch(() => {});
         return;
       }
 
@@ -1239,7 +1916,10 @@ wss.on('connection', (ws, req) => {
 
           const onlineUsers = getRoomOnlineUsers(roomId);
           const readReceipt = await markRoomAsRead(roomId, session.userId);
-          const readReceipts = await getRoomReadReceipts(roomId);
+          const [readReceipts, members] = await Promise.all([
+            getRoomReadReceipts(roomId),
+            listRoomMembers(roomId, session.userId),
+          ]);
           sendJson(ws, {
             type: 'ROOM_STATE',
             room: { ...joined.room, onlineCount: onlineUsers.length },
@@ -1248,6 +1928,7 @@ wss.on('connection', (ws, req) => {
             joinRequests: joined.joinRequests,
             onlineUsers,
             readReceipts,
+            members: members || [],
           });
           if (readReceipt) {
             broadcastToRoom(
@@ -1283,19 +1964,23 @@ wss.on('connection', (ws, req) => {
           const messageType = typeof data.messageType === 'string' ? data.messageType : 'TEXT';
           const replyTo = typeof data.replyTo === 'string' ? data.replyTo : undefined;
           const clientMessageId = typeof data.id === 'string' ? data.id : undefined;
+          const isSpoiler = Boolean(data.isSpoiler);
+          const meta = sanitizeMessageMeta(data.meta);
           const rawExpires = typeof data.expiresInSec === 'number' ? data.expiresInSec : 0;
           const expiresAt =
             Number.isFinite(rawExpires) && rawExpires >= 10 && rawExpires <= 86400
               ? Date.now() + Math.round(rawExpires) * 1000
               : null;
 
-          if (!content.trim()) return;
+          if (!content.trim() && !meta?.gif && !meta?.file) return;
 
           if (
             messageType === 'TRIVIA' ||
             messageType === 'SPLIT' ||
             messageType === 'ICEBREAKER' ||
-            messageType === 'SOUNDBOARD'
+            messageType === 'SOUNDBOARD' ||
+            messageType === 'DUEL' ||
+            messageType === 'TIMER'
           ) {
             try {
               const parsed = JSON.parse(content);
@@ -1311,16 +1996,22 @@ wss.on('connection', (ws, req) => {
             senderId: session.userId,
             senderName: session.userName,
             senderUsername: session.userUsername,
-            content,
+            content: content.trim() ? content : meta?.gif?.url || meta?.file?.url || '',
             type: messageType,
             replyTo,
             expiresAt,
+            isSpoiler,
+            meta,
           });
 
           if (!saved) return;
           broadcastToRoom(roomId, { type: 'CHAT_MESSAGE', message: saved });
+          await markConnectedMembersDelivered(roomId, session.userId, saved.timestamp);
 
-          // Notify room members who are currently on another screen/room
+          // Resolve OG link preview in background without blocking delivery
+          resolveAndAttachLinkPreview(roomId, saved).catch(() => {});
+
+          // Notify room members who are currently on another screen/room or offline (DMs / @mentions only)
           const room = await getRoomById(roomId);
           if (room) {
             await notifyOffscreenRoomMembers(
@@ -1329,6 +2020,7 @@ wss.on('connection', (ws, req) => {
               saved,
               session.userId
             );
+            dispatchOfflinePushNotifications(room, saved, session.userId).catch(() => {});
           }
 
           // Run active Moderator bot check in background if enabled in room
@@ -1443,6 +2135,40 @@ wss.on('connection', (ws, req) => {
           break;
         }
 
+        case 'DUEL_MOVE': {
+          const roomId = session.roomId;
+          if (!roomId) return;
+          const messageId = typeof data.messageId === 'string' ? data.messageId : '';
+          const cellIndex = typeof data.cellIndex === 'number' ? data.cellIndex : -1;
+          const updated = await playDuelMove(
+            roomId,
+            messageId,
+            session.userId,
+            session.userUsername ? `@${session.userUsername}` : session.userName,
+            cellIndex
+          );
+          if (updated) {
+            broadcastToRoom(roomId, { type: 'MESSAGE_UPDATED', message: updated });
+          }
+          break;
+        }
+
+        case 'TIMER_ACTION': {
+          const roomId = session.roomId;
+          if (!roomId) return;
+          const messageId = typeof data.messageId === 'string' ? data.messageId : '';
+          const action =
+            data.action === 'pause' || data.action === 'resume' || data.action === 'reset'
+              ? data.action
+              : null;
+          if (!action) return;
+          const updated = await toggleSharedTimer(roomId, messageId, session.userId, action);
+          if (updated) {
+            broadcastToRoom(roomId, { type: 'MESSAGE_UPDATED', message: updated });
+          }
+          break;
+        }
+
         case 'REACTION': {
           const roomId = session.roomId;
           if (!roomId) return;
@@ -1464,6 +2190,95 @@ wss.on('connection', (ws, req) => {
           if (!roomId) return;
           const isTyping = Boolean(data.isTyping);
           updateRoomTypingState(roomId, session.userId, ws, isTyping, ws);
+          break;
+        }
+
+        case 'CALL_INVITE': {
+          const roomId =
+            typeof data.roomId === 'string' && data.roomId.trim()
+              ? data.roomId.trim().toUpperCase()
+              : session.roomId;
+          if (!roomId || !(await isRoomMember(roomId, session.userId))) return;
+          const kind = data.kind === 'video' ? 'video' : 'audio';
+          const callId = typeof data.callId === 'string' ? data.callId.slice(0, 64) : '';
+          if (!callId) return;
+          const room = await getRoomById(roomId);
+          if (!room) return;
+          const memberIds = await getRoomMemberIds(roomId);
+          const payload = {
+            type: 'CALL_INVITE',
+            callId,
+            roomId,
+            roomName: room.isDirect ? session.userName : room.name,
+            isDirect: Boolean(room.isDirect),
+            kind,
+            caller: {
+              id: session.userId,
+              name: session.userName,
+              username: session.userUsername,
+              avatarUrl: session.avatarUrl,
+            },
+          };
+          for (const memberId of memberIds) {
+            if (memberId !== session.userId) {
+              sendToUser(memberId, payload);
+            }
+          }
+          break;
+        }
+
+        case 'CALL_RESPONSE': {
+          const roomId =
+            typeof data.roomId === 'string' && data.roomId.trim()
+              ? data.roomId.trim().toUpperCase()
+              : session.roomId;
+          if (!roomId || !(await isRoomMember(roomId, session.userId))) return;
+          const action =
+            data.action === 'accept' || data.action === 'decline' || data.action === 'busy'
+              ? data.action
+              : null;
+          const callId = typeof data.callId === 'string' ? data.callId.slice(0, 64) : '';
+          if (!action || !callId) return;
+          const memberIds = await getRoomMemberIds(roomId);
+          const payload = {
+            type: 'CALL_RESPONSE',
+            callId,
+            roomId,
+            action,
+            responder: {
+              id: session.userId,
+              name: session.userName,
+              username: session.userUsername,
+            },
+          };
+          for (const memberId of memberIds) {
+            if (memberId !== session.userId) {
+              sendToUser(memberId, payload);
+            }
+          }
+          break;
+        }
+
+        case 'CALL_END': {
+          const roomId =
+            typeof data.roomId === 'string' && data.roomId.trim()
+              ? data.roomId.trim().toUpperCase()
+              : session.roomId;
+          if (!roomId || !(await isRoomMember(roomId, session.userId))) return;
+          const callId = typeof data.callId === 'string' ? data.callId.slice(0, 64) : '';
+          const memberIds = await getRoomMemberIds(roomId);
+          const payload = {
+            type: 'CALL_END',
+            callId,
+            roomId,
+            endedBy: session.userId,
+            endedByName: session.userName,
+          };
+          for (const memberId of memberIds) {
+            if (memberId !== session.userId) {
+              sendToUser(memberId, payload);
+            }
+          }
           break;
         }
       }

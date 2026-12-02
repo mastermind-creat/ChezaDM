@@ -25,6 +25,7 @@ import { THEMES, CHAT_BGS } from '../constants';
 import { VIBE_PRESETS } from '../data/funPrompts';
 import { ThemeIcon } from './Icons';
 import { PWAInstallButton } from './PWAInstallButton';
+import { getDefaultAvatarUrl } from '../utils/avatar';
 
 interface SettingsProps {
   onClose: () => void;
@@ -40,7 +41,7 @@ const fileToBase64 = (file: File): Promise<string> => {
 };
 
 export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
-  const { theme, setAppTheme, currentUser, updateUser, upgradeAccount, chatBg, setChatBg, logout } = useApp();
+  const { theme, setAppTheme, currentUser, updateUser, upgradeAccount, chatBg, setChatBg, logout, push } = useApp();
   const { prefs, desktopPermission, toggleSound, toggleDesktopAlerts, notify } = useNotifications();
   const [profileName, setProfileName] = useState(currentUser?.name || '');
   const [profileUsername, setProfileUsername] = useState(currentUser?.username || '');
@@ -187,10 +188,10 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                 <img
                   src={
                     currentUser?.avatarUrl ||
-                    `https://api.dicebear.com/9.x/avataaars/svg?seed=${encodeURIComponent(
-                      currentUser?.name || 'guest'
-                    )}`
+                    getDefaultAvatarUrl(currentUser?.username || currentUser?.id || currentUser?.name)
                   }
+                  width={96}
+                  height={96}
                   referrerPolicy="no-referrer"
                   className={`w-24 h-24 rounded-2xl border ${t.border} bg-slate-100 object-cover`}
                   alt="Avatar"
@@ -404,7 +405,12 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
 
           {/* Notifications Section */}
           <section className={`p-4 rounded-2xl ${t.surface} border ${t.border} space-y-3`}>
-            <h3 className={`text-xs font-semibold ${t.muted}`}>Notifications</h3>
+            <div>
+              <h3 className={`text-xs font-semibold ${t.muted}`}>Notifications</h3>
+              <p className={`text-[11px] mt-1 ${t.muted}`}>
+                Web Push alerts notify you when offline for new direct messages and group @mentions only.
+              </p>
+            </div>
             <div className="flex flex-wrap gap-2.5">
               <button
                 type="button"
@@ -442,6 +448,48 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                         : 'Enable desktop alerts'}
                   </span>
                 </button>
+              )}
+            </div>
+
+            <div className={`pt-2 border-t ${t.border} space-y-2`}>
+              <button
+                type="button"
+                disabled={push.isBusy}
+                onClick={() => {
+                  if (push.isSubscribed) {
+                    push.disablePush();
+                  } else {
+                    push.enablePush();
+                  }
+                }}
+                className={`w-full min-h-[44px] flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold border transition-colors disabled:opacity-50 ${
+                  push.isSubscribed
+                    ? 'bg-emerald-600 text-white border-emerald-600'
+                    : push.needsIosInstall || !push.serverConfigured
+                      ? `${t.card} ${t.muted} ${t.border}`
+                      : 'bg-[#007BFF] text-white border-[#007BFF] hover:bg-blue-600'
+                }`}
+              >
+                {push.isSubscribed ? <Bell className="w-4 h-4" /> : <BellOff className="w-4 h-4" />}
+                <span>
+                  {push.isBusy
+                    ? 'Updating push...'
+                    : push.isSubscribed
+                      ? 'Web Push enabled (Tap to turn off)'
+                      : push.needsIosInstall
+                        ? 'Install PWA to Home Screen for iOS Push'
+                        : !push.serverConfigured
+                          ? 'Web Push requires server VAPID keys'
+                          : 'Enable Web Push Notifications'}
+                </span>
+              </button>
+              {push.needsIosInstall && (
+                <p className={`text-[11px] ${t.muted}`}>
+                  iOS Safari supports Web Push only when ChezaDM is added to your Home Screen via Share &gt; Add to Home Screen.
+                </p>
+              )}
+              {push.error && (
+                <p className="text-[11px] text-rose-500 font-medium">{push.error}</p>
               )}
             </div>
           </section>

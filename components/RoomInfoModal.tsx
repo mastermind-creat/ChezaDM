@@ -1,7 +1,21 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Check, Copy, LogOut, Pencil, Radio, ShieldCheck, Trophy, UserCheck, Users, X } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  LogOut,
+  Pencil,
+  Radio,
+  ShieldCheck,
+  Trash2,
+  Trophy,
+  UserCheck,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { THEMES } from '../constants';
+import { getDefaultAvatarUrl } from '../utils/avatar';
 import { MessageType, TriviaData } from '../types';
 
 interface RoomInfoModalProps {
@@ -13,12 +27,16 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
     currentUser,
     currentRoom,
     onlineUsers,
+    roomMembers,
+    friends,
     messages,
     joinRequests,
     isRoomAdmin,
     renameCurrentRoom,
     updateBroadcastSettings,
     respondJoinRequest,
+    addMemberToRoom,
+    endRoomSession,
     dropOutRoom,
     theme,
   } = useApp();
@@ -26,6 +44,16 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Add member state
+  const [addUsername, setAddUsername] = useState('');
+  const [addingMember, setAddingMember] = useState(false);
+  const [addingFriendId, setAddingFriendId] = useState<string | null>(null);
+  const [memberActionMsg, setMemberActionMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // End session confirmation state
+  const [confirmEndSession, setConfirmEndSession] = useState(false);
+  const [endingSession, setEndingSession] = useState(false);
 
   // Broadcast controls state
   const [isBroadcast, setIsBroadcast] = useState(Boolean(currentRoom?.isBroadcast));
@@ -43,6 +71,8 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
     setIsBroadcast(Boolean(currentRoom.isBroadcast));
     setRequiresApproval(Boolean(currentRoom.requiresApproval));
     setBroadcastNote(currentRoom.broadcastNote || '');
+    setConfirmEndSession(false);
+    setMemberActionMsg(null);
   }, [currentRoom]);
 
   const stats = useMemo(() => {
@@ -151,11 +181,71 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
     }
   };
 
+  const handleAddByUsername = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = addUsername.trim();
+    if (!clean || addingMember) return;
+    setAddingMember(true);
+    setMemberActionMsg(null);
+    try {
+      await addMemberToRoom(currentRoom.id, { username: clean });
+      setAddUsername('');
+      setMemberActionMsg({ type: 'ok', text: `Added ${clean.startsWith('@') ? clean : `@${clean}`} to room.` });
+    } catch (err: any) {
+      setMemberActionMsg({ type: 'err', text: err?.message || 'Unable to add user' });
+    } finally {
+      setAddingMember(false);
+    }
+  };
+
+  const handleAddFriend = async (friendId: string, label: string) => {
+    if (addingFriendId) return;
+    setAddingFriendId(friendId);
+    setMemberActionMsg(null);
+    try {
+      await addMemberToRoom(currentRoom.id, { userId: friendId });
+      setMemberActionMsg({ type: 'ok', text: `Added ${label} to room.` });
+    } catch (err: any) {
+      setMemberActionMsg({ type: 'err', text: err?.message || 'Unable to add friend' });
+    } finally {
+      setAddingFriendId(null);
+    }
+  };
+
+  const handleEndSession = async () => {
+    setEndingSession(true);
+    setError(null);
+    try {
+      await endRoomSession(currentRoom.id);
+      onClose();
+    } catch (err: any) {
+      setError(err?.message || 'Unable to end session');
+    } finally {
+      setEndingSession(false);
+    }
+  };
+
   const handleCopy = () => {
     navigator.clipboard.writeText(currentRoom.id);
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);
   };
+
+  const onlineIdSet = new Set(onlineUsers.map((u) => u.id));
+  const displayMembers =
+    roomMembers.length > 0
+      ? roomMembers
+      : onlineUsers.map((u) => ({
+          id: u.id,
+          name: u.name,
+          username: u.username,
+          avatarUrl: u.avatarUrl,
+          vibe: u.vibe,
+          isCreator: currentRoom.createdBy === u.id,
+          isAdmin: currentRoom.adminIds.includes(u.id),
+        }));
+  const memberIdSet = new Set(displayMembers.map((m) => m.id));
+  const invitableFriends = friends.filter((f) => !memberIdSet.has(f.id));
 
   return (
     <div
@@ -169,9 +259,18 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
         <div className="sm:hidden w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-4" />
 
         <div className="flex items-center justify-between mb-5">
-          <div className="flex items-center gap-2.5">
-            <Users className="w-5 h-5 text-[#007BFF]" />
-            <h2 className={`text-lg font-bold ${t.text}`}>Room Details</h2>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Users className="w-5 h-5 text-[#007BFF] shrink-0" />
+            <h2 className={`text-lg font-bold truncate ${t.text}`}>Room Details</h2>
+            {currentRoom.isBroadcast && (
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-rose-500 shrink-0">
+                <span className="relative flex h-2.5 w-2.5">
+                  <span className="animate-ping motion-reduce:animate-none absolute inline-flex h-full w-full rounded-full bg-rose-500 opacity-75" />
+                  <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-rose-500" />
+                </span>
+                <span>Live</span>
+              </span>
+            )}
           </div>
           <button
             onClick={onClose}
@@ -227,10 +326,9 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <img
-                          src={
-                            reqItem.userAvatar ||
-                            `https://api.dicebear.com/9.x/avataaars/svg?seed=${encodeURIComponent(reqItem.userName)}`
-                          }
+                          src={reqItem.userAvatar || getDefaultAvatarUrl(reqItem.userName)}
+                          width={36}
+                          height={36}
                           referrerPolicy="no-referrer"
                           alt={reqItem.userName}
                           className="w-9 h-9 rounded-xl object-cover bg-slate-200 shrink-0"
@@ -409,41 +507,169 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
             </form>
           )}
 
-          {/* Active Members */}
+          {/* Add People to Room (Creator only, non-direct) */}
+          {isCreator && !currentRoom.isDirect && (
+            <div className={`p-4 rounded-2xl ${t.surface} border ${t.border} space-y-3`}>
+              <div className="flex items-center gap-2">
+                <UserPlus className="w-4 h-4 text-[#007BFF]" />
+                <p className={`text-xs font-bold ${t.text}`}>Add people to this room</p>
+              </div>
+              <form onSubmit={handleAddByUsername} className="flex gap-2">
+                <input
+                  type="text"
+                  maxLength={30}
+                  value={addUsername}
+                  onChange={(e) => setAddUsername(e.target.value)}
+                  placeholder="Enter @username"
+                  aria-label="Username to add to room"
+                  className={`flex-1 min-w-0 px-3.5 py-2.5 rounded-xl ${t.input} border ${t.border} focus:border-[#007BFF] outline-none text-xs font-medium ${t.text}`}
+                />
+                <button
+                  type="submit"
+                  disabled={addingMember || !addUsername.trim()}
+                  className="min-h-[40px] px-3.5 rounded-xl bg-[#007BFF] hover:bg-blue-600 text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  <span>{addingMember ? 'Adding' : 'Add'}</span>
+                </button>
+              </form>
+
+              {invitableFriends.length > 0 && (
+                <div className="space-y-1.5 pt-1">
+                  <p className={`text-[11px] font-medium ${t.muted}`}>Quick add from friends</p>
+                  <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                    {invitableFriends.map((friend) => (
+                      <div
+                        key={friend.id}
+                        className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl ${t.card} border ${t.border}`}
+                      >
+                        <div className="min-w-0">
+                          <p className={`text-xs font-semibold truncate ${t.text}`}>{friend.name}</p>
+                          <p className={`text-[11px] truncate ${t.muted}`}>@{friend.username}</p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={addingFriendId === friend.id}
+                          onClick={() => handleAddFriend(friend.id, `@${friend.username}`)}
+                          className="min-h-[34px] px-3 rounded-lg bg-[#007BFF]/10 hover:bg-[#007BFF]/20 text-[#007BFF] text-xs font-semibold shrink-0 disabled:opacity-50"
+                        >
+                          {addingFriendId === friend.id ? 'Adding...' : 'Add'}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {memberActionMsg && (
+                <p
+                  className={`text-xs font-medium ${
+                    memberActionMsg.type === 'ok' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'
+                  }`}
+                >
+                  {memberActionMsg.text}
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Room Members */}
           <div>
             <p className={`text-xs font-semibold mb-3 ${t.muted}`}>
-              Active now · {onlineUsers.length}
+              Members · {displayMembers.length} ({onlineUsers.length} online)
             </p>
             <div className="space-y-2">
-              {onlineUsers.map((user) => (
-                <div
-                  key={user.id}
-                  className={`flex items-center justify-between p-3 rounded-xl ${t.surface} border ${t.border}`}
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <img
-                      src={
-                        user.avatarUrl ||
-                        `https://api.dicebear.com/9.x/avataaars/svg?seed=${encodeURIComponent(user.name)}`
-                      }
-                      referrerPolicy="no-referrer"
-                      alt={user.name}
-                      className="w-9 h-9 rounded-xl object-cover bg-slate-200"
-                    />
-                    <div className="min-w-0">
-                      <p className={`text-sm font-semibold truncate ${t.text}`}>{user.name}</p>
-                      <p className={`text-[11px] truncate ${t.muted}`}>
-                        {user.vibe ? user.vibe : user.id}
-                      </p>
+              {displayMembers.map((member) => {
+                const isOnline = onlineIdSet.has(member.id);
+                return (
+                  <div
+                    key={member.id}
+                    className={`flex items-center justify-between p-3 rounded-xl ${t.surface} border ${t.border}`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="relative shrink-0">
+                        <img
+                          src={
+                            member.avatarUrl ||
+                            getDefaultAvatarUrl(member.username || member.id || member.name)
+                          }
+                          width={36}
+                          height={36}
+                          referrerPolicy="no-referrer"
+                          alt={member.name}
+                          className="w-9 h-9 rounded-xl object-cover bg-slate-200"
+                        />
+                        {isOnline && (
+                          <span
+                            title="Online now"
+                            className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-emerald-500 border-2 border-white dark:border-slate-900"
+                          />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <p className={`text-sm font-semibold truncate ${t.text}`}>{member.name}</p>
+                        <p className={`text-[11px] truncate ${t.muted}`}>
+                          {member.username ? `@${member.username}` : member.id}
+                          {member.vibe ? ` · ${member.vibe}` : ''}
+                        </p>
+                      </div>
                     </div>
+                    {member.isCreator ? (
+                      <span className="text-xs font-semibold text-[#007BFF] shrink-0">Creator</span>
+                    ) : member.isAdmin ? (
+                      <span className="text-xs font-medium text-[#007BFF] shrink-0">Admin</span>
+                    ) : isOnline ? (
+                      <span className="text-[11px] font-medium text-emerald-500 shrink-0">Online</span>
+                    ) : null}
                   </div>
-                  {currentRoom.adminIds.includes(user.id) && (
-                    <span className="text-xs font-medium text-[#007BFF]">Admin</span>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
+
+          {/* End Session (Creator only, non-direct) */}
+          {isCreator && !currentRoom.isDirect && (
+            <div className={`pt-4 border-t ${t.border} space-y-2.5`}>
+              {!confirmEndSession ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirmEndSession(true)}
+                  className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/15 text-rose-500 text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>End Session for Everyone</span>
+                </button>
+              ) : (
+                <div className={`p-3.5 rounded-2xl border border-rose-500/40 bg-rose-500/5 space-y-2.5`}>
+                  <p className={`text-xs font-semibold ${t.text}`}>
+                    End "{currentRoom.name}" permanently?
+                  </p>
+                  <p className={`text-[11px] ${t.muted}`}>
+                    This closes the room for all members and clears its conversation history.
+                  </p>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={endingSession}
+                      onClick={() => setConfirmEndSession(false)}
+                      className={`flex-1 min-h-[40px] px-3 rounded-xl ${t.surface} border ${t.border} ${t.text} text-xs font-semibold`}
+                    >
+                      Keep Room
+                    </button>
+                    <button
+                      type="button"
+                      disabled={endingSession}
+                      onClick={handleEndSession}
+                      className="flex-1 min-h-[40px] px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{endingSession ? 'Ending...' : 'Confirm End'}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Drop Out of Room (Non-creators) */}
           {!isCreator && (

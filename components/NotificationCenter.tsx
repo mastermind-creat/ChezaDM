@@ -52,7 +52,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({ onClose 
     toggleSound,
     toggleDesktopAlerts,
   } = useNotifications();
-  const { currentRoom, joinRoom, theme } = useApp();
+  const { currentRoom, joinRoom, theme, push } = useApp();
   const t = THEMES[theme];
 
   return (
@@ -86,7 +86,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({ onClose 
         </div>
 
         {/* Alert Preferences Bar */}
-        <div className={`px-5 py-3 border-b ${t.border} flex items-center justify-between gap-2 ${t.surface}`}>
+        <div className={`px-5 py-3 border-b ${t.border} flex flex-wrap items-center justify-between gap-2 ${t.surface}`}>
           <button
             onClick={toggleSound}
             className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium border ${t.border} ${
@@ -96,6 +96,28 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({ onClose 
             {prefs.soundEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
             <span>{prefs.soundEnabled ? 'Sound on' : 'Sound muted'}</span>
           </button>
+
+          {push.supported && push.serverEnabled && !push.requiresIosPwaInstall && (
+            <button
+              type="button"
+              disabled={push.busy || push.permission === 'denied'}
+              onClick={() => (push.isSubscribed ? push.disablePush() : push.enablePush())}
+              className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium border ${t.border} ${
+                push.isSubscribed
+                  ? 'bg-emerald-600 text-white border-emerald-600'
+                  : `${t.card} ${t.text}`
+              } transition-colors whitespace-nowrap disabled:opacity-50`}
+            >
+              {push.isSubscribed ? <Bell className="w-3.5 h-3.5" /> : <BellOff className="w-3.5 h-3.5" />}
+              <span>
+                {push.permission === 'denied'
+                  ? 'Push blocked'
+                  : push.isSubscribed
+                    ? 'Web Push on'
+                    : 'Enable Web Push'}
+              </span>
+            </button>
+          )}
 
           {desktopPermission !== 'unsupported' && (
             <button
@@ -116,7 +138,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({ onClose 
                   ? 'Blocked in browser'
                   : prefs.desktopEnabled && desktopPermission === 'granted'
                     ? 'Desktop alerts on'
-                    : 'Enable desktop alerts'}
+                    : 'Desktop alerts'}
               </span>
             </button>
           )}

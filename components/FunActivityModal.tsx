@@ -5,6 +5,8 @@ import {
   Receipt,
   Send,
   Shuffle,
+  Swords,
+  Timer,
   Trophy,
   X,
 } from 'lucide-react';
@@ -12,19 +14,22 @@ import { useApp } from '../context/AppContext';
 import { THEMES } from '../constants';
 import { ICEBREAKER_BANK, TRIVIA_BANK } from '../data/funPrompts';
 
+export type FunModalTab = 'trivia' | 'split' | 'icebreaker' | 'duel' | 'timer';
+
 interface FunActivityModalProps {
   onClose: () => void;
-  initialTab?: 'trivia' | 'split' | 'icebreaker';
+  initialTab?: FunModalTab;
 }
 
 export const FunActivityModal: React.FC<FunActivityModalProps> = ({
   onClose,
   initialTab = 'trivia',
 }) => {
-  const { launchTrivia, createSplitBill, launchIcebreaker, theme } = useApp();
+  const { launchTrivia, createSplitBill, launchIcebreaker, launchDuel, launchTimer, theme } =
+    useApp();
   const t = THEMES[theme];
 
-  const [tab, setTab] = useState<'trivia' | 'split' | 'icebreaker'>(initialTab);
+  const [tab, setTab] = useState<FunModalTab>(initialTab);
 
   // Trivia state
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
@@ -47,6 +52,10 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
   const [customIcePrompt, setCustomIcePrompt] = useState('');
   const [customOptionA, setCustomOptionA] = useState('');
   const [customOptionB, setCustomOptionB] = useState('');
+
+  // Shared Timer state
+  const [timerLabel, setTimerLabel] = useState('Focus Sprint');
+  const [timerMinutes, setTimerMinutes] = useState('5');
 
   const categories = useMemo(
     () => ['All', ...Array.from(new Set(TRIVIA_BANK.map((q) => q.category)))],
@@ -116,6 +125,18 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
     onClose();
   };
 
+  const handleLaunchDuel = () => {
+    launchDuel();
+    onClose();
+  };
+
+  const handleLaunchTimer = (e: React.FormEvent) => {
+    e.preventDefault();
+    const mins = Math.max(0.5, Math.min(120, Number(timerMinutes) || 5));
+    launchTimer(timerLabel.trim() || 'Focus Timer', Math.round(mins * 60));
+    onClose();
+  };
+
   return (
     <div
       className="fixed inset-0 z-[210] bg-black/55 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
@@ -130,7 +151,7 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
         <div className="flex items-center justify-between mb-5">
           <div>
             <h2 className={`text-lg font-bold ${t.text}`}>Group Activities</h2>
-            <p className={`text-xs ${t.muted}`}>Drop live games, splits, and debates into the chat</p>
+            <p className={`text-xs ${t.muted}`}>Drop live games, duels, timers, splits, and debates into the chat</p>
           </div>
           <button
             onClick={onClose}
@@ -142,36 +163,56 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
         </div>
 
         {/* Mode Tabs */}
-        <div className={`grid grid-cols-3 gap-1.5 p-1 rounded-2xl ${t.surface} border ${t.border} mb-5`}>
+        <div className={`grid grid-cols-5 gap-1 p-1 rounded-2xl ${t.surface} border ${t.border} mb-5`}>
           <button
             type="button"
             onClick={() => setTab('trivia')}
-            className={`min-h-[40px] rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+            className={`min-h-[40px] px-1 rounded-xl text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors ${
               tab === 'trivia' ? 'bg-[#007BFF] text-white' : `${t.text} hover:bg-black/5`
             }`}
           >
-            <Trophy className="w-3.5 h-3.5" />
-            <span>Trivia</span>
+            <Trophy className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Trivia</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('duel')}
+            className={`min-h-[40px] px-1 rounded-xl text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors ${
+              tab === 'duel' ? 'bg-[#007BFF] text-white' : `${t.text} hover:bg-black/5`
+            }`}
+          >
+            <Swords className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Duel</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('timer')}
+            className={`min-h-[40px] px-1 rounded-xl text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors ${
+              tab === 'timer' ? 'bg-[#007BFF] text-white' : `${t.text} hover:bg-black/5`
+            }`}
+          >
+            <Timer className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Timer</span>
           </button>
           <button
             type="button"
             onClick={() => setTab('split')}
-            className={`min-h-[40px] rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+            className={`min-h-[40px] px-1 rounded-xl text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors ${
               tab === 'split' ? 'bg-[#007BFF] text-white' : `${t.text} hover:bg-black/5`
             }`}
           >
-            <Receipt className="w-3.5 h-3.5" />
-            <span>Split Bill</span>
+            <Receipt className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Split</span>
           </button>
           <button
             type="button"
             onClick={() => setTab('icebreaker')}
-            className={`min-h-[40px] rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+            className={`min-h-[40px] px-1 rounded-xl text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors ${
               tab === 'icebreaker' ? 'bg-[#007BFF] text-white' : `${t.text} hover:bg-black/5`
             }`}
           >
-            <Flame className="w-3.5 h-3.5" />
-            <span>Icebreaker</span>
+            <Flame className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Debate</span>
           </button>
         </div>
 
@@ -475,6 +516,111 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
                 </button>
               </div>
             )}
+          </form>
+        )}
+
+        {/* DUEL TAB */}
+        {tab === 'duel' && (
+          <div className="space-y-4">
+            <div className={`p-4 rounded-2xl ${t.surface} border ${t.border} space-y-3`}>
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-xl bg-blue-500/10 text-[#007BFF] flex items-center justify-center shrink-0">
+                  <Swords className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className={`text-sm font-bold ${t.text}`}>Live Chat Tic-Tac-Toe Duel</h3>
+                  <p className={`text-xs ${t.muted}`}>
+                    You start as X. Anyone else in the room can tap a square to join as O!
+                  </p>
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5 max-w-[168px] mx-auto py-1">
+                {['X', '', 'O', '', 'X', '', 'O', '', 'X'].map((mark, idx) => (
+                  <div
+                    key={idx}
+                    className={`h-11 rounded-xl border ${t.border} ${t.card} flex items-center justify-center font-mono font-bold text-sm ${
+                      mark === 'X' ? 'text-[#007BFF]' : mark === 'O' ? 'text-emerald-500' : t.muted
+                    }`}
+                  >
+                    {mark || '·'}
+                  </div>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={handleLaunchDuel}
+                className="w-full min-h-[46px] rounded-2xl bg-[#007BFF] hover:bg-blue-600 text-white text-sm font-semibold flex items-center justify-center gap-2"
+              >
+                <Swords className="w-4 h-4" />
+                <span>Drop Live Duel Board</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* SHARED TIMER TAB */}
+        {tab === 'timer' && (
+          <form onSubmit={handleLaunchTimer} className="space-y-4">
+            <div>
+              <label className={`block text-xs font-medium mb-1.5 ${t.muted}`}>
+                Timer label
+              </label>
+              <input
+                type="text"
+                maxLength={60}
+                required
+                value={timerLabel}
+                onChange={(e) => setTimerLabel(e.target.value)}
+                placeholder="e.g., Focus Sprint, Game Round, Break"
+                className={`w-full px-4 py-3 rounded-xl text-sm font-medium border ${t.border} ${t.input} ${t.text} outline-none focus:border-[#007BFF]`}
+              />
+            </div>
+
+            <div>
+              <label className={`block text-xs font-medium mb-1.5 ${t.muted}`}>
+                Quick presets
+              </label>
+              <div className="grid grid-cols-5 gap-2">
+                {['1', '2', '5', '15', '25'].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setTimerMinutes(preset)}
+                    className={`min-h-[40px] rounded-xl text-xs font-mono font-semibold border transition-colors ${
+                      timerMinutes === preset
+                        ? 'border-[#007BFF] bg-blue-500/10 text-[#007BFF]'
+                        : `${t.border} ${t.surface} ${t.text}`
+                    }`}
+                  >
+                    {preset}m
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label className={`block text-xs font-medium mb-1.5 ${t.muted}`}>
+                Duration (minutes)
+              </label>
+              <input
+                type="number"
+                min="0.5"
+                max="120"
+                step="0.5"
+                required
+                value={timerMinutes}
+                onChange={(e) => setTimerMinutes(e.target.value)}
+                className={`w-full px-4 py-3 rounded-xl text-sm font-mono tabular-nums font-semibold border ${t.border} ${t.input} ${t.text} outline-none focus:border-[#007BFF]`}
+              />
+            </div>
+
+            <button
+              type="submit"
+              className="w-full min-h-[46px] rounded-2xl bg-[#007BFF] hover:bg-blue-600 text-white text-sm font-semibold flex items-center justify-center gap-2"
+            >
+              <Timer className="w-4 h-4" />
+              <span>Start Synced Room Timer</span>
+            </button>
           </form>
         )}
       </div>

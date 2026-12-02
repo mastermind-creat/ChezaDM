@@ -38,6 +38,7 @@ import { LoadingScreen } from './LoadingScreen';
 import { Settings } from './Settings';
 import { NotificationCenter } from './NotificationCenter';
 import { PWAInstallButton } from './PWAInstallButton';
+import { getDefaultAvatarUrl } from '../utils/avatar';
 
 const fileToBase64 = (file: File): Promise<string> => {
   return new Promise((resolve, reject) => {
@@ -48,8 +49,7 @@ const fileToBase64 = (file: File): Promise<string> => {
   });
 };
 
-const getDefaultAvatar = (seed: string) =>
-  `https://api.dicebear.com/9.x/avataaars/svg?seed=${encodeURIComponent(seed || 'guest')}`;
+const getDefaultAvatar = (seed: string) => getDefaultAvatarUrl(seed);
 
 export const Home: React.FC = () => {
   const {
@@ -268,6 +268,8 @@ export const Home: React.FC = () => {
                   <div className="relative shrink-0">
                     <img
                       src={avatarUrl}
+                      width={64}
+                      height={64}
                       alt="Profile avatar preview"
                       referrerPolicy="no-referrer"
                       className="w-16 h-16 rounded-2xl bg-slate-800 border border-slate-700 object-cover"
@@ -520,6 +522,8 @@ export const Home: React.FC = () => {
                   <div className="relative">
                     <img
                       src={avatarUrl}
+                      width={80}
+                      height={80}
                       alt="Profile avatar preview"
                       referrerPolicy="no-referrer"
                       className="w-20 h-20 rounded-2xl bg-slate-800 border border-slate-700 object-cover"
@@ -649,6 +653,8 @@ export const Home: React.FC = () => {
         <div className="flex items-center gap-3 min-w-0">
           <img
             src={currentUser.avatarUrl || getDefaultAvatar(currentUser.name)}
+            width={44}
+            height={44}
             referrerPolicy="no-referrer"
             className={`w-11 h-11 rounded-2xl border ${t.border} bg-slate-200 object-cover shrink-0`}
             alt={currentUser.name}
@@ -712,7 +718,15 @@ export const Home: React.FC = () => {
                 : `${t.muted} hover:opacity-80`
             }`}
           >
-            <Radio className="w-4 h-4" />
+            <span className="relative inline-flex items-center justify-center">
+              <Radio className={`w-4 h-4 ${broadcastRooms.length > 0 ? 'text-rose-500' : ''}`} />
+              {broadcastRooms.length > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 flex h-2 w-2" aria-hidden="true">
+                  <span className="animate-ping motion-reduce:animate-none absolute inline-flex h-full w-full rounded-full bg-rose-500 opacity-75" />
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-rose-500" />
+                </span>
+              )}
+            </span>
             <span>Live</span>
             {broadcastRooms.length > 0 && (
               <span className="font-mono tabular-nums text-[11px] opacity-80">
@@ -831,6 +845,8 @@ export const Home: React.FC = () => {
                         <div key={request.id} className="p-3 sm:p-4 flex items-center gap-3">
                           <img
                             src={request.avatarUrl || getDefaultAvatar(request.name)}
+                            width={40}
+                            height={40}
                             alt=""
                             className="w-10 h-10 rounded-xl object-cover shrink-0"
                           />
@@ -897,6 +913,8 @@ export const Home: React.FC = () => {
                         <div key={friend.id} className="p-3 sm:p-4 flex items-center gap-3">
                           <img
                             src={friend.avatarUrl || getDefaultAvatar(friend.name)}
+                            width={40}
+                            height={40}
                             alt=""
                             className="w-10 h-10 rounded-xl object-cover shrink-0"
                           />
@@ -1115,12 +1133,23 @@ export const Home: React.FC = () => {
                     >
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex items-start gap-3 min-w-0">
-                          <div className="w-10 h-10 rounded-xl bg-blue-500/10 text-[#007BFF] flex items-center justify-center shrink-0 mt-0.5">
+                          <div className="relative w-10 h-10 rounded-xl bg-rose-500/10 text-rose-500 flex items-center justify-center shrink-0 mt-0.5">
                             <Radio className="w-4 h-4" />
+                            <span className="absolute -top-1 -right-1 flex h-2.5 w-2.5" aria-hidden="true">
+                              <span className="animate-ping motion-reduce:animate-none absolute inline-flex h-full w-full rounded-full bg-rose-500 opacity-75" />
+                              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-rose-500" />
+                            </span>
                           </div>
                           <div className="min-w-0">
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-2 flex-wrap">
                               <h4 className={`font-bold text-sm truncate ${t.text}`}>{room.name}</h4>
+                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-500 shrink-0">
+                                <span className="relative flex h-2 w-2" aria-hidden="true">
+                                  <span className="animate-ping motion-reduce:animate-none absolute inline-flex h-full w-full rounded-full bg-rose-500 opacity-75" />
+                                  <span className="relative inline-flex rounded-full h-2 w-2 bg-rose-500" />
+                                </span>
+                                <span>Live</span>
+                              </span>
                             </div>
                             {room.broadcastNote && (
                               <p className={`text-xs ${t.muted} mt-0.5 line-clamp-2`}>
@@ -1350,7 +1379,7 @@ export const Home: React.FC = () => {
                   >
                     <div className="flex items-center gap-3 min-w-0">
                       <div
-                        className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                        className={`relative w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
                           room.isDirect || room.type === RoomType.PRIVATE
                             ? 'bg-blue-500/10 text-[#007BFF]'
                             : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
@@ -1362,6 +1391,12 @@ export const Home: React.FC = () => {
                           <Lock className="w-4 h-4" />
                         ) : (
                           <Users className="w-4 h-4" />
+                        )}
+                        {room.isBroadcast && (
+                          <span className="absolute -top-1 -right-1 flex h-2.5 w-2.5" aria-hidden="true">
+                            <span className="animate-ping motion-reduce:animate-none absolute inline-flex h-full w-full rounded-full bg-rose-500 opacity-75" />
+                            <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-rose-500" />
+                          </span>
                         )}
                       </div>
                       <div className="min-w-0">
@@ -1383,7 +1418,13 @@ export const Home: React.FC = () => {
                           {room.isBroadcast && (
                             <>
                               <span aria-hidden="true">·</span>
-                              <span className="text-[#007BFF] font-medium">Live</span>
+                              <span className="inline-flex items-center gap-1 text-rose-500 font-semibold">
+                                <span className="relative flex h-1.5 w-1.5" aria-hidden="true">
+                                  <span className="animate-ping motion-reduce:animate-none absolute inline-flex h-full w-full rounded-full bg-rose-500 opacity-75" />
+                                  <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-rose-500" />
+                                </span>
+                                <span>Live</span>
+                              </span>
                             </>
                           )}
                         </p>

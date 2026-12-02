@@ -41,7 +41,20 @@ export interface ChatUserProfile {
 
 export interface RoomReadReceipt {
   userId: string;
+  userName?: string;
+  userUsername?: string;
+  lastDeliveredAt: number;
   lastReadAt: number;
+}
+
+export interface RoomMemberSummary {
+  id: string;
+  name: string;
+  username?: string;
+  avatarUrl?: string;
+  vibe?: string;
+  isCreator: boolean;
+  isAdmin: boolean;
 }
 
 export enum MessageType {
@@ -50,11 +63,14 @@ export enum MessageType {
   VIDEO = 'VIDEO',
   AUDIO = 'AUDIO',
   FILE = 'FILE',
+  GIF = 'GIF',
   POLL = 'POLL',
   TRIVIA = 'TRIVIA',
   SPLIT = 'SPLIT',
   ICEBREAKER = 'ICEBREAKER',
   SOUNDBOARD = 'SOUNDBOARD',
+  DUEL = 'DUEL',
+  TIMER = 'TIMER',
   SYSTEM = 'SYSTEM',
   STICKER = 'STICKER',
 }
@@ -113,6 +129,61 @@ export interface SoundboardData {
   label: string;
 }
 
+export interface DuelData {
+  challengerId: string;
+  challengerName: string;
+  opponentId?: string;
+  opponentName?: string;
+  board: Array<'X' | 'O' | null>;
+  turn: 'X' | 'O';
+  winner: 'X' | 'O' | 'DRAW' | null;
+  winLine?: number[];
+}
+
+export interface TimerData {
+  label: string;
+  durationSec: number;
+  startedAt: number;
+  endAt: number;
+  pausedRemainingSec?: number | null;
+  createdBy: string;
+  createdByName: string;
+}
+
+export interface LinkPreviewData {
+  url: string;
+  domain: string;
+  title?: string;
+  description?: string;
+  image?: string;
+}
+
+export interface GifData {
+  id?: string;
+  url: string;
+  previewUrl?: string;
+  width?: number;
+  height?: number;
+  title?: string;
+}
+
+export interface MediaFileData {
+  name: string;
+  size: number;
+  mimeType: string;
+  url: string;
+  publicId?: string;
+  resourceType?: string;
+  durationSec?: number;
+  waveform?: number[];
+}
+
+export interface MessageMeta {
+  gif?: GifData;
+  linkPreview?: LinkPreviewData;
+  file?: MediaFileData;
+}
+
 export interface Message {
   id: string;
   roomId: string;
@@ -131,6 +202,8 @@ export interface Message {
   isEdited?: boolean;
   isDeleted?: boolean;
   isPinned?: boolean;
+  isSpoiler?: boolean;
+  meta?: MessageMeta | null;
 }
 
 export interface RoomResource {
