@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
 import {
   ArrowDown,
   ArrowLeft,
@@ -336,6 +336,25 @@ export const ChatRoom: React.FC = () => {
   const stopVoiceRecordingRef = useRef<(cancel?: boolean) => void>(() => {});
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const MAX_TEXTAREA_HEIGHT = 160;
+
+  const resizeTextarea = useCallback(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const nextHeight = Math.min(el.scrollHeight, MAX_TEXTAREA_HEIGHT);
+    el.style.height = `${nextHeight}px`;
+    el.style.overflowY = el.scrollHeight > MAX_TEXTAREA_HEIGHT ? 'auto' : 'hidden';
+  }, []);
+
+  useLayoutEffect(() => {
+    resizeTextarea();
+  }, [inputText, isRecording, currentRoom?.id, resizeTextarea]);
+
+  useEffect(() => {
+    window.addEventListener('resize', resizeTextarea);
+    return () => window.removeEventListener('resize', resizeTextarea);
+  }, [resizeTextarea]);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const highlightTimeoutRef = useRef<number | null>(null);
@@ -2931,7 +2950,7 @@ export const ChatRoom: React.FC = () => {
             </div>
 
             <div
-              className={`${t.input} rounded-2xl flex-1 min-w-0 flex items-center px-3 sm:px-4 py-1 border ${t.border} focus-within:border-[#007BFF] transition-colors`}
+              className={`${t.input} rounded-2xl flex-1 min-w-0 flex items-end px-3 sm:px-4 py-1 border ${t.border} focus-within:border-[#007BFF] transition-colors`}
             >
               <textarea
                 ref={textareaRef}
@@ -2956,7 +2975,7 @@ export const ChatRoom: React.FC = () => {
                       ? 'Write a hidden spoiler message...'
                       : 'Write a message or /command...'
                 }
-                className={`flex-1 min-w-0 bg-transparent py-2.5 outline-none text-sm font-medium placeholder:opacity-50 resize-none max-h-32 ${t.text}`}
+                className={`flex-1 min-w-0 bg-transparent py-2.5 leading-5 outline-none text-sm font-medium placeholder:opacity-50 resize-none overflow-y-hidden max-h-[160px] ${t.text}`}
               />
               {inputText.trim() && (
                 <button
@@ -2964,7 +2983,7 @@ export const ChatRoom: React.FC = () => {
                   onClick={handlePolishDraft}
                   disabled={isPolishing}
                   aria-label="Polish message with AI"
-                  className="ml-2 min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[#007BFF] hover:bg-blue-500/10 transition-colors disabled:opacity-40"
+                  className="ml-2 mb-0.5 min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[#007BFF] hover:bg-blue-500/10 transition-colors disabled:opacity-40 shrink-0"
                   title="Polish message"
                 >
                   {isPolishing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
