@@ -1,6 +1,14 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 
-export type NotificationKind = 'message' | 'presence' | 'bot' | 'success' | 'error' | 'info';
+export type NotificationKind =
+  | 'message'
+  | 'presence'
+  | 'bot'
+  | 'success'
+  | 'error'
+  | 'info'
+  | 'call'
+  | 'missed_call';
 
 export interface AppNotification {
   id: string;
@@ -142,7 +150,11 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         setNotifications((prev) => [item, ...prev].slice(0, 50));
       }
 
-      if (!silent && prefsRef.current.soundEnabled && (kind === 'message' || kind === 'bot' || kind === 'error')) {
+      if (
+        !silent &&
+        prefsRef.current.soundEnabled &&
+        (kind === 'message' || kind === 'bot' || kind === 'error' || kind === 'missed_call')
+      ) {
         playNotificationChime(kind);
       }
 
@@ -152,13 +164,14 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         'Notification' in window &&
         Notification.permission === 'granted' &&
         document.hidden &&
-        (kind === 'message' || kind === 'bot')
+        (kind === 'message' || kind === 'bot' || kind === 'call' || kind === 'missed_call')
       ) {
         try {
           new Notification(title, {
             body,
-            icon: '/icon.svg',
-            tag: roomId || 'chezadm',
+            icon: '/pwa-192x192.png',
+            tag: kind === 'call' ? 'chezadm-incoming-call' : roomId || 'chezadm',
+            requireInteraction: kind === 'call',
           });
         } catch {
           // ignore notification failure

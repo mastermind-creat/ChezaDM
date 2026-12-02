@@ -1,5 +1,5 @@
-import React, { ReactNode } from 'react';
-import { AlertTriangle, MessageSquare, Phone, PhoneOff, RotateCcw, Video } from 'lucide-react';
+import React, { ReactNode, useEffect, useState } from 'react';
+import { AlertTriangle, MessageSquare, Phone, PhoneOff, RotateCcw, Video, Volume2, VolumeX } from 'lucide-react';
 import { MotionConfig } from 'framer-motion';
 import { Layout } from './components/Layout';
 import { Home } from './components/Home';
@@ -8,9 +8,10 @@ import { ToastContainer } from './components/ToastContainer';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { CallModal } from './components/CallModal';
 import { AppProvider, useApp } from './context/AppContext';
-import { NotificationProvider } from './context/NotificationContext';
+import { NotificationProvider, useNotifications } from './context/NotificationContext';
 import { THEMES } from './constants';
 import { getDefaultAvatarUrl } from './utils/avatar';
+import { startIncomingRingtone } from './utils/soundEffects';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -118,43 +119,80 @@ const AppContent = () => {
 
 const IncomingCallBanner: React.FC = () => {
   const { incomingCall, acceptIncomingCall, declineIncomingCall } = useApp();
+  const { prefs } = useNotifications();
+  const [ringSilenced, setRingSilenced] = useState(false);
+
+  useEffect(() => {
+    setRingSilenced(false);
+  }, [incomingCall?.callId]);
+
+  useEffect(() => {
+    if (!incomingCall || !prefs.soundEnabled || ringSilenced) return;
+    const stop = startIncomingRingtone();
+    return () => stop();
+  }, [incomingCall?.callId, prefs.soundEnabled, ringSilenced]);
+
   if (!incomingCall) return null;
+
+  const callerTitle = incomingCall.caller.username
+    ? `@${incomingCall.caller.username}`
+    : incomingCall.caller.name;
 
   return (
     <div
       role="alertdialog"
       aria-label="Incoming call"
-      className="fixed top-4 left-1/2 -translate-x-1/2 z-[265] w-[calc(100%-2rem)] max-w-sm bg-slate-900/95 backdrop-blur-md text-white border border-slate-700 rounded-2xl p-3.5 shadow-2xl flex items-center gap-3 animate-pop-in"
+      className="fixed top-[max(0.75rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-[265] w-[calc(100%-1.5rem)] max-w-md bg-slate-950/95 backdrop-blur-xl text-white border border-white/15 rounded-3xl p-4 shadow-2xl animate-pop-in"
     >
-      <img
-        src={incomingCall.caller.avatarUrl || getDefaultAvatarUrl(incomingCall.caller.name)}
-        width={44}
-        height={44}
-        alt={incomingCall.caller.name}
-        className="w-11 h-11 rounded-xl object-cover shrink-0 bg-slate-800"
-      />
-      <div className="flex-1 min-w-0">
-        <p className="text-sm font-bold truncate">{incomingCall.caller.name}</p>
-        <p className="text-xs text-slate-300 truncate">
-          Incoming {incomingCall.kind === 'video' ? 'video' : 'voice'} call · {incomingCall.roomName}
-        </p>
+      <div className="flex items-center gap-3.5">
+        <div className="relative shrink-0">
+          <span className="absolute -inset-1.5 rounded-2xl bg-emerald-500/35 animate-ping" />
+          <img
+            src={incomingCall.caller.avatarUrl || getDefaultAvatarUrl(incomingCall.caller.name)}
+            width={52}
+            height={52}
+            alt={incomingCall.caller.name}
+            className="relative w-13 h-13 rounded-2xl object-cover bg-slate-800 border border-white/20"
+          />
+        </div>
+        <div className="flex-1 min-w-0">
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-400">
+            Incoming {incomingCall.kind === 'video' ? 'video' : 'voice'} call
+          </p>
+          <p className="text-base font-bold truncate mt-0.5">{callerTitle}</p>
+          {!incomingCall.isDirect && (
+            <p className="text-xs text-slate-400 truncate">{incomingCall.roomName}</p>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={() => setRingSilenced((s) => !s)}
+          aria-label={ringSilenced ? 'Unmute ringtone' : 'Silence ringtone'}
+          title={ringSilenced ? 'Unmute ringtone' : 'Silence ringtone'}
+          className="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center shrink-0 text-slate-300"
+        >
+          {ringSilenced ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+        </button>
       </div>
-      <div className="flex items-center gap-1.5 shrink-0">
+
+      <div className="mt-4 grid grid-cols-2 gap-2.5">
         <button
           type="button"
           onClick={declineIncomingCall}
           aria-label="Decline call"
-          className="w-10 h-10 rounded-xl bg-rose-600 hover:bg-rose-700 flex items-center justify-center transition-colors"
+          className="min-h-[44px] rounded-2xl bg-rose-600 hover:bg-rose-700 font-semibold text-xs flex items-center justify-center gap-2 transition-colors"
         >
           <PhoneOff className="w-4 h-4" />
+          <span>Decline</span>
         </button>
         <button
           type="button"
           onClick={() => acceptIncomingCall().catch(() => {})}
           aria-label="Accept call"
-          className="w-10 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 flex items-center justify-center transition-colors"
+          className="min-h-[44px] rounded-2xl bg-emerald-600 hover:bg-emerald-700 font-semibold text-xs flex items-center justify-center gap-2 transition-colors shadow-lg shadow-emerald-600/25"
         >
           {incomingCall.kind === 'video' ? <Video className="w-4 h-4" /> : <Phone className="w-4 h-4" />}
+          <span>Accept</span>
         </button>
       </div>
     </div>

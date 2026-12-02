@@ -29,6 +29,9 @@ import {
   Pause,
   Pencil,
   Phone,
+  PhoneIncoming,
+  PhoneMissed,
+  PhoneOutgoing,
   Pin,
   PinOff,
   Play,
@@ -73,6 +76,7 @@ import {
   SoundboardData,
   DuelData,
   TimerData,
+  CallData,
   RoomType,
 } from '../types';
 import { THEMES, BOTS, getChatBgStyle } from '../constants';
@@ -175,6 +179,15 @@ function formatReplyPreview(msg: Message): string {
         return `Timer: ${parsed.label}`;
       } catch {
         return 'Synced room timer';
+      }
+    case MessageType.CALL:
+      try {
+        const parsed = JSON.parse(msg.content) as CallData;
+        return parsed.outcome === 'missed'
+          ? `Missed ${parsed.kind === 'video' ? 'video' : 'voice'} call`
+          : `${parsed.kind === 'video' ? 'Video' : 'Voice'} call`;
+      } catch {
+        return 'Call log';
       }
     default:
       return msg.content;
@@ -1606,6 +1619,64 @@ export const ChatRoom: React.FC = () => {
             );
           } catch {
             return <span className="text-xs">Timer unavailable</span>;
+          }
+        }
+        case MessageType.CALL: {
+          try {
+            const call = JSON.parse(msg.content) as CallData;
+            const isMissed = call.outcome === 'missed' || call.outcome === 'busy';
+            const isDeclined = call.outcome === 'declined';
+            const durationStr =
+              call.durationSec && call.durationSec > 0
+                ? `${Math.floor(call.durationSec / 60)}:${(call.durationSec % 60).toString().padStart(2, '0')}`
+                : null;
+            const label = isMissed
+              ? isMe
+                ? `Unanswered ${call.kind === 'video' ? 'video' : 'voice'} call`
+                : `Missed ${call.kind === 'video' ? 'video' : 'voice'} call`
+              : isDeclined
+                ? `Declined ${call.kind === 'video' ? 'video' : 'voice'} call`
+                : `${call.kind === 'video' ? 'Video' : 'Voice'} call${durationStr ? ` · ${durationStr}` : ''}`;
+
+            return (
+              <div className="flex items-center gap-3 min-w-[205px]">
+                <div
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                    isMissed && !isMe
+                      ? 'bg-rose-500/20 text-rose-400'
+                      : 'bg-black/15 text-current'
+                  }`}
+                >
+                  {isMissed ? (
+                    <PhoneMissed className="w-4 h-4" />
+                  ) : call.kind === 'video' ? (
+                    <Video className="w-4 h-4" />
+                  ) : isMe ? (
+                    <PhoneOutgoing className="w-4 h-4" />
+                  ) : (
+                    <PhoneIncoming className="w-4 h-4" />
+                  )}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="text-xs font-bold truncate">{label}</p>
+                  <p className="text-[11px] opacity-75">
+                    {isMissed && !isMe ? 'Tap to call back' : 'Call log'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    startCall(call.kind);
+                  }}
+                  className="min-h-[32px] px-2.5 rounded-lg bg-black/15 hover:bg-black/25 text-[11px] font-semibold shrink-0"
+                >
+                  Call
+                </button>
+              </div>
+            );
+          } catch {
+            return <span className="text-xs">Call event</span>;
           }
         }
         case MessageType.FILE: {

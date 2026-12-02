@@ -20,6 +20,9 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Phone,
+  PhoneIncoming,
+  PhoneMissed,
+  PhoneOutgoing,
   Plus,
   Radio,
   RefreshCw,
@@ -30,6 +33,7 @@ import {
   UserCheck,
   UserPlus,
   Users,
+  Video,
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
@@ -89,6 +93,11 @@ export const Home: React.FC = () => {
     clearConnectionError,
     refreshRooms,
     refreshFriends,
+    callLogs,
+    unseenMissedCalls,
+    refreshCalls,
+    markCallsSeen,
+    startDirectCall,
     unreadByRoom,
     registerAccount,
     signIn,
@@ -117,7 +126,15 @@ export const Home: React.FC = () => {
   const [formError, setFormError] = useState<string | null>(null);
 
   const [joinId, setJoinId] = useState('');
-  const [activeTab, setActiveTab] = useState<'main' | 'broadcasts' | 'join' | 'friends'>('main');
+  const [activeTab, setActiveTab] = useState<'main' | 'calls' | 'broadcasts' | 'join' | 'friends'>(() => {
+    if (typeof window !== 'undefined') {
+      const tab = new URLSearchParams(window.location.search).get('tab');
+      if (tab === 'calls') return 'calls';
+    }
+    return 'main';
+  });
+  const [callFilter, setCallFilter] = useState<'all' | 'missed'>('all');
+  const [callBusyId, setCallBusyId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [showMobileDrawer, setShowMobileDrawer] = useState(false);
   const [isRailCollapsed, setIsRailCollapsed] = useState(false);
@@ -152,6 +169,12 @@ export const Home: React.FC = () => {
     const timer = window.setInterval(() => setNowTick(Date.now()), 30_000);
     return () => window.clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (activeTab === 'calls' && unseenMissedCalls > 0) {
+      markCallsSeen();
+    }
+  }, [activeTab, unseenMissedCalls, markCallsSeen]);
 
   useEffect(() => {
     if (!currentUser && !customAvatar) {
@@ -902,6 +925,7 @@ export const Home: React.FC = () => {
 
   const navTabs = [
     { id: 'main' as const, label: 'Chats', icon: MessageCircle, badge: 0 },
+    { id: 'calls' as const, label: 'Calls', icon: Phone, badge: unseenMissedCalls },
     { id: 'broadcasts' as const, label: 'Live', icon: Radio, badge: broadcastRooms.length },
     { id: 'join' as const, label: 'Join', icon: Hash, badge: 0 },
     { id: 'friends' as const, label: 'Friends', icon: UserPlus, badge: incomingFriendRequests.length },
@@ -1207,6 +1231,255 @@ export const Home: React.FC = () => {
                     );
                   })}
                 </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB: CALLS */}
+          {activeTab === 'calls' && (
+            <div className="p-3 sm:p-4 space-y-4 animate-pop-in">
+              <div className="flex items-center justify-between gap-2 px-1">
+                <div>
+                  <h2 className={`text-sm font-bold ${t.text}`}>Calls</h2>
+                  <p className={`text-xs ${t.muted}`}>Recent voice, video, and missed calls</p>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <div className={`inline-flex p-0.5 rounded-xl ${t.surface} border ${t.border}`}>
+                    <button
+                      type="button"
+                      onClick={() => setCallFilter('all')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
+                        callFilter === 'all' ? `${t.card} ${t.text} shadow-sm` : t.muted
+                      }`}
+                    >
+                      All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCallFilter('missed')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
+                        callFilter === 'missed' ? `${t.card} text-rose-500 shadow-sm` : t.muted
+                      }`}
+                    >
+                      Missed
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => refreshCalls()}
+                    aria-label="Refresh calls"
+                    className={`w-9 h-9 rounded-xl ${t.card} border ${t.border} flex items-center justify-center ${t.text} hover:opacity-80`}
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {(() => {
+                const visibleCalls =
+                  callFilter === 'missed'
+                    ? callLogs.filter((c) => c.direction === 'missed')
+                    : callLogs;
+
+                if (visibleCalls.length === 0) {
+                  return (
+                    <div className={`${t.card} rounded-2xl p-6 border ${t.border} text-center space-y-2`}>
+                      <div className={`w-12 h-12 rounded-2xl ${t.surface} mx-auto flex items-center justify-center text-[#007BFF]`}>
+                        {callFilter === 'missed' ? (
+                          <PhoneMissed className="w-5 h-5 text-rose-500" />
+                        ) : (
+                          <Phone className="w-5 h-5" />
+                        )}
+                      </div>
+                      <p className={`text-sm font-bold ${t.text}`}>
+                        {callFilter === 'missed' ? 'No missed calls' : 'No recent calls'}
+                      </p>
+                      <p className={`text-xs ${t.muted}`}>
+                        {callFilter === 'missed'
+                          ? 'Missed voice and video calls will appear here.'
+                          : 'Start a voice or video call from any chat or friend below.'}
+                      </p>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div
+                    className={`${t.card} rounded-2xl border ${t.border} divide-y ${
+                      t.isDark ? 'divide-slate-800/70' : 'divide-slate-200/70'
+                    } overflow-hidden`}
+                  >
+                    {visibleCalls.map((call) => {
+                      const peerLabel = call.peer.username ? `@${call.peer.username}` : call.peer.name;
+                      const isMissed = call.direction === 'missed';
+                      const isDeclined = call.direction === 'declined';
+                      const durationLabel =
+                        call.durationSec > 0
+                          ? call.durationSec >= 60
+                            ? `${Math.floor(call.durationSec / 60)}m ${call.durationSec % 60}s`
+                            : `${call.durationSec}s`
+                          : isMissed
+                            ? 'Missed'
+                            : isDeclined
+                              ? 'Declined'
+                              : 'No answer';
+                      const callTime = formatConversationTimestamp(call.startedAt);
+                      const isBusy = callBusyId === call.id;
+
+                      return (
+                        <div
+                          key={call.id}
+                          className="px-3.5 py-3 flex items-center gap-3"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => joinRoom(call.roomId)}
+                            className="flex-1 min-w-0 flex items-center gap-3 text-left"
+                          >
+                            <img
+                              src={resolveAvatarUrl(
+                                call.peer.avatarUrl,
+                                call.peer.username || call.peer.id || call.peer.name
+                              )}
+                              width={44}
+                              height={44}
+                              alt=""
+                              className={`w-11 h-11 rounded-full object-cover shrink-0 ${t.surface}`}
+                            />
+                            <div className="flex-1 min-w-0">
+                              <p
+                                className={`text-sm font-semibold truncate ${
+                                  isMissed ? 'text-rose-500' : t.text
+                                }`}
+                              >
+                                {peerLabel}
+                              </p>
+                              <div className={`flex items-center gap-1.5 text-xs mt-0.5 ${t.muted}`}>
+                                {isMissed ? (
+                                  <PhoneMissed className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                                ) : call.direction === 'outgoing' ? (
+                                  <PhoneOutgoing className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                                ) : (
+                                  <PhoneIncoming className="w-3.5 h-3.5 text-[#007BFF] shrink-0" />
+                                )}
+                                <span className="truncate">
+                                  {call.kind === 'video' ? 'Video' : 'Voice'} · {durationLabel}
+                                </span>
+                                {callTime && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="font-mono text-[11px] shrink-0">{callTime}</span>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          </button>
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={async () => {
+                                setCallBusyId(call.id);
+                                try {
+                                  if (call.isDirect && call.peer.id) {
+                                    await startDirectCall(call.peer.id, 'audio');
+                                  } else {
+                                    await joinRoom(call.roomId);
+                                  }
+                                } finally {
+                                  setCallBusyId(null);
+                                }
+                              }}
+                              aria-label={`Voice call ${peerLabel}`}
+                              title="Voice call"
+                              className={`w-9 h-9 rounded-xl ${t.surface} hover:bg-[#007BFF]/15 text-[#007BFF] flex items-center justify-center transition-colors disabled:opacity-50`}
+                            >
+                              <Phone className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={async () => {
+                                setCallBusyId(call.id);
+                                try {
+                                  if (call.isDirect && call.peer.id) {
+                                    await startDirectCall(call.peer.id, 'video');
+                                  } else {
+                                    await joinRoom(call.roomId);
+                                  }
+                                } finally {
+                                  setCallBusyId(null);
+                                }
+                              }}
+                              aria-label={`Video call ${peerLabel}`}
+                              title="Video call"
+                              className={`w-9 h-9 rounded-xl ${t.surface} hover:bg-[#007BFF]/15 text-[#007BFF] flex items-center justify-center transition-colors disabled:opacity-50`}
+                            >
+                              <Video className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+
+              {friends.length > 0 && (
+                <section className="space-y-2 pt-1">
+                  <h3 className={`px-1 text-xs font-semibold ${t.muted}`}>Quick call a friend</h3>
+                  <div
+                    className={`${t.card} rounded-2xl border ${t.border} divide-y ${
+                      t.isDark ? 'divide-slate-800/70' : 'divide-slate-200/70'
+                    } overflow-hidden`}
+                  >
+                    {friends.slice(0, 8).map((friend) => (
+                      <div key={friend.id} className="px-3.5 py-2.5 flex items-center gap-3">
+                        <div className="relative shrink-0">
+                          <img
+                            src={resolveAvatarUrl(friend.avatarUrl, friend.username || friend.name)}
+                            width={38}
+                            height={38}
+                            alt=""
+                            className={`w-9 h-9 rounded-full object-cover ${t.surface}`}
+                          />
+                          {friend.isOnline && (
+                            <span
+                              className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ${
+                                t.isDark ? 'ring-[#0F172A]' : 'ring-white'
+                              }`}
+                            />
+                          )}
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <p className={`text-xs font-bold truncate ${t.text}`}>
+                            @{friend.username}
+                          </p>
+                          <p className={`text-[11px] truncate ${t.muted}`}>{friend.name}</p>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => startDirectCall(friend.id, 'audio').catch(() => {})}
+                            aria-label={`Voice call @${friend.username}`}
+                            className={`w-9 h-9 rounded-xl ${t.surface} text-[#007BFF] hover:bg-[#007BFF]/15 flex items-center justify-center`}
+                          >
+                            <Phone className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => startDirectCall(friend.id, 'video').catch(() => {})}
+                            aria-label={`Video call @${friend.username}`}
+                            className={`w-9 h-9 rounded-xl ${t.surface} text-[#007BFF] hover:bg-[#007BFF]/15 flex items-center justify-center`}
+                          >
+                            <Video className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
               )}
             </div>
           )}
@@ -1708,12 +1981,12 @@ export const Home: React.FC = () => {
           <Plus className="w-6 h-6" />
         </button>
 
-        {/* Bottom Tab Bar (Chats, Live, Join, Friends with pill highlight & safe-area-inset-bottom) */}
+        {/* Bottom Tab Bar (Chats, Calls, Live, Join, Friends with pill highlight & safe-area-inset-bottom) */}
         <nav
           aria-label="Main sections"
-          className={`shrink-0 z-20 ${t.card} border-t ${t.border} px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]`}
+          className={`shrink-0 z-20 ${t.card} border-t ${t.border} px-1.5 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]`}
         >
-          <div className="grid grid-cols-4 gap-1">
+          <div className="grid grid-cols-5 gap-0.5">
             {navTabs.map((tab) => {
               const Icon = tab.icon;
               const isActive = activeTab === tab.id;
@@ -1723,6 +1996,10 @@ export const Home: React.FC = () => {
                   type="button"
                   onClick={() => {
                     setActiveTab(tab.id);
+                    if (tab.id === 'calls') {
+                      refreshCalls();
+                      if (unseenMissedCalls > 0) markCallsSeen();
+                    }
                     if (tab.id === 'broadcasts') refreshRooms();
                     if (tab.id === 'friends') {
                       setFriendError(null);
@@ -1736,7 +2013,7 @@ export const Home: React.FC = () => {
                   }`}
                 >
                   <span
-                    className={`relative px-4 py-1 rounded-full flex items-center justify-center transition-colors ${
+                    className={`relative px-3 py-1 rounded-full flex items-center justify-center transition-colors ${
                       isActive ? 'bg-[#007BFF]/15 text-[#007BFF]' : ''
                     }`}
                   >
@@ -1744,7 +2021,7 @@ export const Home: React.FC = () => {
                     {tab.badge > 0 && (
                       <span
                         className={`absolute -top-1 -right-0.5 min-w-[16px] h-[16px] px-1 rounded-full text-white text-[9px] font-bold tabular-nums flex items-center justify-center ${
-                          tab.id === 'broadcasts' ? 'bg-rose-500' : 'bg-[#007BFF]'
+                          tab.id === 'broadcasts' || tab.id === 'calls' ? 'bg-rose-500' : 'bg-[#007BFF]'
                         }`}
                       >
                         {tab.badge > 9 ? '9+' : tab.badge}

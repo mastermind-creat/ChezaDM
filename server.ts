@@ -4,11 +4,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
+  addCallLogParticipant,
   addRoomResource,
   addUserToRoomByCreator,
   answerTrivia,
+  areUsersFriends,
   attemptJoinRoom,
   authenticateUser,
+  countUnseenMissedCalls,
+  createCallLog,
   createJoinRequest,
   createMessage,
   createRoom,
@@ -20,6 +24,7 @@ import {
   dropOutOfRoom,
   editMessage,
   endRoomSession,
+  finalizeCallLog,
   forwardMessageToRoom,
   getCachedLinkPreview,
   getPushSubscriptionsForUsers,
@@ -30,6 +35,7 @@ import {
   getRoomReadReceipts,
   getRoomWithMessages,
   getUserByToken,
+  getUserSummaryById,
   initDb,
   isPostgresMode,
   isRoomMember,
@@ -38,11 +44,15 @@ import {
   listRoomMembers,
   listRoomResources,
   listFriends,
+  listUserCallLogs,
   listUserPresencePeerIds,
   listUserRooms,
   markAllUserRoomsDelivered,
+  markCallAnswered,
+  markCalleeDeclined,
   markRoomAsDelivered,
   markRoomAsRead,
+  markUserCallsSeen,
   playDuelMove,
   purgeExpiredMessages,
   registerUserAccount,
@@ -56,6 +66,7 @@ import {
   toggleReaction,
   toggleSharedTimer,
   toggleSplitPayment,
+  updateCallKind,
   updateMessageMeta,
   updateRoomBots,
   updateRoomBroadcast,
@@ -1448,15 +1459,45 @@ app.delete('/api/push/subscribe', requireAuth, async (req: AuthenticatedRequest,
   }
 });
 
+// Call Logs & Missed Calls
+app.get('/api/calls', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const [calls, unseenMissedCount] = await Promise.all([
+      listUserCallLogs(req.auth!.user.id),
+      countUnseenMissedCalls(req.auth!.user.id),
+    ]);
+    res.json({ calls, unseenMissedCount });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/calls/seen', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    await markUserCallsSeen(req.auth!.user.id);
+    res.json({ ok: true, unseenMissedCount: 0 });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // LiveKit Voice/Video Call Token
 app.post('/api/livekit/token', requireAuth, async (req: AuthenticatedRequest, res, next) => {
   try {
     const roomId = typeof req.body?.roomId === 'string' ? req.body.roomId.trim().toUpperCase() : '';
+    const callId = typeof req.body?.callId === 'string' ? req.body.callId.trim().slice(0, 64) : '';
     if (!roomId) {
       res.status(400).json({ error: 'roomId is required' });
       return;
     }
-    if (!(await isRoomMember(roomId, req.auth!.user.id))) {
+    const member = await isRoomMember(roomId, req.auth!.user.id);
+    const activeCall = callId ? activeCalls.get(callId) : undefined;
+    const invitedToCall = Boolean(
+      activeCall &&
+        activeCall.roomId === roomId &&
+        (activeCall.callerId === req.auth!.user.id || activeCall.invitedUserIds.has(req.auth!.user.id))
+    );
+    if (!member && !invitedToCall) {
       res.status(403).json({ error: 'You are not a member of this room' });
       return;
     }
@@ -1488,6 +1529,110 @@ const roomSockets = new Map<string, Set<WebSocket>>();
 const roomTypingSockets = new Map<string, Map<string, Set<WebSocket>>>();
 const userSockets = new Map<string, Set<WebSocket>>();
 const socketSessions = new Map<WebSocket, SocketSession>();
+
+interface ActiveCallState {
+  callId: string;
+  roomId: string;
+  roomName: string;
+  isDirect: boolean;
+  callerId: string;
+  callerName: string;
+  callerUsername: string;
+  kind: 'audio' | 'video';
+  invitedUserIds: Set<string>;
+  answeredUserIds: Set<string>;
+  ringTimer: NodeJS.Timeout | null;
+}
+
+const activeCalls = new Map<string, ActiveCallState>();
+
+async function dispatchCallPushNotifications(
+  targetUserIds: string[],
+  payload: { title: string; body: string; roomId: string; messageId: string; url: string }
+) {
+  if (!getVapidPublicKey() || targetUserIds.length === 0) return;
+  try {
+    const subs = await getPushSubscriptionsForUsers(targetUserIds);
+    if (subs.length === 0) return;
+    await sendWebPushBatch(subs, payload, async (expiredEndpoint) => {
+      await deletePushSubscriptionByEndpoint(expiredEndpoint);
+    });
+  } catch {
+    // ignore push errors
+  }
+}
+
+async function emitFinalizedCallUpdates(
+  callId: string,
+  options: { reason: 'ended' | 'declined' | 'busy' | 'timeout'; actorId?: string }
+) {
+  const active = activeCalls.get(callId);
+  if (active?.ringTimer) {
+    clearTimeout(active.ringTimer);
+    active.ringTimer = null;
+  }
+  activeCalls.delete(callId);
+
+  const summary = await finalizeCallLog(callId, options);
+  if (!summary) return;
+
+  const callMsg = await createMessage({
+    roomId: summary.roomId,
+    senderId: summary.callerId,
+    senderName: summary.callerName,
+    senderUsername: summary.callerUsername,
+    type: 'CALL',
+    content: JSON.stringify({
+      callId: summary.callId,
+      kind: summary.kind,
+      outcome: summary.outcome,
+      callerId: summary.callerId,
+      callerName: summary.callerName,
+      durationSec: summary.durationSec,
+    }),
+  });
+
+  if (callMsg) {
+    broadcastToRoom(summary.roomId, { type: 'CHAT_MESSAGE', message: callMsg });
+    const room = await getRoomById(summary.roomId);
+    notifyOffscreenRoomMembers(summary.roomId, room?.name || summary.roomId, callMsg, summary.callerId).catch(
+      () => {}
+    );
+  }
+
+  const callerLabel = summary.callerUsername ? `@${summary.callerUsername}` : summary.callerName;
+  const offlineMissedTargets: string[] = [];
+
+  for (const missedId of summary.missedUserIds) {
+    sendToUser(missedId, {
+      type: 'CALL_MISSED',
+      callId: summary.callId,
+      roomId: summary.roomId,
+      kind: summary.kind,
+      callerId: summary.callerId,
+      callerName: summary.callerName,
+      callerUsername: summary.callerUsername || '',
+      timestamp: Date.now(),
+    });
+    if (!hasOpenUserSocket(missedId)) {
+      offlineMissedTargets.push(missedId);
+    }
+  }
+
+  if (offlineMissedTargets.length > 0) {
+    dispatchCallPushNotifications(offlineMissedTargets, {
+      title: `Missed ${summary.kind === 'video' ? 'video' : 'voice'} call`,
+      body: `${callerLabel} tried to call you.`,
+      roomId: summary.roomId,
+      messageId: `call:missed:${summary.callId}`,
+      url: `/?tab=calls`,
+    }).catch(() => {});
+  }
+
+  for (const uid of summary.participantIds) {
+    sendToUser(uid, { type: 'CALL_LOGS_UPDATED' });
+  }
+}
 
 function getRoomOnlineUsers(roomId: string) {
   const sockets = roomSockets.get(roomId);
@@ -2245,17 +2390,63 @@ wss.on('connection', (ws, req) => {
               ? data.roomId.trim().toUpperCase()
               : session.roomId;
           if (!roomId || !(await isRoomMember(roomId, session.userId))) return;
-          const kind = data.kind === 'video' ? 'video' : 'audio';
-          const callId = typeof data.callId === 'string' ? data.callId.slice(0, 64) : '';
+          const kind: 'audio' | 'video' = data.kind === 'video' ? 'video' : 'audio';
+          const callId = typeof data.callId === 'string' ? data.callId.trim().slice(0, 64) : '';
           if (!callId) return;
           const room = await getRoomById(roomId);
           if (!room) return;
           const memberIds = await getRoomMemberIds(roomId);
+          const calleeIds = memberIds.filter((id) => id !== session.userId);
+          const displayRoomName = room.isDirect ? session.userName : room.name;
+
+          const existing = activeCalls.get(callId);
+          if (existing?.ringTimer) clearTimeout(existing.ringTimer);
+
+          const ringTimer = setTimeout(() => {
+            const current = activeCalls.get(callId);
+            if (!current || current.answeredUserIds.size > 0) return;
+            for (const targetId of [current.callerId, ...current.invitedUserIds]) {
+              sendToUser(targetId, {
+                type: 'CALL_END',
+                callId,
+                roomId,
+                endedBy: 'system',
+                endedByName: 'No answer',
+                reason: 'timeout',
+              });
+            }
+            emitFinalizedCallUpdates(callId, { reason: 'timeout' }).catch(() => {});
+          }, 38_000);
+          ringTimer.unref();
+
+          activeCalls.set(callId, {
+            callId,
+            roomId,
+            roomName: displayRoomName,
+            isDirect: Boolean(room.isDirect),
+            callerId: session.userId,
+            callerName: session.userName,
+            callerUsername: session.userUsername,
+            kind,
+            invitedUserIds: new Set(calleeIds),
+            answeredUserIds: new Set(),
+            ringTimer,
+          });
+
+          createCallLog({
+            callId,
+            roomId,
+            callerId: session.userId,
+            kind,
+            isDirect: Boolean(room.isDirect),
+            calleeIds,
+          }).catch(() => {});
+
           const payload = {
             type: 'CALL_INVITE',
             callId,
             roomId,
-            roomName: room.isDirect ? session.userName : room.name,
+            roomName: displayRoomName,
             isDirect: Boolean(room.isDirect),
             kind,
             caller: {
@@ -2265,10 +2456,24 @@ wss.on('connection', (ws, req) => {
               avatarUrl: session.avatarUrl,
             },
           };
-          for (const memberId of memberIds) {
-            if (memberId !== session.userId) {
-              sendToUser(memberId, payload);
+
+          const offlineTargets: string[] = [];
+          for (const memberId of calleeIds) {
+            sendToUser(memberId, payload);
+            if (!hasOpenUserSocket(memberId)) {
+              offlineTargets.push(memberId);
             }
+          }
+
+          if (offlineTargets.length > 0) {
+            const callerLabel = session.userUsername ? `@${session.userUsername}` : session.userName;
+            dispatchCallPushNotifications(offlineTargets, {
+              title: `Incoming ${kind === 'video' ? 'video' : 'voice'} call`,
+              body: `${callerLabel} is calling${room.isDirect ? '' : ` in ${room.name}`}`,
+              roomId,
+              messageId: `call:invite:${callId}`,
+              url: `/?room=${encodeURIComponent(roomId)}`,
+            }).catch(() => {});
           }
           break;
         }
@@ -2278,14 +2483,25 @@ wss.on('connection', (ws, req) => {
             typeof data.roomId === 'string' && data.roomId.trim()
               ? data.roomId.trim().toUpperCase()
               : session.roomId;
-          if (!roomId || !(await isRoomMember(roomId, session.userId))) return;
           const action =
             data.action === 'accept' || data.action === 'decline' || data.action === 'busy'
               ? data.action
               : null;
-          const callId = typeof data.callId === 'string' ? data.callId.slice(0, 64) : '';
-          if (!action || !callId) return;
-          const memberIds = await getRoomMemberIds(roomId);
+          const callId = typeof data.callId === 'string' ? data.callId.trim().slice(0, 64) : '';
+          if (!roomId || !action || !callId) return;
+
+          const active = activeCalls.get(callId);
+          const isAuthorized =
+            (await isRoomMember(roomId, session.userId)) ||
+            Boolean(active && active.invitedUserIds.has(session.userId));
+          if (!isAuthorized) return;
+
+          const targets = new Set<string>(await getRoomMemberIds(roomId));
+          if (active) {
+            targets.add(active.callerId);
+            active.invitedUserIds.forEach((id) => targets.add(id));
+          }
+
           const payload = {
             type: 'CALL_RESPONSE',
             callId,
@@ -2297,11 +2513,132 @@ wss.on('connection', (ws, req) => {
               username: session.userUsername,
             },
           };
-          for (const memberId of memberIds) {
-            if (memberId !== session.userId) {
-              sendToUser(memberId, payload);
+          for (const targetId of targets) {
+            if (targetId !== session.userId) {
+              sendToUser(targetId, payload);
             }
           }
+
+          if (action === 'accept') {
+            if (active) {
+              active.answeredUserIds.add(session.userId);
+              if (active.ringTimer) {
+                clearTimeout(active.ringTimer);
+                active.ringTimer = null;
+              }
+            }
+            markCallAnswered(callId, session.userId).catch(() => {});
+          } else {
+            if (active?.isDirect || (active && active.invitedUserIds.size <= 1 && active.answeredUserIds.size === 0)) {
+              emitFinalizedCallUpdates(callId, {
+                reason: action === 'busy' ? 'busy' : 'declined',
+                actorId: session.userId,
+              }).catch(() => {});
+            } else if (action === 'decline') {
+              markCalleeDeclined(callId, session.userId).catch(() => {});
+            }
+          }
+          break;
+        }
+
+        case 'CALL_UPGRADE_VIDEO': {
+          const callId = typeof data.callId === 'string' ? data.callId.trim().slice(0, 64) : '';
+          const roomId =
+            typeof data.roomId === 'string' && data.roomId.trim()
+              ? data.roomId.trim().toUpperCase()
+              : session.roomId;
+          if (!callId || !roomId) return;
+          const active = activeCalls.get(callId);
+          const isAuthorized =
+            (await isRoomMember(roomId, session.userId)) ||
+            Boolean(
+              active &&
+                (active.callerId === session.userId || active.invitedUserIds.has(session.userId))
+            );
+          if (!isAuthorized) return;
+          if (active) active.kind = 'video';
+          updateCallKind(callId, 'video').catch(() => {});
+          const targets = new Set<string>(await getRoomMemberIds(roomId));
+          if (active) {
+            targets.add(active.callerId);
+            active.invitedUserIds.forEach((id) => targets.add(id));
+          }
+          for (const targetId of targets) {
+            if (targetId !== session.userId) {
+              sendToUser(targetId, {
+                type: 'CALL_UPGRADE_VIDEO',
+                callId,
+                roomId,
+                byUserId: session.userId,
+                byName: session.userName,
+              });
+            }
+          }
+          break;
+        }
+
+        case 'CALL_ADD_PARTICIPANT': {
+          const callId = typeof data.callId === 'string' ? data.callId.trim().slice(0, 64) : '';
+          const roomId =
+            typeof data.roomId === 'string' && data.roomId.trim()
+              ? data.roomId.trim().toUpperCase()
+              : session.roomId;
+          const targetUserId = typeof data.targetUserId === 'string' ? data.targetUserId.trim() : '';
+          if (!callId || !roomId || !targetUserId || targetUserId === session.userId) return;
+
+          const active = activeCalls.get(callId);
+          const callerAuthorized =
+            (await isRoomMember(roomId, session.userId)) ||
+            Boolean(
+              active &&
+                (active.callerId === session.userId || active.invitedUserIds.has(session.userId))
+            );
+          if (!callerAuthorized) return;
+
+          const [targetInRoom, isFriend, targetUser] = await Promise.all([
+            isRoomMember(roomId, targetUserId),
+            areUsersFriends(session.userId, targetUserId),
+            getUserSummaryById(targetUserId),
+          ]);
+          if (!targetUser || (!targetInRoom && !isFriend)) return;
+
+          if (active) {
+            active.invitedUserIds.add(targetUserId);
+            active.isDirect = false;
+          }
+          await addCallLogParticipant(callId, targetUserId);
+
+          const invitePayload = {
+            type: 'CALL_INVITE',
+            callId,
+            roomId,
+            roomName: active?.roomName || session.userName,
+            isDirect: false,
+            isThirdPartyInvite: !targetInRoom,
+            kind: active?.kind || 'audio',
+            caller: {
+              id: session.userId,
+              name: session.userName,
+              username: session.userUsername,
+              avatarUrl: session.avatarUrl,
+            },
+          };
+          sendToUser(targetUserId, invitePayload);
+          if (!hasOpenUserSocket(targetUserId)) {
+            const callerLabel = session.userUsername ? `@${session.userUsername}` : session.userName;
+            dispatchCallPushNotifications([targetUserId], {
+              title: `Incoming ${invitePayload.kind === 'video' ? 'video' : 'voice'} call`,
+              body: `${callerLabel} invited you to join a call`,
+              roomId,
+              messageId: `call:invite:${callId}`,
+              url: `/?tab=calls`,
+            }).catch(() => {});
+          }
+          sendToUser(session.userId, {
+            type: 'CALL_PARTICIPANT_INVITED',
+            callId,
+            targetUser,
+          });
           break;
         }
 
@@ -2310,9 +2647,23 @@ wss.on('connection', (ws, req) => {
             typeof data.roomId === 'string' && data.roomId.trim()
               ? data.roomId.trim().toUpperCase()
               : session.roomId;
-          if (!roomId || !(await isRoomMember(roomId, session.userId))) return;
-          const callId = typeof data.callId === 'string' ? data.callId.slice(0, 64) : '';
-          const memberIds = await getRoomMemberIds(roomId);
+          const callId = typeof data.callId === 'string' ? data.callId.trim().slice(0, 64) : '';
+          if (!roomId || !callId) return;
+          const active = activeCalls.get(callId);
+          const isAuthorized =
+            (await isRoomMember(roomId, session.userId)) ||
+            Boolean(
+              active &&
+                (active.callerId === session.userId || active.invitedUserIds.has(session.userId))
+            );
+          if (!isAuthorized) return;
+
+          const targets = new Set<string>(await getRoomMemberIds(roomId));
+          if (active) {
+            targets.add(active.callerId);
+            active.invitedUserIds.forEach((id) => targets.add(id));
+          }
+
           const payload = {
             type: 'CALL_END',
             callId,
@@ -2320,11 +2671,15 @@ wss.on('connection', (ws, req) => {
             endedBy: session.userId,
             endedByName: session.userName,
           };
-          for (const memberId of memberIds) {
-            if (memberId !== session.userId) {
-              sendToUser(memberId, payload);
+          for (const targetId of targets) {
+            if (targetId !== session.userId) {
+              sendToUser(targetId, payload);
             }
           }
+
+          emitFinalizedCallUpdates(callId, { reason: 'ended', actorId: session.userId }).catch(
+            () => {}
+          );
           break;
         }
       }
@@ -2346,6 +2701,20 @@ wss.on('connection', (ws, req) => {
         const now = Date.now();
         updateUserLastSeen(session.userId, now).catch(() => {});
         notifyUserPresenceChange(session.userId, false, now);
+        for (const [cId, active] of activeCalls.entries()) {
+          if (active.callerId === session.userId && active.answeredUserIds.size === 0) {
+            for (const targetId of active.invitedUserIds) {
+              sendToUser(targetId, {
+                type: 'CALL_END',
+                callId: cId,
+                roomId: active.roomId,
+                endedBy: session.userId,
+                endedByName: session.userName,
+              });
+            }
+            emitFinalizedCallUpdates(cId, { reason: 'ended', actorId: session.userId }).catch(() => {});
+          }
+        }
       }
     }
     detachSocketFromRoom(ws);

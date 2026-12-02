@@ -5,6 +5,8 @@ import { Pool } from 'pg';
 import type { PoolClient } from 'pg';
 import type {
   BotType,
+  CallDirection,
+  CallLogEntry,
   ChatUserProfile,
   DuelData,
   IcebreakerData,
@@ -291,6 +293,32 @@ export async function initDb(): Promise<void> {
           FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
         );
 
+        CREATE TABLE IF NOT EXISTS call_logs (
+          id TEXT PRIMARY KEY,
+          room_id TEXT NOT NULL,
+          caller_id TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'RINGING',
+          is_direct INTEGER NOT NULL DEFAULT 0,
+          started_at BIGINT NOT NULL,
+          answered_at BIGINT,
+          ended_at BIGINT,
+          duration_sec INTEGER NOT NULL DEFAULT 0,
+          FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE,
+          FOREIGN KEY (caller_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS call_log_participants (
+          call_id TEXT NOT NULL,
+          user_id TEXT NOT NULL,
+          role TEXT NOT NULL,
+          outcome TEXT NOT NULL DEFAULT 'RINGING',
+          seen INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY (call_id, user_id),
+          FOREIGN KEY (call_id) REFERENCES call_logs(id) ON DELETE CASCADE,
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
         ALTER TABLE users ADD COLUMN IF NOT EXISTS vibe TEXT NOT NULL DEFAULT '';
         ALTER TABLE users ADD COLUMN IF NOT EXISTS username TEXT;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS username_lower TEXT;
@@ -327,6 +355,8 @@ export async function initDb(): Promise<void> {
         CREATE INDEX IF NOT EXISTS idx_room_resources_room ON room_resources(room_id, created_at);
         CREATE INDEX IF NOT EXISTS idx_join_requests_room_status ON room_join_requests(room_id, status);
         CREATE INDEX IF NOT EXISTS idx_push_subs_user ON push_subscriptions(user_id);
+        CREATE INDEX IF NOT EXISTS idx_call_logs_room_time ON call_logs(room_id, started_at);
+        CREATE INDEX IF NOT EXISTS idx_call_log_participants_user ON call_log_participants(user_id, seen);
       `);
         pgPool = candidatePool;
         return;
@@ -510,6 +540,32 @@ export async function initDb(): Promise<void> {
         FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
       );
 
+      CREATE TABLE IF NOT EXISTS call_logs (
+        id TEXT PRIMARY KEY,
+        room_id TEXT NOT NULL,
+        caller_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'RINGING',
+        is_direct INTEGER NOT NULL DEFAULT 0,
+        started_at BIGINT NOT NULL,
+        answered_at BIGINT,
+        ended_at BIGINT,
+        duration_sec INTEGER NOT NULL DEFAULT 0,
+        FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE,
+        FOREIGN KEY (caller_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS call_log_participants (
+        call_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        outcome TEXT NOT NULL DEFAULT 'RINGING',
+        seen INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (call_id, user_id),
+        FOREIGN KEY (call_id) REFERENCES call_logs(id) ON DELETE CASCADE,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+
       CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id);
       CREATE INDEX IF NOT EXISTS idx_friendships_user_a ON friendships(user_a_id, status);
       CREATE INDEX IF NOT EXISTS idx_friendships_user_b ON friendships(user_b_id, status);
@@ -519,6 +575,8 @@ export async function initDb(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_room_resources_room ON room_resources(room_id, created_at);
       CREATE INDEX IF NOT EXISTS idx_join_requests_room_status ON room_join_requests(room_id, status);
       CREATE INDEX IF NOT EXISTS idx_push_subs_user ON push_subscriptions(user_id);
+      CREATE INDEX IF NOT EXISTS idx_call_logs_room_time ON call_logs(room_id, started_at);
+      CREATE INDEX IF NOT EXISTS idx_call_log_participants_user ON call_log_participants(user_id, seen);
     `);
 
     const userCols = sqliteDb.prepare("PRAGMA table_info('users')").all() as Array<{ name: string }>;
@@ -703,6 +761,7 @@ const VALID_MSG_TYPES: ReadonlySet<string> = new Set([
   'TIMER',
   'SYSTEM',
   'STICKER',
+  'CALL',
 ]);
 
 function isAllowedAvatarUrl(url?: string): url is string {
@@ -3274,5 +3333,353 @@ export async function listUserPresencePeerIds(userId: string): Promise<string[]>
   }
   return Array.from(ids);
 }
+
+export async function areUsersFriends(userAId: string, userBId: string): Promise<boolean> {
+  if (!userAId || !userBId || userAId === userBId) return false;
+  await initDb();
+  const exec = getDefaultExecutor();
+  const [userA, userB] = [userAId, userBId].sort();
+  const row = await exec.get<{ status: string }>(
+    'SELECT status FROM friendships WHERE user_a_id = ? AND user_b_id = ?',
+    [userA, userB]
+  );
+  return row?.status === 'ACCEPTED';
+}
+
+export async function getUserSummaryById(
+  userId: string
+): Promise<{ id: string; name: string; username?: string; avatarUrl?: string } | null> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const row = await exec.get<{ id: string; name: string; username: string | null; avatar_url: string | null }>(
+    'SELECT id, name, username, avatar_url FROM users WHERE id = ?',
+    [userId]
+  );
+  if (!row) return null;
+  return {
+    id: row.id,
+    name: row.name,
+    username: row.username || undefined,
+    avatarUrl: row.avatar_url || undefined,
+  };
+}
+
+export async function createCallLog(params: {
+  callId: string;
+  roomId: string;
+  callerId: string;
+  kind: 'audio' | 'video';
+  isDirect: boolean;
+  calleeIds: string[];
+}): Promise<void> {
+  await initDb();
+  const now = Date.now();
+  await withTransaction(async (exec) => {
+    await exec.run(
+      `INSERT INTO call_logs (id, room_id, caller_id, kind, status, is_direct, started_at, duration_sec)
+       VALUES (?, ?, ?, ?, 'RINGING', ?, ?, 0)
+       ON CONFLICT (id) DO NOTHING`,
+      [params.callId, params.roomId, params.callerId, params.kind, params.isDirect ? 1 : 0, now]
+    );
+    await exec.run(
+      `INSERT INTO call_log_participants (call_id, user_id, role, outcome, seen)
+       VALUES (?, ?, 'CALLER', 'OUTGOING', 1)
+       ON CONFLICT (call_id, user_id) DO NOTHING`,
+      [params.callId, params.callerId]
+    );
+    for (const calleeId of params.calleeIds) {
+      if (!calleeId || calleeId === params.callerId) continue;
+      await exec.run(
+        `INSERT INTO call_log_participants (call_id, user_id, role, outcome, seen)
+         VALUES (?, ?, 'CALLEE', 'RINGING', 0)
+         ON CONFLICT (call_id, user_id) DO NOTHING`,
+        [params.callId, calleeId]
+      );
+    }
+  });
+}
+
+export async function addCallLogParticipant(callId: string, userId: string): Promise<void> {
+  if (!callId || !userId) return;
+  await initDb();
+  const exec = getDefaultExecutor();
+  await exec.run(
+    `INSERT INTO call_log_participants (call_id, user_id, role, outcome, seen)
+     VALUES (?, ?, 'CALLEE', 'RINGING', 0)
+     ON CONFLICT (call_id, user_id) DO NOTHING`,
+    [callId, userId]
+  );
+}
+
+export async function markCallAnswered(callId: string, userId: string): Promise<void> {
+  await initDb();
+  const now = Date.now();
+  await withTransaction(async (exec) => {
+    await exec.run(
+      `UPDATE call_logs
+       SET status = 'ANSWERED',
+           answered_at = COALESCE(answered_at, ?)
+       WHERE id = ? AND status IN ('RINGING', 'ANSWERED')`,
+      [now, callId]
+    );
+    await exec.run(
+      `UPDATE call_log_participants
+       SET outcome = CASE WHEN role = 'CALLER' THEN 'OUTGOING' ELSE 'ANSWERED' END,
+           seen = 1
+       WHERE call_id = ? AND (user_id = ? OR role = 'CALLER')`,
+      [callId, userId]
+    );
+  });
+}
+
+export async function updateCallKind(callId: string, kind: 'audio' | 'video'): Promise<void> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  await exec.run('UPDATE call_logs SET kind = ? WHERE id = ?', [kind, callId]);
+}
+
+export interface FinalizedCallSummary {
+  callId: string;
+  roomId: string;
+  callerId: string;
+  callerName: string;
+  callerUsername?: string;
+  kind: 'audio' | 'video';
+  isDirect: boolean;
+  outcome: 'missed' | 'declined' | 'ended' | 'busy';
+  durationSec: number;
+  missedUserIds: string[];
+  participantIds: string[];
+}
+
+export async function finalizeCallLog(
+  callId: string,
+  options: { reason: 'ended' | 'declined' | 'busy' | 'timeout'; actorId?: string }
+): Promise<FinalizedCallSummary | null> {
+  await initDb();
+  const now = Date.now();
+  return withTransaction(async (exec) => {
+    const call = await exec.get<{
+      id: string;
+      room_id: string;
+      caller_id: string;
+      kind: string;
+      status: string;
+      is_direct: number;
+      started_at: number;
+      answered_at: number | null;
+      ended_at: number | null;
+      duration_sec: number;
+      caller_name: string | null;
+      caller_username: string | null;
+    }>(
+      `SELECT c.*, u.name AS caller_name, u.username AS caller_username
+       FROM call_logs c
+       LEFT JOIN users u ON u.id = c.caller_id
+       WHERE c.id = ?`,
+      [callId]
+    );
+    if (!call) return null;
+
+    if (call.status === 'ENDED' || call.status === 'MISSED' || call.status === 'DECLINED') {
+      return null;
+    }
+
+    const wasAnswered = call.status === 'ANSWERED' && Boolean(call.answered_at);
+    const durationSec = wasAnswered
+      ? Math.max(0, Math.round((now - Number(call.answered_at)) / 1000))
+      : 0;
+
+    let finalStatus: 'ENDED' | 'MISSED' | 'DECLINED' = 'ENDED';
+    let summaryOutcome: 'missed' | 'declined' | 'ended' | 'busy' = 'ended';
+
+    if (!wasAnswered) {
+      if (options.reason === 'declined') {
+        finalStatus = 'DECLINED';
+        summaryOutcome = 'declined';
+      } else {
+        finalStatus = 'MISSED';
+        summaryOutcome = options.reason === 'busy' ? 'busy' : 'missed';
+      }
+    }
+
+    await exec.run(
+      `UPDATE call_logs
+       SET status = ?, ended_at = ?, duration_sec = ?
+       WHERE id = ?`,
+      [finalStatus, now, durationSec, callId]
+    );
+
+    const participants = await exec.all<{ user_id: string; role: string; outcome: string }>(
+      'SELECT user_id, role, outcome FROM call_log_participants WHERE call_id = ?',
+      [callId]
+    );
+
+    const missedUserIds: string[] = [];
+    for (const p of participants) {
+      if (p.role === 'CALLER') {
+        await exec.run(
+          "UPDATE call_log_participants SET outcome = 'OUTGOING', seen = 1 WHERE call_id = ? AND user_id = ?",
+          [callId, p.user_id]
+        );
+        continue;
+      }
+      if (p.outcome === 'RINGING') {
+        if (options.reason === 'declined' && options.actorId === p.user_id) {
+          await exec.run(
+            "UPDATE call_log_participants SET outcome = 'DECLINED', seen = 1 WHERE call_id = ? AND user_id = ?",
+            [callId, p.user_id]
+          );
+        } else {
+          await exec.run(
+            "UPDATE call_log_participants SET outcome = 'MISSED', seen = 0 WHERE call_id = ? AND user_id = ?",
+            [callId, p.user_id]
+          );
+          missedUserIds.push(p.user_id);
+        }
+      }
+    }
+
+    return {
+      callId: call.id,
+      roomId: call.room_id,
+      callerId: call.caller_id,
+      callerName: call.caller_name || 'Someone',
+      callerUsername: call.caller_username || undefined,
+      kind: call.kind === 'video' ? 'video' : 'audio',
+      isDirect: Boolean(call.is_direct),
+      outcome: summaryOutcome,
+      durationSec,
+      missedUserIds,
+      participantIds: participants.map((p) => p.user_id),
+    };
+  });
+}
+
+export async function markCalleeDeclined(callId: string, userId: string): Promise<void> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  await exec.run(
+    "UPDATE call_log_participants SET outcome = 'DECLINED', seen = 1 WHERE call_id = ? AND user_id = ? AND outcome = 'RINGING'",
+    [callId, userId]
+  );
+}
+
+export async function listUserCallLogs(userId: string, limit = 60): Promise<CallLogEntry[]> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const rows = await exec.all<{
+    id: string;
+    room_id: string;
+    caller_id: string;
+    kind: string;
+    status: string;
+    is_direct: number;
+    started_at: number;
+    answered_at: number | null;
+    ended_at: number | null;
+    duration_sec: number;
+    my_role: string;
+    my_outcome: string;
+    my_seen: number;
+    room_name: string | null;
+    direct_user_id: string | null;
+    direct_name: string | null;
+    direct_username: string | null;
+    direct_avatar_url: string | null;
+    caller_name: string | null;
+    caller_username: string | null;
+    caller_avatar_url: string | null;
+  }>(
+    `SELECT c.id, c.room_id, c.caller_id, c.kind, c.status, c.is_direct,
+            c.started_at, c.answered_at, c.ended_at, c.duration_sec,
+            p.role AS my_role, p.outcome AS my_outcome, p.seen AS my_seen,
+            r.name AS room_name,
+            CASE WHEN r.direct_user_a = ? THEN db.id ELSE da.id END AS direct_user_id,
+            CASE WHEN r.direct_user_a = ? THEN db.name ELSE da.name END AS direct_name,
+            CASE WHEN r.direct_user_a = ? THEN db.username ELSE da.username END AS direct_username,
+            CASE WHEN r.direct_user_a = ? THEN db.avatar_url ELSE da.avatar_url END AS direct_avatar_url,
+            cu.name AS caller_name, cu.username AS caller_username, cu.avatar_url AS caller_avatar_url
+     FROM call_log_participants p
+     INNER JOIN call_logs c ON c.id = p.call_id
+     LEFT JOIN rooms r ON r.id = c.room_id
+     LEFT JOIN users da ON da.id = r.direct_user_a
+     LEFT JOIN users db ON db.id = r.direct_user_b
+     LEFT JOIN users cu ON cu.id = c.caller_id
+     WHERE p.user_id = ?
+     ORDER BY c.started_at DESC
+     LIMIT ?`,
+    [userId, userId, userId, userId, userId, limit]
+  );
+
+  return rows.map((row) => {
+    let direction: CallDirection = 'incoming';
+    if (row.my_role === 'CALLER') {
+      direction = 'outgoing';
+    } else if (row.my_outcome === 'MISSED') {
+      direction = 'missed';
+    } else if (row.my_outcome === 'DECLINED') {
+      direction = 'declined';
+    } else {
+      direction = 'incoming';
+    }
+
+    const isDirect = Boolean(row.is_direct);
+    const peer =
+      isDirect && row.direct_user_id
+        ? {
+            id: row.direct_user_id,
+            name: row.direct_name || row.room_name || 'Friend',
+            username: row.direct_username || undefined,
+            avatarUrl: row.direct_avatar_url || undefined,
+          }
+        : row.caller_id !== userId
+          ? {
+              id: row.caller_id,
+              name: row.caller_name || row.room_name || 'Caller',
+              username: row.caller_username || undefined,
+              avatarUrl: row.caller_avatar_url || undefined,
+            }
+          : {
+              id: row.room_id,
+              name: row.room_name || 'Group Call',
+              username: undefined,
+              avatarUrl: undefined,
+            };
+
+    return {
+      id: row.id,
+      roomId: row.room_id,
+      roomName: isDirect && peer.username ? `@${peer.username}` : row.room_name || peer.name,
+      isDirect,
+      kind: row.kind === 'video' ? 'video' : 'audio',
+      direction,
+      status: (row.status || 'ENDED') as CallLogEntry['status'],
+      durationSec: Number(row.duration_sec || 0),
+      startedAt: Number(row.started_at),
+      answeredAt: row.answered_at ? Number(row.answered_at) : undefined,
+      endedAt: row.ended_at ? Number(row.ended_at) : undefined,
+      seen: Boolean(row.my_seen),
+      peer,
+    };
+  });
+}
+
+export async function markUserCallsSeen(userId: string): Promise<void> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  await exec.run('UPDATE call_log_participants SET seen = 1 WHERE user_id = ? AND seen = 0', [userId]);
+}
+
+export async function countUnseenMissedCalls(userId: string): Promise<number> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const row = await exec.get<{ cnt: number }>(
+    "SELECT COUNT(*) AS cnt FROM call_log_participants WHERE user_id = ? AND outcome = 'MISSED' AND seen = 0",
+    [userId]
+  );
+  return Number(row?.cnt || 0);
+}
+
 
 

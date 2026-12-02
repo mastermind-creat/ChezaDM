@@ -168,3 +168,126 @@ export function playSoundEffect(effectId: string): void {
     }
   }
 }
+
+export function startIncomingRingtone(): () => void {
+  if (typeof window === 'undefined') return () => {};
+  let stopped = false;
+  let intervalId: number | null = null;
+  let activeNodes: Array<{ osc: OscillatorNode; gain: GainNode }> = [];
+
+  const playBurst = () => {
+    if (stopped) return;
+    const ctx = getAudioContext();
+    if (!ctx || ctx.state !== 'running') return;
+    const now = ctx.currentTime;
+
+    // Two gentle harmonic chimes per ring cycle
+    [0, 0.36].forEach((offset) => {
+      [523.25, 659.25].forEach((freq) => {
+        try {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freq, now + offset);
+          gain.gain.setValueAtTime(0.0001, now + offset);
+          gain.gain.exponentialRampToValueAtTime(0.085, now + offset + 0.03);
+          gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + 0.28);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now + offset);
+          osc.stop(now + offset + 0.3);
+          activeNodes.push({ osc, gain });
+        } catch {
+          // ignore audio failure
+        }
+      });
+    });
+
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try {
+        navigator.vibrate([260, 120, 260]);
+      } catch {
+        // ignore vibration restriction
+      }
+    }
+  };
+
+  const unlockAndPlay = () => {
+    const ctx = getAudioContext();
+    if (ctx && ctx.state === 'suspended') {
+      ctx.resume().then(() => {
+        if (!stopped) playBurst();
+      }).catch(() => {});
+    } else {
+      playBurst();
+    }
+  };
+
+  unlockAndPlay();
+  window.addEventListener('pointerdown', unlockAndPlay, { once: true });
+  window.addEventListener('keydown', unlockAndPlay, { once: true });
+  intervalId = window.setInterval(playBurst, 2200);
+
+  return () => {
+    stopped = true;
+    if (intervalId !== null) window.clearInterval(intervalId);
+    window.removeEventListener('pointerdown', unlockAndPlay);
+    window.removeEventListener('keydown', unlockAndPlay);
+    for (const node of activeNodes) {
+      try {
+        node.osc.stop();
+        node.osc.disconnect();
+        node.gain.disconnect();
+      } catch {
+        // already stopped
+      }
+    }
+    activeNodes = [];
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try {
+        navigator.vibrate(0);
+      } catch {
+        // ignore
+      }
+    }
+  };
+}
+
+export function startOutgoingRingback(): () => void {
+  if (typeof window === 'undefined') return () => {};
+  let stopped = false;
+  let intervalId: number | null = null;
+
+  const playTone = () => {
+    if (stopped) return;
+    const ctx = getAudioContext();
+    if (!ctx || ctx.state !== 'running') return;
+    const now = ctx.currentTime;
+    [440, 480].forEach((freq) => {
+      try {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now);
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.exponentialRampToValueAtTime(0.035, now + 0.04);
+        gain.gain.setValueAtTime(0.035, now + 0.72);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.82);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.85);
+      } catch {
+        // ignore
+      }
+    });
+  };
+
+  playTone();
+  intervalId = window.setInterval(playTone, 2800);
+
+  return () => {
+    stopped = true;
+    if (intervalId !== null) window.clearInterval(intervalId);
+  };
+}

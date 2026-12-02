@@ -12,6 +12,8 @@ self.addEventListener('push', (event) => {
 
   const title = payload.title || 'ChezaDM';
   const roomId = typeof payload.roomId === 'string' ? payload.roomId : '';
+  const messageId = typeof payload.messageId === 'string' ? payload.messageId : '';
+  const isCallAlert = messageId.startsWith('call:');
   const targetUrl =
     typeof payload.url === 'string' && payload.url.startsWith('/')
       ? payload.url
@@ -23,11 +25,17 @@ self.addEventListener('push', (event) => {
     body: payload.body || 'You have a new message',
     icon: '/pwa-192x192.png',
     badge: '/pwa-192x192.png',
-    tag: roomId ? `chezadm-room-${roomId}` : 'chezadm-message',
+    tag: isCallAlert
+      ? `chezadm-${messageId}`
+      : roomId
+        ? `chezadm-room-${roomId}`
+        : 'chezadm-message',
     renotify: true,
+    requireInteraction: isCallAlert,
+    vibrate: isCallAlert ? [300, 150, 300, 150, 300] : undefined,
     data: {
       roomId,
-      messageId: payload.messageId || '',
+      messageId,
       url: targetUrl,
     },
   };

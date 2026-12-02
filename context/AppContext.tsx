@@ -23,6 +23,8 @@ import {
   DuelData,
   TimerData,
   MessageMeta,
+  CallData,
+  CallLogEntry,
 } from '../types';
 import { generateUUID } from '../utils';
 import { editChatImage, generateBotResponse, polishDraft } from '../services/geminiService';
@@ -36,6 +38,11 @@ export interface CallSessionState {
   kind: 'audio' | 'video';
   isInitiator: boolean;
   peerName?: string;
+  peerUsername?: string;
+  peerAvatarUrl?: string;
+  isDirect?: boolean;
+  isThirdPartyInvite?: boolean;
+  answeredByPeer?: boolean;
 }
 
 export interface IncomingCallState {
@@ -43,6 +50,8 @@ export interface IncomingCallState {
   roomId: string;
   roomName: string;
   kind: 'audio' | 'video';
+  isDirect?: boolean;
+  isThirdPartyInvite?: boolean;
   caller: {
     id: string;
     name: string;
@@ -195,12 +204,21 @@ interface AppContextType {
   authToken: string | null;
   push: UsePushNotificationsResult;
   activeCall: CallSessionState | null;
+  activeCallMinimized: boolean;
+  setActiveCallMinimized: (minimized: boolean) => void;
   incomingCall: IncomingCallState | null;
+  callLogs: CallLogEntry[];
+  unseenMissedCalls: number;
+  refreshCalls: () => Promise<void>;
+  markCallsSeen: () => Promise<void>;
   startCall: (kind: 'audio' | 'video') => void;
+  startDirectCall: (friendId: string, kind: 'audio' | 'video') => Promise<void>;
   acceptIncomingCall: () => Promise<void>;
   declineIncomingCall: () => void;
   endActiveCall: () => void;
-  requestCallToken: (roomId: string) => Promise<{ token: string; url: string; roomName: string }>;
+  upgradeCallToVideo: () => void;
+  inviteToActiveCall: (targetUserId: string) => void;
+  requestCallToken: (roomId: string, callId?: string) => Promise<{ token: string; url: string; roomName: string }>;
 }
 
 function buildAuthHeaders(token: string | null, withJson = false): Record<string, string> {
@@ -245,7 +263,10 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const [onlineUsers, setOnlineUsers] = useState<OnlineUser[]>([]);
   const [typingUsers, setTypingUsers] = useState<Record<string, string>>({});
   const [activeCall, setActiveCall] = useState<CallSessionState | null>(null);
+  const [activeCallMinimized, setActiveCallMinimized] = useState(false);
   const [incomingCall, setIncomingCall] = useState<IncomingCallState | null>(null);
+  const [callLogs, setCallLogs] = useState<CallLogEntry[]>([]);
+  const [unseenMissedCalls, setUnseenMissedCalls] = useState(0);
 
   const push = usePushNotifications(authToken, Boolean(currentUser));
 
@@ -318,6 +339,38 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     setFriends(Array.isArray(data.friends) ? data.friends : []);
     setIncomingFriendRequests(Array.isArray(data.incomingRequests) ? data.incomingRequests : []);
     setOutgoingFriendRequests(Array.isArray(data.outgoingRequests) ? data.outgoingRequests : []);
+  }, []);
+
+  const refreshCalls = useCallback(async () => {
+    if (!currentUserIdRef.current) return;
+    try {
+      const res = await fetch('/api/calls', {
+        credentials: 'include',
+        headers: buildAuthHeaders(authTokenRef.current),
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      setCallLogs(Array.isArray(data.calls) ? data.calls : []);
+      setUnseenMissedCalls(typeof data.unseenMissedCount === 'number' ? data.unseenMissedCount : 0);
+    } catch {
+      // ignore transient errors
+    }
+  }, []);
+
+  const markCallsSeen = useCallback(async () => {
+    if (!currentUserIdRef.current) return;
+    setUnseenMissedCalls(0);
+    setCallLogs((prev) => prev.map((c) => ({ ...c, seen: true })));
+    try {
+      await fetch('/api/calls/seen', {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildAuthHeaders(authTokenRef.current, true),
+        body: JSON.stringify({}),
+      });
+    } catch {
+      // ignore
+    }
   }, []);
 
   const getChatProfile = useCallback(
@@ -651,12 +704,26 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                 }));
               }
               notify({
-                kind: msg.isBot ? 'bot' : 'message',
+                kind: msg.isBot ? 'bot' : msg.type === MessageType.CALL ? 'missed_call' : 'message',
                 title: msg.senderUsername ? `@${msg.senderUsername}` : msg.senderName,
-                body: msg.type === MessageType.TEXT ? msg.content : `Sent ${msg.type.toLowerCase()}`,
+                body:
+                  msg.type === MessageType.TEXT
+                    ? msg.content
+                    : msg.type === MessageType.CALL
+                      ? (() => {
+                          try {
+                            const c = JSON.parse(msg.content) as CallData;
+                            return c.outcome === 'missed'
+                              ? `Missed ${c.kind === 'video' ? 'video' : 'voice'} call`
+                              : `${c.kind === 'video' ? 'Video' : 'Voice'} call`;
+                          } catch {
+                            return 'Call update';
+                          }
+                        })()
+                      : `Sent ${msg.type.toLowerCase()}`,
                 roomId: msg.roomId,
-                silent: !isHidden,
-                skipInbox: !isHidden,
+                silent: !isHidden || msg.type === MessageType.CALL,
+                skipInbox: !isHidden || msg.type === MessageType.CALL,
               });
             }
             break;
@@ -696,9 +763,20 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                         ? 'Dropped an icebreaker'
                         : message.type === MessageType.SOUNDBOARD
                           ? 'Played a sound cue'
-                          : `Shared ${String(message.type || 'media').toLowerCase()}`;
+                          : message.type === MessageType.CALL
+                            ? (() => {
+                                try {
+                                  const c = JSON.parse(message.content) as CallData;
+                                  return c.outcome === 'missed'
+                                    ? `Missed ${c.kind === 'video' ? 'video' : 'voice'} call`
+                                    : `${c.kind === 'video' ? 'Video' : 'Voice'} call`;
+                                } catch {
+                                  return 'Call update';
+                                }
+                              })()
+                            : `Shared ${String(message.type || 'media').toLowerCase()}`;
             notify({
-              kind: message.isBot ? 'bot' : 'message',
+              kind: message.isBot ? 'bot' : message.type === MessageType.CALL ? 'missed_call' : 'message',
               title: `${message.senderUsername ? `@${message.senderUsername}` : message.senderName} · ${roomName || roomId}`,
               body: preview,
               roomId,
@@ -769,13 +847,18 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
               roomId: String(data.roomId),
               roomName: String(data.roomName || data.roomId),
               kind: data.kind === 'video' ? 'video' : 'audio',
+              isDirect: Boolean(data.isDirect),
+              isThirdPartyInvite: Boolean(data.isThirdPartyInvite),
               caller: data.caller,
             });
             notify({
-              kind: 'info',
+              kind: 'call',
               title: `Incoming ${data.kind === 'video' ? 'video' : 'voice'} call`,
-              body: `${data.caller.username ? `@${data.caller.username}` : data.caller.name} is calling in ${data.roomName || data.roomId}`,
+              body: `${data.caller.username ? `@${data.caller.username}` : data.caller.name} is calling${
+                data.isDirect ? '' : ` in ${data.roomName || data.roomId}`
+              }`,
               roomId: data.roomId,
+              silent: true,
               skipInbox: true,
             });
             break;
@@ -784,21 +867,89 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             if (!data.callId || !activeCallRef.current || activeCallRef.current.callId !== data.callId) {
               break;
             }
-            if (data.action === 'decline' || data.action === 'busy') {
+            if (data.action === 'accept') {
+              setActiveCall((prev) =>
+                prev && prev.callId === data.callId ? { ...prev, answeredByPeer: true } : prev
+              );
+            } else if (data.action === 'decline' || data.action === 'busy') {
+              if (activeCallRef.current.isDirect) {
+                notify({
+                  kind: 'info',
+                  title: data.action === 'busy' ? 'User is busy' : 'Call declined',
+                  body: `${data.responder?.name || 'Recipient'} ${
+                    data.action === 'busy' ? 'is on another call.' : 'declined the call.'
+                  }`,
+                  skipInbox: true,
+                });
+                setActiveCall(null);
+                setActiveCallMinimized(false);
+              }
+            }
+            break;
+          }
+          case 'CALL_UPGRADE_VIDEO': {
+            if (!data.callId || !activeCallRef.current || activeCallRef.current.callId !== data.callId) {
+              break;
+            }
+            setActiveCall((prev) =>
+              prev && prev.callId === data.callId ? { ...prev, kind: 'video' } : prev
+            );
+            notify({
+              kind: 'info',
+              title: 'Switched to video call',
+              body: `${data.byName || 'Participant'} turned on video.`,
+              skipInbox: true,
+            });
+            break;
+          }
+          case 'CALL_PARTICIPANT_INVITED': {
+            if (data.targetUser?.name) {
               notify({
-                kind: 'info',
-                title: data.action === 'busy' ? 'User is busy' : 'Call declined',
-                body: `${data.responder?.name || 'Recipient'} ${data.action === 'busy' ? 'is on another call.' : 'declined the call.'}`,
+                kind: 'success',
+                title: 'Call invite sent',
+                body: `Ringing ${
+                  data.targetUser.username ? `@${data.targetUser.username}` : data.targetUser.name
+                }...`,
                 skipInbox: true,
               });
-              setActiveCall(null);
             }
+            break;
+          }
+          case 'CALL_MISSED': {
+            const callerLabel = data.callerUsername
+              ? `@${data.callerUsername}`
+              : data.callerName || 'Someone';
+            notify({
+              kind: 'missed_call',
+              title: `Missed ${data.kind === 'video' ? 'video' : 'voice'} call`,
+              body: `${callerLabel} tried to call you.`,
+              roomId: data.roomId,
+            });
+            refreshCalls();
+            break;
+          }
+          case 'CALL_LOGS_UPDATED': {
+            refreshCalls();
             break;
           }
           case 'CALL_END': {
             const endedCallId = typeof data.callId === 'string' ? data.callId : '';
             setIncomingCall((prev) => (prev && prev.callId === endedCallId ? null : prev));
-            setActiveCall((prev) => (prev && prev.callId === endedCallId ? null : prev));
+            setActiveCall((prev) => {
+              if (prev && prev.callId === endedCallId) {
+                setActiveCallMinimized(false);
+                return null;
+              }
+              return prev;
+            });
+            if (data.reason === 'timeout') {
+              notify({
+                kind: 'info',
+                title: 'No answer',
+                body: 'The call went unanswered.',
+                skipInbox: true,
+              });
+            }
             break;
           }
           case 'ERROR': {
@@ -823,7 +974,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         }
       };
     },
-    [notify, refreshFriends]
+    [notify, refreshFriends, refreshCalls]
   );
 
   useEffect(() => {
@@ -839,6 +990,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     }
 
     connectWebSocket(uid, authToken);
+    refreshCalls();
 
     return () => {
       if (reconnectTimerRef.current) {
@@ -1137,7 +1289,10 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     setOnlineUsers([]);
     setTypingUsers({});
     setActiveCall(null);
+    setActiveCallMinimized(false);
     setIncomingCall(null);
+    setCallLogs([]);
+    setUnseenMissedCalls(0);
     setConnectionError(null);
   };
 
@@ -1942,6 +2097,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     const peerName = currentRoom.isDirect
       ? currentRoom.directParticipant?.name || currentRoom.name
       : currentRoom.name;
+    setActiveCallMinimized(false);
     setActiveCall({
       callId,
       roomId: currentRoom.id,
@@ -1949,6 +2105,10 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       kind,
       isInitiator: true,
       peerName,
+      peerUsername: currentRoom.isDirect ? currentRoom.directParticipant?.username : undefined,
+      peerAvatarUrl: currentRoom.isDirect ? currentRoom.directParticipant?.avatarUrl : undefined,
+      isDirect: Boolean(currentRoom.isDirect),
+      answeredByPeer: false,
     });
     sendWs({
       type: 'CALL_INVITE',
@@ -1958,12 +2118,55 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     });
   };
 
+  const startDirectCall = async (friendId: string, kind: 'audio' | 'video') => {
+    if (!currentUser) return;
+    const res = await fetch(`/api/friends/${encodeURIComponent(friendId)}/chat`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildAuthHeaders(authToken, true),
+      body: JSON.stringify({}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.room) {
+      throw new Error(data.error || 'Could not start call');
+    }
+    const room = data.room as Room;
+    setCurrentRoom(room);
+    setMessages(Array.isArray(data.messages) ? data.messages : []);
+    setResources(Array.isArray(data.resources) ? data.resources : []);
+    setReadReceipts(Array.isArray(data.readReceipts) ? data.readReceipts : []);
+    setRoomMembers(Array.isArray(data.members) ? data.members : []);
+    setRecentRooms((prev) => [room, ...prev.filter((r) => r.id !== room.id)]);
+    sendWs({ type: 'JOIN_ROOM', roomId: room.id });
+
+    const callId = generateUUID();
+    setActiveCallMinimized(false);
+    setActiveCall({
+      callId,
+      roomId: room.id,
+      roomName: room.name,
+      kind,
+      isInitiator: true,
+      peerName: room.directParticipant?.name || room.name,
+      peerUsername: room.directParticipant?.username,
+      peerAvatarUrl: room.directParticipant?.avatarUrl,
+      isDirect: true,
+      answeredByPeer: false,
+    });
+    sendWs({
+      type: 'CALL_INVITE',
+      callId,
+      roomId: room.id,
+      kind,
+    });
+  };
+
   const acceptIncomingCall = async () => {
     if (!incomingCall) return;
     const target = incomingCall;
     setIncomingCall(null);
-    if (currentRoomIdRef.current !== target.roomId) {
-      await joinRoom(target.roomId);
+    if (!target.isThirdPartyInvite && currentRoomIdRef.current !== target.roomId) {
+      await joinRoom(target.roomId).catch(() => {});
     }
     sendWs({
       type: 'CALL_RESPONSE',
@@ -1971,6 +2174,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       roomId: target.roomId,
       action: 'accept',
     });
+    setActiveCallMinimized(false);
     setActiveCall({
       callId: target.callId,
       roomId: target.roomId,
@@ -1978,6 +2182,11 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       kind: target.kind,
       isInitiator: false,
       peerName: target.caller.name,
+      peerUsername: target.caller.username,
+      peerAvatarUrl: target.caller.avatarUrl,
+      isDirect: Boolean(target.isDirect),
+      isThirdPartyInvite: Boolean(target.isThirdPartyInvite),
+      answeredByPeer: true,
     });
   };
 
@@ -2000,14 +2209,35 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       roomId: activeCall.roomId,
     });
     setActiveCall(null);
+    setActiveCallMinimized(false);
   };
 
-  const requestCallToken = async (roomId: string) => {
+  const upgradeCallToVideo = () => {
+    if (!activeCall || activeCall.kind === 'video') return;
+    setActiveCall((prev) => (prev ? { ...prev, kind: 'video' } : prev));
+    sendWs({
+      type: 'CALL_UPGRADE_VIDEO',
+      callId: activeCall.callId,
+      roomId: activeCall.roomId,
+    });
+  };
+
+  const inviteToActiveCall = (targetUserId: string) => {
+    if (!activeCall || !targetUserId) return;
+    sendWs({
+      type: 'CALL_ADD_PARTICIPANT',
+      callId: activeCall.callId,
+      roomId: activeCall.roomId,
+      targetUserId,
+    });
+  };
+
+  const requestCallToken = async (roomId: string, callId?: string) => {
     const res = await fetch('/api/livekit/token', {
       method: 'POST',
       credentials: 'include',
       headers: buildAuthHeaders(authToken, true),
-      body: JSON.stringify({ roomId }),
+      body: JSON.stringify({ roomId, callId }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -2135,11 +2365,20 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         authToken,
         push,
         activeCall,
+        activeCallMinimized,
+        setActiveCallMinimized,
         incomingCall,
+        callLogs,
+        unseenMissedCalls,
+        refreshCalls,
+        markCallsSeen,
         startCall,
+        startDirectCall,
         acceptIncomingCall,
         declineIncomingCall,
         endActiveCall,
+        upgradeCallToVideo,
+        inviteToActiveCall,
         requestCallToken,
       }}
     >

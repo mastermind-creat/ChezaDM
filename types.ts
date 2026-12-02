@@ -75,6 +75,39 @@ export enum MessageType {
   TIMER = 'TIMER',
   SYSTEM = 'SYSTEM',
   STICKER = 'STICKER',
+  CALL = 'CALL',
+}
+
+export interface CallData {
+  callId: string;
+  kind: 'audio' | 'video';
+  outcome: 'missed' | 'declined' | 'ended' | 'busy';
+  callerId: string;
+  callerName: string;
+  durationSec?: number;
+}
+
+export type CallDirection = 'incoming' | 'outgoing' | 'missed' | 'declined';
+
+export interface CallLogEntry {
+  id: string;
+  roomId: string;
+  roomName: string;
+  isDirect: boolean;
+  kind: 'audio' | 'video';
+  direction: CallDirection;
+  status: 'RINGING' | 'ANSWERED' | 'MISSED' | 'DECLINED' | 'ENDED';
+  durationSec: number;
+  startedAt: number;
+  answeredAt?: number;
+  endedAt?: number;
+  seen: boolean;
+  peer: {
+    id: string;
+    name: string;
+    username?: string;
+    avatarUrl?: string;
+  };
 }
 
 export enum MessageStatus {
