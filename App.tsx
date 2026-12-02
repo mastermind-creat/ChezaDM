@@ -102,7 +102,7 @@ const AppContent = () => {
         <div
           className={`${
             currentRoom ? 'hidden lg:flex' : 'flex'
-          } w-full min-w-0 lg:w-[360px] xl:w-[400px] lg:shrink-0 h-full min-h-0 flex-col lg:border-r border-slate-200 dark:border-slate-800`}
+          } w-full min-w-0 lg:w-auto lg:shrink-0 h-full min-h-0 flex-col lg:border-r border-slate-200 dark:border-slate-800`}
         >
           <Home />
         </div>

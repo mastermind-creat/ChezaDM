@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -6,7 +6,6 @@ import {
   Bell,
   Camera,
   Check,
-  ChevronRight,
   Clock,
   Eye,
   EyeOff,
@@ -15,16 +14,19 @@ import {
   Lock,
   Mail,
   MapPin,
+  Menu,
   MessageCircle,
   MessageSquare,
+  PanelLeftClose,
+  PanelLeftOpen,
   Phone,
   Plus,
   Radio,
   RefreshCw,
+  Search,
   Send,
   Settings as SettingsIcon,
   ShieldCheck,
-  SlidersHorizontal,
   UserCheck,
   UserPlus,
   Users,
@@ -50,6 +52,52 @@ const fileToBase64 = (file: File): Promise<string> => {
 };
 
 const getDefaultAvatar = (seed: string) => getDefaultAvatarUrl(seed);
+
+function getInitials(label: string): string {
+  const clean = label.replace(/^@+/, '').trim();
+  if (!clean) return '?';
+  const parts = clean.split(/[\s._-]+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return (parts[0][0] + parts[1][0]).toUpperCase();
+  }
+  return clean.slice(0, 2).toUpperCase();
+}
+
+const FRIEND_AVATAR_TINTS = [
+  'bg-blue-500/15 text-[#007BFF]',
+  'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
+  'bg-indigo-500/15 text-indigo-600 dark:text-indigo-400',
+  'bg-amber-500/15 text-amber-600 dark:text-amber-400',
+  'bg-rose-500/15 text-rose-600 dark:text-rose-400',
+];
+
+function getFriendAvatarTint(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) | 0;
+  }
+  return FRIEND_AVATAR_TINTS[Math.abs(hash) % FRIEND_AVATAR_TINTS.length];
+}
+
+function formatConversationTimestamp(timestamp?: number): string {
+  if (!timestamp) return '';
+  const date = new Date(timestamp);
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfDate = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const diffDays = Math.round((startOfToday - startOfDate) / 86_400_000);
+
+  if (diffDays === 0) {
+    return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+  if (diffDays === 1) {
+    return 'Yesterday';
+  }
+  if (diffDays > 1 && diffDays < 7) {
+    return date.toLocaleDateString([], { weekday: 'short' });
+  }
+  return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
 
 export const Home: React.FC = () => {
   const {
@@ -95,13 +143,20 @@ export const Home: React.FC = () => {
 
   const [joinId, setJoinId] = useState('');
   const [activeTab, setActiveTab] = useState<'main' | 'broadcasts' | 'join' | 'friends'>('main');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [showMobileDrawer, setShowMobileDrawer] = useState(false);
+  const [isRailCollapsed, setIsRailCollapsed] = useState(false);
+  const [showQuickActionsSheet, setShowQuickActionsSheet] = useState(false);
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [createRoomType, setCreateRoomType] = useState<RoomType>(RoomType.PRIVATE);
+
   const [showSettings, setShowSettings] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
   const [friendUsernameInput, setFriendUsernameInput] = useState('');
   const [friendError, setFriendError] = useState<string | null>(null);
   const [friendBusyId, setFriendBusyId] = useState<string | null>(null);
 
-  // Room creation options
+  // Room creation modal state
   const [roomNameInput, setRoomNameInput] = useState('');
   const [broadcastOnCreate, setBroadcastOnCreate] = useState(false);
   const [approvalOnCreate, setApprovalOnCreate] = useState(true);
@@ -122,6 +177,30 @@ export const Home: React.FC = () => {
       setAvatarUrl(getDefaultAvatar(usernameInput || displayName || 'guest'));
     }
   }, [usernameInput, displayName, currentUser, customAvatar]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (showCreateModal) setShowCreateModal(false);
+      else if (showQuickActionsSheet) setShowQuickActionsSheet(false);
+      else if (showMobileDrawer) setShowMobileDrawer(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showCreateModal, showQuickActionsSheet, showMobileDrawer]);
+
+  const filteredConversations = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return recentRooms;
+    return recentRooms.filter((room) => {
+      const nameMatch = room.name.toLowerCase().includes(q);
+      const idMatch = room.id.toLowerCase().includes(q);
+      const friendNameMatch = room.directParticipant?.name?.toLowerCase().includes(q);
+      const friendUserMatch = room.directParticipant?.username?.toLowerCase().includes(q);
+      const noteMatch = room.broadcastNote?.toLowerCase().includes(q);
+      return Boolean(nameMatch || idMatch || friendNameMatch || friendUserMatch || noteMatch);
+    });
+  }, [recentRooms, searchQuery]);
 
   const t = THEMES[theme];
 
@@ -615,13 +694,39 @@ export const Home: React.FC = () => {
     );
   }
 
-  const handleCreate = (type: RoomType) => {
-    createRoom(type, {
+  const openCreateRoomModal = (opts: { type: RoomType; broadcast: boolean }) => {
+    setCreateRoomType(opts.type);
+    setBroadcastOnCreate(opts.broadcast);
+    setShowMobileDrawer(false);
+    setShowQuickActionsSheet(false);
+    setShowCreateModal(true);
+  };
+
+  const handleActionClick = (actionId: 'private' | 'group' | 'join' | 'broadcast') => {
+    setShowMobileDrawer(false);
+    setShowQuickActionsSheet(false);
+    if (actionId === 'private') {
+      openCreateRoomModal({ type: RoomType.PRIVATE, broadcast: false });
+    } else if (actionId === 'group') {
+      openCreateRoomModal({ type: RoomType.GROUP, broadcast: false });
+    } else if (actionId === 'broadcast') {
+      openCreateRoomModal({ type: RoomType.GROUP, broadcast: true });
+    } else {
+      setActiveTab('join');
+    }
+  };
+
+  const handleSubmitCreateModal = (e: React.FormEvent) => {
+    e.preventDefault();
+    createRoom(createRoomType, {
       name: roomNameInput.trim() || undefined,
       isBroadcast: broadcastOnCreate,
       requiresApproval: broadcastOnCreate ? approvalOnCreate : false,
       broadcastNote: broadcastOnCreate ? broadcastNoteInput.trim() : '',
     });
+    setShowCreateModal(false);
+    setRoomNameInput('');
+    setBroadcastNoteInput('');
   };
 
   const handleRefreshBroadcasts = async () => {
@@ -646,349 +751,1136 @@ export const Home: React.FC = () => {
     }
   };
 
-  return (
-    <div className={`flex flex-col h-full min-h-0 min-w-0 ${t.bg} overflow-hidden relative`}>
-      {/* Compact Header */}
-      <div className={`px-3 py-3 sm:px-5 sm:py-4 border-b ${t.border} ${t.card} flex items-center justify-between gap-3 shrink-0`}>
-        <div className="flex items-center gap-3 min-w-0">
-          <img
-            src={currentUser.avatarUrl || getDefaultAvatar(currentUser.name)}
-            width={44}
-            height={44}
-            referrerPolicy="no-referrer"
-            className={`w-11 h-11 rounded-2xl border ${t.border} bg-slate-200 object-cover shrink-0`}
-            alt={currentUser.name}
-          />
-          <div className="min-w-0">
-            <h2 className={`text-base font-bold truncate ${t.text}`}>{currentUser.name}</h2>
-            <p className={`text-xs truncate ${t.muted}`}>
-              {currentUser.username ? `@${currentUser.username}` : 'Guest session'}
-              {currentUser.location ? ` · ${currentUser.location}` : ''}
-            </p>
-          </div>
+  const sidebarActions = [
+    {
+      id: 'private' as const,
+      label: 'New Private Session',
+      shortHint: 'Invite-only 1:1 or small room',
+      icon: Lock,
+      accent: 'bg-blue-500/15 text-[#007BFF]',
+    },
+    {
+      id: 'group' as const,
+      label: 'Create Group',
+      shortHint: 'Multi-member chat & games',
+      icon: Users,
+      accent: `bg-emerald-500/15 ${t.isDark ? 'text-emerald-400' : 'text-emerald-600'}`,
+    },
+    {
+      id: 'join' as const,
+      label: 'Join with Code',
+      shortHint: 'Enter 6-character invite code',
+      icon: Hash,
+      accent: `bg-indigo-500/15 ${t.isDark ? 'text-indigo-400' : 'text-indigo-600'}`,
+    },
+    {
+      id: 'broadcast' as const,
+      label: 'Broadcast Room Live',
+      shortHint: 'List in Live room directory',
+      icon: Radio,
+      accent: 'bg-rose-500/15 text-rose-500',
+    },
+  ];
+
+  const renderSidebarContent = (collapsed: boolean, isMobileDrawer: boolean) => (
+    <div className={`flex flex-col h-full ${t.card}`}>
+      {/* Top Row: Collapse Toggle (desktop) or Close (mobile) + Profile */}
+      <div className={`p-3 border-b ${t.border} shrink-0`}>
+        <div className={`flex items-center ${collapsed ? 'justify-center' : 'justify-between'} mb-3`}>
+          {!collapsed && (
+            <span className={`text-xs font-semibold ${t.muted} px-1`}>Account</span>
+          )}
+          {isMobileDrawer ? (
+            <button
+              type="button"
+              onClick={() => setShowMobileDrawer(false)}
+              aria-label="Close sidebar"
+              className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl ${
+                t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+              } ${t.text}`}
+            >
+              <X className="w-5 h-5" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setIsRailCollapsed((prev) => !prev)}
+              aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl ${
+                t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+              } ${t.text} transition-colors`}
+            >
+              {collapsed ? (
+                <PanelLeftOpen className="w-4 h-4" />
+              ) : (
+                <PanelLeftClose className="w-4 h-4" />
+              )}
+            </button>
+          )}
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
-          <PWAInstallButton variant="compact" />
+        <button
+          type="button"
+          onClick={() => {
+            setShowMobileDrawer(false);
+            setShowSettings(true);
+          }}
+          title={
+            collapsed
+              ? `${currentUser.name}${currentUser.username ? ` (@${currentUser.username})` : ''}${currentUser.location ? ` · ${currentUser.location}` : ''}`
+              : 'Edit profile & preferences'
+          }
+          className={`w-full flex items-center ${collapsed ? 'justify-center' : 'gap-3 px-1'} py-1.5 rounded-xl ${
+            t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+          } text-left transition-colors`}
+        >
+          <img
+            src={currentUser.avatarUrl || getDefaultAvatar(currentUser.name)}
+            width={40}
+            height={40}
+            referrerPolicy="no-referrer"
+            className={`w-10 h-10 rounded-full border ${t.border} bg-slate-200 object-cover shrink-0`}
+            alt={currentUser.name}
+          />
+          {!collapsed && (
+            <div className="min-w-0 flex-1">
+              <p className={`text-sm font-bold truncate ${t.text}`}>{currentUser.name}</p>
+              <p className={`text-xs truncate ${t.muted}`}>
+                {currentUser.username ? `@${currentUser.username}` : 'Guest session'}
+              </p>
+              {currentUser.location && (
+                <p className={`text-[11px] truncate ${t.muted} flex items-center gap-1 mt-0.5`}>
+                  <MapPin className="w-3 h-3 shrink-0" />
+                  <span className="truncate">{currentUser.location}</span>
+                </p>
+              )}
+            </div>
+          )}
+        </button>
+      </div>
+
+      {/* Actions */}
+      <nav aria-label="Workspace actions" className="flex-1 overflow-y-auto p-2 space-y-1">
+        {!collapsed && (
+          <p className={`px-2.5 pt-1 pb-1.5 text-[11px] font-semibold ${t.muted}`}>Actions</p>
+        )}
+        {sidebarActions.map((action) => {
+          const Icon = action.icon;
+          return (
+            <button
+              key={action.id}
+              type="button"
+              onClick={() => handleActionClick(action.id)}
+              title={action.label}
+              aria-label={action.label}
+              className={`w-full min-h-[44px] flex items-center ${
+                collapsed ? 'justify-center px-0' : 'gap-3 px-2.5'
+              } py-2 rounded-xl ${t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'} transition-colors text-left ${t.text}`}
+            >
+              <span className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${action.accent}`}>
+                <Icon className="w-4 h-4" />
+              </span>
+              {!collapsed && (
+                <span className="text-xs font-semibold truncate whitespace-nowrap">{action.label}</span>
+              )}
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Bottom: Install & Preferences */}
+      <div className={`p-2 border-t ${t.border} space-y-1 shrink-0`}>
+        {!collapsed && (
+          <div className="px-1.5 pb-1">
+            <PWAInstallButton variant="compact" />
+          </div>
+        )}
+        <button
+          type="button"
+          onClick={() => {
+            setShowMobileDrawer(false);
+            setShowSettings(true);
+          }}
+          title="Preferences"
+          aria-label="Preferences"
+          className={`w-full min-h-[44px] flex items-center ${
+            collapsed ? 'justify-center px-0' : 'gap-3 px-2.5'
+          } py-2 rounded-xl ${t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'} transition-colors text-left ${t.text}`}
+        >
+          <span className={`w-9 h-9 rounded-xl ${t.surface} flex items-center justify-center shrink-0 ${t.muted}`}>
+            <SettingsIcon className="w-4 h-4" />
+          </span>
+          {!collapsed && (
+            <span className="text-xs font-semibold truncate whitespace-nowrap">Preferences</span>
+          )}
+        </button>
+      </div>
+    </div>
+  );
+
+  const navTabs = [
+    { id: 'main' as const, label: 'Chats', icon: MessageCircle, badge: 0 },
+    { id: 'broadcasts' as const, label: 'Live', icon: Radio, badge: broadcastRooms.length },
+    { id: 'join' as const, label: 'Join', icon: Hash, badge: 0 },
+    { id: 'friends' as const, label: 'Friends', icon: UserPlus, badge: incomingFriendRequests.length },
+  ];
+
+  return (
+    <div className={`flex h-full min-h-0 min-w-0 w-full ${t.bg} overflow-hidden relative`}>
+      {/* Persistent Collapsible Sidebar Rail on Desktop (md+) */}
+      <aside
+        aria-label="Primary sidebar"
+        className={`hidden md:flex flex-col shrink-0 h-full border-r ${t.border} transition-[width] duration-200 overflow-hidden ${
+          isRailCollapsed ? 'w-[68px]' : 'w-[224px]'
+        }`}
+      >
+        {renderSidebarContent(isRailCollapsed, false)}
+      </aside>
+
+      {/* Telegram-style Mobile Slide-over Drawer (< md) */}
+      {showMobileDrawer && (
+        <div
+          className="fixed inset-0 z-50 md:hidden flex"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Navigation drawer"
+        >
+          <div
+            onClick={() => setShowMobileDrawer(false)}
+            className="fixed inset-0 bg-black/50 backdrop-blur-sm transition-opacity"
+            aria-hidden="true"
+          />
+          <div className={`relative z-10 w-[290px] max-w-[84vw] h-full shadow-2xl border-r ${t.border}`}>
+            {renderSidebarContent(false, true)}
+          </div>
+        </div>
+      )}
+
+      {/* Main Column: Header + Search + Scrollable Content + Bottom Tab Bar */}
+      <div className="flex-1 lg:flex-none flex flex-col min-w-0 min-h-0 h-full relative lg:w-[300px] xl:w-[350px]">
+        {/* Compact Header */}
+        <header
+          className={`px-3 sm:px-4 h-14 border-b ${t.border} ${t.card} flex items-center justify-between gap-3 shrink-0 z-20`}
+        >
           <button
+            type="button"
+            onClick={() => {
+              if (window.innerWidth < 768) {
+                setShowMobileDrawer(true);
+              } else {
+                setIsRailCollapsed((prev) => !prev);
+              }
+            }}
+            aria-label="Toggle sidebar menu"
+            className={`min-w-[44px] min-h-[44px] -ml-1.5 flex items-center justify-center rounded-xl ${
+              t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+            } transition-colors ${t.text}`}
+          >
+            <Menu className="w-5 h-5" />
+          </button>
+
+          <h1 className={`text-base font-extrabold tracking-tight whitespace-nowrap ${t.text}`}>
+            ChezaDM
+          </h1>
+
+          <button
+            type="button"
             onClick={() => setShowNotifications(true)}
-            aria-label="Open notifications"
-            className={`relative min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/5 transition-colors ${t.text}`}
+            aria-label={unreadCount > 0 ? `Open notifications (${unreadCount} unread)` : 'Open notifications'}
+            className={`relative min-w-[44px] min-h-[44px] -mr-1.5 flex items-center justify-center rounded-xl ${
+              t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+            } transition-colors ${t.text}`}
           >
             <Bell className="w-5 h-5" />
             {unreadCount > 0 && (
-              <span className="absolute top-2 right-2 min-w-[18px] h-[18px] px-1 rounded-full bg-[#007BFF] text-white text-[10px] font-bold tabular-nums flex items-center justify-center">
-                {unreadCount > 9 ? '9+' : unreadCount}
-              </span>
+              <span
+                aria-hidden="true"
+                className={`absolute top-2.5 right-2.5 w-2.5 h-2.5 rounded-full bg-[#007BFF] ring-2 ${
+                  t.isDark ? 'ring-[#131C2E]' : 'ring-white'
+                }`}
+              />
             )}
           </button>
-          <button
-            onClick={() => setShowSettings(true)}
-            aria-label="Open settings"
-            className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/5 transition-colors ${t.text}`}
-          >
-            <SlidersHorizontal className="w-5 h-5" />
-          </button>
-        </div>
-      </div>
+        </header>
 
-      {/* Scrollable Body */}
-      <div className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-5 space-y-4 sm:space-y-6">
-        {/* Segmented Mode Switch */}
-        <div className={`grid grid-cols-4 gap-1 p-1 rounded-2xl ${t.surface} border ${t.border}`}>
-          <button
-            onClick={() => setActiveTab('main')}
-            className={`min-h-[44px] rounded-xl text-[10px] sm:text-xs font-semibold transition-all flex items-center justify-center gap-1 sm:gap-1.5 ${
-              activeTab === 'main'
-                ? `${t.card} ${t.text} shadow-sm`
-                : `${t.muted} hover:opacity-80`
-            }`}
-          >
-            <Plus className="w-4 h-4" />
-            <span>Rooms</span>
-          </button>
-          <button
-            onClick={() => {
-              setActiveTab('broadcasts');
-              refreshRooms();
-            }}
-            className={`min-h-[44px] rounded-xl text-[10px] sm:text-xs font-semibold transition-all flex items-center justify-center gap-1 sm:gap-1.5 ${
-              activeTab === 'broadcasts'
-                ? `${t.card} ${t.text} shadow-sm`
-                : `${t.muted} hover:opacity-80`
-            }`}
-          >
-            <span className="relative inline-flex items-center justify-center">
-              <Radio className={`w-4 h-4 ${broadcastRooms.length > 0 ? 'text-rose-500' : ''}`} />
-              {broadcastRooms.length > 0 && (
-                <span className="absolute -top-0.5 -right-0.5 flex h-2 w-2" aria-hidden="true">
-                  <span className="animate-ping motion-reduce:animate-none absolute inline-flex h-full w-full rounded-full bg-rose-500 opacity-75" />
-                  <span className="relative inline-flex rounded-full h-2 w-2 bg-rose-500" />
-                </span>
-              )}
-            </span>
-            <span>Live</span>
-            {broadcastRooms.length > 0 && (
-              <span className="font-mono tabular-nums text-[11px] opacity-80">
-                {broadcastRooms.length}
-              </span>
-            )}
-          </button>
-          <button
-            onClick={() => setActiveTab('join')}
-            className={`min-h-[44px] rounded-xl text-[10px] sm:text-xs font-semibold transition-all flex items-center justify-center gap-1 sm:gap-1.5 ${
-              activeTab === 'join'
-                ? `${t.card} ${t.text} shadow-sm`
-                : `${t.muted} hover:opacity-80`
-            }`}
-          >
-            <Hash className="w-4 h-4" />
-            <span>Join</span>
-          </button>
-          <button
-            onClick={() => {
-              setActiveTab('friends');
-              setFriendError(null);
-              refreshFriends().catch((err) => setFriendError(err?.message || 'Could not load friends.'));
-            }}
-            className={`min-h-[44px] rounded-xl text-[10px] sm:text-xs font-semibold transition-all flex items-center justify-center gap-1 sm:gap-1.5 ${
-              activeTab === 'friends'
-                ? `${t.card} ${t.text} shadow-sm`
-                : `${t.muted} hover:opacity-80`
-            }`}
-          >
-            <UserPlus className="w-4 h-4" />
-            <span>Friends</span>
-            {incomingFriendRequests.length > 0 && (
-              <span className="min-w-[16px] h-[16px] px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold flex items-center justify-center">
-                {incomingFriendRequests.length}
-              </span>
-            )}
-          </button>
-        </div>
-
-        {activeTab === 'friends' && (
-          <div className="space-y-4 animate-pop-in">
-            <div className="flex items-center justify-between gap-3 px-1">
-              <div>
-                <h3 className={`text-sm font-bold ${t.text}`}>Your friends</h3>
-                <p className={`text-xs ${t.muted}`}>Private chats disappear 48 hours after each message.</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => refreshFriends().catch((err) => setFriendError(err?.message || 'Could not load friends.'))}
-                aria-label="Refresh friends"
-                className={`min-w-[40px] min-h-[40px] rounded-xl ${t.card} border ${t.border} flex items-center justify-center hover:opacity-80 ${t.text}`}
-              >
-                <RefreshCw className="w-4 h-4" />
-              </button>
-            </div>
-
-            {friendError && <p role="alert" className="text-rose-500 text-xs font-medium">{friendError}</p>}
-
-            {currentUser.isAnonymous ? (
-              <div className={`${t.card} rounded-2xl p-4 border ${t.border}`}>
-                <p className={`text-sm font-semibold ${t.text}`}>Create an account to add friends</p>
-                <p className={`text-xs mt-1 ${t.muted}`}>
-                  Friends are linked to your username so your requests and chats stay with your account.
-                </p>
+        {/* Rounded Search Bar (on Chats view) */}
+        {activeTab === 'main' && (
+          <div className={`px-3 sm:px-4 py-2.5 border-b ${t.border} ${t.card} shrink-0`}>
+            <div
+              className={`flex items-center gap-2 rounded-full px-3.5 py-2 ${t.input} border ${t.border} focus-within:border-[#007BFF] transition-colors`}
+            >
+              <Search className={`w-4 h-4 shrink-0 ${t.muted}`} />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search conversations..."
+                aria-label="Search conversations"
+                className={`flex-1 min-w-0 bg-transparent outline-none text-sm ${t.text} placeholder:opacity-60`}
+              />
+              {searchQuery && (
                 <button
                   type="button"
-                  onClick={() => setShowSettings(true)}
-                  className="mt-3 min-h-[44px] px-4 rounded-xl bg-[#007BFF] text-white text-xs font-semibold"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Clear search"
+                  className={`w-6 h-6 rounded-full flex items-center justify-center hover:bg-black/10 dark:hover:bg-white/10 ${t.muted}`}
                 >
-                  Save this guest account
+                  <X className="w-3.5 h-3.5" />
                 </button>
-              </div>
-            ) : (
-              <>
-                <form
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    setFriendError(null);
-                    setFriendBusyId('send');
-                    try {
-                      await sendFriendRequest(friendUsernameInput);
-                      setFriendUsernameInput('');
-                    } catch (err: any) {
-                      setFriendError(err?.message || 'Could not send friend request.');
-                    } finally {
-                      setFriendBusyId(null);
-                    }
-                  }}
-                  className={`${t.card} rounded-2xl p-3 sm:p-4 border ${t.border} flex flex-col sm:flex-row gap-2`}
-                >
-                  <input
-                    type="text"
-                    maxLength={25}
-                    value={friendUsernameInput}
-                    onChange={(e) => setFriendUsernameInput(e.target.value)}
-                    placeholder="Add by username"
-                    aria-label="Friend username"
-                    className={`flex-1 min-w-0 min-h-[44px] px-3 rounded-xl ${t.input} border ${t.border} focus:border-[#007BFF] outline-none text-sm ${t.text}`}
-                  />
-                  <button
-                    type="submit"
-                    disabled={!friendUsernameInput.trim() || friendBusyId === 'send'}
-                    className="min-h-[44px] px-4 rounded-xl bg-[#007BFF] hover:bg-blue-600 text-white text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
-                  >
-                    <UserPlus className="w-4 h-4" />
-                    <span>Send request</span>
-                  </button>
-                </form>
-
-                {incomingFriendRequests.length > 0 && (
-                  <section className="space-y-2">
-                    <h4 className={`px-1 text-xs font-semibold ${t.muted}`}>Incoming requests</h4>
-                    <div className={`${t.card} rounded-2xl border ${t.border} divide-y divide-slate-200/60 dark:divide-slate-800/60 overflow-hidden`}>
-                      {incomingFriendRequests.map((request) => (
-                        <div key={request.id} className="p-3 sm:p-4 flex items-center gap-3">
-                          <img
-                            src={request.avatarUrl || getDefaultAvatar(request.name)}
-                            width={40}
-                            height={40}
-                            alt=""
-                            className="w-10 h-10 rounded-xl object-cover shrink-0"
-                          />
-                          <div className="flex-1 min-w-0">
-                            <p className={`text-sm font-semibold truncate ${t.text}`}>{request.name}</p>
-                            <p className={`text-xs truncate ${t.muted}`}>@{request.username}</p>
-                          </div>
-                          <div className="flex gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              disabled={friendBusyId === request.id}
-                              onClick={async () => {
-                                setFriendError(null);
-                                setFriendBusyId(request.id);
-                                try {
-                                  await respondToFriendRequest(request.id, 'accept');
-                                } catch (err: any) {
-                                  setFriendError(err?.message || 'Could not accept request.');
-                                } finally {
-                                  setFriendBusyId(null);
-                                }
-                              }}
-                              aria-label={`Accept ${request.name}'s friend request`}
-                              className="min-w-[40px] min-h-[40px] rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center disabled:opacity-50"
-                            >
-                              <Check className="w-4 h-4" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={friendBusyId === request.id}
-                              onClick={async () => {
-                                setFriendError(null);
-                                setFriendBusyId(request.id);
-                                try {
-                                  await respondToFriendRequest(request.id, 'decline');
-                                } catch (err: any) {
-                                  setFriendError(err?.message || 'Could not decline request.');
-                                } finally {
-                                  setFriendBusyId(null);
-                                }
-                              }}
-                              aria-label={`Decline ${request.name}'s friend request`}
-                              className={`min-w-[40px] min-h-[40px] rounded-xl ${t.surface} ${t.muted} flex items-center justify-center disabled:opacity-50`}
-                            >
-                              <X className="w-4 h-4" />
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </section>
-                )}
-
-                <section className="space-y-2">
-                  <h4 className={`px-1 text-xs font-semibold ${t.muted}`}>Friends · {friends.length}</h4>
-                  {friends.length === 0 ? (
-                    <div className={`${t.card} rounded-2xl p-5 border ${t.border} text-center`}>
-                      <p className={`text-sm font-semibold ${t.text}`}>Your friend list is empty</p>
-                      <p className={`text-xs mt-1 ${t.muted}`}>Send a request using someone's username to start a private chat.</p>
-                    </div>
-                  ) : (
-                    <div className={`${t.card} rounded-2xl border ${t.border} divide-y divide-slate-200/60 dark:divide-slate-800/60 overflow-hidden`}>
-                      {friends.map((friend) => (
-                        <div key={friend.id} className="p-3 sm:p-4 flex items-center gap-3">
-                          <img
-                            src={friend.avatarUrl || getDefaultAvatar(friend.name)}
-                            width={40}
-                            height={40}
-                            alt=""
-                            className="w-10 h-10 rounded-xl object-cover shrink-0"
-                          />
-                          <div className="flex-1 min-w-0">
-                            <p className={`text-sm font-semibold truncate ${t.text}`}>{friend.name}</p>
-                            <p className={`text-xs truncate ${t.muted}`}>
-                              @{friend.username}{friend.vibe ? ` · ${friend.vibe}` : ''}
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            disabled={friendBusyId === friend.id}
-                            onClick={async () => {
-                              setFriendError(null);
-                              setFriendBusyId(friend.id);
-                              try {
-                                await openFriendChat(friend.id);
-                              } catch (err: any) {
-                                setFriendError(err?.message || 'Could not open friend chat.');
-                              } finally {
-                                setFriendBusyId(null);
-                              }
-                            }}
-                            className="min-h-[40px] px-3 rounded-xl bg-[#007BFF] text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
-                          >
-                            <MessageCircle className="w-3.5 h-3.5" />
-                            <span>Chat</span>
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </section>
-
-                {outgoingFriendRequests.length > 0 && (
-                  <section className="space-y-2">
-                    <h4 className={`px-1 text-xs font-semibold ${t.muted}`}>Sent requests</h4>
-                    <div className={`${t.card} rounded-2xl border ${t.border} divide-y divide-slate-200/60 dark:divide-slate-800/60 overflow-hidden`}>
-                      {outgoingFriendRequests.map((request) => (
-                        <div key={request.id} className="px-4 py-3 flex items-center justify-between gap-3">
-                          <div className="min-w-0">
-                            <p className={`text-sm font-semibold truncate ${t.text}`}>{request.name}</p>
-                            <p className={`text-xs truncate ${t.muted}`}>@{request.username}</p>
-                          </div>
-                          <span className={`shrink-0 text-xs ${t.muted}`}>Pending</span>
-                        </div>
-                      ))}
-                    </div>
-                  </section>
-                )}
-              </>
-            )}
+              )}
+            </div>
           </div>
         )}
 
-        {activeTab === 'main' && (
-          <div className="space-y-4 animate-pop-in">
-            {/* Room Name & Broadcast Configuration */}
-            <div className={`${t.card} rounded-2xl p-4 border ${t.border} space-y-3`}>
-              <div>
-                <label className={`block text-xs font-medium ${t.muted} mb-1.5`}>
-                  Room title (optional)
-                </label>
-                <input
-                  type="text"
-                  maxLength={50}
-                  placeholder="e.g. Nairobi Weekend Hangout"
-                  value={roomNameInput}
-                  onChange={(e) => setRoomNameInput(e.target.value)}
-                  className={`w-full px-3.5 py-2.5 rounded-xl ${t.input} border ${t.border} focus:border-[#007BFF] outline-none text-sm font-medium ${t.text}`}
-                />
+        {/* Scrollable Content */}
+        <div className="flex-1 min-h-0 overflow-y-auto pb-20">
+          {/* TAB 1: CHATS (WhatsApp-style flat conversation rows, hairline dividers, no cards) */}
+          {activeTab === 'main' && (
+            <div>
+              {recentRooms.length === 0 ? (
+                <div className="px-6 py-14 text-center flex flex-col items-center">
+                  <div className={`w-12 h-12 rounded-2xl ${t.surface} flex items-center justify-center mb-3`}>
+                    <MessageCircle className="w-6 h-6 text-[#007BFF]" />
+                  </div>
+                  <p className={`text-sm font-bold ${t.text}`}>No conversations yet</p>
+                  <p className={`text-xs mt-1 max-w-xs ${t.muted}`}>
+                    Tap the + button below to start a private session, create a group, or join with a code.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setShowQuickActionsSheet(true)}
+                    className="mt-4 min-h-[44px] px-5 rounded-full bg-[#007BFF] hover:bg-blue-600 text-white text-xs font-semibold flex items-center gap-2 transition-colors"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Start a conversation</span>
+                  </button>
+                </div>
+              ) : filteredConversations.length === 0 ? (
+                <div className="px-6 py-12 text-center">
+                  <p className={`text-sm font-semibold ${t.text}`}>No matching chats</p>
+                  <p className={`text-xs mt-1 ${t.muted}`}>
+                    Try another name, @username, or 6-character room code.
+                  </p>
+                </div>
+              ) : (
+                <div className={`divide-y ${t.isDark ? 'divide-slate-800/70' : 'divide-slate-200/70'}`}>
+                  {filteredConversations.map((room) => {
+                    const unread = unreadByRoom[room.id] || 0;
+                    const isActive = currentRoom?.id === room.id;
+                    const online = room.onlineCount || 0;
+                    const displayTitle = room.isDirect
+                      ? room.directParticipant?.username
+                        ? `@${room.directParticipant.username}`
+                        : room.directParticipant?.name || room.name
+                      : room.name;
+                    const friendSeed =
+                      room.directParticipant?.name || room.directParticipant?.username || room.name;
+                    const formattedTime = formatConversationTimestamp(room.createdAt);
+
+                    return (
+                      <button
+                        key={room.id}
+                        type="button"
+                        onClick={() => joinRoom(room.id)}
+                        className={`w-full min-h-[68px] px-4 py-3 flex items-center gap-3.5 text-left transition-colors ${
+                          isActive
+                            ? t.surface
+                            : t.isDark
+                              ? 'hover:bg-white/[0.03]'
+                              : 'hover:bg-black/[0.03]'
+                        }`}
+                      >
+                        {/* Avatar: Initial for friends, Users icon for groups, Lock for private rooms + Online Dot */}
+                        <div className="relative shrink-0">
+                          {room.isDirect ? (
+                            <div
+                              className={`w-12 h-12 rounded-full flex items-center justify-center font-bold text-sm ${getFriendAvatarTint(
+                                friendSeed
+                              )}`}
+                            >
+                              {getInitials(friendSeed)}
+                            </div>
+                          ) : (
+                            <div
+                              className={`w-12 h-12 rounded-full flex items-center justify-center ${
+                                room.type === RoomType.PRIVATE
+                                  ? 'bg-blue-500/15 text-[#007BFF]'
+                                  : `bg-emerald-500/15 ${t.isDark ? 'text-emerald-400' : 'text-emerald-600'}`
+                              }`}
+                            >
+                              {room.type === RoomType.PRIVATE ? (
+                                <Lock className="w-5 h-5" />
+                              ) : (
+                                <Users className="w-5 h-5" />
+                              )}
+                            </div>
+                          )}
+
+                          {/* Live Online / Broadcast Dot */}
+                          {room.isBroadcast ? (
+                            <span
+                              title="Live broadcast"
+                              className={`absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full bg-rose-500 ring-2 ${
+                                t.isDark ? 'ring-[#0B111E]' : 'ring-white'
+                              }`}
+                            />
+                          ) : online > 0 ? (
+                            <span
+                              title={`${online} online`}
+                              className={`absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full bg-emerald-500 ring-2 ${
+                                t.isDark ? 'ring-[#0B111E]' : 'ring-white'
+                              }`}
+                            />
+                          ) : (
+                            <span
+                              title="Offline"
+                              className={`absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full ${
+                                t.isDark ? 'bg-slate-600 ring-[#0B111E]' : 'bg-slate-300 ring-white'
+                              } ring-2`}
+                            />
+                          )}
+                        </div>
+
+                        {/* Middle: Name + Subtitle */}
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className={`font-semibold text-[15px] truncate ${t.text}`}>
+                              {displayTitle}
+                            </p>
+                            {formattedTime && (
+                              <span
+                                className={`text-[11px] font-mono tabular-nums shrink-0 ${
+                                  unread > 0 ? 'text-[#007BFF] font-semibold' : t.muted
+                                }`}
+                              >
+                                {formattedTime}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2 mt-0.5">
+                            <p className={`text-xs ${t.muted} flex items-center gap-1.5 tabular-nums truncate`}>
+                              <span>{online} online</span>
+                              <span aria-hidden="true">·</span>
+                              <span>
+                                {room.isDirect
+                                  ? 'Friend · 48h expiry'
+                                  : room.type === RoomType.PRIVATE
+                                    ? 'Private'
+                                    : 'Group'}
+                              </span>
+                              {!room.isDirect && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="font-mono">{room.id}</span>
+                                </>
+                              )}
+                              {room.isBroadcast && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="text-rose-500 font-semibold">Live</span>
+                                </>
+                              )}
+                            </p>
+
+                            {unread > 0 && (
+                              <span className="min-w-[20px] h-[20px] px-1.5 rounded-full bg-[#007BFF] text-white text-[11px] font-bold tabular-nums flex items-center justify-center shrink-0">
+                                {unread > 99 ? '99+' : unread}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 2: LIVE BROADCASTS */}
+          {activeTab === 'broadcasts' && (
+            <div className="p-3 sm:p-4 space-y-3 animate-pop-in">
+              <div className="flex items-center justify-between px-1">
+                <div>
+                  <h2 className={`text-sm font-bold ${t.text}`}>Live Broadcasted Rooms</h2>
+                  <p className={`text-xs ${t.muted}`}>
+                    Discover active rooms and ask the creator for entry permission
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleRefreshBroadcasts}
+                  disabled={refreshingLive}
+                  aria-label="Refresh live rooms"
+                  className={`min-w-[40px] min-h-[40px] rounded-xl ${t.card} border ${t.border} flex items-center justify-center hover:opacity-80 transition-opacity ${t.text}`}
+                >
+                  <RefreshCw className={`w-4 h-4 ${refreshingLive ? 'animate-spin' : ''}`} />
+                </button>
               </div>
 
-              <label className="flex items-start gap-3 cursor-pointer select-none pt-1">
+              {broadcastRooms.length === 0 ? (
+                <div className={`${t.card} rounded-2xl p-6 border ${t.border} text-center space-y-2`}>
+                  <Radio className={`w-7 h-7 mx-auto ${t.muted}`} />
+                  <p className={`text-sm font-semibold ${t.text}`}>No live broadcasts yet</p>
+                  <p className={`text-xs ${t.muted}`}>
+                    Start a broadcast from the + actions menu or Sidebar.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {broadcastRooms.map((room) => {
+                    const isKnocking = knockRoomId === room.id;
+                    const isBusy = sendingRequestId === room.id;
+                    const online = room.onlineCount || 0;
+                    const members = room.memberCount || 1;
+                    const canEnterDirectly =
+                      room.isMember || !room.requiresApproval || room.requestStatus === 'APPROVED';
+
+                    return (
+                      <div
+                        key={room.id}
+                        className={`${t.card} rounded-2xl p-4 border ${t.border} space-y-3`}
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-start gap-3 min-w-0">
+                            <div className="relative w-10 h-10 rounded-full bg-rose-500/10 text-rose-500 flex items-center justify-center shrink-0 mt-0.5">
+                              <Radio className="w-4 h-4" />
+                              <span className="absolute -top-0.5 -right-0.5 flex h-2.5 w-2.5" aria-hidden="true">
+                                <span className="animate-ping motion-reduce:animate-none absolute inline-flex h-full w-full rounded-full bg-rose-500 opacity-75" />
+                                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-rose-500" />
+                              </span>
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <h3 className={`font-bold text-sm truncate ${t.text}`}>{room.name}</h3>
+                                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-500 shrink-0">
+                                  Live
+                                </span>
+                              </div>
+                              {room.broadcastNote && (
+                                <p className={`text-xs ${t.muted} mt-0.5 line-clamp-2`}>
+                                  {room.broadcastNote}
+                                </p>
+                              )}
+                              <p className={`text-[11px] ${t.muted} mt-1 tabular-nums`}>
+                                {online} online · {members} {members === 1 ? 'member' : 'members'}
+                                {room.creatorName ? ` · by ${room.creatorName}` : ''} ·{' '}
+                                <span className="font-mono">{room.id}</span>
+                                {room.requiresApproval ? ' · Creator approval' : ' · Open'}
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+
+                        {isKnocking && (
+                          <div className="flex gap-2">
+                            <input
+                              type="text"
+                              maxLength={120}
+                              autoFocus
+                              value={knockMessage}
+                              onChange={(e) => setKnockMessage(e.target.value)}
+                              placeholder="Optional note to creator (e.g. Hey, let me back in)"
+                              className={`flex-1 px-3 py-2 rounded-xl ${t.input} border ${t.border} focus:border-[#007BFF] outline-none text-xs ${t.text}`}
+                            />
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleAskPermission(room.id, knockMessage)}
+                              className="min-h-[40px] px-3.5 rounded-xl bg-[#007BFF] hover:bg-blue-600 text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+                            >
+                              <Send className="w-3.5 h-3.5" />
+                              <span>{isBusy ? 'Sending' : 'Send'}</span>
+                            </button>
+                          </div>
+                        )}
+
+                        <div className="flex items-center gap-2">
+                          {canEnterDirectly ? (
+                            <button
+                              type="button"
+                              onClick={() => joinRoom(room.id)}
+                              className="flex-1 min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
+                            >
+                              <ArrowRight className="w-4 h-4" />
+                              <span>
+                                {room.isMember
+                                  ? 'Rejoin Room'
+                                  : room.requestStatus === 'APPROVED'
+                                    ? 'Approved · Enter Room'
+                                    : 'Join Live Room'}
+                              </span>
+                            </button>
+                          ) : room.requestStatus === 'PENDING' ? (
+                            <button
+                              type="button"
+                              disabled
+                              className={`flex-1 min-h-[44px] px-4 rounded-xl ${t.surface} border ${t.border} ${t.muted} text-xs font-semibold flex items-center justify-center gap-2 opacity-80`}
+                            >
+                              <Clock className="w-4 h-4" />
+                              <span>Waiting for Creator Approval</span>
+                            </button>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleAskPermission(room.id)}
+                                className="flex-1 min-h-[44px] px-4 rounded-xl bg-[#007BFF] hover:bg-blue-600 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+                              >
+                                <KeyRound className="w-4 h-4" />
+                                <span>
+                                  {room.requestStatus === 'REJECTED'
+                                    ? 'Declined · Ask Again'
+                                    : 'Ask Permission to Join'}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setKnockRoomId(isKnocking ? null : room.id);
+                                  setKnockMessage('');
+                                }}
+                                className={`min-h-[44px] px-3 rounded-xl ${t.surface} border ${t.border} ${t.text} text-xs font-semibold hover:opacity-80`}
+                              >
+                                {isKnocking ? 'Cancel' : 'Add Note'}
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 3: JOIN WITH CODE */}
+          {activeTab === 'join' && (
+            <div className="p-3 sm:p-4 space-y-4 animate-slide-up">
+              <div className={`${t.card} rounded-2xl p-5 border ${t.border} space-y-4`}>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearPendingPermission();
+                      setActiveTab('main');
+                    }}
+                    aria-label="Back to chats"
+                    className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-black/5 ${t.text}`}
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                  </button>
+                  <div>
+                    <h2 className={`text-base font-bold ${t.text}`}>Join with Invite Code</h2>
+                    <p className={`text-xs ${t.muted}`}>Enter the 6-character room code</p>
+                  </div>
+                </div>
+
+                <input
+                  type="text"
+                  placeholder="e.g. A7K9P2"
+                  value={joinId}
+                  onChange={(e) => {
+                    setJoinId(e.target.value.toUpperCase());
+                    if (pendingPermissionRoom) clearPendingPermission();
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && joinId.trim()) joinRoom(joinId);
+                  }}
+                  className={`w-full px-4 py-3.5 rounded-xl ${t.input} border ${t.border} focus:border-[#007BFF] transition-colors outline-none font-mono font-semibold text-center text-lg tracking-widest ${t.text}`}
+                />
+
+                {connectionError && (
+                  <p className="text-rose-500 text-xs font-medium text-center">{connectionError}</p>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => joinRoom(joinId)}
+                  disabled={!joinId.trim()}
+                  className="w-full min-h-[48px] py-3 px-4 bg-[#007BFF] hover:bg-blue-600 text-white font-semibold text-sm rounded-xl disabled:opacity-40 transition-colors flex items-center justify-center gap-2"
+                >
+                  <span>Join Room</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </div>
+
+              {pendingPermissionRoom && (
+                <div className={`${t.card} rounded-2xl p-5 border border-[#007BFF]/40 space-y-3`}>
+                  <div className="flex items-start gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-blue-500/10 text-[#007BFF] flex items-center justify-center shrink-0">
+                      <ShieldCheck className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className={`text-sm font-bold ${t.text}`}>Creator permission required</h3>
+                      <p className={`text-xs ${t.muted} mt-0.5`}>
+                        {pendingPermissionRoom.room.name}
+                        {pendingPermissionRoom.room.creatorName
+                          ? ` · created by ${pendingPermissionRoom.room.creatorName}`
+                          : ''}
+                        {' · '}
+                        <span className="font-mono">{pendingPermissionRoom.room.id}</span>
+                      </p>
+                    </div>
+                  </div>
+
+                  {pendingPermissionRoom.requestStatus === 'PENDING' ? (
+                    <div
+                      className={`px-3.5 py-2.5 rounded-xl ${t.surface} border ${t.border} text-xs font-medium ${t.muted} flex items-center gap-2`}
+                    >
+                      <Clock className="w-4 h-4 text-[#007BFF] shrink-0" />
+                      <span>Your request is pending. You will be notified once the creator approves.</span>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      <input
+                        type="text"
+                        maxLength={120}
+                        value={knockMessage}
+                        onChange={(e) => setKnockMessage(e.target.value)}
+                        placeholder="Optional intro note for the room creator..."
+                        className={`w-full px-3.5 py-2.5 rounded-xl ${t.input} border ${t.border} focus:border-[#007BFF] outline-none text-xs ${t.text}`}
+                      />
+                      <button
+                        type="button"
+                        disabled={sendingRequestId === pendingPermissionRoom.room.id}
+                        onClick={() => handleAskPermission(pendingPermissionRoom.room.id, knockMessage)}
+                        className="w-full min-h-[44px] py-2.5 px-4 bg-[#007BFF] hover:bg-blue-600 text-white font-semibold text-xs rounded-xl flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+                      >
+                        <KeyRound className="w-4 h-4" />
+                        <span>
+                          {pendingPermissionRoom.requestStatus === 'REJECTED'
+                            ? 'Request Permission Again'
+                            : 'Ask Creator Permission'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 4: FRIENDS */}
+          {activeTab === 'friends' && (
+            <div className="p-3 sm:p-4 space-y-4 animate-pop-in">
+              <div className="flex items-center justify-between gap-3 px-1">
+                <div>
+                  <h2 className={`text-sm font-bold ${t.text}`}>Your friends</h2>
+                  <p className={`text-xs ${t.muted}`}>Private chats disappear 48 hours after each message.</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    refreshFriends().catch((err) => setFriendError(err?.message || 'Could not load friends.'))
+                  }
+                  aria-label="Refresh friends"
+                  className={`min-w-[40px] min-h-[40px] rounded-xl ${t.card} border ${t.border} flex items-center justify-center hover:opacity-80 ${t.text}`}
+                >
+                  <RefreshCw className="w-4 h-4" />
+                </button>
+              </div>
+
+              {friendError && (
+                <p role="alert" className="text-rose-500 text-xs font-medium">
+                  {friendError}
+                </p>
+              )}
+
+              {currentUser.isAnonymous ? (
+                <div className={`${t.card} rounded-2xl p-4 border ${t.border}`}>
+                  <p className={`text-sm font-semibold ${t.text}`}>Create an account to add friends</p>
+                  <p className={`text-xs mt-1 ${t.muted}`}>
+                    Friends are linked to your username so your requests and chats stay with your account.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setShowSettings(true)}
+                    className="mt-3 min-h-[44px] px-4 rounded-xl bg-[#007BFF] text-white text-xs font-semibold"
+                  >
+                    Save this guest account
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      setFriendError(null);
+                      setFriendBusyId('send');
+                      try {
+                        await sendFriendRequest(friendUsernameInput);
+                        setFriendUsernameInput('');
+                      } catch (err: any) {
+                        setFriendError(err?.message || 'Could not send friend request.');
+                      } finally {
+                        setFriendBusyId(null);
+                      }
+                    }}
+                    className={`${t.card} rounded-2xl p-3 sm:p-4 border ${t.border} flex flex-col sm:flex-row gap-2`}
+                  >
+                    <input
+                      type="text"
+                      maxLength={25}
+                      value={friendUsernameInput}
+                      onChange={(e) => setFriendUsernameInput(e.target.value)}
+                      placeholder="Add by username"
+                      aria-label="Friend username"
+                      className={`flex-1 min-w-0 min-h-[44px] px-3 rounded-xl ${t.input} border ${t.border} focus:border-[#007BFF] outline-none text-sm ${t.text}`}
+                    />
+                    <button
+                      type="submit"
+                      disabled={!friendUsernameInput.trim() || friendBusyId === 'send'}
+                      className="min-h-[44px] px-4 rounded-xl bg-[#007BFF] hover:bg-blue-600 text-white text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
+                    >
+                      <UserPlus className="w-4 h-4" />
+                      <span>Send request</span>
+                    </button>
+                  </form>
+
+                  {incomingFriendRequests.length > 0 && (
+                    <section className="space-y-2">
+                      <h3 className={`px-1 text-xs font-semibold ${t.muted}`}>Incoming requests</h3>
+                      <div
+                        className={`${t.card} rounded-2xl border ${t.border} divide-y divide-slate-200/60 dark:divide-slate-800/60 overflow-hidden`}
+                      >
+                        {incomingFriendRequests.map((request) => (
+                          <div key={request.id} className="p-3 sm:p-4 flex items-center gap-3">
+                            <img
+                              src={request.avatarUrl || getDefaultAvatar(request.name)}
+                              width={40}
+                              height={40}
+                              alt=""
+                              className="w-10 h-10 rounded-full object-cover shrink-0"
+                            />
+                            <div className="flex-1 min-w-0">
+                              <p className={`text-sm font-semibold truncate ${t.text}`}>{request.name}</p>
+                              <p className={`text-xs truncate ${t.muted}`}>@{request.username}</p>
+                            </div>
+                            <div className="flex gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                disabled={friendBusyId === request.id}
+                                onClick={async () => {
+                                  setFriendError(null);
+                                  setFriendBusyId(request.id);
+                                  try {
+                                    await respondToFriendRequest(request.id, 'accept');
+                                  } catch (err: any) {
+                                    setFriendError(err?.message || 'Could not accept request.');
+                                  } finally {
+                                    setFriendBusyId(null);
+                                  }
+                                }}
+                                aria-label={`Accept ${request.name}'s friend request`}
+                                className="min-w-[40px] min-h-[40px] rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center disabled:opacity-50"
+                              >
+                                <Check className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={friendBusyId === request.id}
+                                onClick={async () => {
+                                  setFriendError(null);
+                                  setFriendBusyId(request.id);
+                                  try {
+                                    await respondToFriendRequest(request.id, 'decline');
+                                  } catch (err: any) {
+                                    setFriendError(err?.message || 'Could not decline request.');
+                                  } finally {
+                                    setFriendBusyId(null);
+                                  }
+                                }}
+                                aria-label={`Decline ${request.name}'s friend request`}
+                                className={`min-w-[40px] min-h-[40px] rounded-xl ${t.surface} ${t.muted} flex items-center justify-center disabled:opacity-50`}
+                              >
+                                <X className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+
+                  <section className="space-y-2">
+                    <h3 className={`px-1 text-xs font-semibold ${t.muted}`}>Friends · {friends.length}</h3>
+                    {friends.length === 0 ? (
+                      <div className={`${t.card} rounded-2xl p-5 border ${t.border} text-center`}>
+                        <p className={`text-sm font-semibold ${t.text}`}>Your friend list is empty</p>
+                        <p className={`text-xs mt-1 ${t.muted}`}>
+                          Send a request using someone's username to start a private chat.
+                        </p>
+                      </div>
+                    ) : (
+                      <div
+                        className={`${t.card} rounded-2xl border ${t.border} divide-y divide-slate-200/60 dark:divide-slate-800/60 overflow-hidden`}
+                      >
+                        {friends.map((friend) => (
+                          <div key={friend.id} className="p-3 sm:p-4 flex items-center gap-3">
+                            <img
+                              src={friend.avatarUrl || getDefaultAvatar(friend.name)}
+                              width={40}
+                              height={40}
+                              alt=""
+                              className="w-10 h-10 rounded-full object-cover shrink-0"
+                            />
+                            <div className="flex-1 min-w-0">
+                              <p className={`text-sm font-semibold truncate ${t.text}`}>{friend.name}</p>
+                              <p className={`text-xs truncate ${t.muted}`}>
+                                @{friend.username}
+                                {friend.vibe ? ` · ${friend.vibe}` : ''}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={friendBusyId === friend.id}
+                              onClick={async () => {
+                                setFriendError(null);
+                                setFriendBusyId(friend.id);
+                                try {
+                                  await openFriendChat(friend.id);
+                                } catch (err: any) {
+                                  setFriendError(err?.message || 'Could not open friend chat.');
+                                } finally {
+                                  setFriendBusyId(null);
+                                }
+                              }}
+                              className="min-h-[40px] px-3 rounded-xl bg-[#007BFF] text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5" />
+                              <span>Chat</span>
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+
+                  {outgoingFriendRequests.length > 0 && (
+                    <section className="space-y-2">
+                      <h3 className={`px-1 text-xs font-semibold ${t.muted}`}>Sent requests</h3>
+                      <div
+                        className={`${t.card} rounded-2xl border ${t.border} divide-y divide-slate-200/60 dark:divide-slate-800/60 overflow-hidden`}
+                      >
+                        {outgoingFriendRequests.map((request) => (
+                          <div key={request.id} className="px-4 py-3 flex items-center justify-between gap-3">
+                            <div className="min-w-0">
+                              <p className={`text-sm font-semibold truncate ${t.text}`}>{request.name}</p>
+                              <p className={`text-xs truncate ${t.muted}`}>@{request.username}</p>
+                            </div>
+                            <span className={`shrink-0 text-xs ${t.muted}`}>Pending</span>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Floating Action Button (bottom-right, above bottom tab bar) */}
+        <button
+          type="button"
+          onClick={() => setShowQuickActionsSheet(true)}
+          aria-label="New conversation or broadcast"
+          title="Quick actions"
+          className="absolute right-4 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-30 w-14 h-14 rounded-2xl bg-[#007BFF] hover:bg-blue-600 text-white shadow-xl flex items-center justify-center transition-transform active:scale-95"
+        >
+          <Plus className="w-6 h-6" />
+        </button>
+
+        {/* Bottom Tab Bar (Chats, Live, Join, Friends with pill highlight & safe-area-inset-bottom) */}
+        <nav
+          aria-label="Main sections"
+          className={`shrink-0 z-20 ${t.card} border-t ${t.border} px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]`}
+        >
+          <div className="grid grid-cols-4 gap-1">
+            {navTabs.map((tab) => {
+              const Icon = tab.icon;
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveTab(tab.id);
+                    if (tab.id === 'broadcasts') refreshRooms();
+                    if (tab.id === 'friends') {
+                      setFriendError(null);
+                      refreshFriends().catch((err) =>
+                        setFriendError(err?.message || 'Could not load friends.')
+                      );
+                    }
+                  }}
+                  className={`min-h-[46px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors ${
+                    isActive ? 'text-[#007BFF]' : `${t.muted} hover:opacity-85`
+                  }`}
+                >
+                  <span
+                    className={`relative px-4 py-1 rounded-full flex items-center justify-center transition-colors ${
+                      isActive ? 'bg-[#007BFF]/15 text-[#007BFF]' : ''
+                    }`}
+                  >
+                    <Icon className="w-4 h-4" />
+                    {tab.badge > 0 && (
+                      <span
+                        className={`absolute -top-1 -right-0.5 min-w-[16px] h-[16px] px-1 rounded-full text-white text-[9px] font-bold tabular-nums flex items-center justify-center ${
+                          tab.id === 'broadcasts' ? 'bg-rose-500' : 'bg-[#007BFF]'
+                        }`}
+                      >
+                        {tab.badge > 9 ? '9+' : tab.badge}
+                      </span>
+                    )}
+                  </span>
+                  <span className={`text-[10px] leading-tight whitespace-nowrap ${isActive ? 'font-bold' : 'font-medium'}`}>
+                    {tab.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      </div>
+
+      {/* FAB Bottom Sheet: 2x2 Grid of Quick Actions */}
+      {showQuickActionsSheet && (
+        <div
+          className="fixed inset-0 z-[210] bg-black/50 backdrop-blur-sm flex items-end justify-center sm:items-center sm:p-4"
+          onClick={() => setShowQuickActionsSheet(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Quick actions"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full sm:max-w-md ${t.card} rounded-t-3xl sm:rounded-3xl border ${t.border} shadow-2xl p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] animate-slide-up`}
+          >
+            <div className={`sm:hidden w-10 h-1.5 ${t.isDark ? 'bg-slate-700' : 'bg-slate-300'} rounded-full mx-auto mb-3`} />
+            <div className="flex items-center justify-between mb-3 px-1">
+              <h2 className={`text-sm font-bold ${t.text}`}>Start or join</h2>
+              <button
+                type="button"
+                onClick={() => setShowQuickActionsSheet(false)}
+                aria-label="Close actions"
+                className={`min-w-[36px] min-h-[36px] flex items-center justify-center rounded-xl ${
+                  t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+                } ${t.muted}`}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              {sidebarActions.map((action) => {
+                const Icon = action.icon;
+                return (
+                  <button
+                    key={action.id}
+                    type="button"
+                    onClick={() => handleActionClick(action.id)}
+                    className={`min-h-[96px] p-3.5 rounded-2xl ${t.surface} border ${t.border} hover:border-[#007BFF] text-left flex flex-col justify-between gap-2 transition-colors`}
+                  >
+                    <span className={`w-9 h-9 rounded-xl flex items-center justify-center ${action.accent}`}>
+                      <Icon className="w-4 h-4" />
+                    </span>
+                    <div>
+                      <p className={`text-xs font-bold leading-snug ${t.text}`}>{action.label}</p>
+                      <p className={`text-[11px] leading-tight mt-0.5 line-clamp-2 ${t.muted}`}>
+                        {action.shortHint}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* New Private / Group / Broadcast Modal */}
+      {showCreateModal && (
+        <div
+          className="fixed inset-0 z-[215] bg-black/55 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
+          onClick={() => setShowCreateModal(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Create room"
+        >
+          <form
+            onSubmit={handleSubmitCreateModal}
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full sm:max-w-md ${t.card} rounded-t-3xl sm:rounded-3xl p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] border ${t.border} shadow-2xl space-y-4 animate-slide-up`}
+          >
+            <div className={`sm:hidden w-10 h-1.5 ${t.isDark ? 'bg-slate-700' : 'bg-slate-300'} rounded-full mx-auto -mt-1`} />
+            <div className="flex items-center justify-between">
+              <h2 className={`text-base font-bold ${t.text}`}>
+                {broadcastOnCreate
+                  ? 'Broadcast Room Live'
+                  : createRoomType === RoomType.PRIVATE
+                    ? 'New Private Session'
+                    : 'Create Group'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowCreateModal(false)}
+                aria-label="Close modal"
+                className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl ${
+                  t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+                } ${t.text}`}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Room Type Selector */}
+            <div className={`grid grid-cols-2 gap-1 p-1 rounded-xl ${t.surface} border ${t.border}`}>
+              <button
+                type="button"
+                onClick={() => setCreateRoomType(RoomType.PRIVATE)}
+                className={`min-h-[40px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                  createRoomType === RoomType.PRIVATE ? `${t.card} ${t.text} shadow-sm` : t.muted
+                }`}
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>Private</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setCreateRoomType(RoomType.GROUP)}
+                className={`min-h-[40px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                  createRoomType === RoomType.GROUP ? `${t.card} ${t.text} shadow-sm` : t.muted
+                }`}
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>Group</span>
+              </button>
+            </div>
+
+            <div>
+              <label htmlFor="modal-room-title" className={`block text-xs font-medium ${t.muted} mb-1.5`}>
+                Room title (optional)
+              </label>
+              <input
+                id="modal-room-title"
+                type="text"
+                maxLength={50}
+                autoFocus
+                placeholder="e.g. Nairobi Weekend Hangout"
+                value={roomNameInput}
+                onChange={(e) => setRoomNameInput(e.target.value)}
+                className={`w-full px-3.5 py-2.5 rounded-xl ${t.input} border ${t.border} focus:border-[#007BFF] outline-none text-sm font-medium ${t.text}`}
+              />
+            </div>
+
+            <div className={`p-3.5 rounded-2xl ${t.surface} border ${t.border} space-y-3`}>
+              <label className="flex items-start gap-3 cursor-pointer select-none">
                 <input
                   type="checkbox"
                   checked={broadcastOnCreate}
@@ -1006,7 +1898,7 @@ export const Home: React.FC = () => {
               </label>
 
               {broadcastOnCreate && (
-                <div className={`pt-2 border-t ${t.border} space-y-2.5`}>
+                <div className={`pt-2.5 border-t ${t.border} space-y-2.5`}>
                   <label className="flex items-start gap-3 cursor-pointer select-none">
                     <input
                       type="checkbox"
@@ -1036,431 +1928,28 @@ export const Home: React.FC = () => {
               )}
             </div>
 
-            {/* Private Room Card */}
-            <div className={`${t.card} rounded-2xl p-5 border ${t.border}`}>
-              <div className="flex items-start justify-between gap-4 mb-4">
-                <div className="flex items-center gap-3.5">
-                  <div className="w-11 h-11 rounded-xl bg-blue-500/10 text-[#007BFF] flex items-center justify-center shrink-0">
-                    <Lock className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h3 className={`text-base font-bold ${t.text}`}>Private Session</h3>
-                    <p className={`text-xs ${t.muted}`}>Direct invite or permission-gated session</p>
-                  </div>
-                </div>
-              </div>
-              <div className="flex gap-2.5">
-                <button
-                  onClick={() => handleCreate(RoomType.PRIVATE)}
-                  className="flex-1 min-h-[44px] py-2.5 px-4 bg-[#007BFF] hover:bg-blue-600 text-white rounded-xl font-semibold text-sm transition-colors flex items-center justify-center gap-2"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>New Private</span>
-                </button>
-                <button
-                  onClick={() => setActiveTab('join')}
-                  className={`min-h-[44px] py-2.5 px-4 ${t.surface} hover:opacity-80 rounded-xl font-semibold text-sm transition-opacity ${t.text}`}
-                >
-                  Join
-                </button>
-              </div>
-            </div>
-
-            {/* Group Room Card */}
-            <div className={`${t.card} rounded-2xl p-5 border ${t.border}`}>
-              <div className="flex items-center gap-3.5 mb-4">
-                <div className="w-11 h-11 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-                  <Users className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className={`text-base font-bold ${t.text}`}>Group Space</h3>
-                  <p className={`text-xs ${t.muted}`}>Multi-member chat with games & assistants</p>
-                </div>
-              </div>
-              <button
-                onClick={() => handleCreate(RoomType.GROUP)}
-                className="w-full min-h-[44px] py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-semibold text-sm transition-colors flex items-center justify-center gap-2"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Create Group</span>
-              </button>
-            </div>
-          </div>
-        )}
-
-        {activeTab === 'broadcasts' && (
-          <div className="space-y-3 animate-pop-in">
-            <div className="flex items-center justify-between px-1">
-              <div>
-                <h3 className={`text-sm font-bold ${t.text}`}>Live Broadcasted Rooms</h3>
-                <p className={`text-xs ${t.muted}`}>
-                  Discover active rooms and ask the creator for entry permission
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={handleRefreshBroadcasts}
-                disabled={refreshingLive}
-                aria-label="Refresh live rooms"
-                className={`min-w-[40px] min-h-[40px] rounded-xl ${t.card} border ${t.border} flex items-center justify-center hover:opacity-80 transition-opacity ${t.text}`}
-              >
-                <RefreshCw className={`w-4 h-4 ${refreshingLive ? 'animate-spin' : ''}`} />
-              </button>
-            </div>
-
-            {broadcastRooms.length === 0 ? (
-              <div className={`${t.card} rounded-2xl p-6 border ${t.border} text-center space-y-2`}>
-                <Radio className={`w-7 h-7 mx-auto ${t.muted}`} />
-                <p className={`text-sm font-semibold ${t.text}`}>No live broadcasts yet</p>
-                <p className={`text-xs ${t.muted}`}>
-                  Start a room with Live Broadcast turned on, or broadcast an existing room from Room Details.
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {broadcastRooms.map((room) => {
-                  const isKnocking = knockRoomId === room.id;
-                  const isBusy = sendingRequestId === room.id;
-                  const online = room.onlineCount || 0;
-                  const members = room.memberCount || 1;
-                  const canEnterDirectly =
-                    room.isMember || !room.requiresApproval || room.requestStatus === 'APPROVED';
-
-                  return (
-                    <div
-                      key={room.id}
-                      className={`${t.card} rounded-2xl p-4 border ${t.border} space-y-3`}
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="flex items-start gap-3 min-w-0">
-                          <div className="relative w-10 h-10 rounded-xl bg-rose-500/10 text-rose-500 flex items-center justify-center shrink-0 mt-0.5">
-                            <Radio className="w-4 h-4" />
-                            <span className="absolute -top-1 -right-1 flex h-2.5 w-2.5" aria-hidden="true">
-                              <span className="animate-ping motion-reduce:animate-none absolute inline-flex h-full w-full rounded-full bg-rose-500 opacity-75" />
-                              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-rose-500" />
-                            </span>
-                          </div>
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <h4 className={`font-bold text-sm truncate ${t.text}`}>{room.name}</h4>
-                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-500 shrink-0">
-                                <span className="relative flex h-2 w-2" aria-hidden="true">
-                                  <span className="animate-ping motion-reduce:animate-none absolute inline-flex h-full w-full rounded-full bg-rose-500 opacity-75" />
-                                  <span className="relative inline-flex rounded-full h-2 w-2 bg-rose-500" />
-                                </span>
-                                <span>Live</span>
-                              </span>
-                            </div>
-                            {room.broadcastNote && (
-                              <p className={`text-xs ${t.muted} mt-0.5 line-clamp-2`}>
-                                {room.broadcastNote}
-                              </p>
-                            )}
-                            <p className={`text-[11px] ${t.muted} mt-1 tabular-nums`}>
-                              {online} online
-                              {' · '}
-                              {members} {members === 1 ? 'member' : 'members'}
-                              {room.creatorName ? ` · by ${room.creatorName}` : ''}
-                              {' · '}
-                              <span className="font-mono">{room.id}</span>
-                              {room.requiresApproval ? ' · Creator approval' : ' · Open'}
-                            </p>
-                          </div>
-                        </div>
-                      </div>
-
-                      {isKnocking && (
-                        <div className="flex gap-2">
-                          <input
-                            type="text"
-                            maxLength={120}
-                            autoFocus
-                            value={knockMessage}
-                            onChange={(e) => setKnockMessage(e.target.value)}
-                            placeholder="Optional note to creator (e.g. Hey, let me back in)"
-                            className={`flex-1 px-3 py-2 rounded-xl ${t.input} border ${t.border} focus:border-[#007BFF] outline-none text-xs ${t.text}`}
-                          />
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => handleAskPermission(room.id, knockMessage)}
-                            className="min-h-[40px] px-3.5 rounded-xl bg-[#007BFF] hover:bg-blue-600 text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
-                          >
-                            <Send className="w-3.5 h-3.5" />
-                            <span>{isBusy ? 'Sending' : 'Send'}</span>
-                          </button>
-                        </div>
-                      )}
-
-                      <div className="flex items-center gap-2">
-                        {canEnterDirectly ? (
-                          <button
-                            type="button"
-                            onClick={() => joinRoom(room.id)}
-                            className="flex-1 min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
-                          >
-                            <ArrowRight className="w-4 h-4" />
-                            <span>
-                              {room.isMember
-                                ? 'Rejoin Room'
-                                : room.requestStatus === 'APPROVED'
-                                  ? 'Approved · Enter Room'
-                                  : 'Join Live Room'}
-                            </span>
-                          </button>
-                        ) : room.requestStatus === 'PENDING' ? (
-                          <button
-                            type="button"
-                            disabled
-                            className={`flex-1 min-h-[44px] px-4 rounded-xl ${t.surface} border ${t.border} ${t.muted} text-xs font-semibold flex items-center justify-center gap-2 opacity-80`}
-                          >
-                            <Clock className="w-4 h-4" />
-                            <span>Waiting for Creator Approval</span>
-                          </button>
-                        ) : (
-                          <>
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => handleAskPermission(room.id)}
-                              className="flex-1 min-h-[44px] px-4 rounded-xl bg-[#007BFF] hover:bg-blue-600 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
-                            >
-                              <KeyRound className="w-4 h-4" />
-                              <span>
-                                {room.requestStatus === 'REJECTED'
-                                  ? 'Declined · Ask Again'
-                                  : 'Ask Permission to Join'}
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setKnockRoomId(isKnocking ? null : room.id);
-                                setKnockMessage('');
-                              }}
-                              className={`min-h-[44px] px-3 rounded-xl ${t.surface} border ${t.border} ${t.text} text-xs font-semibold hover:opacity-80`}
-                            >
-                              {isKnocking ? 'Cancel' : 'Add Note'}
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
-
-        {activeTab === 'join' && (
-          <div className="space-y-4 animate-slide-up">
-            <div className={`${t.card} rounded-2xl p-5 border ${t.border} space-y-4`}>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => {
-                    clearPendingPermission();
-                    setActiveTab('main');
-                  }}
-                  aria-label="Back to room options"
-                  className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-black/5 ${t.text}`}
-                >
-                  <ArrowLeft className="w-4 h-4" />
-                </button>
-                <div>
-                  <h3 className={`text-base font-bold ${t.text}`}>Join with Invite Code</h3>
-                  <p className={`text-xs ${t.muted}`}>Enter the 6-character room code</p>
-                </div>
-              </div>
-
-              <input
-                type="text"
-                placeholder="e.g. A7K9P2"
-                value={joinId}
-                onChange={(e) => {
-                  setJoinId(e.target.value.toUpperCase());
-                  if (pendingPermissionRoom) clearPendingPermission();
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && joinId.trim()) joinRoom(joinId);
-                }}
-                className={`w-full px-4 py-3.5 rounded-xl ${t.input} border ${t.border} focus:border-[#007BFF] transition-colors outline-none font-mono font-semibold text-center text-lg tracking-widest ${t.text}`}
-              />
-
-              {connectionError && (
-                <p className="text-rose-500 text-xs font-medium text-center">{connectionError}</p>
+            <button
+              type="submit"
+              className="w-full min-h-[48px] py-3 px-4 bg-[#007BFF] hover:bg-blue-600 text-white font-semibold text-sm rounded-xl transition-colors flex items-center justify-center gap-2"
+            >
+              {broadcastOnCreate ? (
+                <Radio className="w-4 h-4" />
+              ) : createRoomType === RoomType.PRIVATE ? (
+                <Lock className="w-4 h-4" />
+              ) : (
+                <Users className="w-4 h-4" />
               )}
-
-              <button
-                onClick={() => joinRoom(joinId)}
-                disabled={!joinId.trim()}
-                className="w-full min-h-[48px] py-3 px-4 bg-[#007BFF] hover:bg-blue-600 text-white font-semibold text-sm rounded-xl disabled:opacity-40 transition-colors flex items-center justify-center gap-2"
-              >
-                <span>Join Room</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-            </div>
-
-            {pendingPermissionRoom && (
-              <div className={`${t.card} rounded-2xl p-5 border border-[#007BFF]/40 space-y-3`}>
-                <div className="flex items-start gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-blue-500/10 text-[#007BFF] flex items-center justify-center shrink-0">
-                    <ShieldCheck className="w-5 h-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <h4 className={`text-sm font-bold ${t.text}`}>
-                      Creator permission required
-                    </h4>
-                    <p className={`text-xs ${t.muted} mt-0.5`}>
-                      {pendingPermissionRoom.room.name}
-                      {pendingPermissionRoom.room.creatorName
-                        ? ` · created by ${pendingPermissionRoom.room.creatorName}`
-                        : ''}
-                      {' · '}
-                      <span className="font-mono">{pendingPermissionRoom.room.id}</span>
-                    </p>
-                  </div>
-                </div>
-
-                {pendingPermissionRoom.requestStatus === 'PENDING' ? (
-                  <div className={`px-3.5 py-2.5 rounded-xl ${t.surface} border ${t.border} text-xs font-medium ${t.muted} flex items-center gap-2`}>
-                    <Clock className="w-4 h-4 text-[#007BFF] shrink-0" />
-                    <span>Your request is pending. You will be notified once the creator approves.</span>
-                  </div>
-                ) : (
-                  <div className="space-y-2.5">
-                    <input
-                      type="text"
-                      maxLength={120}
-                      value={knockMessage}
-                      onChange={(e) => setKnockMessage(e.target.value)}
-                      placeholder="Optional intro note for the room creator..."
-                      className={`w-full px-3.5 py-2.5 rounded-xl ${t.input} border ${t.border} focus:border-[#007BFF] outline-none text-xs ${t.text}`}
-                    />
-                    <button
-                      type="button"
-                      disabled={sendingRequestId === pendingPermissionRoom.room.id}
-                      onClick={() => handleAskPermission(pendingPermissionRoom.room.id, knockMessage)}
-                      className="w-full min-h-[44px] py-2.5 px-4 bg-[#007BFF] hover:bg-blue-600 text-white font-semibold text-xs rounded-xl flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
-                    >
-                      <KeyRound className="w-4 h-4" />
-                      <span>
-                        {pendingPermissionRoom.requestStatus === 'REJECTED'
-                          ? 'Request Permission Again'
-                          : 'Ask Creator Permission'}
-                      </span>
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Active & Joined Rooms List (One-Tap Rejoin) */}
-        {recentRooms.length > 0 && (
-          <div>
-            <div className="flex items-center justify-between mb-3 px-1">
-              <h3 className={`text-xs font-semibold ${t.muted}`}>Your conversations</h3>
-              <span className={`text-xs font-mono tabular-nums ${t.muted}`}>{recentRooms.length}</span>
-            </div>
-            <div className={`${t.card} rounded-2xl border ${t.border} divide-y divide-slate-200/60 dark:divide-slate-800/60 overflow-hidden`}>
-              {recentRooms.map((room) => {
-                const unread = unreadByRoom[room.id] || 0;
-                const isActive = currentRoom?.id === room.id;
-                const online = room.onlineCount || 0;
-                return (
-                  <button
-                    key={room.id}
-                    onClick={() => joinRoom(room.id)}
-                    className={`w-full min-h-[60px] px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors ${
-                      isActive ? `${t.surface}` : 'hover:bg-black/5 dark:hover:bg-white/5'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div
-                        className={`relative w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                          room.isDirect || room.type === RoomType.PRIVATE
-                            ? 'bg-blue-500/10 text-[#007BFF]'
-                            : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                        }`}
-                      >
-                        {room.isDirect ? (
-                          <MessageCircle className="w-4 h-4" />
-                        ) : room.type === RoomType.PRIVATE ? (
-                          <Lock className="w-4 h-4" />
-                        ) : (
-                          <Users className="w-4 h-4" />
-                        )}
-                        {room.isBroadcast && (
-                          <span className="absolute -top-1 -right-1 flex h-2.5 w-2.5" aria-hidden="true">
-                            <span className="animate-ping motion-reduce:animate-none absolute inline-flex h-full w-full rounded-full bg-rose-500 opacity-75" />
-                            <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-rose-500" />
-                          </span>
-                        )}
-                      </div>
-                      <div className="min-w-0">
-                        <p className={`font-semibold text-sm truncate ${t.text}`}>
-                          {room.isDirect && room.directParticipant?.username
-                            ? `@${room.directParticipant.username}`
-                            : room.name}
-                        </p>
-                        <p className={`text-xs ${t.muted} flex items-center gap-1.5 tabular-nums truncate`}>
-                          <span>{online} online</span>
-                          <span aria-hidden="true">·</span>
-                          <span>{room.isDirect ? 'Friend chat · 48h expiry' : room.type === RoomType.PRIVATE ? 'Private' : 'Group'}</span>
-                          {!room.isDirect && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="font-mono">{room.id}</span>
-                            </>
-                          )}
-                          {room.isBroadcast && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="inline-flex items-center gap-1 text-rose-500 font-semibold">
-                                <span className="relative flex h-1.5 w-1.5" aria-hidden="true">
-                                  <span className="animate-ping motion-reduce:animate-none absolute inline-flex h-full w-full rounded-full bg-rose-500 opacity-75" />
-                                  <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-rose-500" />
-                                </span>
-                                <span>Live</span>
-                              </span>
-                            </>
-                          )}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2 shrink-0">
-                      {unread > 0 && (
-                        <span className="min-w-[22px] h-[22px] px-1.5 rounded-full bg-[#007BFF] text-white text-xs font-bold tabular-nums flex items-center justify-center">
-                          {unread}
-                        </span>
-                      )}
-                      {!isActive && (
-                        <span className="text-xs font-semibold text-[#007BFF]">{room.isDirect ? 'Chat' : 'Rejoin'}</span>
-                      )}
-                      <ChevronRight className={`w-4 h-4 ${t.muted}`} />
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Subtle Footer */}
-      <div className={`px-3 py-3 sm:px-5 border-t ${t.border} flex items-center justify-between text-xs ${t.muted} shrink-0`}>
-        <span>ChezaDM</span>
-        <button
-          onClick={() => setShowSettings(true)}
-          className="inline-flex items-center gap-1.5 hover:underline"
-        >
-          <SettingsIcon className="w-3.5 h-3.5" />
-          <span>Preferences</span>
-        </button>
-      </div>
+              <span>
+                {broadcastOnCreate
+                  ? 'Start Live Broadcast'
+                  : createRoomType === RoomType.PRIVATE
+                    ? 'Create Private Session'
+                    : 'Create Group'}
+              </span>
+            </button>
+          </form>
+        </div>
+      )}
 
       {showSettings && <Settings onClose={() => setShowSettings(false)} />}
       {showNotifications && <NotificationCenter onClose={() => setShowNotifications(false)} />}
