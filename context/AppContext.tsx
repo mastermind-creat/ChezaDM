@@ -583,6 +583,46 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             }
             break;
           }
+          case 'USER_PRESENCE_CHANGED': {
+            const targetUserId = typeof data.userId === 'string' ? data.userId : '';
+            if (!targetUserId) break;
+            const isUserOnline = Boolean(data.isOnline);
+            const lastSeen = typeof data.lastSeen === 'number' ? data.lastSeen : undefined;
+            setCurrentRoom((prev) =>
+              prev && prev.isDirect && prev.directParticipant?.id === targetUserId
+                ? {
+                    ...prev,
+                    directParticipant: {
+                      ...prev.directParticipant,
+                      isOnline: isUserOnline,
+                      lastSeen: lastSeen ?? prev.directParticipant.lastSeen,
+                    },
+                  }
+                : prev
+            );
+            setRecentRooms((prev) =>
+              prev.map((r) =>
+                r.isDirect && r.directParticipant?.id === targetUserId
+                  ? {
+                      ...r,
+                      directParticipant: {
+                        ...r.directParticipant,
+                        isOnline: isUserOnline,
+                        lastSeen: lastSeen ?? r.directParticipant.lastSeen,
+                      },
+                    }
+                  : r
+              )
+            );
+            setFriends((prev) =>
+              prev.map((f) =>
+                f.id === targetUserId
+                  ? { ...f, isOnline: isUserOnline, lastSeen: lastSeen ?? f.lastSeen }
+                  : f
+              )
+            );
+            break;
+          }
           case 'BOTS_UPDATED': {
             if (data.roomId === currentRoomIdRef.current && Array.isArray(data.activeBots)) {
               setCurrentRoom((prev) => (prev ? { ...prev, activeBots: data.activeBots } : prev));

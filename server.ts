@@ -38,6 +38,7 @@ import {
   listRoomMembers,
   listRoomResources,
   listFriends,
+  listUserPresencePeerIds,
   listUserRooms,
   markAllUserRoomsDelivered,
   markRoomAsDelivered,
@@ -58,6 +59,7 @@ import {
   updateMessageMeta,
   updateRoomBots,
   updateRoomBroadcast,
+  updateUserLastSeen,
   updateUserProfile,
   upgradeGuestAccount,
   upsertPushSubscription,
@@ -483,7 +485,14 @@ app.get('/api/friends', requireAuth, async (req: AuthenticatedRequest, res, next
       res.status(403).json({ error: 'Register or sign in to use friends.' });
       return;
     }
-    res.json(await listFriends(req.auth!.user.id));
+    const lists = await listFriends(req.auth!.user.id);
+    res.json({
+      ...lists,
+      friends: lists.friends.map((f) => ({
+        ...f,
+        isOnline: hasOpenUserSocket(f.id),
+      })),
+    });
   } catch (err) {
     next(err);
   }
@@ -587,7 +596,7 @@ app.post(
         ...result,
         readReceipts,
         members: members || [],
-        room: { ...result.room, onlineCount: getRoomOnlineCount(result.room.id) },
+        room: enrichRoomWithPresence(result.room),
       });
     } catch (err) {
       next(err);
@@ -638,7 +647,7 @@ app.post('/api/rooms', requireAuth, async (req: AuthenticatedRequest, res, next)
       broadcastNote,
     });
     const members = await listRoomMembers(room.id, req.auth!.user.id);
-    const enriched = { ...room, onlineCount: getRoomOnlineCount(room.id) };
+    const enriched = enrichRoomWithPresence(room);
     if (enriched.isBroadcast) {
       broadcastToAllAuthenticated({ type: 'DISCOVER_ROOMS_UPDATED' });
     }
@@ -665,7 +674,7 @@ app.post('/api/rooms/:roomId/join', requireAuth, async (req: AuthenticatedReques
       res.status(403).json({
         error: 'Permission from the room creator is required to join this room.',
         requiresPermission: true,
-        room: { ...result.room, onlineCount: getRoomOnlineCount(roomId) },
+        room: enrichRoomWithPresence(result.room),
         requestStatus: result.requestStatus,
       });
       return;
@@ -685,7 +694,7 @@ app.post('/api/rooms/:roomId/join', requireAuth, async (req: AuthenticatedReques
     ]);
 
     res.json({
-      room: { ...result.room, onlineCount: getRoomOnlineCount(roomId) },
+      room: enrichRoomWithPresence(result.room),
       messages: result.messages,
       resources: result.resources,
       joinRequests: result.joinRequests,
@@ -710,7 +719,7 @@ app.patch('/api/rooms/:roomId/broadcast', requireAuth, async (req: Authenticated
       res.status(403).json({ error: 'Only the room creator or admins can change broadcast settings' });
       return;
     }
-    const enriched = { ...updated, onlineCount: getRoomOnlineCount(roomId) };
+    const enriched = enrichRoomWithPresence(updated);
     broadcastToRoom(roomId, { type: 'ROOM_UPDATED', room: enriched });
     broadcastToAllAuthenticated({ type: 'DISCOVER_ROOMS_UPDATED' });
     res.json({ room: enriched });
@@ -732,7 +741,7 @@ app.post('/api/rooms/:roomId/request-join', requireAuth, async (req: Authenticat
     if (result.status === 'ALREADY_MEMBER') {
       res.json({
         alreadyMember: true,
-        room: { ...result.room, onlineCount: getRoomOnlineCount(roomId) },
+        room: enrichRoomWithPresence(result.room),
       });
       return;
     }
@@ -750,7 +759,7 @@ app.post('/api/rooms/:roomId/request-join', requireAuth, async (req: Authenticat
     res.status(201).json({
       status: 'PENDING',
       request: result.request,
-      room: { ...result.room, onlineCount: getRoomOnlineCount(roomId) },
+      room: enrichRoomWithPresence(result.room),
     });
   } catch (err) {
     next(err);
@@ -790,7 +799,7 @@ app.post(
         return;
       }
 
-      const enrichedRoom = { ...result.room, onlineCount: getRoomOnlineCount(roomId) };
+      const enrichedRoom = enrichRoomWithPresence(result.room);
       sendToUser(result.request.userId, {
         type: 'JOIN_REQUEST_RESOLVED',
         roomId,
@@ -857,7 +866,7 @@ app.post('/api/rooms/:roomId/members', requireAuth, async (req: AuthenticatedReq
       return;
     }
 
-    const enrichedRoom = { ...result.room, onlineCount: getRoomOnlineCount(roomId) };
+    const enrichedRoom = enrichRoomWithPresence(result.room);
     const members = (await listRoomMembers(roomId, req.auth!.user.id)) || [];
 
     const addedLabel = result.addedUser.username
@@ -1059,8 +1068,9 @@ app.patch('/api/rooms/:roomId', requireAuth, async (req: AuthenticatedRequest, r
       res.status(403).json({ error: 'Only room admins can rename the room' });
       return;
     }
-    broadcastToRoom(roomId, { type: 'ROOM_UPDATED', room: updated });
-    res.json({ room: updated });
+    const enriched = enrichRoomWithPresence(updated);
+    broadcastToRoom(roomId, { type: 'ROOM_UPDATED', room: enriched });
+    res.json({ room: enriched });
   } catch (err) {
     next(err);
   }
@@ -1506,8 +1516,38 @@ function getRoomOnlineCount(roomId: string): number {
   return getRoomOnlineUsers(roomId).length;
 }
 
-function attachOnlineCounts<T extends { id: string }>(rooms: T[]): Array<T & { onlineCount: number }> {
-  return rooms.map((r) => ({ ...r, onlineCount: getRoomOnlineCount(r.id) }));
+function enrichRoomWithPresence<T extends Room>(room: T): T {
+  const onlineCount = getRoomOnlineCount(room.id);
+  if (room.isDirect && room.directParticipant) {
+    const peerOnline = hasOpenUserSocket(room.directParticipant.id);
+    return {
+      ...room,
+      onlineCount,
+      directParticipant: {
+        ...room.directParticipant,
+        isOnline: peerOnline,
+        lastSeen: peerOnline ? Date.now() : room.directParticipant.lastSeen,
+      },
+    };
+  }
+  return { ...room, onlineCount };
+}
+
+function attachOnlineCounts<T extends Room>(rooms: T[]): T[] {
+  return rooms.map((r) => enrichRoomWithPresence(r));
+}
+
+async function notifyUserPresenceChange(userId: string, isOnline: boolean, lastSeen: number) {
+  try {
+    const peerIds = await listUserPresencePeerIds(userId);
+    if (peerIds.length === 0) return;
+    const payload = { type: 'USER_PRESENCE_CHANGED', userId, isOnline, lastSeen };
+    for (const peerId of peerIds) {
+      sendToUser(peerId, payload);
+    }
+  } catch {
+    // ignore presence broadcast failures
+  }
 }
 
 function sendJson(ws: WebSocket, payload: unknown) {
@@ -1852,6 +1892,7 @@ wss.on('connection', (ws, req) => {
           ws.close(4001, 'Unauthorized');
           return;
         }
+        const wasOnline = hasOpenUserSocket(record.user.id);
         socketSessions.set(ws, {
           userId: record.user.id,
           userName: record.user.name,
@@ -1864,6 +1905,11 @@ wss.on('connection', (ws, req) => {
           userSockets.set(record.user.id, new Set());
         }
         userSockets.get(record.user.id)!.add(ws);
+        const now = Date.now();
+        updateUserLastSeen(record.user.id, now).catch(() => {});
+        if (!wasOnline) {
+          notifyUserPresenceChange(record.user.id, true, now);
+        }
         sendJson(ws, { type: 'AUTH_OK', userId: record.user.id });
         markAllUserRoomsDelivered(record.user.id)
           .then((deliveries) => {
@@ -1898,7 +1944,7 @@ wss.on('connection', (ws, req) => {
           if (joined.status === 'APPROVAL_REQUIRED') {
             sendJson(ws, {
               type: 'APPROVAL_REQUIRED',
-              room: { ...joined.room, onlineCount: getRoomOnlineCount(roomId) },
+              room: enrichRoomWithPresence(joined.room),
               requestStatus: joined.requestStatus,
             });
             return;
@@ -1922,7 +1968,7 @@ wss.on('connection', (ws, req) => {
           ]);
           sendJson(ws, {
             type: 'ROOM_STATE',
-            room: { ...joined.room, onlineCount: onlineUsers.length },
+            room: enrichRoomWithPresence(joined.room),
             messages: joined.messages,
             resources: joined.resources,
             joinRequests: joined.joinRequests,
@@ -2295,6 +2341,11 @@ wss.on('connection', (ws, req) => {
       if (uSet) {
         uSet.delete(ws);
         if (uSet.size === 0) userSockets.delete(session.userId);
+      }
+      if (!hasOpenUserSocket(session.userId)) {
+        const now = Date.now();
+        updateUserLastSeen(session.userId, now).catch(() => {});
+        notifyUserPresenceChange(session.userId, false, now);
       }
     }
     detachSocketFromRoom(ws);

@@ -22,6 +22,8 @@ export interface FriendSummary {
   username: string;
   avatarUrl?: string;
   vibe?: string;
+  isOnline?: boolean;
+  lastSeen?: number;
 }
 
 export interface FriendRequestSummary extends FriendSummary {

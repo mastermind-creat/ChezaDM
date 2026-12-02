@@ -576,7 +576,9 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
           {/* Room Members */}
           <div>
             <p className={`text-xs font-semibold mb-3 ${t.muted}`}>
-              Members · {displayMembers.length} ({onlineUsers.length} online)
+              {currentRoom.isDirect
+                ? `Members · ${displayMembers.length}`
+                : `Members · ${displayMembers.length} (${onlineUsers.length} online)`}
             </p>
             <div className="space-y-2">
               {displayMembers.map((member) => {

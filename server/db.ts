@@ -157,6 +157,7 @@ export async function initDb(): Promise<void> {
           wa_bot_webhook TEXT NOT NULL DEFAULT '',
           wa_bot_api_key TEXT NOT NULL DEFAULT '',
           token_hash TEXT UNIQUE,
+          last_seen BIGINT NOT NULL DEFAULT 0,
           created_at BIGINT NOT NULL,
           updated_at BIGINT NOT NULL
         );
@@ -298,6 +299,7 @@ export async function initDb(): Promise<void> {
         ALTER TABLE users ADD COLUMN IF NOT EXISTS location TEXT NOT NULL DEFAULT '';
         ALTER TABLE users ADD COLUMN IF NOT EXISTS bio TEXT NOT NULL DEFAULT '';
         ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash TEXT NOT NULL DEFAULT '';
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS last_seen BIGINT NOT NULL DEFAULT 0;
         ALTER TABLE users ALTER COLUMN token_hash DROP NOT NULL;
         ALTER TABLE rooms ADD COLUMN IF NOT EXISTS is_broadcast INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE rooms ADD COLUMN IF NOT EXISTS requires_approval INTEGER NOT NULL DEFAULT 0;
@@ -374,6 +376,7 @@ export async function initDb(): Promise<void> {
         wa_bot_webhook TEXT NOT NULL DEFAULT '',
         wa_bot_api_key TEXT NOT NULL DEFAULT '',
         token_hash TEXT UNIQUE,
+        last_seen BIGINT NOT NULL DEFAULT 0,
         created_at BIGINT NOT NULL,
         updated_at BIGINT NOT NULL
       );
@@ -542,6 +545,9 @@ export async function initDb(): Promise<void> {
     }
     if (!userCols.some((c) => c.name === 'password_hash')) {
       sqliteDb.exec("ALTER TABLE users ADD COLUMN password_hash TEXT NOT NULL DEFAULT ''");
+    }
+    if (!userCols.some((c) => c.name === 'last_seen')) {
+      sqliteDb.exec('ALTER TABLE users ADD COLUMN last_seen BIGINT NOT NULL DEFAULT 0');
     }
     sqliteDb.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users(username_lower)');
 
@@ -824,6 +830,7 @@ function mapRoomRow(row: any): Room {
           username: row.direct_username || '',
           avatarUrl: row.direct_avatar_url || undefined,
           vibe: row.direct_vibe || '',
+          lastSeen: row.direct_last_seen ? Number(row.direct_last_seen) : undefined,
         }
       : undefined,
     creatorName: row.creator_name || undefined,
@@ -1306,6 +1313,7 @@ function mapFriendSummaryRow(row: any): FriendSummary {
     username: row.username || '',
     avatarUrl: row.avatar_url || undefined,
     vibe: row.vibe || '',
+    lastSeen: row.last_seen ? Number(row.last_seen) : undefined,
   };
 }
 
@@ -1324,13 +1332,14 @@ export async function listFriends(userId: string): Promise<FriendLists> {
             CASE WHEN f.user_a_id = ? THEN ub.name ELSE ua.name END AS name,
             CASE WHEN f.user_a_id = ? THEN ub.username ELSE ua.username END AS username,
             CASE WHEN f.user_a_id = ? THEN ub.avatar_url ELSE ua.avatar_url END AS avatar_url,
-            CASE WHEN f.user_a_id = ? THEN ub.vibe ELSE ua.vibe END AS vibe
+            CASE WHEN f.user_a_id = ? THEN ub.vibe ELSE ua.vibe END AS vibe,
+            CASE WHEN f.user_a_id = ? THEN ub.last_seen ELSE ua.last_seen END AS last_seen
      FROM friendships f
      INNER JOIN users ua ON ua.id = f.user_a_id
      INNER JOIN users ub ON ub.id = f.user_b_id
      WHERE (f.user_a_id = ? OR f.user_b_id = ?) AND f.status = 'ACCEPTED'
      ORDER BY LOWER(CASE WHEN f.user_a_id = ? THEN ub.name ELSE ua.name END)`,
-    [userId, userId, userId, userId, userId, userId, userId, userId]
+    [userId, userId, userId, userId, userId, userId, userId, userId, userId]
   );
   const incomingRows = await exec.all(
     `SELECT CASE WHEN f.requested_by = f.user_a_id THEN ua.id ELSE ub.id END AS id,
@@ -1502,13 +1511,14 @@ export async function getOrCreateFriendRoom(
               CASE WHEN r.direct_user_a = ? THEN direct_b.name ELSE direct_a.name END AS direct_name,
               CASE WHEN r.direct_user_a = ? THEN direct_b.username ELSE direct_a.username END AS direct_username,
               CASE WHEN r.direct_user_a = ? THEN direct_b.avatar_url ELSE direct_a.avatar_url END AS direct_avatar_url,
-              CASE WHEN r.direct_user_a = ? THEN direct_b.vibe ELSE direct_a.vibe END AS direct_vibe
+              CASE WHEN r.direct_user_a = ? THEN direct_b.vibe ELSE direct_a.vibe END AS direct_vibe,
+              CASE WHEN r.direct_user_a = ? THEN direct_b.last_seen ELSE direct_a.last_seen END AS direct_last_seen
        FROM rooms r
        LEFT JOIN users u ON u.id = r.created_by
        LEFT JOIN users direct_a ON direct_a.id = r.direct_user_a
        LEFT JOIN users direct_b ON direct_b.id = r.direct_user_b
        WHERE r.id = ?`,
-      [userId, userId, userId, userId, userId, directRoom.id]
+      [userId, userId, userId, userId, userId, userId, directRoom.id]
     );
     if (!roomRow) throw new Error('Could not load the friend chat.');
 
@@ -1615,13 +1625,14 @@ export async function attemptJoinRoom(
             CASE WHEN r.direct_user_a = ? THEN direct_b.name ELSE direct_a.name END AS direct_name,
             CASE WHEN r.direct_user_a = ? THEN direct_b.username ELSE direct_a.username END AS direct_username,
             CASE WHEN r.direct_user_a = ? THEN direct_b.avatar_url ELSE direct_a.avatar_url END AS direct_avatar_url,
-            CASE WHEN r.direct_user_a = ? THEN direct_b.vibe ELSE direct_a.vibe END AS direct_vibe
+            CASE WHEN r.direct_user_a = ? THEN direct_b.vibe ELSE direct_a.vibe END AS direct_vibe,
+            CASE WHEN r.direct_user_a = ? THEN direct_b.last_seen ELSE direct_a.last_seen END AS direct_last_seen
      FROM rooms r
      LEFT JOIN users u ON u.id = r.created_by
      LEFT JOIN users direct_a ON direct_a.id = r.direct_user_a
      LEFT JOIN users direct_b ON direct_b.id = r.direct_user_b
      WHERE r.id = ?`,
-    [userId, userId, userId, userId, userId, cleanId]
+    [userId, userId, userId, userId, userId, userId, cleanId]
   );
   if (!roomRow) return { status: 'NOT_FOUND' };
 
@@ -1944,13 +1955,14 @@ export async function getRoomWithMessages(
             CASE WHEN r.direct_user_a = ? THEN direct_b.name ELSE direct_a.name END AS direct_name,
             CASE WHEN r.direct_user_a = ? THEN direct_b.username ELSE direct_a.username END AS direct_username,
             CASE WHEN r.direct_user_a = ? THEN direct_b.avatar_url ELSE direct_a.avatar_url END AS direct_avatar_url,
-            CASE WHEN r.direct_user_a = ? THEN direct_b.vibe ELSE direct_a.vibe END AS direct_vibe
+            CASE WHEN r.direct_user_a = ? THEN direct_b.vibe ELSE direct_a.vibe END AS direct_vibe,
+            CASE WHEN r.direct_user_a = ? THEN direct_b.last_seen ELSE direct_a.last_seen END AS direct_last_seen
      FROM rooms r
      LEFT JOIN users u ON u.id = r.created_by
      LEFT JOIN users direct_a ON direct_a.id = r.direct_user_a
      LEFT JOIN users direct_b ON direct_b.id = r.direct_user_b
      WHERE r.id = ?`,
-    [userId, userId, userId, userId, userId, cleanId]
+    [userId, userId, userId, userId, userId, userId, cleanId]
   );
   if (!roomRow) return null;
   const now = Date.now();
@@ -1998,6 +2010,7 @@ export async function listUserRooms(userId: string): Promise<Room[]> {
             , CASE WHEN r.direct_user_a = ? THEN direct_b.username ELSE direct_a.username END AS direct_username
             , CASE WHEN r.direct_user_a = ? THEN direct_b.avatar_url ELSE direct_a.avatar_url END AS direct_avatar_url
             , CASE WHEN r.direct_user_a = ? THEN direct_b.vibe ELSE direct_a.vibe END AS direct_vibe
+            , CASE WHEN r.direct_user_a = ? THEN direct_b.last_seen ELSE direct_a.last_seen END AS direct_last_seen
      FROM rooms r
      INNER JOIN room_members rm ON rm.room_id = r.id
      LEFT JOIN users u ON u.id = r.created_by
@@ -2006,7 +2019,7 @@ export async function listUserRooms(userId: string): Promise<Room[]> {
      WHERE rm.user_id = ?
      ORDER BY r.created_at DESC
      LIMIT 25`,
-    [userId, userId, userId, userId, userId, userId]
+    [userId, userId, userId, userId, userId, userId, userId]
   );
   return rows.map((row) => ({ ...mapRoomRow(row), isMember: true }));
 }
@@ -3227,4 +3240,39 @@ export async function getPushSubscriptionsForUsers(
     auth: r.auth,
   }));
 }
+
+export async function updateUserLastSeen(userId: string, timestamp = Date.now()): Promise<number> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  await exec.run('UPDATE users SET last_seen = ? WHERE id = ?', [timestamp, userId]);
+  return timestamp;
+}
+
+export async function listUserPresencePeerIds(userId: string): Promise<string[]> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const [friendRows, directRows] = await Promise.all([
+    exec.all<{ peer_id: string }>(
+      `SELECT CASE WHEN user_a_id = ? THEN user_b_id ELSE user_a_id END AS peer_id
+       FROM friendships
+       WHERE (user_a_id = ? OR user_b_id = ?) AND status = 'ACCEPTED'`,
+      [userId, userId, userId]
+    ),
+    exec.all<{ peer_id: string }>(
+      `SELECT CASE WHEN direct_user_a = ? THEN direct_user_b ELSE direct_user_a END AS peer_id
+       FROM rooms
+       WHERE is_direct = 1 AND (direct_user_a = ? OR direct_user_b = ?)`,
+      [userId, userId, userId]
+    ),
+  ]);
+  const ids = new Set<string>();
+  for (const r of friendRows) {
+    if (r.peer_id && r.peer_id !== userId) ids.add(r.peer_id);
+  }
+  for (const r of directRows) {
+    if (r.peer_id && r.peer_id !== userId) ids.add(r.peer_id);
+  }
+  return Array.from(ids);
+}
+
 

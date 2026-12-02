@@ -40,7 +40,8 @@ import { LoadingScreen } from './LoadingScreen';
 import { Settings } from './Settings';
 import { NotificationCenter } from './NotificationCenter';
 import { PWAInstallButton } from './PWAInstallButton';
-import { getDefaultAvatarUrl } from '../utils/avatar';
+import { getDefaultAvatarUrl, resolveAvatarUrl } from '../utils/avatar';
+import { formatLastSeen } from '../utils/presence';
 
 const fileToBase64 = (file: File): Promise<string> => {
   return new Promise((resolve, reject) => {
@@ -52,32 +53,6 @@ const fileToBase64 = (file: File): Promise<string> => {
 };
 
 const getDefaultAvatar = (seed: string) => getDefaultAvatarUrl(seed);
-
-function getInitials(label: string): string {
-  const clean = label.replace(/^@+/, '').trim();
-  if (!clean) return '?';
-  const parts = clean.split(/[\s._-]+/).filter(Boolean);
-  if (parts.length >= 2) {
-    return (parts[0][0] + parts[1][0]).toUpperCase();
-  }
-  return clean.slice(0, 2).toUpperCase();
-}
-
-const FRIEND_AVATAR_TINTS = [
-  'bg-blue-500/15 text-[#007BFF]',
-  'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
-  'bg-indigo-500/15 text-indigo-600 dark:text-indigo-400',
-  'bg-amber-500/15 text-amber-600 dark:text-amber-400',
-  'bg-rose-500/15 text-rose-600 dark:text-rose-400',
-];
-
-function getFriendAvatarTint(seed: string): string {
-  let hash = 0;
-  for (let i = 0; i < seed.length; i++) {
-    hash = (hash * 31 + seed.charCodeAt(i)) | 0;
-  }
-  return FRIEND_AVATAR_TINTS[Math.abs(hash) % FRIEND_AVATAR_TINTS.length];
-}
 
 function formatConversationTimestamp(timestamp?: number): string {
   if (!timestamp) return '';
@@ -170,7 +145,13 @@ export const Home: React.FC = () => {
 
   const [avatarUrl, setAvatarUrl] = useState(() => getDefaultAvatar('guest'));
   const [customAvatar, setCustomAvatar] = useState(false);
+  const [nowTick, setNowTick] = useState(() => Date.now());
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowTick(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     if (!currentUser && !customAvatar) {
@@ -1069,13 +1050,18 @@ export const Home: React.FC = () => {
                     const unread = unreadByRoom[room.id] || 0;
                     const isActive = currentRoom?.id === room.id;
                     const online = room.onlineCount || 0;
+                    const isDirectOnline = Boolean(room.directParticipant?.isOnline);
                     const displayTitle = room.isDirect
                       ? room.directParticipant?.username
                         ? `@${room.directParticipant.username}`
                         : room.directParticipant?.name || room.name
                       : room.name;
                     const friendSeed =
-                      room.directParticipant?.name || room.directParticipant?.username || room.name;
+                      room.directParticipant?.username ||
+                      room.directParticipant?.id ||
+                      room.directParticipant?.name ||
+                      room.name;
+                    const directAvatarSrc = resolveAvatarUrl(room.directParticipant?.avatarUrl, friendSeed);
                     const formattedTime = formatConversationTimestamp(room.createdAt);
 
                     return (
@@ -1091,16 +1077,22 @@ export const Home: React.FC = () => {
                               : 'hover:bg-black/[0.03]'
                         }`}
                       >
-                        {/* Avatar: Initial for friends, Users icon for groups, Lock for private rooms + Online Dot */}
+                        {/* Avatar: Profile picture for friends, Users icon for groups, Lock for private rooms + Online Dot */}
                         <div className="relative shrink-0">
                           {room.isDirect ? (
-                            <div
-                              className={`w-12 h-12 rounded-full flex items-center justify-center font-bold text-sm ${getFriendAvatarTint(
-                                friendSeed
-                              )}`}
-                            >
-                              {getInitials(friendSeed)}
-                            </div>
+                            <img
+                              src={directAvatarSrc}
+                              width={48}
+                              height={48}
+                              referrerPolicy="no-referrer"
+                              alt={displayTitle}
+                              onError={(e) => {
+                                if (e.currentTarget.dataset.fallbackApplied) return;
+                                e.currentTarget.dataset.fallbackApplied = '1';
+                                e.currentTarget.src = getDefaultAvatarUrl(friendSeed);
+                              }}
+                              className={`w-12 h-12 rounded-full object-cover ${t.surface}`}
+                            />
                           ) : (
                             <div
                               className={`w-12 h-12 rounded-full flex items-center justify-center ${
@@ -1125,6 +1117,22 @@ export const Home: React.FC = () => {
                                 t.isDark ? 'ring-[#0B111E]' : 'ring-white'
                               }`}
                             />
+                          ) : room.isDirect ? (
+                            isDirectOnline ? (
+                              <span
+                                title="Online"
+                                className={`absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full bg-emerald-500 ring-2 ${
+                                  t.isDark ? 'ring-[#0B111E]' : 'ring-white'
+                                }`}
+                              />
+                            ) : (
+                              <span
+                                title={formatLastSeen(room.directParticipant?.lastSeen, nowTick)}
+                                className={`absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full ${
+                                  t.isDark ? 'bg-slate-600 ring-[#0B111E]' : 'bg-slate-300 ring-white'
+                                } ring-2`}
+                              />
+                            )
                           ) : online > 0 ? (
                             <span
                               title={`${online} online`}
@@ -1161,25 +1169,29 @@ export const Home: React.FC = () => {
 
                           <div className="flex items-center justify-between gap-2 mt-0.5">
                             <p className={`text-xs ${t.muted} flex items-center gap-1.5 tabular-nums truncate`}>
-                              <span>{online} online</span>
-                              <span aria-hidden="true">·</span>
-                              <span>
-                                {room.isDirect
-                                  ? 'Friend · 48h expiry'
-                                  : room.type === RoomType.PRIVATE
-                                    ? 'Private'
-                                    : 'Group'}
-                              </span>
-                              {!room.isDirect && (
+                              {room.isDirect ? (
                                 <>
+                                  <span className={isDirectOnline ? 'text-emerald-500 font-medium' : undefined}>
+                                    {isDirectOnline
+                                      ? 'Online'
+                                      : formatLastSeen(room.directParticipant?.lastSeen, nowTick)}
+                                  </span>
+                                  <span aria-hidden="true">·</span>
+                                  <span>Friend · 48h expiry</span>
+                                </>
+                              ) : (
+                                <>
+                                  <span>{online} online</span>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{room.type === RoomType.PRIVATE ? 'Private' : 'Group'}</span>
                                   <span aria-hidden="true">·</span>
                                   <span className="font-mono">{room.id}</span>
-                                </>
-                              )}
-                              {room.isBroadcast && (
-                                <>
-                                  <span aria-hidden="true">·</span>
-                                  <span className="text-rose-500 font-semibold">Live</span>
+                                  {room.isBroadcast && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="text-rose-500 font-semibold">Live</span>
+                                    </>
+                                  )}
                                 </>
                               )}
                             </p>

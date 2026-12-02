@@ -24,6 +24,7 @@ import {
   Loader2,
   Mic,
   MessageCircle,
+  MoreVertical,
   Paperclip,
   Pause,
   Pencil,
@@ -77,6 +78,7 @@ import {
 import { THEMES, BOTS, getChatBgStyle } from '../constants';
 import { SOUNDBOARD_EFFECTS, playSoundEffect } from '../utils/soundEffects';
 import { getDefaultAvatarUrl } from '../utils/avatar';
+import { formatLastSeen } from '../utils/presence';
 import { formatFileSize, uploadMediaFile } from '../utils/mediaUpload';
 import { MatrixBackground } from './MatrixBackground';
 import { StarfieldBackground } from './StarfieldBackground';
@@ -305,6 +307,8 @@ export const ChatRoom: React.FC = () => {
   const [replyTo, setReplyTo] = useState<Message | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [reactionPickerId, setReactionPickerId] = useState<string | null>(null);
+  const [mobileActionMsgId, setMobileActionMsgId] = useState<string | null>(null);
+  const [swipeReplyState, setSwipeReplyState] = useState<{ msgId: string; offset: number } | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; msg: Message } | null>(null);
   const [imageToEdit, setImageToEdit] = useState<{ id: string; content: string } | null>(null);
   const [editPrompt, setEditPrompt] = useState('');
@@ -336,6 +340,15 @@ export const ChatRoom: React.FC = () => {
   const stopVoiceRecordingRef = useRef<(cancel?: boolean) => void>(() => {});
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const swipeOffsetRef = useRef<{ msgId: string; offset: number } | null>(null);
+  const touchGestureRef = useRef<{
+    msgId: string;
+    startX: number;
+    startY: number;
+    mode: 'pending' | 'swipe' | 'scroll' | 'longpress';
+    longPressTimer: number | null;
+  } | null>(null);
+  const lastTouchLongPressRef = useRef(0);
   const MAX_TEXTAREA_HEIGHT = 160;
 
   const resizeTextarea = useCallback(() => {
@@ -404,11 +417,30 @@ export const ChatRoom: React.FC = () => {
   useEffect(() => {
     const hasTimer = messages.some((m) => m.type === MessageType.TIMER && !m.isDeleted);
     const hasExpiring = messages.some((m) => typeof m.expiresAt === 'number');
-    if (!hasTimer && !hasExpiring) return;
-    const intervalMs = hasTimer ? 1000 : 5000;
+    const isDirectRoom = Boolean(currentRoom?.isDirect);
+    if (!hasTimer && !hasExpiring && !isDirectRoom) return;
+    const intervalMs = hasTimer ? 1000 : hasExpiring ? 5000 : 30_000;
     const timer = window.setInterval(() => setNowTick(Date.now()), intervalMs);
     return () => window.clearInterval(timer);
-  }, [messages]);
+  }, [messages, currentRoom?.isDirect]);
+
+  useEffect(() => {
+    setMobileActionMsgId(null);
+    setSwipeReplyState(null);
+    swipeOffsetRef.current = null;
+    if (touchGestureRef.current?.longPressTimer) {
+      window.clearTimeout(touchGestureRef.current.longPressTimer);
+    }
+    touchGestureRef.current = null;
+  }, [currentRoom?.id]);
+
+  useEffect(() => {
+    return () => {
+      if (touchGestureRef.current?.longPressTimer) {
+        window.clearTimeout(touchGestureRef.current.longPressTimer);
+      }
+    };
+  }, []);
 
   const pinnedMessages = useMemo(
     () => messages.filter((m) => m.isPinned && !m.isDeleted),
@@ -930,10 +962,13 @@ export const ChatRoom: React.FC = () => {
     setReplyTo(msg);
     setEditingId(null);
     setContextMenu(null);
+    setMobileActionMsgId(null);
   };
 
   const handleShareMessage = async (msg: Message) => {
     if (msg.isDeleted || msg.type !== MessageType.TEXT) return;
+    setContextMenu(null);
+    setMobileActionMsgId(null);
     const senderLabel = msg.senderUsername ? `@${msg.senderUsername}` : msg.senderName;
     const text = `${senderLabel}: ${msg.content}`;
     try {
@@ -1741,9 +1776,26 @@ export const ChatRoom: React.FC = () => {
               ) : (
                 <WifiOff className="w-3.5 h-3.5 text-amber-500 shrink-0" />
               )}
-              <span className="tabular-nums truncate">
-                {wsConnected ? `${onlineCount} online` : 'Reconnecting...'}
-              </span>
+              {(() => {
+                if (!wsConnected) {
+                  return <span className="tabular-nums truncate">Reconnecting...</span>;
+                }
+                if (currentRoom?.isDirect) {
+                  const isPeerOnline = Boolean(
+                    currentRoom.directParticipant?.isOnline ||
+                      (currentRoom.directParticipant?.id &&
+                        onlineUsers.some((u) => u.id === currentRoom.directParticipant?.id))
+                  );
+                  return isPeerOnline ? (
+                    <span className="text-emerald-500 font-medium truncate">Online</span>
+                  ) : (
+                    <span className="tabular-nums truncate">
+                      {formatLastSeen(currentRoom.directParticipant?.lastSeen, nowTick)}
+                    </span>
+                  );
+                }
+                return <span className="tabular-nums truncate">{onlineCount} online</span>;
+              })()}
               <span aria-hidden="true" className="hidden sm:inline">
                 ·
               </span>
@@ -1984,9 +2036,10 @@ export const ChatRoom: React.FC = () => {
       <div
         ref={scrollContainerRef}
         onScroll={handleScroll}
-        className="flex-1 min-h-0 min-w-0 overflow-y-auto px-3 sm:px-6 py-3 sm:py-6 z-10 scroll-smooth relative"
+        className="flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden px-3 sm:px-6 py-3 sm:py-6 z-10 scroll-smooth relative"
         onClick={() => {
           setContextMenu(null);
+          setMobileActionMsgId(null);
           setShowAttachMenu(false);
           setShowSoundboard(false);
           setShowEmojiPicker(false);
@@ -2098,6 +2151,11 @@ export const ChatRoom: React.FC = () => {
             ? `${isSamePrev ? 'rounded-tr-md' : 'rounded-tr-sm'} ${isSameNext ? 'rounded-br-md' : ''}`
             : `${isSamePrev ? 'rounded-tl-md' : 'rounded-tl-sm'} ${isSameNext ? 'rounded-bl-md' : ''}`;
 
+          const isMobileActionsOpen = mobileActionMsgId === msg.id;
+          const isSwiping = swipeReplyState?.msgId === msg.id;
+          const swipeOffset = isSwiping ? swipeReplyState.offset : 0;
+          const swipeReady = isSwiping && swipeOffset <= -52;
+
           return (
             <motion.div
               id={`msg-${msg.id}`}
@@ -2105,21 +2163,164 @@ export const ChatRoom: React.FC = () => {
               initial={shouldAnimateEnter ? { opacity: 0, y: 10, scale: 0.98 } : false}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               transition={{ duration: 0.18, ease: 'easeOut' }}
-              className={`flex w-full ${isMe ? 'justify-end' : 'justify-start'} ${
+              className={`relative flex w-full ${isMe ? 'justify-end' : 'justify-start'} ${
                 isSamePrev ? 'mt-1' : idx === 0 ? '' : 'mt-3.5'
               } group/msg`}
             >
+              {isSwiping && swipeOffset < -8 && !msg.isDeleted && (
+                <div
+                  aria-hidden="true"
+                  className={`sm:hidden absolute right-1 top-1/2 w-8 h-8 rounded-full flex items-center justify-center transition-colors pointer-events-none ${
+                    swipeReady
+                      ? 'bg-[#007BFF] text-white shadow-md'
+                      : `${t.surface} border ${t.border} ${t.muted}`
+                  }`}
+                  style={{
+                    opacity: Math.min(1, Math.abs(swipeOffset) / 48),
+                    transform: `translateY(-50%) scale(${0.75 + 0.25 * Math.min(1, Math.abs(swipeOffset) / 52)})`,
+                  }}
+                >
+                  <Reply className="w-4 h-4" />
+                </div>
+              )}
+
               <div
-                className={`max-w-[85%] sm:max-w-[70%] flex flex-col ${isMe ? 'items-end' : 'items-start'}`}
+                style={{
+                  transform: isSwiping ? `translateX(${swipeOffset}px)` : undefined,
+                  WebkitTouchCallout: 'none',
+                }}
+                className={`max-w-[85%] sm:max-w-[70%] flex flex-col ${
+                  isMe ? 'items-end' : 'items-start'
+                } select-none sm:select-text ${isSwiping ? '' : 'transition-transform duration-150'}`}
+                onTouchStart={(e) => {
+                  if (e.touches.length !== 1) return;
+                  const target = e.target as HTMLElement | null;
+                  if (target?.closest('input, audio, video')) return;
+                  if (touchGestureRef.current?.longPressTimer) {
+                    window.clearTimeout(touchGestureRef.current.longPressTimer);
+                  }
+                  const touch = e.touches[0];
+                  const gesture = {
+                    msgId: msg.id,
+                    startX: touch.clientX,
+                    startY: touch.clientY,
+                    mode: 'pending' as 'pending' | 'swipe' | 'scroll' | 'longpress',
+                    longPressTimer: null as number | null,
+                  };
+                  gesture.longPressTimer = window.setTimeout(() => {
+                    if (touchGestureRef.current !== gesture || gesture.mode !== 'pending') return;
+                    gesture.mode = 'longpress';
+                    gesture.longPressTimer = null;
+                    lastTouchLongPressRef.current = Date.now();
+                    setMobileActionMsgId(msg.id);
+                    setReactionPickerId(null);
+                    setContextMenu(null);
+                    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+                      navigator.vibrate(15);
+                    }
+                  }, 420);
+                  touchGestureRef.current = gesture;
+                }}
+                onTouchMove={(e) => {
+                  const gesture = touchGestureRef.current;
+                  if (!gesture || gesture.msgId !== msg.id || e.touches.length !== 1) return;
+                  const touch = e.touches[0];
+                  const dx = touch.clientX - gesture.startX;
+                  const dy = touch.clientY - gesture.startY;
+
+                  if (gesture.mode === 'pending') {
+                    if (Math.abs(dy) > 10 && Math.abs(dy) >= Math.abs(dx)) {
+                      if (gesture.longPressTimer) {
+                        window.clearTimeout(gesture.longPressTimer);
+                        gesture.longPressTimer = null;
+                      }
+                      gesture.mode = 'scroll';
+                      return;
+                    }
+                    if (dx < -12 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+                      if (gesture.longPressTimer) {
+                        window.clearTimeout(gesture.longPressTimer);
+                        gesture.longPressTimer = null;
+                      }
+                      if (msg.isDeleted) {
+                        gesture.mode = 'scroll';
+                        return;
+                      }
+                      gesture.mode = 'swipe';
+                    } else if (Math.hypot(dx, dy) > 12) {
+                      if (gesture.longPressTimer) {
+                        window.clearTimeout(gesture.longPressTimer);
+                        gesture.longPressTimer = null;
+                      }
+                      gesture.mode = 'scroll';
+                      return;
+                    }
+                  }
+
+                  if (gesture.mode === 'swipe') {
+                    const raw = Math.min(0, dx + 12);
+                    const damped = raw < -56 ? -56 + (raw + 56) * 0.35 : raw;
+                    const offset = Math.max(-76, Math.min(0, damped));
+                    const next = { msgId: msg.id, offset };
+                    swipeOffsetRef.current = next;
+                    setSwipeReplyState(next);
+                  }
+                }}
+                onTouchEnd={() => {
+                  const gesture = touchGestureRef.current;
+                  if (gesture?.longPressTimer) {
+                    window.clearTimeout(gesture.longPressTimer);
+                  }
+                  if (
+                    gesture?.mode === 'swipe' &&
+                    !msg.isDeleted &&
+                    swipeOffsetRef.current?.msgId === msg.id &&
+                    swipeOffsetRef.current.offset <= -52
+                  ) {
+                    handleReply(msg);
+                    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+                      navigator.vibrate(12);
+                    }
+                    window.setTimeout(() => textareaRef.current?.focus(), 40);
+                  }
+                  touchGestureRef.current = null;
+                  swipeOffsetRef.current = null;
+                  setSwipeReplyState(null);
+                }}
+                onTouchCancel={() => {
+                  const gesture = touchGestureRef.current;
+                  if (gesture?.longPressTimer) {
+                    window.clearTimeout(gesture.longPressTimer);
+                  }
+                  touchGestureRef.current = null;
+                  swipeOffsetRef.current = null;
+                  setSwipeReplyState(null);
+                }}
                 onContextMenu={(e) => {
                   e.preventDefault();
+                  const isTouchContext =
+                    Date.now() - lastTouchLongPressRef.current < 1200 ||
+                    (typeof window !== 'undefined' &&
+                      typeof window.matchMedia === 'function' &&
+                      window.matchMedia('(pointer: coarse)').matches);
+                  if (isTouchContext) {
+                    setMobileActionMsgId(msg.id);
+                    setContextMenu(null);
+                    return;
+                  }
                   setContextMenu({ x: e.clientX, y: e.clientY, msg });
                 }}
               >
                 <div
                   className={`relative px-4 py-3 rounded-2xl transition-shadow duration-300 ${
                     isMe ? t.bubbleMe : t.bubbleThem
-                  } ${bubbleCornerClass} ${highlightedMsgId === msg.id ? 'ring-2 ring-amber-400 shadow-lg' : ''}`}
+                  } ${bubbleCornerClass} ${
+                    highlightedMsgId === msg.id
+                      ? 'ring-2 ring-amber-400 shadow-lg'
+                      : isMobileActionsOpen
+                        ? 'ring-2 ring-[#007BFF]/60 shadow-md sm:ring-0 sm:shadow-none'
+                        : ''
+                  }`}
                 >
                   {!isMe && !isSamePrev && (
                     <div className="flex items-center gap-1.5 mb-1">
@@ -2246,10 +2447,19 @@ export const ChatRoom: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="mt-1 flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover/msg:opacity-100 focus-within:opacity-100 transition-opacity">
+                <div
+                  className={`mt-1 flex-wrap items-center gap-1 transition-opacity ${
+                    isMobileActionsOpen
+                      ? 'flex opacity-100 animate-pop-in'
+                      : 'hidden sm:flex sm:opacity-0 sm:group-hover/msg:opacity-100 focus-within:opacity-100'
+                  }`}
+                >
                   <button
                     type="button"
-                    onClick={() => handleReply(msg)}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      handleReply(msg);
+                    }}
                     disabled={msg.isDeleted}
                     aria-label="Reply to message"
                     className={`min-w-[36px] min-h-[36px] px-2 rounded-lg flex items-center justify-center gap-1 ${t.muted} hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-40`}
@@ -2273,7 +2483,11 @@ export const ChatRoom: React.FC = () => {
                         <span className="text-[10px] font-medium">React</span>
                       </button>
                       {reactionPickerId === msg.id && (
-                        <div className={`absolute bottom-full left-0 z-30 mb-1 flex items-center gap-0.5 p-1 rounded-xl ${t.card} border ${t.border} shadow-lg`}>
+                        <div
+                          className={`absolute bottom-full ${
+                            isMe ? 'right-0' : 'left-0'
+                          } z-30 mb-1 flex items-center gap-0.5 p-1 rounded-xl ${t.card} border ${t.border} shadow-lg`}
+                        >
                           {REACTION_ITEMS.map((item) => (
                             <button
                               key={item.key}
@@ -2284,6 +2498,7 @@ export const ChatRoom: React.FC = () => {
                                 event.stopPropagation();
                                 addReaction(msg.id, item.key);
                                 setReactionPickerId(null);
+                                setMobileActionMsgId(null);
                               }}
                               className="min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/5"
                             >
@@ -2297,7 +2512,11 @@ export const ChatRoom: React.FC = () => {
                   {canForward && (
                     <button
                       type="button"
-                      onClick={() => setForwardMsg(msg)}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setMobileActionMsgId(null);
+                        setForwardMsg(msg);
+                      }}
                       aria-label="Forward message"
                       className={`min-w-[36px] min-h-[36px] px-2 rounded-lg flex items-center justify-center gap-1 ${t.muted} hover:bg-black/5 dark:hover:bg-white/5`}
                     >
@@ -2308,12 +2527,30 @@ export const ChatRoom: React.FC = () => {
                   {!msg.isDeleted && msg.type === MessageType.TEXT && (
                     <button
                       type="button"
-                      onClick={() => handleShareMessage(msg)}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        handleShareMessage(msg);
+                      }}
                       aria-label="Share message"
                       className={`min-w-[36px] min-h-[36px] px-2 rounded-lg flex items-center justify-center gap-1 ${t.muted} hover:bg-black/5 dark:hover:bg-white/5`}
                     >
                       <Share2 className="w-3.5 h-3.5" />
                       <span className="text-[10px] font-medium">Share</span>
+                    </button>
+                  )}
+                  {isMobileActionsOpen && (
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        const rect = event.currentTarget.getBoundingClientRect();
+                        setMobileActionMsgId(null);
+                        setContextMenu({ x: rect.left, y: rect.top, msg });
+                      }}
+                      aria-label="More message actions"
+                      className={`sm:hidden min-w-[36px] min-h-[36px] px-2 rounded-lg flex items-center justify-center ${t.muted} hover:bg-black/5 dark:hover:bg-white/5`}
+                    >
+                      <MoreVertical className="w-3.5 h-3.5" />
                     </button>
                   )}
                 </div>
@@ -2450,6 +2687,15 @@ export const ChatRoom: React.FC = () => {
                 <span>Forward</span>
               </button>
             )}
+          {!contextMenu.msg.isDeleted && contextMenu.msg.type === MessageType.TEXT && (
+            <button
+              onClick={() => handleShareMessage(contextMenu.msg)}
+              className={`w-full text-left px-3 py-2.5 text-xs font-medium ${t.text} hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors flex items-center gap-2.5`}
+            >
+              <Share2 className="w-4 h-4" />
+              <span>Share</span>
+            </button>
+          )}
           {contextMenu.msg.senderId === currentUser?.id && !contextMenu.msg.isDeleted && (
             <button
               onClick={() => {
