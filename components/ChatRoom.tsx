@@ -2192,81 +2192,114 @@ export const ChatRoom: React.FC = () => {
             }}
             className="text-left min-w-0 rounded-xl px-2 py-1 hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
           >
-            <div className="flex items-center gap-2 min-w-0">
-              {currentRoom?.isDirect && (
-                <img
-                  src={
-                    currentRoom.directParticipant?.avatarUrl ||
-                    getDefaultAvatarUrl(
-                      currentRoom.directParticipant?.username ||
-                        currentRoom.directParticipant?.id ||
-                        currentRoom.name
-                    )
-                  }
-                  width={32}
-                  height={32}
-                  alt=""
-                  className="w-8 h-8 rounded-full object-cover shrink-0 bg-slate-200"
-                />
-              )}
-              <h1 className={`font-bold text-sm sm:text-base ${t.text} truncate`}>
-                {currentRoom?.isDirect && currentRoom.directParticipant?.username
-                  ? `@${currentRoom.directParticipant.username}`
-                  : currentRoom?.name}
-              </h1>
-              {currentRoom?.isBroadcast && (
-                <span
-                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-500 shrink-0"
-                  title="Live broadcast"
-                >
-                  <span className="relative flex h-2 w-2">
-                    <span className="animate-ping motion-reduce:animate-none absolute inline-flex h-full w-full rounded-full bg-rose-500 opacity-75" />
-                    <span className="relative inline-flex rounded-full h-2 w-2 bg-rose-500" />
-                  </span>
-                  <span>Live</span>
-                </span>
-              )}
-            </div>
-            <div className={`flex items-center gap-1.5 text-xs ${t.muted}`}>
-              {isLoadingRoom ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#007BFF] shrink-0" />
-              ) : wsConnected ? (
-                <Wifi className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-              ) : (
-                <WifiOff className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-              )}
-              {(() => {
-                if (isLoadingRoom) {
-                  return <span className="text-[#007BFF] font-medium truncate">Loading messages...</span>;
-                }
-                if (!wsConnected) {
-                  return <span className="tabular-nums truncate">Reconnecting...</span>;
-                }
-                if (currentRoom?.isDirect) {
-                  const isPeerOnline = Boolean(
-                    currentRoom.directParticipant?.isOnline ||
-                      (currentRoom.directParticipant?.id &&
-                        onlineUsers.some((u) => u.id === currentRoom.directParticipant?.id))
-                  );
-                  return isPeerOnline ? (
-                    <span className="text-emerald-500 font-medium truncate">Online</span>
-                  ) : (
-                    <span className="tabular-nums truncate">
-                      {formatLastSeen(currentRoom.directParticipant?.lastSeen, nowTick)}
+            {(() => {
+              const isDirectPeerOnline = Boolean(
+                currentRoom?.isDirect &&
+                  (currentRoom.directParticipant?.isOnline ||
+                    (currentRoom.directParticipant?.id &&
+                      onlineUsers.some((u) => u.id === currentRoom.directParticipant?.id)))
+              );
+              return (
+                <>
+                  <div className="flex items-center gap-2 min-w-0">
+                    {currentRoom?.isDirect && (
+                      <div className="relative shrink-0">
+                        <img
+                          src={
+                            currentRoom.directParticipant?.avatarUrl ||
+                            getDefaultAvatarUrl(
+                              currentRoom.directParticipant?.username ||
+                                currentRoom.directParticipant?.id ||
+                                currentRoom.name
+                            )
+                          }
+                          width={32}
+                          height={32}
+                          alt=""
+                          className="w-8 h-8 rounded-full object-cover bg-slate-200"
+                        />
+                        <span
+                          title={
+                            isDirectPeerOnline
+                              ? 'Online'
+                              : formatLastSeen(currentRoom.directParticipant?.lastSeen, nowTick)
+                          }
+                          className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ${
+                            t.isDark ? 'ring-[#0B111E]' : 'ring-white'
+                          } ${
+                            isDirectPeerOnline
+                              ? 'bg-emerald-500'
+                              : t.isDark
+                                ? 'bg-slate-600'
+                                : 'bg-slate-300'
+                          }`}
+                        />
+                      </div>
+                    )}
+                    <h1 className={`font-bold text-sm sm:text-base ${t.text} truncate`}>
+                      {currentRoom?.isDirect && currentRoom.directParticipant?.username
+                        ? `@${currentRoom.directParticipant.username}`
+                        : currentRoom?.name}
+                    </h1>
+                    {currentRoom?.isBroadcast && (
+                      <span
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-500 shrink-0"
+                        title="Live broadcast"
+                      >
+                        <span className="relative flex h-2 w-2">
+                          <span className="animate-ping motion-reduce:animate-none absolute inline-flex h-full w-full rounded-full bg-rose-500 opacity-75" />
+                          <span className="relative inline-flex rounded-full h-2 w-2 bg-rose-500" />
+                        </span>
+                        <span>Live</span>
+                      </span>
+                    )}
+                  </div>
+                  <div className={`flex items-center gap-1.5 text-xs ${t.muted}`}>
+                    {isLoadingRoom ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#007BFF] shrink-0" />
+                    ) : wsConnected ? (
+                      <Wifi className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                    ) : (
+                      <WifiOff className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    )}
+                    {(() => {
+                      if (isLoadingRoom) {
+                        return (
+                          <span className="text-[#007BFF] font-medium truncate">
+                            Loading messages...
+                          </span>
+                        );
+                      }
+                      if (currentRoom?.isDirect) {
+                        if (isDirectPeerOnline) {
+                          return <span className="text-emerald-500 font-medium truncate">Online</span>;
+                        }
+                        if (!wsConnected) {
+                          return <span className="tabular-nums truncate">Reconnecting...</span>;
+                        }
+                        return (
+                          <span className="tabular-nums truncate">
+                            {formatLastSeen(currentRoom.directParticipant?.lastSeen, nowTick)}
+                          </span>
+                        );
+                      }
+                      if (!wsConnected) {
+                        return <span className="tabular-nums truncate">Reconnecting...</span>;
+                      }
+                      return <span className="tabular-nums truncate">{onlineCount} online</span>;
+                    })()}
+                    <span aria-hidden="true" className="hidden sm:inline">
+                      ·
                     </span>
-                  );
-                }
-                return <span className="tabular-nums truncate">{onlineCount} online</span>;
-              })()}
-              <span aria-hidden="true" className="hidden sm:inline">
-                ·
-              </span>
-              {currentRoom?.isDirect ? (
-                <span className="hidden sm:inline">48h message expiry</span>
-              ) : (
-                <span className="font-mono hidden sm:inline">{currentRoom?.id}</span>
-              )}
-            </div>
+                    {currentRoom?.isDirect ? (
+                      <span className="hidden sm:inline">48h message expiry</span>
+                    ) : (
+                      <span className="font-mono hidden sm:inline">{currentRoom?.id}</span>
+                    )}
+                  </div>
+                </>
+              );
+            })()}
           </button>
         </div>
 

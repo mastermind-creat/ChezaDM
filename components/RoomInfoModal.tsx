@@ -16,6 +16,7 @@ import {
 import { useApp } from '../context/AppContext';
 import { THEMES } from '../constants';
 import { getDefaultAvatarUrl } from '../utils/avatar';
+import { formatLastSeen } from '../utils/presence';
 import { MessageType, TriviaData } from '../types';
 
 interface RoomInfoModalProps {
@@ -243,6 +244,7 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
           vibe: u.vibe,
           isCreator: currentRoom.createdBy === u.id,
           isAdmin: currentRoom.adminIds.includes(u.id),
+          isOnline: true,
         }));
   const memberIdSet = new Set(displayMembers.map((m) => m.id));
   const invitableFriends = friends.filter((f) => !memberIdSet.has(f.id));
@@ -582,7 +584,8 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
             </p>
             <div className="space-y-2">
               {displayMembers.map((member) => {
-                const isOnline = onlineIdSet.has(member.id);
+                const isOnline = Boolean(member.isOnline || onlineIdSet.has(member.id));
+                const statusLabel = isOnline ? 'Online' : formatLastSeen(member.lastSeen);
                 return (
                   <div
                     key={member.id}
@@ -601,18 +604,24 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
                           alt={member.name}
                           className="w-9 h-9 rounded-xl object-cover bg-slate-200"
                         />
-                        {isOnline && (
-                          <span
-                            title="Online now"
-                            className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-emerald-500 border-2 border-white dark:border-slate-900"
-                          />
-                        )}
+                        <span
+                          title={statusLabel}
+                          className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 ${
+                            t.isDark ? 'border-slate-900' : 'border-white'
+                          } ${isOnline ? 'bg-emerald-500' : 'bg-slate-400'}`}
+                        />
                       </div>
                       <div className="min-w-0">
                         <p className={`text-sm font-semibold truncate ${t.text}`}>{member.name}</p>
-                        <p className={`text-[11px] truncate ${t.muted}`}>
-                          {member.username ? `@${member.username}` : member.id}
-                          {member.vibe ? ` · ${member.vibe}` : ''}
+                        <p className={`text-[11px] truncate ${t.muted} flex items-center gap-1.5 tabular-nums`}>
+                          <span className={isOnline ? 'text-emerald-500 font-medium' : undefined}>
+                            {statusLabel}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span className="truncate">
+                            {member.username ? `@${member.username}` : member.id}
+                            {member.vibe ? ` · ${member.vibe}` : ''}
+                          </span>
                         </p>
                       </div>
                     </div>
@@ -620,8 +629,6 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
                       <span className="text-xs font-semibold text-[#007BFF] shrink-0">Creator</span>
                     ) : member.isAdmin ? (
                       <span className="text-xs font-medium text-[#007BFF] shrink-0">Admin</span>
-                    ) : isOnline ? (
-                      <span className="text-[11px] font-medium text-emerald-500 shrink-0">Online</span>
                     ) : null}
                   </div>
                 );

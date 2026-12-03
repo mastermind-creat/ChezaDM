@@ -39,6 +39,8 @@ export interface ChatUserProfile {
   location?: string;
   vibe?: string;
   isAnonymous: boolean;
+  isOnline?: boolean;
+  lastSeen?: number;
 }
 
 export interface RoomReadReceipt {
@@ -57,6 +59,8 @@ export interface RoomMemberSummary {
   vibe?: string;
   isCreator: boolean;
   isAdmin: boolean;
+  isOnline?: boolean;
+  lastSeen?: number;
 }
 
 export enum MessageType {

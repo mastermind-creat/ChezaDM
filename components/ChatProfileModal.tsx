@@ -4,6 +4,7 @@ import { useApp } from '../context/AppContext';
 import type { ChatUserProfile } from '../types';
 import { THEMES } from '../constants';
 import { getDefaultAvatarUrl } from '../utils/avatar';
+import { formatLastSeen } from '../utils/presence';
 
 interface ChatProfileModalProps {
   roomId: string;
@@ -14,6 +15,8 @@ interface ChatProfileModalProps {
 export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({ roomId, userId, onClose }) => {
   const {
     currentUser,
+    currentRoom,
+    roomMembers,
     getChatProfile,
     friends,
     incomingFriendRequests,
@@ -51,7 +54,20 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({ roomId, user
   }, [getChatProfile, roomId, userId]);
 
   const isSelf = profile?.id === currentUser?.id;
-  const isFriend = friends.some((friend) => friend.id === profile?.id);
+  const matchedFriend = friends.find((friend) => friend.id === (profile?.id || userId));
+  const matchedMember = roomMembers.find((member) => member.id === (profile?.id || userId));
+  const matchedDirect =
+    currentRoom?.id === roomId &&
+    currentRoom.isDirect &&
+    currentRoom.directParticipant?.id === (profile?.id || userId)
+      ? currentRoom.directParticipant
+      : undefined;
+  const liveIsOnline =
+    matchedDirect?.isOnline ?? matchedMember?.isOnline ?? matchedFriend?.isOnline ?? profile?.isOnline ?? false;
+  const liveLastSeen = liveIsOnline
+    ? undefined
+    : (matchedDirect?.lastSeen ?? matchedMember?.lastSeen ?? matchedFriend?.lastSeen ?? profile?.lastSeen);
+  const isFriend = Boolean(matchedFriend);
   const hasIncomingRequest = incomingFriendRequests.some((request) => request.id === profile?.id);
   const hasOutgoingRequest = outgoingFriendRequests.some((request) => request.id === profile?.id);
   const canSendRequest = Boolean(currentUser && !currentUser.isAnonymous && profile?.username);
@@ -105,19 +121,34 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({ roomId, user
             <p className="py-6 text-sm text-rose-500">{error}</p>
           ) : profile ? (
             <>
-              <img
-                src={
-                  profile.avatarUrl ||
-                  getDefaultAvatarUrl(profile.username || profile.id || profile.name || 'guest')
-                }
-                width={80}
-                height={80}
-                alt={profile.name}
-                className="w-20 h-20 rounded-full object-cover mx-auto border-4 border-white/70 dark:border-slate-800 shadow-md bg-slate-200"
-              />
+              <div className="relative inline-block mx-auto">
+                <img
+                  src={
+                    profile.avatarUrl ||
+                    getDefaultAvatarUrl(profile.username || profile.id || profile.name || 'guest')
+                  }
+                  width={80}
+                  height={80}
+                  alt={profile.name}
+                  className="w-20 h-20 rounded-full object-cover border-4 border-white/70 dark:border-slate-800 shadow-md bg-slate-200"
+                />
+                {!isSelf && (
+                  <span
+                    title={liveIsOnline ? 'Online' : formatLastSeen(liveLastSeen)}
+                    className={`absolute bottom-1 right-1 w-4 h-4 rounded-full ring-2 ${
+                      t.isDark ? 'ring-[#0F172A]' : 'ring-white'
+                    } ${liveIsOnline ? 'bg-emerald-500' : 'bg-slate-400'}`}
+                  />
+                )}
+              </div>
               <p className={`mt-4 text-lg font-bold ${t.text}`}>{profile.name}</p>
               {profile.username && (
                 <p className="text-sm font-semibold text-[#007BFF]">@{profile.username}</p>
+              )}
+              {!isSelf && (
+                <p className={`mt-1 text-xs tabular-nums ${liveIsOnline ? 'text-emerald-500 font-medium' : t.muted}`}>
+                  {liveIsOnline ? 'Online' : formatLastSeen(liveLastSeen)}
+                </p>
               )}
               {profile.vibe && <p className={`mt-2 text-sm ${t.muted}`}>{profile.vibe}</p>}
               {profile.bio && <p className={`mt-4 text-sm leading-relaxed ${t.text}`}>{profile.bio}</p>}

@@ -283,6 +283,8 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
+  const clientPingTimerRef = useRef<number | null>(null);
+  const clientPongTimeoutRef = useRef<number | null>(null);
   const currentRoomIdRef = useRef<string | null>(null);
   const targetRoomIdRef = useRef<string | null>(null);
   const loadingRoomIdRef = useRef<string | null>(null);
@@ -292,6 +294,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const activeCallRef = useRef<CallSessionState | null>(null);
   const recentRoomsRef = useRef<Room[]>([]);
   const broadcastRoomsRef = useRef<Room[]>([]);
+  const presenceOverridesRef = useRef<
+    Map<string, { isOnline: boolean; lastSeen?: number; at: number }>
+  >(new Map());
   const roomCacheRef = useRef<
     Map<
       string,
@@ -380,8 +385,275 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     return false;
   }, []);
 
+  const reconcileRoomPresence = useCallback((room: Room, fetchedAt = 0): Room => {
+    if (!room.isDirect || !room.directParticipant) return room;
+    const override = presenceOverridesRef.current.get(room.directParticipant.id);
+    if (override && override.at >= fetchedAt) {
+      return {
+        ...room,
+        directParticipant: {
+          ...room.directParticipant,
+          isOnline: override.isOnline,
+          lastSeen: override.isOnline ? undefined : (override.lastSeen ?? room.directParticipant.lastSeen),
+        },
+      };
+    }
+    return {
+      ...room,
+      directParticipant: {
+        ...room.directParticipant,
+        lastSeen: room.directParticipant.isOnline ? undefined : room.directParticipant.lastSeen,
+      },
+    };
+  }, []);
+
+  const reconcileMembersPresence = useCallback(
+    (members: RoomMemberSummary[], fetchedAt = 0): RoomMemberSummary[] =>
+      members.map((member) => {
+        const override = presenceOverridesRef.current.get(member.id);
+        if (override && override.at >= fetchedAt) {
+          return {
+            ...member,
+            isOnline: override.isOnline,
+            lastSeen: override.isOnline ? undefined : (override.lastSeen ?? member.lastSeen),
+          };
+        }
+        return {
+          ...member,
+          lastSeen: member.isOnline ? undefined : member.lastSeen,
+        };
+      }),
+    []
+  );
+
+  const reconcileFriendsPresence = useCallback(
+    (list: FriendSummary[], fetchedAt = 0): FriendSummary[] =>
+      list.map((friend) => {
+        const override = presenceOverridesRef.current.get(friend.id);
+        if (override && override.at >= fetchedAt) {
+          return {
+            ...friend,
+            isOnline: override.isOnline,
+            lastSeen: override.isOnline ? undefined : (override.lastSeen ?? friend.lastSeen),
+          };
+        }
+        return {
+          ...friend,
+          lastSeen: friend.isOnline ? undefined : friend.lastSeen,
+        };
+      }),
+    []
+  );
+
+  const applyUserPresenceUpdate = useCallback(
+    (targetUserId: string, isUserOnline: boolean, lastSeen?: number) => {
+      const resolvedLastSeen = isUserOnline ? undefined : lastSeen;
+      presenceOverridesRef.current.set(targetUserId, {
+        isOnline: isUserOnline,
+        lastSeen: resolvedLastSeen,
+        at: Date.now(),
+      });
+
+      setCurrentRoom((prev) =>
+        prev && prev.isDirect && prev.directParticipant?.id === targetUserId
+          ? {
+              ...prev,
+              directParticipant: {
+                ...prev.directParticipant,
+                isOnline: isUserOnline,
+                lastSeen: isUserOnline ? undefined : (lastSeen ?? prev.directParticipant.lastSeen),
+              },
+            }
+          : prev
+      );
+      setRecentRooms((prev) =>
+        prev.map((r) =>
+          r.isDirect && r.directParticipant?.id === targetUserId
+            ? {
+                ...r,
+                directParticipant: {
+                  ...r.directParticipant,
+                  isOnline: isUserOnline,
+                  lastSeen: isUserOnline ? undefined : (lastSeen ?? r.directParticipant.lastSeen),
+                },
+              }
+            : r
+        )
+      );
+      setFriends((prev) =>
+        prev.map((f) =>
+          f.id === targetUserId
+            ? {
+                ...f,
+                isOnline: isUserOnline,
+                lastSeen: isUserOnline ? undefined : (lastSeen ?? f.lastSeen),
+              }
+            : f
+        )
+      );
+      setRoomMembers((prev) =>
+        prev.map((m) =>
+          m.id === targetUserId
+            ? {
+                ...m,
+                isOnline: isUserOnline,
+                lastSeen: isUserOnline ? undefined : (lastSeen ?? m.lastSeen),
+              }
+            : m
+        )
+      );
+
+      for (const [cachedRoomId, entry] of roomCacheRef.current.entries()) {
+        const matchDirect =
+          entry.room.isDirect && entry.room.directParticipant?.id === targetUserId;
+        const matchMember = entry.members.some((m) => m.id === targetUserId);
+        if (!matchDirect && !matchMember) continue;
+        roomCacheRef.current.set(cachedRoomId, {
+          ...entry,
+          room:
+            matchDirect && entry.room.directParticipant
+              ? {
+                  ...entry.room,
+                  directParticipant: {
+                    ...entry.room.directParticipant,
+                    isOnline: isUserOnline,
+                    lastSeen: isUserOnline
+                      ? undefined
+                      : (lastSeen ?? entry.room.directParticipant.lastSeen),
+                  },
+                }
+              : entry.room,
+          members: matchMember
+            ? entry.members.map((m) =>
+                m.id === targetUserId
+                  ? {
+                      ...m,
+                      isOnline: isUserOnline,
+                      lastSeen: isUserOnline ? undefined : (lastSeen ?? m.lastSeen),
+                    }
+                  : m
+              )
+            : entry.members,
+        });
+      }
+    },
+    []
+  );
+
+  const applyUserPresenceSnapshot = useCallback((onlinePeerIds: string[]) => {
+    const onlineSet = new Set(onlinePeerIds);
+    const now = Date.now();
+    for (const peerId of onlineSet) {
+      presenceOverridesRef.current.set(peerId, { isOnline: true, lastSeen: undefined, at: now });
+    }
+
+    setCurrentRoom((prev) => {
+      if (!prev?.isDirect || !prev.directParticipant) return prev;
+      const peerOnline = onlineSet.has(prev.directParticipant.id);
+      if (!peerOnline) {
+        presenceOverridesRef.current.set(prev.directParticipant.id, {
+          isOnline: false,
+          lastSeen: prev.directParticipant.lastSeen,
+          at: now,
+        });
+      }
+      return {
+        ...prev,
+        directParticipant: {
+          ...prev.directParticipant,
+          isOnline: peerOnline,
+          lastSeen: peerOnline ? undefined : prev.directParticipant.lastSeen,
+        },
+      };
+    });
+
+    setRecentRooms((prev) =>
+      prev.map((r) => {
+        if (!r.isDirect || !r.directParticipant) return r;
+        const peerOnline = onlineSet.has(r.directParticipant.id);
+        if (!peerOnline) {
+          presenceOverridesRef.current.set(r.directParticipant.id, {
+            isOnline: false,
+            lastSeen: r.directParticipant.lastSeen,
+            at: now,
+          });
+        }
+        return {
+          ...r,
+          directParticipant: {
+            ...r.directParticipant,
+            isOnline: peerOnline,
+            lastSeen: peerOnline ? undefined : r.directParticipant.lastSeen,
+          },
+        };
+      })
+    );
+
+    setFriends((prev) =>
+      prev.map((f) => {
+        const peerOnline = onlineSet.has(f.id);
+        if (!peerOnline) {
+          presenceOverridesRef.current.set(f.id, {
+            isOnline: false,
+            lastSeen: f.lastSeen,
+            at: now,
+          });
+        }
+        return {
+          ...f,
+          isOnline: peerOnline,
+          lastSeen: peerOnline ? undefined : f.lastSeen,
+        };
+      })
+    );
+
+    setRoomMembers((prev) =>
+      prev.map((m) => {
+        if (m.id === currentUserIdRef.current) return { ...m, isOnline: true, lastSeen: undefined };
+        const peerOnline = onlineSet.has(m.id);
+        return {
+          ...m,
+          isOnline: peerOnline,
+          lastSeen: peerOnline ? undefined : m.lastSeen,
+        };
+      })
+    );
+
+    for (const [cachedRoomId, entry] of roomCacheRef.current.entries()) {
+      const nextDirect =
+        entry.room.isDirect && entry.room.directParticipant
+          ? (() => {
+              const peerOnline = onlineSet.has(entry.room.directParticipant.id);
+              return {
+                ...entry.room,
+                directParticipant: {
+                  ...entry.room.directParticipant,
+                  isOnline: peerOnline,
+                  lastSeen: peerOnline ? undefined : entry.room.directParticipant.lastSeen,
+                },
+              };
+            })()
+          : entry.room;
+      const nextMembers = entry.members.map((m) => {
+        if (m.id === currentUserIdRef.current) return { ...m, isOnline: true, lastSeen: undefined };
+        const peerOnline = onlineSet.has(m.id);
+        return {
+          ...m,
+          isOnline: peerOnline,
+          lastSeen: peerOnline ? undefined : m.lastSeen,
+        };
+      });
+      roomCacheRef.current.set(cachedRoomId, {
+        ...entry,
+        room: nextDirect,
+        members: nextMembers,
+      });
+    }
+  }, []);
+
   const refreshFriends = useCallback(async () => {
     if (!currentUserIdRef.current) return;
+    const requestStartedAt = Date.now();
     const res = await fetch('/api/friends', {
       credentials: 'include',
       headers: buildAuthHeaders(authTokenRef.current),
@@ -396,10 +668,14 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     if (!res.ok) {
       throw new Error(data.error || 'Could not load friends');
     }
-    setFriends(Array.isArray(data.friends) ? data.friends : []);
+    setFriends(
+      Array.isArray(data.friends)
+        ? reconcileFriendsPresence(data.friends as FriendSummary[], requestStartedAt)
+        : []
+    );
     setIncomingFriendRequests(Array.isArray(data.incomingRequests) ? data.incomingRequests : []);
     setOutgoingFriendRequests(Array.isArray(data.outgoingRequests) ? data.outgoingRequests : []);
-  }, []);
+  }, [reconcileFriendsPresence]);
 
   const refreshCalls = useCallback(async () => {
     if (!currentUserIdRef.current) return;
@@ -466,15 +742,42 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         reconnectTimerRef.current = null;
       }
 
+      if (clientPingTimerRef.current) {
+        window.clearInterval(clientPingTimerRef.current);
+        clientPingTimerRef.current = null;
+      }
+      if (clientPongTimeoutRef.current) {
+        window.clearTimeout(clientPongTimeoutRef.current);
+        clientPongTimeoutRef.current = null;
+      }
+
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
       wsRef.current = ws;
 
       ws.onopen = () => {
         ws.send(JSON.stringify(token ? { type: 'AUTH', token } : { type: 'AUTH' }));
+        clientPingTimerRef.current = window.setInterval(() => {
+          if (wsRef.current !== ws || ws.readyState !== WebSocket.OPEN) return;
+          try {
+            ws.send(JSON.stringify({ type: 'PING' }));
+            if (clientPongTimeoutRef.current) window.clearTimeout(clientPongTimeoutRef.current);
+            clientPongTimeoutRef.current = window.setTimeout(() => {
+              if (wsRef.current === ws && ws.readyState === WebSocket.OPEN) {
+                ws.close();
+              }
+            }, 6000);
+          } catch {
+            // ignore
+          }
+        }, 20_000);
       };
 
       ws.onmessage = (event) => {
+        if (clientPongTimeoutRef.current) {
+          window.clearTimeout(clientPongTimeoutRef.current);
+          clientPongTimeoutRef.current = null;
+        }
         let data: any;
         try {
           data = JSON.parse(event.data);
@@ -483,21 +786,30 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         }
 
         switch (data.type) {
+          case 'PONG': {
+            if (Array.isArray(data.onlinePeerIds)) {
+              applyUserPresenceSnapshot(data.onlinePeerIds as string[]);
+            }
+            break;
+          }
           case 'AUTH_OK': {
             setWsConnected(true);
+            if (Array.isArray(data.onlinePeerIds)) {
+              applyUserPresenceSnapshot(data.onlinePeerIds as string[]);
+            }
             if (currentRoomIdRef.current) {
               ws.send(JSON.stringify({ type: 'JOIN_ROOM', roomId: currentRoomIdRef.current }));
             }
             break;
           }
           case 'ROOM_STATE': {
-            const stateRoom = data.room as Room | undefined;
-            if (stateRoom) {
+            const rawStateRoom = data.room as Room | undefined;
+            if (rawStateRoom) {
               const incomingMessages = Array.isArray(data.messages) ? (data.messages as Message[]) : [];
               const incomingReceipts = Array.isArray(data.readReceipts)
                 ? (data.readReceipts as RoomReadReceipt[])
                 : [];
-              const incomingMembers = Array.isArray(data.members)
+              const incomingMembersRaw = Array.isArray(data.members)
                 ? (data.members as RoomMemberSummary[])
                 : [];
               const incomingResources = Array.isArray(data.resources)
@@ -509,6 +821,22 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
               const incomingOnline = Array.isArray(data.onlineUsers)
                 ? (data.onlineUsers as OnlineUser[])
                 : [];
+
+              const stateRoom = reconcileRoomPresence(
+                rawStateRoom.isDirect &&
+                  rawStateRoom.directParticipant &&
+                  incomingOnline.some((u) => u.id === rawStateRoom.directParticipant!.id)
+                  ? {
+                      ...rawStateRoom,
+                      directParticipant: {
+                        ...rawStateRoom.directParticipant,
+                        isOnline: true,
+                        lastSeen: undefined,
+                      },
+                    }
+                  : rawStateRoom
+              );
+              const incomingMembers = reconcileMembersPresence(incomingMembersRaw);
 
               roomCacheRef.current.set(stateRoom.id, {
                 room: stateRoom,
@@ -736,6 +1064,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
               const nextUsers = data.onlineUsers as OnlineUser[];
               for (const user of nextUsers) {
                 if (!prevIds.has(user.id) && user.id !== currentUserIdRef.current) {
+                  applyUserPresenceUpdate(user.id, true);
                   notify({
                     kind: 'presence',
                     title: `${user.username ? `@${user.username}` : user.name} joined`,
@@ -755,39 +1084,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             if (!targetUserId) break;
             const isUserOnline = Boolean(data.isOnline);
             const lastSeen = typeof data.lastSeen === 'number' ? data.lastSeen : undefined;
-            setCurrentRoom((prev) =>
-              prev && prev.isDirect && prev.directParticipant?.id === targetUserId
-                ? {
-                    ...prev,
-                    directParticipant: {
-                      ...prev.directParticipant,
-                      isOnline: isUserOnline,
-                      lastSeen: lastSeen ?? prev.directParticipant.lastSeen,
-                    },
-                  }
-                : prev
-            );
-            setRecentRooms((prev) =>
-              prev.map((r) =>
-                r.isDirect && r.directParticipant?.id === targetUserId
-                  ? {
-                      ...r,
-                      directParticipant: {
-                        ...r.directParticipant,
-                        isOnline: isUserOnline,
-                        lastSeen: lastSeen ?? r.directParticipant.lastSeen,
-                      },
-                    }
-                  : r
-              )
-            );
-            setFriends((prev) =>
-              prev.map((f) =>
-                f.id === targetUserId
-                  ? { ...f, isOnline: isUserOnline, lastSeen: lastSeen ?? f.lastSeen }
-                  : f
-              )
-            );
+            applyUserPresenceUpdate(targetUserId, isUserOnline, lastSeen);
             break;
           }
           case 'BOTS_UPDATED': {
@@ -1095,26 +1392,51 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       };
 
       ws.onclose = () => {
+        if (clientPingTimerRef.current) {
+          window.clearInterval(clientPingTimerRef.current);
+          clientPingTimerRef.current = null;
+        }
+        if (clientPongTimeoutRef.current) {
+          window.clearTimeout(clientPongTimeoutRef.current);
+          clientPongTimeoutRef.current = null;
+        }
         setWsConnected(false);
         if (currentUserIdRef.current === userId) {
           reconnectTimerRef.current = window.setTimeout(() => {
             if (currentUserIdRef.current === userId) {
               connectWebSocket(userId, authTokenRef.current);
             }
-          }, 2000);
+          }, 1500);
         }
       };
     },
-    [notify, refreshFriends, refreshCalls]
+    [
+      applyUserPresenceSnapshot,
+      applyUserPresenceUpdate,
+      notify,
+      reconcileMembersPresence,
+      reconcileRoomPresence,
+      refreshCalls,
+      refreshFriends,
+    ]
   );
 
   useEffect(() => {
     const uid = currentUser?.id;
     if (!uid) {
+      presenceOverridesRef.current.clear();
       if (wsRef.current) {
         wsRef.current.onclose = null;
         wsRef.current.close();
         wsRef.current = null;
+      }
+      if (clientPingTimerRef.current) {
+        window.clearInterval(clientPingTimerRef.current);
+        clientPingTimerRef.current = null;
+      }
+      if (clientPongTimeoutRef.current) {
+        window.clearTimeout(clientPongTimeoutRef.current);
+        clientPongTimeoutRef.current = null;
       }
       setWsConnected(false);
       return;
@@ -1122,10 +1444,60 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
     connectWebSocket(uid, authToken);
     refreshCalls();
+    if (!currentUser.isAnonymous) {
+      refreshFriends().catch(() => {});
+    }
+
+    const syncOrReconnect = () => {
+      if (currentUserIdRef.current !== uid) return;
+      const ws = wsRef.current;
+      if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+        connectWebSocket(uid, authTokenRef.current);
+      } else if (ws.readyState === WebSocket.OPEN) {
+        try {
+          ws.send(JSON.stringify({ type: 'PING', sync: true }));
+        } catch {
+          connectWebSocket(uid, authTokenRef.current);
+        }
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        syncOrReconnect();
+      }
+    };
+
+    const handlePageLeave = () => {
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        try {
+          wsRef.current.close(1000, 'page_leave');
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    window.addEventListener('online', syncOrReconnect);
+    window.addEventListener('pageshow', syncOrReconnect);
+    window.addEventListener('beforeunload', handlePageLeave);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
+      window.removeEventListener('online', syncOrReconnect);
+      window.removeEventListener('pageshow', syncOrReconnect);
+      window.removeEventListener('beforeunload', handlePageLeave);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       if (reconnectTimerRef.current) {
         window.clearTimeout(reconnectTimerRef.current);
+      }
+      if (clientPingTimerRef.current) {
+        window.clearInterval(clientPingTimerRef.current);
+        clientPingTimerRef.current = null;
+      }
+      if (clientPongTimeoutRef.current) {
+        window.clearTimeout(clientPongTimeoutRef.current);
+        clientPongTimeoutRef.current = null;
       }
       if (wsRef.current) {
         wsRef.current.onclose = null;
@@ -1133,7 +1505,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         wsRef.current = null;
       }
     };
-  }, [currentUser?.id, authToken, connectWebSocket]);
+  }, [currentUser?.id, authToken, connectWebSocket, refreshCalls]);
 
   useEffect(() => {
     const hasExpiring = messages.some((m) => typeof m.expiresAt === 'number');
@@ -1148,43 +1520,48 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     return () => window.clearInterval(timer);
   }, [messages]);
 
-  const prefetchRoom = useCallback((roomId: string) => {
-    const cleanId = roomId.trim().toUpperCase();
-    if (!cleanId || !currentUserIdRef.current) return;
-    const existing = roomCacheRef.current.get(cleanId);
-    if (existing && Date.now() - existing.cachedAt < 20_000) return;
-    if (prefetchInFlightRef.current.has(cleanId)) return;
+  const prefetchRoom = useCallback(
+    (roomId: string) => {
+      const cleanId = roomId.trim().toUpperCase();
+      if (!cleanId || !currentUserIdRef.current) return;
+      const existing = roomCacheRef.current.get(cleanId);
+      if (existing && Date.now() - existing.cachedAt < 20_000) return;
+      if (prefetchInFlightRef.current.has(cleanId)) return;
 
-    const task = fetch(`/api/rooms/${encodeURIComponent(cleanId)}`, {
-      credentials: 'include',
-      headers: buildAuthHeaders(authTokenRef.current),
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (!data?.room) return;
-        const prev = roomCacheRef.current.get(cleanId);
-        roomCacheRef.current.set(cleanId, {
-          room: data.room,
-          messages: Array.isArray(data.messages) ? data.messages : prev?.messages || [],
-          resources: Array.isArray(data.resources) ? data.resources : prev?.resources || [],
-          joinRequests: prev?.joinRequests || [],
-          readReceipts: prev?.readReceipts || [],
-          members: prev?.members || [],
-          onlineUsers: prev?.onlineUsers || [],
-          cachedAt: Date.now(),
-        });
+      const requestStartedAt = Date.now();
+      const task = fetch(`/api/rooms/${encodeURIComponent(cleanId)}`, {
+        credentials: 'include',
+        headers: buildAuthHeaders(authTokenRef.current),
       })
-      .catch(() => {})
-      .finally(() => {
-        prefetchInFlightRef.current.delete(cleanId);
-      });
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (!data?.room) return;
+          const prev = roomCacheRef.current.get(cleanId);
+          roomCacheRef.current.set(cleanId, {
+            room: reconcileRoomPresence(data.room as Room, requestStartedAt),
+            messages: Array.isArray(data.messages) ? data.messages : prev?.messages || [],
+            resources: Array.isArray(data.resources) ? data.resources : prev?.resources || [],
+            joinRequests: prev?.joinRequests || [],
+            readReceipts: prev?.readReceipts || [],
+            members: prev?.members ? reconcileMembersPresence(prev.members, requestStartedAt) : [],
+            onlineUsers: prev?.onlineUsers || [],
+            cachedAt: Date.now(),
+          });
+        })
+        .catch(() => {})
+        .finally(() => {
+          prefetchInFlightRef.current.delete(cleanId);
+        });
 
-    prefetchInFlightRef.current.set(cleanId, task);
-  }, []);
+      prefetchInFlightRef.current.set(cleanId, task);
+    },
+    [reconcileMembersPresence, reconcileRoomPresence]
+  );
 
   const fetchRecentRooms = useCallback(
     async (token: string | null) => {
       try {
+        const requestStartedAt = Date.now();
         const headers = buildAuthHeaders(token);
         const [roomsRes, broadcastsRes] = await Promise.all([
           fetch('/api/rooms', { credentials: 'include', headers }),
@@ -1192,7 +1569,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         ]);
         if (roomsRes.ok) {
           const data = await roomsRes.json();
-          const roomsList = (data.rooms || []) as Room[];
+          const roomsList = ((data.rooms || []) as Room[]).map((r) =>
+            reconcileRoomPresence(r, requestStartedAt)
+          );
           setRecentRooms(roomsList);
           // Warm up the top few conversations silently so first click feels instantaneous
           roomsList.slice(0, 4).forEach((room) => {
@@ -1207,7 +1586,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         // ignore transient errors
       }
     },
-    [prefetchRoom]
+    [prefetchRoom, reconcileRoomPresence]
   );
 
   useEffect(() => {
@@ -1281,6 +1660,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       return;
     }
 
+    const requestStartedAt = Date.now();
     const res = await fetch(`/api/friends/${encodeURIComponent(friendId)}/chat`, {
       method: 'POST',
       credentials: 'include',
@@ -1289,10 +1669,13 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'Could not open friend chat');
-    const nextRoom = data.room as Room;
+    const nextRoom = reconcileRoomPresence(data.room as Room, requestStartedAt);
     const nextMessages = Array.isArray(data.messages) ? data.messages : [];
     const nextReceipts = Array.isArray(data.readReceipts) ? data.readReceipts : [];
-    const nextMembers = Array.isArray(data.members) ? data.members : [];
+    const nextMembers = reconcileMembersPresence(
+      Array.isArray(data.members) ? (data.members as RoomMemberSummary[]) : [],
+      requestStartedAt
+    );
     const nextResources = Array.isArray(data.resources) ? data.resources : [];
     targetRoomIdRef.current = nextRoom.id;
     roomCacheRef.current.set(nextRoom.id, {
@@ -1664,6 +2047,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     }
 
     const joinViaHttp = async () => {
+      const requestStartedAt = Date.now();
       const res = await fetch(`/api/rooms/${encodeURIComponent(cleanId)}/join`, {
         method: 'POST',
         credentials: 'include',
@@ -1693,14 +2077,15 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         throw new Error(data.error || 'Room not found');
       }
 
-      const joinedRoom = data.room as Room;
+      const joinedRoom = reconcileRoomPresence(data.room as Room, requestStartedAt);
       const joinedMessages = Array.isArray(data.messages) ? (data.messages as Message[]) : [];
       const joinedReceipts = Array.isArray(data.readReceipts)
         ? (data.readReceipts as RoomReadReceipt[])
         : [];
-      const joinedMembers = Array.isArray(data.members)
-        ? (data.members as RoomMemberSummary[])
-        : [];
+      const joinedMembers = reconcileMembersPresence(
+        Array.isArray(data.members) ? (data.members as RoomMemberSummary[]) : [],
+        requestStartedAt
+      );
       const joinedResources = Array.isArray(data.resources)
         ? (data.resources as RoomResource[])
         : [];

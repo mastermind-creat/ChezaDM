@@ -78,7 +78,7 @@ import {
   votePoll,
 } from './server/db.ts';
 import type { UserRecord } from './server/db.ts';
-import type { MessageMeta, Room } from './types.ts';
+import type { MessageMeta, Room, RoomMemberSummary } from './types.ts';
 import {
   checkModeration,
   editChatImage,
@@ -556,7 +556,14 @@ app.get(
         res.status(404).json({ error: 'Profile not found in this room' });
         return;
       }
-      res.json({ profile });
+      const peerOnline = hasOpenUserSocket(profile.id);
+      res.json({
+        profile: {
+          ...profile,
+          isOnline: peerOnline,
+          lastSeen: peerOnline ? undefined : profile.lastSeen,
+        },
+      });
     } catch (err) {
       next(err);
     }
@@ -572,10 +579,14 @@ app.get('/api/friends', requireAuth, async (req: AuthenticatedRequest, res, next
     const lists = await listFriends(req.auth!.user.id);
     res.json({
       ...lists,
-      friends: lists.friends.map((f) => ({
-        ...f,
-        isOnline: hasOpenUserSocket(f.id),
-      })),
+      friends: lists.friends.map((f) => {
+        const peerOnline = hasOpenUserSocket(f.id);
+        return {
+          ...f,
+          isOnline: peerOnline,
+          lastSeen: peerOnline ? undefined : f.lastSeen,
+        };
+      }),
     });
   } catch (err) {
     next(err);
@@ -679,7 +690,7 @@ app.post(
       res.json({
         ...result,
         readReceipts,
-        members: members || [],
+        members: attachOnlinePresenceToMembers(members || []),
         room: enrichRoomWithPresence(result.room),
       });
     } catch (err) {
@@ -735,7 +746,11 @@ app.post('/api/rooms', requireAuth, async (req: AuthenticatedRequest, res, next)
     if (enriched.isBroadcast) {
       broadcastToAllAuthenticated({ type: 'DISCOVER_ROOMS_UPDATED' });
     }
-    res.status(201).json({ room: enriched, messages: [], members: members || [] });
+    res.status(201).json({
+      room: enriched,
+      messages: [],
+      members: attachOnlinePresenceToMembers(members || []),
+    });
   } catch (err) {
     next(err);
   }
@@ -783,7 +798,7 @@ app.post('/api/rooms/:roomId/join', requireAuth, async (req: AuthenticatedReques
       resources: result.resources,
       joinRequests: result.joinRequests,
       readReceipts,
-      members: members || [],
+      members: attachOnlinePresenceToMembers(members || []),
     });
   } catch (err) {
     next(err);
@@ -919,7 +934,7 @@ app.get('/api/rooms/:roomId/members', requireAuth, async (req: AuthenticatedRequ
       res.status(403).json({ error: 'Access denied to room members' });
       return;
     }
-    res.json({ members });
+    res.json({ members: attachOnlinePresenceToMembers(members) });
   } catch (err) {
     next(err);
   }
@@ -951,7 +966,9 @@ app.post('/api/rooms/:roomId/members', requireAuth, async (req: AuthenticatedReq
     }
 
     const enrichedRoom = enrichRoomWithPresence(result.room);
-    const members = (await listRoomMembers(roomId, req.auth!.user.id)) || [];
+    const members = attachOnlinePresenceToMembers(
+      (await listRoomMembers(roomId, req.auth!.user.id)) || []
+    );
 
     const addedLabel = result.addedUser.username
       ? `@${result.addedUser.username}`
@@ -1117,7 +1134,7 @@ app.get('/api/rooms/:roomId', requireAuth, async (req: AuthenticatedRequest, res
       res.status(404).json({ error: 'Room not found or access denied' });
       return;
     }
-    res.json(result);
+    res.json({ ...result, room: enrichRoomWithPresence(result.room) });
   } catch (err) {
     next(err);
   }
@@ -1605,6 +1622,7 @@ const roomSockets = new Map<string, Set<WebSocket>>();
 const roomTypingSockets = new Map<string, Map<string, Set<WebSocket>>>();
 const userSockets = new Map<string, Set<WebSocket>>();
 const socketSessions = new Map<WebSocket, SocketSession>();
+const aliveSockets = new WeakSet<WebSocket>();
 
 interface ActiveCallState {
   callId: string;
@@ -1747,11 +1765,31 @@ function enrichRoomWithPresence<T extends Room>(room: T): T {
       directParticipant: {
         ...room.directParticipant,
         isOnline: peerOnline,
-        lastSeen: peerOnline ? Date.now() : room.directParticipant.lastSeen,
+        lastSeen: peerOnline ? undefined : room.directParticipant.lastSeen,
       },
     };
   }
   return { ...room, onlineCount };
+}
+
+function attachOnlinePresenceToMembers(members: RoomMemberSummary[]): RoomMemberSummary[] {
+  return members.map((member) => {
+    const online = hasOpenUserSocket(member.id);
+    return {
+      ...member,
+      isOnline: online,
+      lastSeen: online ? undefined : member.lastSeen,
+    };
+  });
+}
+
+async function getOnlinePeerIdsForUser(userId: string): Promise<string[]> {
+  try {
+    const peerIds = await listUserPresencePeerIds(userId);
+    return peerIds.filter((id) => hasOpenUserSocket(id));
+  } catch {
+    return [];
+  }
 }
 
 function attachOnlineCounts<T extends Room>(rooms: T[]): T[] {
@@ -1876,10 +1914,18 @@ async function markConnectedMembersDelivered(roomId: string, senderId: string, t
 function hasOpenUserSocket(userId: string): boolean {
   const sockets = userSockets.get(userId);
   if (!sockets || sockets.size === 0) return false;
-  for (const client of sockets) {
-    if (client.readyState === WebSocket.OPEN) return true;
+  let open = false;
+  for (const client of Array.from(sockets)) {
+    if (client.readyState === WebSocket.OPEN) {
+      open = true;
+    } else if (client.readyState === WebSocket.CLOSING || client.readyState === WebSocket.CLOSED) {
+      sockets.delete(client);
+    }
   }
-  return false;
+  if (sockets.size === 0) {
+    userSockets.delete(userId);
+  }
+  return open;
 }
 
 function isSafeMetaUrl(raw: unknown): raw is string {
@@ -2082,6 +2128,11 @@ function detachSocketFromRoom(ws: WebSocket) {
 }
 
 wss.on('connection', (ws, req) => {
+  aliveSockets.add(ws);
+  ws.on('pong', () => {
+    aliveSockets.add(ws);
+  });
+
   const cookieToken = parseCookieToken(req.headers.cookie);
   const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
   const forwardedHost =
@@ -2101,6 +2152,7 @@ wss.on('connection', (ws, req) => {
   })();
 
   ws.on('message', async (raw) => {
+    aliveSockets.add(ws);
     let data: any;
     try {
       data = JSON.parse(raw.toString());
@@ -2120,7 +2172,7 @@ wss.on('connection', (ws, req) => {
           ws.close(4001, 'Unauthorized');
           return;
         }
-        const wasOnline = hasOpenUserSocket(record.user.id);
+        hasOpenUserSocket(record.user.id);
         socketSessions.set(ws, {
           userId: record.user.id,
           userName: record.user.name,
@@ -2135,10 +2187,9 @@ wss.on('connection', (ws, req) => {
         userSockets.get(record.user.id)!.add(ws);
         const now = Date.now();
         updateUserLastSeen(record.user.id, now).catch(() => {});
-        if (!wasOnline) {
-          notifyUserPresenceChange(record.user.id, true, now);
-        }
-        sendJson(ws, { type: 'AUTH_OK', userId: record.user.id });
+        notifyUserPresenceChange(record.user.id, true, now);
+        const onlinePeerIds = await getOnlinePeerIdsForUser(record.user.id);
+        sendJson(ws, { type: 'AUTH_OK', userId: record.user.id, onlinePeerIds });
         markAllUserRoomsDelivered(record.user.id)
           .then((deliveries) => {
             for (const item of deliveries) {
@@ -2160,6 +2211,16 @@ wss.on('connection', (ws, req) => {
       }
 
       switch (data.type) {
+        case 'PING': {
+          if (data.sync) {
+            const onlinePeerIds = await getOnlinePeerIdsForUser(session.userId);
+            sendJson(ws, { type: 'PONG', onlinePeerIds });
+          } else {
+            sendJson(ws, { type: 'PONG' });
+          }
+          break;
+        }
+
         case 'JOIN_ROOM': {
           const roomId = typeof data.roomId === 'string' ? data.roomId.trim().toUpperCase() : '';
           if (!roomId) return;
@@ -2202,7 +2263,7 @@ wss.on('connection', (ws, req) => {
             joinRequests: joined.joinRequests,
             onlineUsers,
             readReceipts,
-            members: members || [],
+            members: attachOnlinePresenceToMembers(members || []),
           });
           if (readReceipt) {
             broadcastToRoom(
@@ -2773,6 +2834,7 @@ wss.on('connection', (ws, req) => {
   });
 
   ws.on('close', () => {
+    aliveSockets.delete(ws);
     const session = socketSessions.get(ws);
     if (session) {
       const uSet = userSockets.get(session.userId);
@@ -2862,6 +2924,28 @@ async function startServer() {
 
   server.keepAliveTimeout = 120000;
   server.headersTimeout = 120000;
+
+  const wsHeartbeatSweep = setInterval(() => {
+    for (const client of wss.clients) {
+      if (!aliveSockets.has(client)) {
+        try {
+          client.terminate();
+        } catch {
+          // ignore
+        }
+        continue;
+      }
+      aliveSockets.delete(client);
+      if (client.readyState === WebSocket.OPEN) {
+        try {
+          client.ping();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }, 15000);
+  wsHeartbeatSweep.unref();
 
   const expirySweep = setInterval(() => {
     purgeExpiredMessages()

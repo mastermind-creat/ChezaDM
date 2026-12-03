@@ -171,7 +171,7 @@ export const Home: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    const timer = window.setInterval(() => setNowTick(Date.now()), 30_000);
+    const timer = window.setInterval(() => setNowTick(Date.now()), 15_000);
     return () => window.clearInterval(timer);
   }, []);
 
@@ -1520,19 +1520,24 @@ export const Home: React.FC = () => {
                             alt=""
                             className={`w-9 h-9 rounded-full object-cover ${t.surface}`}
                           />
-                          {friend.isOnline && (
-                            <span
-                              className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ${
-                                t.isDark ? 'ring-[#0F172A]' : 'ring-white'
-                              }`}
-                            />
-                          )}
+                          <span
+                            title={friend.isOnline ? 'Online' : formatLastSeen(friend.lastSeen, nowTick)}
+                            className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ${
+                              t.isDark ? 'ring-[#0F172A]' : 'ring-white'
+                            } ${friend.isOnline ? 'bg-emerald-500' : t.isDark ? 'bg-slate-600' : 'bg-slate-300'}`}
+                          />
                         </div>
                         <div className="flex-1 min-w-0">
                           <p className={`text-xs font-bold truncate ${t.text}`}>
                             @{friend.username}
                           </p>
-                          <p className={`text-[11px] truncate ${t.muted}`}>{friend.name}</p>
+                          <p className={`text-[11px] truncate ${t.muted} tabular-nums`}>
+                            <span className={friend.isOnline ? 'text-emerald-500 font-medium' : undefined}>
+                              {friend.isOnline ? 'Online' : formatLastSeen(friend.lastSeen, nowTick)}
+                            </span>
+                            {' · '}
+                            <span>{friend.name}</span>
+                          </p>
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
                           <button
@@ -1995,18 +2000,40 @@ export const Home: React.FC = () => {
                       >
                         {friends.map((friend) => (
                           <div key={friend.id} className="p-3 sm:p-4 flex items-center gap-3">
-                            <img
-                              src={friend.avatarUrl || getDefaultAvatar(friend.name)}
-                              width={40}
-                              height={40}
-                              alt=""
-                              className="w-10 h-10 rounded-full object-cover shrink-0"
-                            />
+                            <div className="relative shrink-0">
+                              <img
+                                src={friend.avatarUrl || getDefaultAvatar(friend.username || friend.name)}
+                                width={40}
+                                height={40}
+                                alt=""
+                                className="w-10 h-10 rounded-full object-cover"
+                              />
+                              <span
+                                title={friend.isOnline ? 'Online' : formatLastSeen(friend.lastSeen, nowTick)}
+                                className={`absolute bottom-0 right-0 w-3 h-3 rounded-full ring-2 ${
+                                  t.isDark ? 'ring-[#0B111E]' : 'ring-white'
+                                } ${
+                                  friend.isOnline
+                                    ? 'bg-emerald-500'
+                                    : t.isDark
+                                      ? 'bg-slate-600'
+                                      : 'bg-slate-300'
+                                }`}
+                              />
+                            </div>
                             <div className="flex-1 min-w-0">
                               <p className={`text-sm font-semibold truncate ${t.text}`}>{friend.name}</p>
-                              <p className={`text-xs truncate ${t.muted}`}>
-                                @{friend.username}
-                                {friend.vibe ? ` · ${friend.vibe}` : ''}
+                              <p className={`text-xs truncate ${t.muted} flex items-center gap-1.5 tabular-nums`}>
+                                <span className={friend.isOnline ? 'text-emerald-500 font-medium' : undefined}>
+                                  {friend.isOnline
+                                    ? 'Online'
+                                    : formatLastSeen(friend.lastSeen, nowTick)}
+                                </span>
+                                <span aria-hidden="true">·</span>
+                                <span className="truncate">
+                                  @{friend.username}
+                                  {friend.vibe ? ` · ${friend.vibe}` : ''}
+                                </span>
                               </p>
                             </div>
                             <button

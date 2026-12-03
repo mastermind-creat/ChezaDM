@@ -1793,7 +1793,7 @@ export async function getRoomMemberProfile(
   const exec = getDefaultExecutor();
   const cleanId = roomId.trim().toUpperCase();
   const row = await exec.get(
-    `SELECT u.id, u.name, u.username, u.avatar_url, u.bio, u.location, u.vibe, u.is_anonymous
+    `SELECT u.id, u.name, u.username, u.avatar_url, u.bio, u.location, u.vibe, u.is_anonymous, u.last_seen
      FROM room_members viewer_member
      INNER JOIN room_members target_member
        ON target_member.room_id = viewer_member.room_id AND target_member.user_id = ?
@@ -1811,6 +1811,7 @@ export async function getRoomMemberProfile(
     location: row.location || undefined,
     vibe: row.vibe || undefined,
     isAnonymous: Boolean(row.is_anonymous),
+    lastSeen: row.last_seen ? Number(row.last_seen) : undefined,
   };
 }
 
@@ -1973,8 +1974,9 @@ export async function listRoomMembers(
     username: string | null;
     avatar_url: string | null;
     vibe: string | null;
+    last_seen: number | null;
   }>(
-    `SELECT u.id, u.name, u.username, u.avatar_url, u.vibe
+    `SELECT u.id, u.name, u.username, u.avatar_url, u.vibe, u.last_seen
      FROM room_members rm
      INNER JOIN users u ON u.id = rm.user_id
      WHERE rm.room_id = ?
@@ -1989,6 +1991,7 @@ export async function listRoomMembers(
     vibe: row.vibe || undefined,
     isCreator: room.createdBy === row.id,
     isAdmin: room.createdBy === row.id || room.adminIds.includes(row.id),
+    lastSeen: row.last_seen ? Number(row.last_seen) : undefined,
   }));
 }
 
@@ -3323,7 +3326,7 @@ export async function updateUserLastSeen(userId: string, timestamp = Date.now())
 export async function listUserPresencePeerIds(userId: string): Promise<string[]> {
   await initDb();
   const exec = getDefaultExecutor();
-  const [friendRows, directRows] = await Promise.all([
+  const [friendRows, directRows, roomMemberRows] = await Promise.all([
     exec.all<{ peer_id: string }>(
       `SELECT CASE WHEN user_a_id = ? THEN user_b_id ELSE user_a_id END AS peer_id
        FROM friendships
@@ -3336,12 +3339,22 @@ export async function listUserPresencePeerIds(userId: string): Promise<string[]>
        WHERE is_direct = 1 AND (direct_user_a = ? OR direct_user_b = ?)`,
       [userId, userId, userId]
     ),
+    exec.all<{ peer_id: string }>(
+      `SELECT DISTINCT rm2.user_id AS peer_id
+       FROM room_members rm1
+       INNER JOIN room_members rm2 ON rm2.room_id = rm1.room_id
+       WHERE rm1.user_id = ? AND rm2.user_id <> ?`,
+      [userId, userId]
+    ),
   ]);
   const ids = new Set<string>();
   for (const r of friendRows) {
     if (r.peer_id && r.peer_id !== userId) ids.add(r.peer_id);
   }
   for (const r of directRows) {
+    if (r.peer_id && r.peer_id !== userId) ids.add(r.peer_id);
+  }
+  for (const r of roomMemberRows) {
     if (r.peer_id && r.peer_id !== userId) ids.add(r.peer_id);
   }
   return Array.from(ids);
