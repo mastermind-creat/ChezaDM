@@ -79,6 +79,8 @@ jobs:
           fi
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "commit=$GITHUB_SHA sdk=$SDK"
+          ls "$SDK"
 
           SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
           if [ ! -x "$SDKMANAGER" ]; then
@@ -95,9 +97,28 @@ jobs:
           # shipping with cmdline-tools. Everything Bubblewrap actually executes
           # (zipalign, apksigner, aapt2) lives in build-tools/36.1.0, so an empty
           # `tools/` is all it takes to satisfy the check.
-          mkdir -p "$SDK/tools"
+          mkdir -p "$SDK/tools" 2>/dev/null || sudo mkdir -p "$SDK/tools"
+          test -d "$SDK/tools" || { echo "::error::Could not create $SDK/tools"; exit 1; }
 
           ls -l "$SDK/build-tools/36.1.0/zipalign" "$SDK/build-tools/36.1.0/apksigner"
+
+          # Fail here, with the exact path and reason, instead of in `bubblewrap doctor`.
+          CORE_LIB="$(npm root -g)/@bubblewrap/cli/node_modules/@bubblewrap/core/dist/lib/androidSdk/AndroidSdkTools.js"
+          if [ -f "$CORE_LIB" ]; then
+            node -e '
+              const { AndroidSdkTools } = require(process.argv[1]);
+              const sdkPath = process.argv[2];
+              AndroidSdkTools.validatePath(sdkPath).then((result) => {
+                if (result.isError()) {
+                  console.error("::error::Bubblewrap rejects " + sdkPath + ": " + result.unwrapError().message);
+                  process.exit(1);
+                }
+                console.log("Bubblewrap accepts the SDK path: " + sdkPath);
+              });
+            ' "$CORE_LIB" "$SDK"
+          else
+            echo "::warning::Pre-check skipped, core library not at $CORE_LIB"
+          fi
 
       - name: Point Bubblewrap at the preinstalled JDK and Android SDK
         run: |
