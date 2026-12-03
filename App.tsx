@@ -7,6 +7,7 @@ import { ChatRoom } from './components/ChatRoom';
 import { ToastContainer } from './components/ToastContainer';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { AppUpdateBanner } from './components/AppUpdateBanner';
+import { AndroidAppUpdateBanner } from './components/AndroidAppUpdateBanner';
 import { CallModal } from './components/CallModal';
 import { AppProvider, useApp } from './context/AppContext';
 import { NotificationProvider, useNotifications } from './context/NotificationContext';
@@ -228,6 +229,7 @@ const App = () => {
           <AppProvider>
             <AppContent />
             <AppUpdateBanner />
+            <AndroidAppUpdateBanner />
             <IncomingCallBanner />
             <CallModal />
             <ToastContainer />

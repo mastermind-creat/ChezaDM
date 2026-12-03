@@ -6,6 +6,7 @@ import {
   Camera,
   Check,
   Copy,
+  Download,
   Eye,
   EyeOff,
   Loader2,
@@ -28,6 +29,7 @@ import { VIBE_PRESETS } from '../data/funPrompts';
 import { ThemeIcon } from './Icons';
 import { PWAInstallButton } from './PWAInstallButton';
 import { getDefaultAvatarUrl } from '../utils/avatar';
+import { ANDROID_RELEASES_URL } from '../utils/androidApp';
 import { triggerHaptic } from '../utils/haptics';
 import { useAppUpdate } from '../utils/appUpdater';
 
@@ -71,7 +73,14 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
     error: updateError,
     checkForUpdates,
     applyUpdate,
+    androidRelease,
+    shellVersion,
+    apkUpdateAvailable,
   } = useAppUpdate();
+
+  // Web visitors on Android get the APK download; the wrapper itself does not.
+  const isAndroidBrowser =
+    typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
   const [profileName, setProfileName] = useState(currentUser?.name || '');
   const [profileUsername, setProfileUsername] = useState(currentUser?.username || '');
   const [profileEmail, setProfileEmail] = useState(currentUser?.email || '');
@@ -532,6 +541,26 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
               </p>
             </div>
             <PWAInstallButton variant="card" />
+
+            {!shellVersion && isAndroidBrowser && (
+              <a
+                href={ANDROID_RELEASES_URL}
+                target="_blank"
+                rel="noreferrer"
+                className={`min-h-[44px] px-4 py-2.5 rounded-xl border ${t.border} ${t.text} hover:border-[#007BFF] text-xs font-semibold flex items-center justify-center gap-2 transition-colors`}
+              >
+                <Download className="w-4 h-4" />
+                <span>Download the Android app (APK)</span>
+              </a>
+            )}
+
+            {shellVersion && (
+              <p className={`text-[11px] ${t.muted}`}>
+                Android app v{shellVersion}
+                {androidRelease ? ` · latest v${androidRelease.versionName}` : ''}
+                {apkUpdateAvailable ? ' · update available' : ''}
+              </p>
+            )}
           </section>
 
           {/* App Updates Section */}

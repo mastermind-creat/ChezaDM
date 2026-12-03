@@ -12,7 +12,7 @@
   "navigationDividerColorDark": "#0B111E",
   "backgroundColor": "#0B111E",
   "enableNotifications": true,
-  "startUrl": "/",
+  "startUrl": "/?shell=1.0.0",
   "iconUrl": "https://chezadm.onrender.com/pwa-512x512.png",
   "maskableIconUrl": "https://chezadm.onrender.com/pwa-maskable-512x512.png",
   "splashScreenFadeOutDuration": 300,

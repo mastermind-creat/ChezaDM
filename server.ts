@@ -439,8 +439,62 @@ app.get('/api/version', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Expires', '0');
-  res.json(getDeployedVersionInfo());
+  res.json({ ...getDeployedVersionInfo(), android: getAndroidShellInfo() });
 });
+
+// --- Android TWA shell release ---
+// The APK is a thin wrapper: it only needs rebuilding when the shell changes
+// (name, icons, colours, start URL, SDK target), while every feature ships with
+// a normal web deploy. So the shell version is the one declared in
+// android-twa/twa-manifest.json, and the web app compares it with the version
+// the running shell reports through its `?shell=` start-URL marker.
+const ANDROID_RELEASES_URL = 'https://github.com/mastermind-creat/ChezaDM/releases';
+const ANDROID_DEFAULT_APK_URL = `${ANDROID_RELEASES_URL}/latest/download/app-release-signed.apk`;
+
+interface AndroidShellInfo {
+  versionName: string;
+  versionCode: number;
+  apkUrl: string;
+  releasesUrl: string;
+}
+
+let androidShellInfoCache: AndroidShellInfo | null | undefined;
+
+function getAndroidShellInfo(): AndroidShellInfo | null {
+  if (androidShellInfoCache !== undefined) return androidShellInfoCache;
+
+  let versionName = (process.env.ANDROID_APP_VERSION_NAME || '').trim();
+  let versionCode = Number.parseInt(process.env.ANDROID_APP_VERSION_CODE || '', 10) || 0;
+
+  try {
+    const twaManifestPath = path.resolve(process.cwd(), 'android-twa/twa-manifest.json');
+    if (fs.existsSync(twaManifestPath)) {
+      const twa = JSON.parse(fs.readFileSync(twaManifestPath, 'utf8'));
+      if (!versionName && typeof twa.appVersionName === 'string') {
+        versionName = twa.appVersionName.trim();
+      }
+      if (!versionName && typeof twa.appVersion === 'string') {
+        versionName = twa.appVersion.trim();
+      }
+      if (!versionCode) versionCode = Number(twa.appVersionCode) || 0;
+    }
+  } catch (err) {
+    console.warn('[android] Could not read android-twa/twa-manifest.json:', err);
+  }
+
+  if (!versionName || !versionCode) {
+    androidShellInfoCache = null;
+    return null;
+  }
+
+  androidShellInfoCache = {
+    versionName,
+    versionCode,
+    apkUrl: (process.env.ANDROID_APK_URL || '').trim() || ANDROID_DEFAULT_APK_URL,
+    releasesUrl: (process.env.ANDROID_RELEASES_URL || '').trim() || ANDROID_RELEASES_URL,
+  };
+  return androidShellInfoCache;
+}
 
 // Auth & User Profile
 app.post('/api/auth/register', async (req, res, next) => {

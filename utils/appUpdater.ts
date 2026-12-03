@@ -1,5 +1,13 @@
 import { useSyncExternalStore } from 'react';
 import { registerSW } from 'virtual:pwa-register';
+import { getShellVersion, isShellOutdated } from './androidApp';
+
+export interface AndroidShellRelease {
+  versionName: string;
+  versionCode: number;
+  apkUrl: string;
+  releasesUrl: string;
+}
 
 export interface DeployVersionInfo {
   buildId: string;
@@ -7,6 +15,8 @@ export interface DeployVersionInfo {
   version: string;
   commit?: string | null;
   mode?: string;
+  /** Android wrapper release published in the repo, when one is configured. */
+  android?: AndroidShellRelease | null;
 }
 
 export interface AppUpdateSnapshot {
@@ -21,6 +31,12 @@ export interface AppUpdateSnapshot {
   statusMessage: string | null;
   error: string | null;
   bannerDismissed: boolean;
+  /** Latest published Android shell, or null when the server has none. */
+  androidRelease: AndroidShellRelease | null;
+  /** Version the running APK reports through its `?shell=` start-URL marker. */
+  shellVersion: string | null;
+  apkUpdateAvailable: boolean;
+  apkUpdateDismissed: boolean;
 }
 
 const CURRENT_BUILD_ID =
@@ -42,9 +58,14 @@ let state: AppUpdateSnapshot = {
   statusMessage: null,
   error: null,
   bannerDismissed: false,
+  androidRelease: null,
+  shellVersion: getShellVersion(),
+  apkUpdateAvailable: false,
+  apkUpdateDismissed: false,
 };
 
 const listeners = new Set<() => void>();
+const APK_DISMISS_STORAGE_KEY = 'chezadm:apk-update-dismissed';
 let initialized = false;
 let swRegistration: ServiceWorkerRegistration | null = null;
 let updateSWFn: ((reloadPage?: boolean) => Promise<void>) | null = null;
@@ -72,6 +93,26 @@ export function getAppUpdateSnapshot(): AppUpdateSnapshot {
 
 export function dismissUpdateBanner(): void {
   emit({ bannerDismissed: true });
+}
+
+function readDismissedApkVersion(): string | null {
+  try {
+    return window.localStorage.getItem(APK_DISMISS_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function dismissApkUpdateBanner(): void {
+  const versionName = state.androidRelease?.versionName;
+  if (versionName) {
+    try {
+      window.localStorage.setItem(APK_DISMISS_STORAGE_KEY, versionName);
+    } catch {
+      // Ignore storage errors; the banner just reappears next launch.
+    }
+  }
+  emit({ apkUpdateDismissed: true });
 }
 
 export async function checkForUpdates(options?: { silent?: boolean }): Promise<boolean> {
@@ -123,6 +164,14 @@ export async function checkForUpdates(options?: { silent?: boolean }): Promise<b
       );
       const hasUpdate = swNeedRefresh || serverChanged;
 
+      // The Android wrapper only changes when the shell itself changes, so it is
+      // tracked separately from the web deploy above.
+      const androidRelease = deploy?.android ?? null;
+      const apkUpdateAvailable = isShellOutdated(androidRelease?.versionName);
+      const apkUpdateDismissed = Boolean(
+        androidRelease && readDismissedApkVersion() === androidRelease.versionName
+      );
+
       emit({
         latestDeploy: deploy,
         updateAvailable: hasUpdate,
@@ -130,6 +179,10 @@ export async function checkForUpdates(options?: { silent?: boolean }): Promise<b
         lastCheckedAt: Date.now(),
         error: null,
         bannerDismissed: hasUpdate && !silent ? false : state.bannerDismissed,
+        androidRelease,
+        shellVersion: getShellVersion(),
+        apkUpdateAvailable,
+        apkUpdateDismissed,
         statusMessage: hasUpdate
           ? 'A new update is ready to install.'
           : silent
@@ -313,5 +366,6 @@ export function useAppUpdate() {
     checkForUpdates,
     applyUpdate: applyAppUpdate,
     dismissBanner: dismissUpdateBanner,
+    dismissApkUpdateBanner,
   };
 }

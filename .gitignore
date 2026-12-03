@@ -36,6 +36,8 @@ android-twa/*.jks
 android-twa/*.p12
 android-twa/.signing.env
 android-twa/keystore-credentials.txt
+# Transient base64 blob for GitHub Actions secrets
+android-twa/*.b64
 # Build outputs
 android-twa/*.apk
 android-twa/*.aab
