@@ -1,0 +1,8 @@
+[{
+      "relation": ["delegate_permission/common.handle_all_urls"],
+      "target": {
+        "namespace": "android_app",
+        "package_name": "com.mastermind.chezadm",
+        "sha256_cert_fingerprints": ["DC:9F:98:4F:BA:F7:83:C5:5A:F5:42:78:B3:2E:EF:A5:A0:76:12:FB:52:BA:77:88:8D:8D:DB:E0:04:CE:B3:91"]
+      }
+    }]

@@ -1,0 +1,49 @@
+{
+  "packageId": "com.mastermind.chezadm",
+  "host": "chezadm.onrender.com",
+  "name": "ChezaDM",
+  "launcherName": "ChezaDM",
+  "display": "standalone",
+  "themeColor": "#0B111E",
+  "themeColorDark": "#0B111E",
+  "navigationColor": "#0B111E",
+  "navigationColorDark": "#0B111E",
+  "navigationDividerColor": "#0B111E",
+  "navigationDividerColorDark": "#0B111E",
+  "backgroundColor": "#0B111E",
+  "enableNotifications": true,
+  "startUrl": "/",
+  "iconUrl": "https://chezadm.onrender.com/pwa-512x512.png",
+  "maskableIconUrl": "https://chezadm.onrender.com/pwa-maskable-512x512.png",
+  "splashScreenFadeOutDuration": 300,
+  "signingKey": {
+    "path": "C:\\Mastermind\\ChezaDM\\android-twa\\chezadm.keystore",
+    "alias": "chezadm"
+  },
+  "appVersionName": "1.0.0",
+  "appVersionCode": 1,
+  "shortcuts": [],
+  "generatorApp": "bubblewrap-cli",
+  "webManifestUrl": "https://chezadm.onrender.com/manifest.webmanifest",
+  "fallbackType": "customtabs",
+  "features": {},
+  "alphaDependencies": {
+    "enabled": false
+  },
+  "enableSiteSettingsShortcut": true,
+  "isChromeOSOnly": false,
+  "isMetaQuest": false,
+  "fullScopeUrl": "https://chezadm.onrender.com/",
+  "minSdkVersion": 24,
+  "orientation": "portrait",
+  "fingerprints": [
+    {
+      "name": "local upload key",
+      "value": "DC:9F:98:4F:BA:F7:83:C5:5A:F5:42:78:B3:2E:EF:A5:A0:76:12:FB:52:BA:77:88:8D:8D:DB:E0:04:CE:B3:91"
+    }
+  ],
+  "additionalTrustedOrigins": [],
+  "retainedBundles": [],
+  "displayOverride": [],
+  "appVersion": "1.0.0"
+}

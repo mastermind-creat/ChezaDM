@@ -62,18 +62,21 @@ export default defineConfig(() => {
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
+          'pwa-monochrome-48x48.png',
+          'pwa-monochrome-96x96.png',
           'push-sw.js',
         ],
         manifest: {
           id: '/',
-          name: 'ChezaDM Messenger',
+          name: 'ChezaDM',
           short_name: 'ChezaDM',
           description:
             'A lightweight, mobile-first Kenyan PWA for private and group chats with AI-powered bots.',
-          theme_color: '#007BFF',
+          lang: 'en',
+          theme_color: '#0B111E',
           background_color: '#0B111E',
           display: 'standalone',
-          orientation: 'portrait-primary',
+          orientation: 'portrait',
           start_url: '/',
           scope: '/',
           categories: ['social', 'communication'],
@@ -97,6 +100,12 @@ export default defineConfig(() => {
               purpose: 'maskable',
             },
             {
+              src: '/pwa-monochrome-48x48.png',
+              sizes: '48x48',
+              type: 'image/png',
+              purpose: 'monochrome',
+            },
+            {
               src: '/icon.svg',
               sizes: 'any',
               type: 'image/svg+xml',
@@ -109,7 +118,9 @@ export default defineConfig(() => {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           importScripts: ['/push-sw.js'],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,webmanifest}'],
-          navigateFallbackDenylist: [/^\/api\//, /^\/ws/],
+          // Offline fallback for navigations is the precached app shell.
+          navigateFallback: 'index.html',
+          navigateFallbackDenylist: [/^\/api\//, /^\/ws/, /^\/\.well-known\//],
           runtimeCaching: [
             {
               urlPattern: /^\/api\/avatars\/.*/i,

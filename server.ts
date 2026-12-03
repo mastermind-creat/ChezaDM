@@ -263,6 +263,112 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true, timestamp: Date.now() });
 });
 
+// --- Android TWA: Digital Asset Links ---
+// Google's verifier requires a 200, application/json, no redirect and no auth on
+// this exact path. It is registered before express.static and the SPA catch-all
+// so neither can swallow or rewrite it.
+const ASSETLINKS_PATH = '/.well-known/assetlinks.json';
+const ASSETLINKS_DEFAULT_PACKAGE = 'com.mastermind.chezadm';
+const ASSETLINKS_RELATION = 'delegate_permission/common.handle_all_urls';
+
+// Accepts "AA:BB:..." or bare 64-char hex, any case, and normalises to
+// upper-case colon-separated form (what keytool/Bubblewrap print).
+function normalizeSha256Fingerprint(value: string): string | null {
+  const hex = value.replace(/[^0-9a-fA-F]/g, '').toUpperCase();
+  if (hex.length !== 64) return null;
+  return hex.replace(/(.{2})(?=.)/g, '$1:');
+}
+
+function parseFingerprintList(raw: string | undefined): string[] {
+  if (!raw) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(/[\s,;]+/)) {
+    if (!part.trim()) continue;
+    const normalized = normalizeSha256Fingerprint(part);
+    if (!normalized) {
+      console.warn(`[assetlinks] Ignoring malformed SHA-256 fingerprint: ${part.slice(0, 16)}…`);
+      continue;
+    }
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    out.push(normalized);
+  }
+  return out;
+}
+
+function buildAssetLinksStatementList(): unknown[] {
+  const packageName =
+    (process.env.ANDROID_APP_PACKAGE_NAME || '').trim() || ASSETLINKS_DEFAULT_PACKAGE;
+
+  // Primary source: env var, comma/space separated, supports several keys
+  // (local upload key + Play App Signing key).
+  const envFingerprints = parseFingerprintList(process.env.ANDROID_SHA256_CERT_FINGERPRINTS);
+  if (envFingerprints.length > 0) {
+    return [
+      {
+        relation: [ASSETLINKS_RELATION],
+        target: {
+          namespace: 'android_app',
+          package_name: packageName,
+          sha256_cert_fingerprints: envFingerprints,
+        },
+      },
+    ];
+  }
+
+  // Fallback: a checked-in config file, so the fingerprint can be changed
+  // without touching code (still needs a redeploy).
+  const configPath = path.resolve(
+    process.cwd(),
+    (process.env.ANDROID_ASSETLINKS_FILE || '').trim() || 'public/.well-known/assetlinks.json'
+  );
+  try {
+    if (fs.existsSync(configPath)) {
+      const parsed: unknown = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        console.warn(
+          `[assetlinks] Serving ${configPath} (no ANDROID_SHA256_CERT_FINGERPRINTS set). ` +
+            'Replace REPLACE_ME before shipping.'
+        );
+        return parsed;
+      }
+    }
+  } catch (err) {
+    console.error('[assetlinks] Failed to read config file:', err);
+  }
+
+  console.warn(
+    '[assetlinks] No Android SHA-256 fingerprint configured; App Links verification will fail.'
+  );
+  return [
+    {
+      relation: [ASSETLINKS_RELATION],
+      target: {
+        namespace: 'android_app',
+        package_name: packageName,
+        sha256_cert_fingerprints: ['REPLACE_ME'],
+      },
+    },
+  ];
+}
+
+const serveAssetLinks = (_req: express.Request, res: express.Response) => {
+  res.status(200);
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  // Never cache: Google's verifier should see a fresh list right after a deploy.
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  // Buffer, not string: avoids Express appending "; charset=utf-8".
+  res.send(Buffer.from(JSON.stringify(buildAssetLinksStatementList(), null, 2), 'utf8'));
+};
+
+app.get(ASSETLINKS_PATH, serveAssetLinks);
+app.get(`${ASSETLINKS_PATH}/`, serveAssetLinks);
+app.head(ASSETLINKS_PATH, serveAssetLinks);
+
 const SERVER_BOOT_TIME = Date.now();
 const DEV_BUILD_ID = `dev-${SERVER_BOOT_TIME.toString(36)}`;
 

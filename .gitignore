@@ -28,3 +28,29 @@ data/
 *.njsproj
 *.sln
 *.sw?
+
+# --- Android TWA (android-twa/) ---
+# Signing material: never commit. Losing the keystore blocks all future updates.
+android-twa/*.keystore
+android-twa/*.jks
+android-twa/*.p12
+android-twa/.signing.env
+android-twa/keystore-credentials.txt
+# Build outputs
+android-twa/*.apk
+android-twa/*.aab
+android-twa/*.idsig
+android-twa/*.log
+# Generated Gradle project (recreate with `bubblewrap update` from twa-manifest.json)
+android-twa/app/
+android-twa/gradle/
+android-twa/build/
+android-twa/.gradle/
+android-twa/.idea/
+android-twa/local.properties
+android-twa/manifest-checksum.txt
+android-twa/build.gradle
+android-twa/settings.gradle
+android-twa/gradlew
+android-twa/gradlew.bat
+android-twa/gradle.properties

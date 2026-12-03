@@ -37,6 +37,13 @@ services:
         fromDatabase:
           name: chezadm-db
           property: connectionString
+      # Android TWA: served at /.well-known/assetlinks.json.
+      # Paste the SHA-256 cert fingerprint(s) in the Render dashboard
+      # (comma-separated: local upload key + Play App Signing key).
+      - key: ANDROID_APP_PACKAGE_NAME
+        value: com.mastermind.chezadm
+      - key: ANDROID_SHA256_CERT_FINGERPRINTS
+        sync: false
 
 databases:
   - name: chezadm-db
