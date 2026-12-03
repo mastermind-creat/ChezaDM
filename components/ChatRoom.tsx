@@ -1,9 +1,10 @@
-import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback, ReactNode } from 'react';
 import {
   ArrowDown,
   ArrowLeft,
   BarChart3,
   Bell,
+  BellOff,
   BookmarkPlus,
   Bot,
   Check,
@@ -114,6 +115,27 @@ import { VoiceNoteBubble } from './VoiceNoteBubble';
 import { BotIcon, REACTION_ITEMS, ReactionIcon } from './Icons';
 
 const MAX_VOICE_SECONDS = 120;
+
+// Header sizing rules (keep in sync with the classes used in the chat header markup).
+const HEADER_ACTION_SIZE = 44; // min-w/min-h of an icon action
+const HEADER_ACTION_GAP = 4; // gap-1 between icon actions
+const HEADER_ACTION_SLOT = HEADER_ACTION_SIZE + HEADER_ACTION_GAP;
+const HEADER_OUTER_GAP = 8; // gap-2 between the identity block and the action cluster
+const HEADER_IDENTITY_GAP = 10; // gap-2.5 between avatar, name and the Live pill
+const HEADER_IDENTITY_PADDING_X = 16; // px-2 inside the identity button
+const HEADER_NAME_MIN_WIDTH = 96; // a name never shrinks below this; the rest truncates
+
+type HeaderActionId = 'video' | 'call' | 'search' | 'files' | 'members' | 'assistant' | 'mute';
+
+interface HeaderAction {
+  id: HeaderActionId;
+  label: string;
+  icon: ReactNode;
+  onClick: () => void;
+  active?: boolean;
+  dot?: boolean;
+  count?: number;
+}
 
 interface StagedAttachment {
   id: string;
@@ -331,6 +353,7 @@ export const ChatRoom: React.FC = () => {
     launchTimer,
     controlTimer,
     leaveRoom,
+    toggleMuteRoom,
     addReaction,
     addResource,
     onlineUsers,
@@ -363,6 +386,49 @@ export const ChatRoom: React.FC = () => {
     mq.addEventListener('change', sync);
     return () => mq.removeEventListener('change', sync);
   }, []);
+
+  useLayoutEffect(() => {
+    const header = headerRef.current;
+    if (!header || typeof window === 'undefined') return;
+    let disposed = false;
+
+    const measure = () => {
+      if (disposed) return;
+      const styles = window.getComputedStyle(header);
+      const horizontalPadding =
+        parseFloat(styles.paddingLeft || '0') + parseFloat(styles.paddingRight || '0');
+      setHeaderContentWidth(Math.max(0, header.clientWidth - horizontalPadding));
+
+      // Identity floor: back button + avatar + one line of the name + Live pill.
+      const backWidth = headerBackRef.current?.getBoundingClientRect().width ?? 0;
+      const avatarWidth = headerAvatarRef.current?.getBoundingClientRect().width ?? 0;
+      const liveWidth = headerLiveRef.current?.getBoundingClientRect().width ?? 0;
+      setHeaderIdentityWidth(
+        backWidth +
+          (backWidth > 0 ? HEADER_OUTER_GAP : 0) +
+          HEADER_IDENTITY_PADDING_X +
+          avatarWidth +
+          (avatarWidth > 0 ? HEADER_IDENTITY_GAP : 0) +
+          HEADER_NAME_MIN_WIDTH +
+          (liveWidth > 0 ? HEADER_IDENTITY_GAP + liveWidth : 0)
+      );
+    };
+
+    measure();
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    observer?.observe(header);
+    if (headerBackRef.current) observer?.observe(headerBackRef.current);
+    if (headerAvatarRef.current) observer?.observe(headerAvatarRef.current);
+    if (headerLiveRef.current) observer?.observe(headerLiveRef.current);
+    window.addEventListener('resize', measure);
+    document.fonts?.ready.then(measure).catch(() => {});
+
+    return () => {
+      disposed = true;
+      observer?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [currentRoom?.id, currentRoom?.isBroadcast]);
 
   const [inputText, setInputText] = useState('');
   const [showAttachMenu, setShowAttachMenu] = useState(false);
@@ -421,6 +487,17 @@ export const ChatRoom: React.FC = () => {
   const [copied, setCopied] = useState(false);
   const [hasUnreadBelow, setHasUnreadBelow] = useState(false);
   const [handlingReqId, setHandlingReqId] = useState<string | null>(null);
+
+  // Responsive chat header: measures itself, always keeps the identity block (back, avatar,
+  // name, Live pill) visible and pushes low-priority actions into the ⋮ menu when they don't fit.
+  const headerRef = useRef<HTMLElement | null>(null);
+  const headerBackRef = useRef<HTMLButtonElement | null>(null);
+  const headerAvatarRef = useRef<HTMLSpanElement | null>(null);
+  const headerLiveRef = useRef<HTMLSpanElement | null>(null);
+  const headerMenuRef = useRef<HTMLDivElement | null>(null);
+  const [headerContentWidth, setHeaderContentWidth] = useState(0);
+  const [headerIdentityWidth, setHeaderIdentityWidth] = useState(0);
+  const [isHeaderMenuOpen, setHeaderMenuOpen] = useState(false);
 
   // Voice Note Recording State (supports hold-to-record + tap-to-record, slide cancel, live waveform, 2-min max)
   const [isRecording, setIsRecording] = useState(false);
@@ -628,6 +705,124 @@ export const ChatRoom: React.FC = () => {
     ).length;
     return resources.length + msgMediaCount;
   }, [resources.length, messages]);
+
+  const isRoomMuted = Boolean(currentRoom?.isMuted);
+  const activeBotCount = currentRoom?.activeBots.length ?? 0;
+
+  // Priority order for the header icons: whatever doesn't fit moves into the ⋮ menu.
+  const headerActions = useMemo<HeaderAction[]>(() => {
+    const actions: HeaderAction[] = [
+      {
+        id: 'video',
+        label: 'Start video call',
+        icon: <Video className="w-4 h-4" />,
+        onClick: () => startCall('video'),
+      },
+      {
+        id: 'call',
+        label: 'Start voice call',
+        icon: <Phone className="w-4 h-4" />,
+        onClick: () => startCall('audio'),
+      },
+      {
+        id: 'search',
+        label: showSearch ? 'Close search' : 'Search messages',
+        icon: <Search className="w-4 h-4" />,
+        onClick: () => {
+          setShowSearch((prev) => {
+            if (!prev) setSearchQuery('');
+            return !prev;
+          });
+        },
+        active: showSearch,
+      },
+      {
+        id: 'files',
+        label: 'Shared files',
+        icon: <FolderOpen className="w-4 h-4" />,
+        onClick: () => setShowResources(true),
+        dot: resourceBadgeCount > 0,
+      },
+      {
+        id: 'members',
+        label: 'Room members',
+        icon: <Users className="w-4 h-4" />,
+        onClick: () => setShowRoomInfo(true),
+        count: isRoomAdmin && joinRequests.length > 0 ? joinRequests.length : undefined,
+      },
+      {
+        id: 'mute',
+        label: isRoomMuted ? 'Unmute notifications' : 'Mute notifications',
+        icon: isRoomMuted ? (
+          <BellOff className="w-4 h-4 text-rose-500" />
+        ) : (
+          <Bell className="w-4 h-4" />
+        ),
+        onClick: () => {
+          if (currentRoom) void toggleMuteRoom(currentRoom.id);
+        },
+      },
+    ];
+    if (isRoomAdmin) {
+      actions.splice(5, 0, {
+        id: 'assistant',
+        label: 'AI assistants',
+        icon: <Bot className="w-4 h-4" />,
+        onClick: () => setShowBotControl(true),
+        dot: activeBotCount > 0,
+      });
+    }
+    return actions;
+  }, [
+    startCall,
+    showSearch,
+    resourceBadgeCount,
+    activeBotCount,
+    isRoomAdmin,
+    joinRequests.length,
+    isRoomMuted,
+    currentRoom,
+    toggleMuteRoom,
+  ]);
+
+  const { visibleHeaderActions, hiddenHeaderActions } = useMemo(() => {
+    const total = headerActions.length;
+    if (!headerContentWidth || !headerIdentityWidth) {
+      return { visibleHeaderActions: headerActions, hiddenHeaderActions: [] as HeaderAction[] };
+    }
+    const available = headerContentWidth - headerIdentityWidth - HEADER_OUTER_GAP;
+    for (let count = total; count >= 0; count -= 1) {
+      const used = count > 0 ? count * HEADER_ACTION_SLOT - HEADER_ACTION_GAP : 0;
+      const need = used + (count < total ? HEADER_ACTION_SLOT : 0); // reserve the ⋮ slot
+      if (need <= available) {
+        return {
+          visibleHeaderActions: headerActions.slice(0, count),
+          hiddenHeaderActions: headerActions.slice(count),
+        };
+      }
+    }
+    return { visibleHeaderActions: [] as HeaderAction[], hiddenHeaderActions: headerActions };
+  }, [headerActions, headerContentWidth, headerIdentityWidth]);
+
+  useEffect(() => {
+    if (hiddenHeaderActions.length === 0) setHeaderMenuOpen(false);
+  }, [hiddenHeaderActions.length]);
+
+  useEffect(() => {
+    if (!isHeaderMenuOpen) return;
+    const closeOnOutside = (event: PointerEvent) => {
+      if (!headerMenuRef.current?.contains(event.target as Node)) setHeaderMenuOpen(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setHeaderMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', closeOnOutside);
+    window.addEventListener('keydown', closeOnEscape);
+    return () => {
+      window.removeEventListener('pointerdown', closeOnOutside);
+      window.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [isHeaderMenuOpen]);
 
   const isSearchFiltering = Boolean(showSearch && searchQuery.trim());
 
@@ -2412,16 +2607,18 @@ export const ChatRoom: React.FC = () => {
         </div>
       )}
 
-      {/* Compact Sticky Header */}
+      {/* Compact Sticky Header: self-measuring, identity stays put, actions overflow into ⋮ */}
       <header
-        className={`${t.card} px-2 sm:px-4 h-16 border-b ${t.border} flex items-center justify-between gap-1 sm:gap-2 z-20 shrink-0`}
+        ref={headerRef}
+        className={`${t.card} px-2 sm:px-4 h-16 border-b ${t.border} flex items-center gap-2 z-20 shrink-0 relative`}
       >
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
           <button
+            ref={headerBackRef}
             onClick={leaveRoom}
             aria-label="Step out to rooms"
             title="Step out to rooms (you can rejoin anytime)"
-            className={`lg:hidden min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/5 ${t.text} transition-colors`}
+            className={`lg:hidden shrink-0 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/5 ${t.text} transition-colors`}
           >
             <ArrowLeft className="w-5 h-5" />
           </button>
@@ -2431,7 +2628,7 @@ export const ChatRoom: React.FC = () => {
               if (profileId) setSelectedProfileId(profileId);
               else setShowRoomInfo(true);
             }}
-            className="text-left min-w-0 rounded-xl px-2 py-1 hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+            className="text-left min-w-0 flex-1 rounded-xl px-2 py-1 hover:bg-black/5 dark:hover:bg-white/5 transition-colors overflow-hidden"
           >
             {(() => {
               const isDirectPeerOnline = Boolean(
@@ -2444,39 +2641,45 @@ export const ChatRoom: React.FC = () => {
                 <>
                   <div className="flex items-center gap-2.5 min-w-0">
                     {currentRoom && (
-                      <AvatarWithRings
-                        name={
-                          currentRoom.isDirect
-                            ? currentRoom.directParticipant?.name || currentRoom.name
-                            : currentRoom.name
-                        }
-                        avatarUrl={
-                          currentRoom.isDirect
-                            ? currentRoom.directParticipant?.avatarUrl
-                            : undefined
-                        }
-                        size="sm"
-                        theme={theme}
-                        isDirect={Boolean(currentRoom.isDirect)}
-                        isGroup={currentRoom.type === RoomType.GROUP}
-                        isOnline={Boolean(
-                          currentRoom.isDirect ? isDirectPeerOnline : onlineCount > 0
-                        )}
-                        isBroadcast={Boolean(currentRoom.isBroadcast)}
-                        expiresAt={currentRoom.expiresAt}
-                        showExpiryRing={false}
-                        layoutId={
-                          isMobileViewport ? `chat-avatar-${currentRoom.id}` : undefined
-                        }
-                      />
+                      <span ref={headerAvatarRef} className="inline-flex shrink-0">
+                        <AvatarWithRings
+                          name={
+                            currentRoom.isDirect
+                              ? currentRoom.directParticipant?.name || currentRoom.name
+                              : currentRoom.name
+                          }
+                          avatarUrl={
+                            currentRoom.isDirect
+                              ? currentRoom.directParticipant?.avatarUrl
+                              : undefined
+                          }
+                          size="sm"
+                          theme={theme}
+                          isDirect={Boolean(currentRoom.isDirect)}
+                          isGroup={currentRoom.type === RoomType.GROUP}
+                          isOnline={Boolean(
+                            currentRoom.isDirect ? isDirectPeerOnline : onlineCount > 0
+                          )}
+                          isBroadcast={Boolean(currentRoom.isBroadcast)}
+                          expiresAt={currentRoom.expiresAt}
+                          showExpiryRing={false}
+                          layoutId={
+                            isMobileViewport ? `chat-avatar-${currentRoom.id}` : undefined
+                          }
+                        />
+                      </span>
                     )}
-                    <h1 className={`font-bold text-sm sm:text-base ${t.text} truncate`}>
+                    <h1
+                      className={`font-bold text-sm sm:text-base ${t.text} truncate min-w-0`}
+                      style={{ minWidth: HEADER_NAME_MIN_WIDTH }}
+                    >
                       {currentRoom?.isDirect && currentRoom.directParticipant?.username
                         ? `@${currentRoom.directParticipant.username}`
                         : currentRoom?.name}
                     </h1>
                     {currentRoom?.isBroadcast && (
                       <span
+                        ref={headerLiveRef}
                         className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-500 shrink-0"
                         title="Live broadcast"
                       >
@@ -2488,7 +2691,7 @@ export const ChatRoom: React.FC = () => {
                       </span>
                     )}
                   </div>
-                  <div className={`flex items-center gap-1.5 text-xs ${t.muted}`}>
+                  <div className={`flex items-center gap-1.5 text-xs ${t.muted} min-w-0 overflow-hidden`}>
                     {isLoadingRoom ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin text-[#007BFF] shrink-0" />
                     ) : wsConnected ? (
@@ -2538,101 +2741,149 @@ export const ChatRoom: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            onClick={() => startCall('audio')}
-            aria-label="Start voice call"
-            title="Start voice call"
-            className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/5 ${t.text} transition-colors`}
-          >
-            <Phone className="w-4 h-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => startCall('video')}
-            aria-label="Start video call"
-            title="Start video call"
-            className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/5 ${t.text} transition-colors`}
-          >
-            <Video className="w-4 h-4" />
-          </button>
-
-          <button
-            onClick={() => {
-              setShowSearch(!showSearch);
-              setSearchQuery('');
-            }}
-            aria-label="Search messages"
-            className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl transition-colors ${
-              showSearch ? 'bg-[#007BFF] text-white' : `hover:bg-black/5 dark:hover:bg-white/5 ${t.text}`
-            }`}
-          >
-            <Search className="w-4 h-4" />
-          </button>
-
-          <button
-            onClick={() => setShowResources(true)}
-            aria-label="Open shared resources"
-            className={`relative min-h-[40px] px-2.5 rounded-xl border ${t.border} ${t.surface} ${t.text} text-xs font-semibold hover:opacity-85 transition-opacity flex items-center gap-1.5 whitespace-nowrap`}
-          >
-            <FolderOpen className="w-4 h-4 text-[#007BFF]" />
-            <span className="hidden md:inline">Resources</span>
-            {resourceBadgeCount > 0 && (
-              <span className="font-mono tabular-nums">{resourceBadgeCount}</span>
-            )}
-          </button>
-
-          <button
-            onClick={() => setShowRoomInfo(true)}
-            aria-label="Room members and broadcast controls"
-            className={`relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/5 ${t.text}`}
-          >
-            <Users className="w-4 h-4" />
-            {isRoomAdmin && joinRequests.length > 0 && (
-              <span className="absolute top-1.5 right-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#007BFF] text-white text-[10px] font-bold tabular-nums flex items-center justify-center">
-                {joinRequests.length}
-              </span>
-            )}
-          </button>
-
-          {isRoomAdmin && (
+          {visibleHeaderActions.map((action) => (
             <button
-              onClick={() => setShowBotControl(true)}
-              aria-label="Manage AI assistants"
-              className={`min-h-[40px] px-2.5 rounded-xl border ${t.border} ${t.surface} ${t.text} text-xs font-semibold hover:opacity-85 transition-opacity flex items-center gap-1.5 whitespace-nowrap`}
+              key={action.id}
+              type="button"
+              onClick={action.onClick}
+              aria-label={action.label}
+              title={action.label}
+              aria-pressed={action.active}
+              className={`relative min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl transition-colors ${
+                action.active
+                  ? 'bg-[#007BFF] text-white'
+                  : `hover:bg-black/5 dark:hover:bg-white/5 ${t.text}`
+              }`}
             >
-              <Bot className="w-4 h-4 text-[#007BFF]" />
-              <span className="hidden xl:inline">Assistants</span>
-              {currentRoom?.activeBots.length ? (
-                <span className="font-mono tabular-nums">{currentRoom.activeBots.length}</span>
-              ) : null}
+              {action.icon}
+              {action.dot && (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-indigo-500 ring-2 ring-white dark:ring-slate-900"
+                />
+              )}
+              {typeof action.count === 'number' && action.count > 0 && (
+                <span className="absolute top-1 right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-[#007BFF] text-white text-[10px] font-bold tabular-nums flex items-center justify-center">
+                  {action.count > 9 ? '9+' : action.count}
+                </span>
+              )}
             </button>
+          ))}
+
+          {hiddenHeaderActions.length > 0 && (
+            <div ref={headerMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setHeaderMenuOpen((open) => !open)}
+                aria-label="More chat actions"
+                title="More chat actions"
+                aria-haspopup="menu"
+                aria-expanded={isHeaderMenuOpen}
+                className={`relative min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl transition-colors ${
+                  isHeaderMenuOpen
+                    ? 'bg-[#007BFF] text-white'
+                    : `hover:bg-black/5 dark:hover:bg-white/5 ${t.text}`
+                }`}
+              >
+                <MoreVertical className="w-4 h-4" />
+                {hiddenHeaderActions.some((action) => action.dot) && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-indigo-500 ring-2 ring-white dark:ring-slate-900"
+                  />
+                )}
+              </button>
+
+              <AnimatePresence>
+                {isHeaderMenuOpen && (
+                  <motion.div
+                    role="menu"
+                    aria-label="More chat actions"
+                    initial={{ opacity: 0, y: -6, scale: 0.98 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: -6, scale: 0.98 }}
+                    transition={{ duration: prefersReducedMotion ? 0 : 0.14 }}
+                    className={`absolute right-0 top-full mt-2 w-56 p-1.5 rounded-2xl border ${t.border} ${t.card} shadow-xl z-50`}
+                  >
+                    {hiddenHeaderActions.map((action) => (
+                      <button
+                        key={action.id}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setHeaderMenuOpen(false);
+                          action.onClick();
+                        }}
+                        className={`w-full min-h-[40px] px-2.5 rounded-xl flex items-center gap-2.5 text-left text-xs font-semibold ${t.text} hover:bg-black/5 dark:hover:bg-white/5 transition-colors`}
+                      >
+                        <span className="relative inline-flex items-center justify-center w-5 h-5 shrink-0">
+                          {action.icon}
+                          {action.dot && (
+                            <span
+                              aria-hidden="true"
+                              className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-indigo-500"
+                            />
+                          )}
+                        </span>
+                        <span className="truncate flex-1">{action.label}</span>
+                        {typeof action.count === 'number' && action.count > 0 && (
+                          <span className="font-mono tabular-nums text-[11px] text-[#007BFF]">
+                            {action.count}
+                          </span>
+                        )}
+                      </button>
+                    ))}
+
+                    <div className={`my-1 border-t ${t.border}`} />
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setHeaderMenuOpen(false);
+                        setShowNotifications(true);
+                      }}
+                      className={`w-full min-h-[40px] px-2.5 rounded-xl flex items-center gap-2.5 text-left text-xs font-semibold ${t.text} hover:bg-black/5 dark:hover:bg-white/5 transition-colors`}
+                    >
+                      <span className="inline-flex items-center justify-center w-5 h-5 shrink-0">
+                        <Bell className="w-4 h-4" />
+                      </span>
+                      <span className="truncate flex-1">Notifications</span>
+                      {unreadCount > 0 && (
+                        <span className="font-mono tabular-nums text-[11px] text-[#007BFF]">
+                          {unreadCount > 9 ? '9+' : unreadCount}
+                        </span>
+                      )}
+                    </button>
+
+                    {!currentRoom?.isDirect && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setHeaderMenuOpen(false);
+                          handleCopyCode();
+                        }}
+                        className={`w-full min-h-[40px] px-2.5 rounded-xl flex items-center gap-2.5 text-left text-xs font-semibold ${t.text} hover:bg-black/5 dark:hover:bg-white/5 transition-colors`}
+                      >
+                        <span className="inline-flex items-center justify-center w-5 h-5 shrink-0">
+                          {copied ? (
+                            <Check className="w-4 h-4 text-emerald-500" />
+                          ) : (
+                            <Copy className="w-4 h-4" />
+                          )}
+                        </span>
+                        <span className="truncate flex-1">
+                          {copied ? 'Room code copied' : 'Copy room code'}
+                        </span>
+                        <span className="font-mono text-[11px] opacity-70">{currentRoom?.id}</span>
+                      </button>
+                    )}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
           )}
-
-          <button
-            onClick={() => setShowNotifications(true)}
-            aria-label="Open notifications"
-            className={`relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/5 ${t.text} transition-colors`}
-          >
-            <Bell className="w-4 h-4" />
-            {unreadCount > 0 && (
-              <span className="absolute top-1.5 right-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#007BFF] text-white text-[10px] font-bold tabular-nums flex items-center justify-center">
-                {unreadCount > 9 ? '9+' : unreadCount}
-              </span>
-            )}
-          </button>
-
-          {!currentRoom?.isDirect && <button
-            onClick={handleCopyCode}
-            aria-label="Copy room invite code"
-            className={`hidden sm:flex min-h-[40px] items-center gap-1.5 px-3 rounded-xl border ${t.border} ${
-              copied ? 'bg-emerald-600 text-white border-emerald-600' : `${t.surface} ${t.text}`
-            } text-xs font-semibold transition-colors whitespace-nowrap`}
-          >
-            {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-            <span className="font-mono">{copied ? 'Copied' : currentRoom?.id}</span>
-          </button>}
         </div>
       </header>
 
