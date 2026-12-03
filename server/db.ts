@@ -20,6 +20,7 @@ import type {
   PollData,
   Room,
   RoomJoinRequest,
+  RoomLastMessageSummary,
   RoomMemberSummary,
   RoomReadReceipt,
   RoomResource,
@@ -2072,6 +2073,7 @@ export async function getRoomById(roomId: string): Promise<Room | null> {
 export async function listUserRooms(userId: string): Promise<Room[]> {
   await initDb();
   const exec = getDefaultExecutor();
+  const now = Date.now();
   const rows = await exec.all(
     `SELECT r.*, u.name AS creator_name,
             (SELECT COUNT(*) FROM room_members rm2 WHERE rm2.room_id = r.id) AS member_count
@@ -2081,17 +2083,113 @@ export async function listUserRooms(userId: string): Promise<Room[]> {
             , CASE WHEN r.direct_user_a = ? THEN direct_b.avatar_url ELSE direct_a.avatar_url END AS direct_avatar_url
             , CASE WHEN r.direct_user_a = ? THEN direct_b.vibe ELSE direct_a.vibe END AS direct_vibe
             , CASE WHEN r.direct_user_a = ? THEN direct_b.last_seen ELSE direct_a.last_seen END AS direct_last_seen
+            , COALESCE((
+                SELECT MAX(m_act.timestamp)
+                FROM messages m_act
+                WHERE m_act.room_id = r.id
+                  AND m_act.is_deleted = 0
+                  AND (m_act.expires_at IS NULL OR m_act.expires_at > ?)
+              ), r.created_at) AS last_activity_at
      FROM rooms r
      INNER JOIN room_members rm ON rm.room_id = r.id
      LEFT JOIN users u ON u.id = r.created_by
      LEFT JOIN users direct_a ON direct_a.id = r.direct_user_a
      LEFT JOIN users direct_b ON direct_b.id = r.direct_user_b
      WHERE rm.user_id = ?
-     ORDER BY r.created_at DESC
-     LIMIT 25`,
-    [userId, userId, userId, userId, userId, userId, userId]
+     ORDER BY last_activity_at DESC, r.created_at DESC
+     LIMIT 30`,
+    [userId, userId, userId, userId, userId, userId, now, userId]
   );
-  return rows.map((row) => ({ ...mapRoomRow(row), isMember: true }));
+
+  if (rows.length === 0) return [];
+
+  const roomIds = rows.map((row) => String(row.id));
+  const placeholders = roomIds.map(() => '?').join(', ');
+
+  const [lastMsgRows, unreadRows] = await Promise.all([
+    exec.all(
+      `SELECT t.id, t.room_id, t.sender_id, t.sender_name, t.resolved_sender_username,
+              t.content, t.type, t.timestamp, t.is_spoiler, t.is_bot, t.meta
+       FROM (
+         SELECT m.id, m.room_id, m.sender_id, m.sender_name,
+                COALESCE(NULLIF(m.sender_username, ''), u.username, '') AS resolved_sender_username,
+                m.content, m.type, m.timestamp, m.is_spoiler, m.is_bot, m.meta,
+                ROW_NUMBER() OVER (PARTITION BY m.room_id ORDER BY m.timestamp DESC) AS rn
+         FROM messages m
+         LEFT JOIN users u ON u.id = m.sender_id
+         WHERE m.room_id IN (${placeholders})
+           AND m.is_deleted = 0
+           AND (m.expires_at IS NULL OR m.expires_at > ?)
+       ) t
+       WHERE t.rn = 1`,
+      [...roomIds, now]
+    ),
+    exec.all<{ room_id: string; unread_count: number | string }>(
+      `SELECT m.room_id, COUNT(*) AS unread_count
+       FROM messages m
+       INNER JOIN room_members rm ON rm.room_id = m.room_id AND rm.user_id = ?
+       LEFT JOIN room_read_receipts rr ON rr.room_id = m.room_id AND rr.user_id = ?
+       WHERE m.room_id IN (${placeholders})
+         AND m.is_deleted = 0
+         AND (m.expires_at IS NULL OR m.expires_at > ?)
+         AND m.sender_id <> ?
+         AND m.type <> 'SYSTEM'
+         AND m.timestamp > (
+           CASE
+             WHEN COALESCE(rr.last_read_at, 0) >= COALESCE(rm.joined_at, 0) THEN COALESCE(rr.last_read_at, 0)
+             ELSE COALESCE(rm.joined_at, 0)
+           END
+         )
+       GROUP BY m.room_id`,
+      [userId, userId, ...roomIds, now, userId]
+    ),
+  ]);
+
+  const lastMsgMap = new Map<string, RoomLastMessageSummary>();
+  for (const row of lastMsgRows) {
+    let meta: MessageMeta | null = null;
+    if (row.meta && typeof row.meta === 'string') {
+      try {
+        const parsed = JSON.parse(row.meta);
+        if (parsed && typeof parsed === 'object') meta = parsed as MessageMeta;
+      } catch {
+        meta = null;
+      }
+    }
+    lastMsgMap.set(String(row.room_id), {
+      id: String(row.id),
+      senderId: String(row.sender_id),
+      senderName: String(row.sender_name || ''),
+      senderUsername: row.resolved_sender_username ? String(row.resolved_sender_username) : undefined,
+      content: String(row.content || ''),
+      type: (VALID_MSG_TYPES.has(row.type) ? row.type : 'TEXT') as MessageType,
+      timestamp: Number(row.timestamp),
+      isSpoiler: Boolean(row.is_spoiler),
+      isBot: Boolean(row.is_bot),
+      meta,
+    });
+  }
+
+  const unreadMap = new Map<string, number>();
+  for (const row of unreadRows) {
+    unreadMap.set(String(row.room_id), Number(row.unread_count || 0));
+  }
+
+  return rows
+    .map((row) => {
+      const room = mapRoomRow(row);
+      return {
+        ...room,
+        isMember: true,
+        lastMessage: lastMsgMap.get(room.id) || null,
+        unreadCount: unreadMap.get(room.id) || 0,
+      };
+    })
+    .sort((a, b) => {
+      const aTime = Math.max(a.lastMessage?.timestamp || 0, a.createdAt);
+      const bTime = Math.max(b.lastMessage?.timestamp || 0, b.createdAt);
+      return bTime - aTime;
+    });
 }
 
 export async function listBroadcastRooms(userId: string): Promise<Room[]> {

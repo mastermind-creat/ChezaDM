@@ -39,7 +39,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useNotifications } from '../context/NotificationContext';
-import { RoomType } from '../types';
+import { CallData, MessageType, Room, RoomType } from '../types';
 import { THEMES } from '../constants';
 import { LoadingScreen } from './LoadingScreen';
 import { Settings } from './Settings';
@@ -78,6 +78,113 @@ function formatConversationTimestamp(timestamp?: number): string {
     return date.toLocaleDateString([], { weekday: 'short' });
   }
   return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
+
+function formatChatListPreview(room: Room, currentUserId?: string): string {
+  const msg = room.lastMessage;
+  if (!msg) {
+    return room.isDirect ? 'Say hello to start chatting' : `No messages yet · ${room.id}`;
+  }
+
+  let body = '';
+  if (msg.isSpoiler) {
+    body = 'Hidden spoiler message';
+  } else {
+    switch (msg.type) {
+      case MessageType.IMAGE:
+        body = msg.meta?.caption ? `📷 Photo: ${msg.meta.caption}` : '📷 Photo';
+        break;
+      case MessageType.VIDEO:
+        body = msg.meta?.caption ? `🎬 Video: ${msg.meta.caption}` : '🎬 Video';
+        break;
+      case MessageType.AUDIO: {
+        const dur = msg.meta?.file?.durationSec;
+        if (typeof dur === 'number' && dur > 0) {
+          const mins = Math.floor(dur / 60);
+          const secs = Math.round(dur % 60);
+          body = `🎤 Voice note (${mins}:${String(secs).padStart(2, '0')})`;
+        } else {
+          body = '🎤 Voice note';
+        }
+        break;
+      }
+      case MessageType.FILE:
+        body = `📎 ${msg.meta?.file?.name || 'Attachment'}`;
+        break;
+      case MessageType.GIF:
+        body = 'GIF';
+        break;
+      case MessageType.STICKER:
+        body = 'Sticker';
+        break;
+      case MessageType.POLL: {
+        try {
+          const parsed = JSON.parse(msg.content);
+          body = parsed?.question ? `📊 Poll: ${parsed.question}` : '📊 Poll';
+        } catch {
+          body = '📊 Poll';
+        }
+        break;
+      }
+      case MessageType.TRIVIA:
+        body = '🎯 Trivia challenge';
+        break;
+      case MessageType.SPLIT:
+        body = '💸 Bill split';
+        break;
+      case MessageType.ICEBREAKER:
+        body = '✨ Icebreaker';
+        break;
+      case MessageType.SOUNDBOARD:
+        body = '🔊 Sound cue';
+        break;
+      case MessageType.DUEL:
+        body = '⚔️ Quick duel';
+        break;
+      case MessageType.TIMER:
+        body = '⏱️ Timer';
+        break;
+      case MessageType.CALL: {
+        try {
+          const call = JSON.parse(msg.content) as CallData;
+          const mediaLabel = call.kind === 'video' ? 'video' : 'voice';
+          if (call.outcome === 'missed') {
+            body =
+              msg.senderId === currentUserId
+                ? `Unanswered ${mediaLabel} call`
+                : `Missed ${mediaLabel} call`;
+          } else if (call.outcome === 'declined') {
+            body = `Declined ${mediaLabel} call`;
+          } else {
+            body = call.kind === 'video' ? 'Video call' : 'Voice call';
+          }
+        } catch {
+          body = 'Call';
+        }
+        break;
+      }
+      default:
+        body = msg.content.replace(/\s+/g, ' ').trim();
+        break;
+    }
+  }
+
+  if (msg.type === MessageType.SYSTEM || msg.type === MessageType.CALL) {
+    return body || 'New update';
+  }
+
+  if (msg.senderId === currentUserId) {
+    return `You: ${body}`;
+  }
+
+  if (!room.isDirect) {
+    const senderLabel = msg.senderUsername
+      ? `@${msg.senderUsername}`
+      : (msg.senderName || 'Someone').split(/\s+/)[0];
+    return `${senderLabel}: ${body}`;
+  }
+
+  return body;
 }
 
 export const Home: React.FC = () => {
@@ -207,7 +314,8 @@ export const Home: React.FC = () => {
       const friendNameMatch = room.directParticipant?.name?.toLowerCase().includes(q);
       const friendUserMatch = room.directParticipant?.username?.toLowerCase().includes(q);
       const noteMatch = room.broadcastNote?.toLowerCase().includes(q);
-      return Boolean(nameMatch || idMatch || friendNameMatch || friendUserMatch || noteMatch);
+      const lastMsgMatch = room.lastMessage?.content?.toLowerCase().includes(q);
+      return Boolean(nameMatch || idMatch || friendNameMatch || friendUserMatch || noteMatch || lastMsgMatch);
     });
   }, [recentRooms, searchQuery]);
 
@@ -1144,7 +1252,8 @@ export const Home: React.FC = () => {
               ) : (
                 <div className={`divide-y ${t.isDark ? 'divide-slate-800/70' : 'divide-slate-200/70'}`}>
                   {filteredConversations.map((room) => {
-                    const unread = unreadByRoom[room.id] || 0;
+                    const unread = unreadByRoom[room.id] ?? room.unreadCount ?? 0;
+                    const isUnread = unread > 0;
                     const isActive = currentRoom?.id === room.id;
                     const online = room.onlineCount || 0;
                     const isDirectOnline = Boolean(room.directParticipant?.isOnline);
@@ -1159,7 +1268,12 @@ export const Home: React.FC = () => {
                       room.directParticipant?.name ||
                       room.name;
                     const directAvatarSrc = resolveAvatarUrl(room.directParticipant?.avatarUrl, friendSeed);
-                    const formattedTime = formatConversationTimestamp(room.createdAt);
+                    const activityTs = room.lastMessage?.timestamp || room.createdAt;
+                    const formattedTime = formatConversationTimestamp(activityTs);
+                    const messageSnippet = formatChatListPreview(room, currentUser?.id);
+                    const directStatusLabel = isDirectOnline
+                      ? 'Online'
+                      : formatLastSeen(room.directParticipant?.lastSeen, nowTick);
 
                     return (
                       <button
@@ -1169,7 +1283,7 @@ export const Home: React.FC = () => {
                         onFocus={() => prefetchRoom(room.id)}
                         onPointerDown={() => prefetchRoom(room.id)}
                         onClick={() => joinRoom(room.id)}
-                        className={`w-full min-h-[68px] px-4 py-3 flex items-center gap-3.5 text-left transition-colors ${
+                        className={`w-full min-h-[70px] px-4 py-3 flex items-center gap-3.5 text-left transition-colors ${
                           isActive
                             ? t.surface
                             : t.isDark
@@ -1250,16 +1364,67 @@ export const Home: React.FC = () => {
                           )}
                         </div>
 
-                        {/* Middle: Name + Subtitle */}
+                        {/* Middle: Line 1 (Title + Compact Status/Expiry Tag + Timestamp) & Line 2 (Last Message Snippet + Unread Count) */}
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center justify-between gap-2">
-                            <p className={`font-semibold text-[15px] truncate ${t.text}`}>
-                              {displayTitle}
-                            </p>
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <p
+                                className={`text-[15px] truncate ${
+                                  isUnread ? 'font-bold' : 'font-semibold'
+                                } ${t.text}`}
+                              >
+                                {displayTitle}
+                              </p>
+                              {room.isDirect ? (
+                                <span
+                                  title={`${directStatusLabel} · 48h expiry`}
+                                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] leading-none font-medium max-w-[140px] truncate shrink-0 border ${
+                                    isDirectOnline
+                                      ? t.isDark
+                                        ? 'bg-emerald-500/12 text-emerald-400 border-emerald-500/25'
+                                        : 'bg-emerald-500/10 text-emerald-700 border-emerald-500/20'
+                                      : t.isDark
+                                        ? 'bg-white/[0.05] text-slate-400 border-white/10'
+                                        : 'bg-slate-100 text-slate-500 border-slate-200/80'
+                                  }`}
+                                >
+                                  <span className="truncate">{directStatusLabel}</span>
+                                  <span aria-hidden="true" className="opacity-60">·</span>
+                                  <span className="shrink-0">48h</span>
+                                </span>
+                              ) : (
+                                <span
+                                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] leading-none font-medium shrink-0 border ${
+                                    room.isBroadcast
+                                      ? t.isDark
+                                        ? 'bg-rose-500/12 text-rose-400 border-rose-500/25'
+                                        : 'bg-rose-500/10 text-rose-600 border-rose-500/20'
+                                      : t.isDark
+                                        ? 'bg-white/[0.05] text-slate-400 border-white/10'
+                                        : 'bg-slate-100 text-slate-500 border-slate-200/80'
+                                  }`}
+                                >
+                                  {online > 0 && (
+                                    <>
+                                      <span className="text-emerald-500 font-semibold">{online} online</span>
+                                      <span aria-hidden="true" className="opacity-60">·</span>
+                                    </>
+                                  )}
+                                  <span>{room.type === RoomType.PRIVATE ? 'Private' : 'Group'}</span>
+                                  {room.isBroadcast && (
+                                    <>
+                                      <span aria-hidden="true" className="opacity-60">·</span>
+                                      <span className="text-rose-500 font-semibold">Live</span>
+                                    </>
+                                  )}
+                                </span>
+                              )}
+                            </div>
+
                             {formattedTime && (
                               <span
                                 className={`text-[11px] font-mono tabular-nums shrink-0 ${
-                                  unread > 0 ? 'text-[#007BFF] font-semibold' : t.muted
+                                  isUnread ? 'text-[#007BFF] font-bold' : t.muted
                                 }`}
                               >
                                 {formattedTime}
@@ -1267,36 +1432,20 @@ export const Home: React.FC = () => {
                             )}
                           </div>
 
-                          <div className="flex items-center justify-between gap-2 mt-0.5">
-                            <p className={`text-xs ${t.muted} flex items-center gap-1.5 tabular-nums truncate`}>
-                              {room.isDirect ? (
-                                <>
-                                  <span className={isDirectOnline ? 'text-emerald-500 font-medium' : undefined}>
-                                    {isDirectOnline
-                                      ? 'Online'
-                                      : formatLastSeen(room.directParticipant?.lastSeen, nowTick)}
-                                  </span>
-                                  <span aria-hidden="true">·</span>
-                                  <span>Friend · 48h expiry</span>
-                                </>
-                              ) : (
-                                <>
-                                  <span>{online} online</span>
-                                  <span aria-hidden="true">·</span>
-                                  <span>{room.type === RoomType.PRIVATE ? 'Private' : 'Group'}</span>
-                                  <span aria-hidden="true">·</span>
-                                  <span className="font-mono">{room.id}</span>
-                                  {room.isBroadcast && (
-                                    <>
-                                      <span aria-hidden="true">·</span>
-                                      <span className="text-rose-500 font-semibold">Live</span>
-                                    </>
-                                  )}
-                                </>
-                              )}
+                          <div className="flex items-center justify-between gap-2 mt-1">
+                            <p
+                              className={`text-[13px] leading-snug truncate ${
+                                isUnread
+                                  ? `font-bold ${t.text}`
+                                  : room.lastMessage
+                                    ? t.muted
+                                    : `${t.muted} italic opacity-80`
+                              }`}
+                            >
+                              {messageSnippet}
                             </p>
 
-                            {unread > 0 && (
+                            {isUnread && (
                               <span className="min-w-[20px] h-[20px] px-1.5 rounded-full bg-[#007BFF] text-white text-[11px] font-bold tabular-nums flex items-center justify-center shrink-0">
                                 {unread > 99 ? '99+' : unread}
                               </span>

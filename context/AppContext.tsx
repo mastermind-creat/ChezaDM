@@ -3,6 +3,7 @@ import {
   User,
   Room,
   RoomJoinRequest,
+  RoomLastMessageSummary,
   RoomMemberSummary,
   RoomResource,
   Message,
@@ -243,6 +244,40 @@ function buildAuthHeaders(token: string | null, withJson = false): Record<string
   return headers;
 }
 
+function toRoomLastMessage(msg: Message): RoomLastMessageSummary {
+  return {
+    id: msg.id,
+    senderId: msg.senderId,
+    senderName: msg.senderName,
+    senderUsername: msg.senderUsername,
+    content: msg.content,
+    type: msg.type,
+    timestamp: msg.timestamp,
+    isSpoiler: msg.isSpoiler,
+    isBot: msg.isBot,
+    meta: msg.meta || null,
+  };
+}
+
+function getLatestActiveMessage(msgs: Message[]): RoomLastMessageSummary | null {
+  const now = Date.now();
+  for (let i = msgs.length - 1; i >= 0; i -= 1) {
+    const m = msgs[i];
+    if (!m.isDeleted && (!m.expiresAt || m.expiresAt > now)) {
+      return toRoomLastMessage(m);
+    }
+  }
+  return null;
+}
+
+function sortRoomsByActivity(rooms: Room[]): Room[] {
+  return [...rooms].sort((a, b) => {
+    const aTime = Math.max(a.lastMessage?.timestamp || 0, a.createdAt);
+    const bTime = Math.max(b.lastMessage?.timestamp || 0, b.createdAt);
+    return bTime - aTime;
+  });
+}
+
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
 export const AppProvider = ({ children }: { children: ReactNode }) => {
@@ -293,6 +328,8 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const onlineUsersRef = useRef<OnlineUser[]>([]);
   const activeCallRef = useRef<CallSessionState | null>(null);
   const recentRoomsRef = useRef<Room[]>([]);
+  const messagesRef = useRef<Message[]>([]);
+  const fetchRecentRoomsRef = useRef<((token: string | null) => Promise<void>) | null>(null);
   const broadcastRoomsRef = useRef<Room[]>([]);
   const presenceOverridesRef = useRef<
     Map<string, { isOnline: boolean; lastSeen?: number; at: number }>
@@ -333,6 +370,10 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   useEffect(() => {
     recentRoomsRef.current = recentRooms;
   }, [recentRooms]);
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
 
   useEffect(() => {
     broadcastRoomsRef.current = broadcastRooms;
@@ -838,8 +879,15 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
               );
               const incomingMembers = reconcileMembersPresence(incomingMembersRaw);
 
-              roomCacheRef.current.set(stateRoom.id, {
-                room: stateRoom,
+              const stateLatest = getLatestActiveMessage(incomingMessages);
+              const enrichedStateRoom: Room = {
+                ...stateRoom,
+                lastMessage: stateLatest ?? rawStateRoom.lastMessage ?? null,
+                unreadCount: 0,
+              };
+
+              roomCacheRef.current.set(enrichedStateRoom.id, {
+                room: enrichedStateRoom,
                 messages: incomingMessages,
                 resources: incomingResources,
                 joinRequests: incomingJoinRequests,
@@ -849,15 +897,15 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                 cachedAt: Date.now(),
               });
 
-              const waiters = pendingWsJoinRef.current.get(stateRoom.id);
+              const waiters = pendingWsJoinRef.current.get(enrichedStateRoom.id);
               if (waiters) {
-                pendingWsJoinRef.current.delete(stateRoom.id);
+                pendingWsJoinRef.current.delete(enrichedStateRoom.id);
                 waiters.forEach((w) => w.resolve());
               }
 
               const intendedRoomId = targetRoomIdRef.current || currentRoomIdRef.current;
-              if (!intendedRoomId || intendedRoomId === stateRoom.id) {
-                setCurrentRoom(stateRoom);
+              if (!intendedRoomId || intendedRoomId === enrichedStateRoom.id) {
+                setCurrentRoom(enrichedStateRoom);
                 setMessages(incomingMessages);
                 setReadReceipts(incomingReceipts);
                 setRoomMembers(incomingMembers);
@@ -867,14 +915,27 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                 setOnlineUsers(incomingOnline);
                 setTypingUsers({});
                 setPendingPermissionRoom(null);
-                setLoadingRoomId((prev) => (prev === stateRoom.id ? null : prev));
-                setJoiningRoomCode((prev) => (prev === stateRoom.id ? null : prev));
+                setLoadingRoomId((prev) => (prev === enrichedStateRoom.id ? null : prev));
+                setJoiningRoomCode((prev) => (prev === enrichedStateRoom.id ? null : prev));
                 setUnreadByRoom((prev) => {
-                  if (!prev[stateRoom.id]) return prev;
+                  if (!prev[enrichedStateRoom.id]) return prev;
                   const next = { ...prev };
-                  delete next[stateRoom.id];
+                  delete next[enrichedStateRoom.id];
                   return next;
                 });
+                setRecentRooms((prev) =>
+                  sortRoomsByActivity(
+                    prev.map((r) =>
+                      r.id === enrichedStateRoom.id
+                        ? {
+                            ...enrichedStateRoom,
+                            lastMessage: enrichedStateRoom.lastMessage ?? r.lastMessage ?? null,
+                            unreadCount: 0,
+                          }
+                        : r
+                    )
+                  )
+                );
               }
             }
             setIsConnecting(false);
@@ -888,14 +949,31 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
               }
             }
             if (data.room) {
-              setRecentRooms((prev) => prev.map((r) => (r.id === data.room.id ? data.room : r)));
+              setRecentRooms((prev) =>
+                sortRoomsByActivity(
+                  prev.map((r) =>
+                    r.id === data.room.id
+                      ? {
+                          ...data.room,
+                          lastMessage: data.room.lastMessage ?? r.lastMessage ?? null,
+                          unreadCount:
+                            typeof data.room.unreadCount === 'number'
+                              ? data.room.unreadCount
+                              : r.unreadCount,
+                        }
+                      : r
+                  )
+                )
+              );
               setBroadcastRooms((prev) => prev.map((r) => (r.id === data.room.id ? data.room : r)));
             }
             break;
           }
           case 'ADDED_TO_ROOM': {
             if (data.room) {
-              setRecentRooms((prev) => [data.room, ...prev.filter((r) => r.id !== data.room.id)]);
+              setRecentRooms((prev) =>
+                sortRoomsByActivity([data.room, ...prev.filter((r) => r.id !== data.room.id)])
+              );
               notify({
                 kind: 'success',
                 title: `Added to ${data.room.name}`,
@@ -935,19 +1013,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           }
           case 'DISCOVER_ROOMS_UPDATED': {
             if (currentUserIdRef.current) {
-              const headers = buildAuthHeaders(authTokenRef.current);
-              fetch('/api/rooms', { credentials: 'include', headers })
-                .then((r) => (r.ok ? r.json() : null))
-                .then((d) => {
-                  if (d?.rooms) setRecentRooms(d.rooms);
-                })
-                .catch(() => {});
-              fetch('/api/rooms/broadcasts', { credentials: 'include', headers })
-                .then((r) => (r.ok ? r.json() : null))
-                .then((d) => {
-                  if (d?.rooms) setBroadcastRooms(d.rooms);
-                })
-                .catch(() => {});
+              fetchRecentRoomsRef.current?.(authTokenRef.current);
             }
             break;
           }
@@ -1002,19 +1068,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           }
           case 'JOIN_REQUEST_RESOLVED': {
             if (currentUserIdRef.current) {
-              const headers = buildAuthHeaders(authTokenRef.current);
-              fetch('/api/rooms', { credentials: 'include', headers })
-                .then((r) => (r.ok ? r.json() : null))
-                .then((d) => {
-                  if (d?.rooms) setRecentRooms(d.rooms);
-                })
-                .catch(() => {});
-              fetch('/api/rooms/broadcasts', { credentials: 'include', headers })
-                .then((r) => (r.ok ? r.json() : null))
-                .then((d) => {
-                  if (d?.rooms) setBroadcastRooms(d.rooms);
-                })
-                .catch(() => {});
+              fetchRecentRoomsRef.current?.(authTokenRef.current);
             }
             setPendingPermissionRoom((prev) => {
               if (!prev || prev.room.id !== data.roomId) return prev;
@@ -1106,6 +1160,27 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
               return [...prev, msg];
             });
 
+            if (!msg.isDeleted) {
+              const summary = toRoomLastMessage(msg);
+              const isHidden = typeof document !== 'undefined' && document.hidden;
+              setRecentRooms((prev) =>
+                sortRoomsByActivity(
+                  prev.map((r) =>
+                    r.id === msg.roomId
+                      ? {
+                          ...r,
+                          lastMessage: summary,
+                          unreadCount:
+                            isHidden && msg.senderId !== currentUserIdRef.current
+                              ? (r.unreadCount || 0) + 1
+                              : 0,
+                        }
+                      : r
+                  )
+                )
+              );
+            }
+
             if (msg.senderId !== currentUserIdRef.current) {
               const isHidden = document.hidden;
               if (isHidden) {
@@ -1157,17 +1232,43 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           case 'ROOM_NOTIFICATION': {
             const { roomId, roomName, message } = data;
             if (!roomId || !message) return;
+            const incomingMsg = message as Message;
             const cachedEntry = roomCacheRef.current.get(roomId);
-            if (cachedEntry && message.id && !cachedEntry.messages.some((m) => m.id === message.id)) {
+            if (cachedEntry && incomingMsg.id && !cachedEntry.messages.some((m) => m.id === incomingMsg.id)) {
+              const nextCachedMsgs = [...cachedEntry.messages, incomingMsg];
               roomCacheRef.current.set(roomId, {
                 ...cachedEntry,
-                messages: [...cachedEntry.messages, message as Message],
+                messages: nextCachedMsgs,
+                room: {
+                  ...cachedEntry.room,
+                  lastMessage: getLatestActiveMessage(nextCachedMsgs),
+                },
               });
             }
             setUnreadByRoom((prev) => ({
               ...prev,
               [roomId]: (prev[roomId] || 0) + 1,
             }));
+            const summary = toRoomLastMessage(incomingMsg);
+            let roomKnownInList = false;
+            setRecentRooms((prev) => {
+              roomKnownInList = prev.some((r) => r.id === roomId);
+              if (!roomKnownInList) return prev;
+              return sortRoomsByActivity(
+                prev.map((r) =>
+                  r.id === roomId
+                    ? {
+                        ...r,
+                        lastMessage: summary,
+                        unreadCount: (r.unreadCount || 0) + 1,
+                      }
+                    : r
+                )
+              );
+            });
+            if (!roomKnownInList && currentUserIdRef.current) {
+              fetchRecentRoomsRef.current?.(authTokenRef.current);
+            }
             const preview =
               message.type === MessageType.TEXT
                 ? message.content
@@ -1208,13 +1309,29 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           case 'MESSAGE_UPDATED': {
             const updated = data.message as Message;
             if (!updated || updated.roomId !== currentRoomIdRef.current) return;
-            setMessages((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+            const nextMsgs = messagesRef.current.map((m) => (m.id === updated.id ? updated : m));
+            messagesRef.current = nextMsgs;
+            setMessages(nextMsgs);
+            const nextSummary = getLatestActiveMessage(nextMsgs);
+            setRecentRooms((prev) =>
+              sortRoomsByActivity(
+                prev.map((r) => (r.id === updated.roomId ? { ...r, lastMessage: nextSummary } : r))
+              )
+            );
             break;
           }
           case 'MESSAGES_EXPIRED': {
             if (data.roomId !== currentRoomIdRef.current || !Array.isArray(data.messageIds)) return;
             const expiredSet = new Set<string>(data.messageIds);
-            setMessages((prev) => prev.filter((m) => !expiredSet.has(m.id)));
+            const nextMsgs = messagesRef.current.filter((m) => !expiredSet.has(m.id));
+            messagesRef.current = nextMsgs;
+            setMessages(nextMsgs);
+            const nextSummary = getLatestActiveMessage(nextMsgs);
+            setRecentRooms((prev) =>
+              sortRoomsByActivity(
+                prev.map((r) => (r.id === data.roomId ? { ...r, lastMessage: nextSummary } : r))
+              )
+            );
             break;
           }
           case 'RESOURCE_ADDED': {
@@ -1569,10 +1686,47 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         ]);
         if (roomsRes.ok) {
           const data = await roomsRes.json();
-          const roomsList = ((data.rooms || []) as Room[]).map((r) =>
-            reconcileRoomPresence(r, requestStartedAt)
+          const prevById = new Map<string, Room>();
+          recentRoomsRef.current.forEach((existing) => prevById.set(existing.id, existing));
+          const roomsList = sortRoomsByActivity(
+            ((data.rooms || []) as Room[]).map((r) => {
+              const reconciled = reconcileRoomPresence(r, requestStartedAt);
+              const existing = prevById.get(reconciled.id);
+              if (
+                existing?.lastMessage &&
+                existing.lastMessage.timestamp > (reconciled.lastMessage?.timestamp || 0)
+              ) {
+                return {
+                  ...reconciled,
+                  lastMessage: existing.lastMessage,
+                };
+              }
+              return reconciled;
+            })
           );
           setRecentRooms(roomsList);
+          const visibleRoomId =
+            typeof document !== 'undefined' && !document.hidden
+              ? currentRoomIdRef.current
+              : null;
+          setUnreadByRoom((prev) => {
+            const next: Record<string, number> = {};
+            for (const room of roomsList) {
+              if (room.id === visibleRoomId) continue;
+              const serverCount = typeof room.unreadCount === 'number' ? room.unreadCount : 0;
+              const existing = prevById.get(room.id);
+              const hasNewerLocalMsg =
+                existing?.lastMessage &&
+                existing.lastMessage.timestamp > (room.lastMessage?.timestamp || 0);
+              const resolvedCount = hasNewerLocalMsg
+                ? Math.max(serverCount, prev[room.id] || 0)
+                : serverCount;
+              if (resolvedCount > 0) {
+                next[room.id] = resolvedCount;
+              }
+            }
+            return next;
+          });
           // Warm up the top few conversations silently so first click feels instantaneous
           roomsList.slice(0, 4).forEach((room) => {
             prefetchRoom(room.id);
@@ -1588,6 +1742,10 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     },
     [prefetchRoom, reconcileRoomPresence]
   );
+
+  useEffect(() => {
+    fetchRecentRoomsRef.current = fetchRecentRooms;
+  }, [fetchRecentRooms]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1669,8 +1827,13 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'Could not open friend chat');
-    const nextRoom = reconcileRoomPresence(data.room as Room, requestStartedAt);
-    const nextMessages = Array.isArray(data.messages) ? data.messages : [];
+    const rawNextRoom = reconcileRoomPresence(data.room as Room, requestStartedAt);
+    const nextMessages = Array.isArray(data.messages) ? (data.messages as Message[]) : [];
+    const nextRoom: Room = {
+      ...rawNextRoom,
+      lastMessage: getLatestActiveMessage(nextMessages) ?? rawNextRoom.lastMessage ?? null,
+      unreadCount: 0,
+    };
     const nextReceipts = Array.isArray(data.readReceipts) ? data.readReceipts : [];
     const nextMembers = reconcileMembersPresence(
       Array.isArray(data.members) ? (data.members as RoomMemberSummary[]) : [],
@@ -1702,7 +1865,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       delete next[nextRoom.id];
       return next;
     });
-    setRecentRooms((prev) => [nextRoom, ...prev.filter((room) => room.id !== nextRoom.id)]);
+    setRecentRooms((prev) =>
+      sortRoomsByActivity([nextRoom, ...prev.filter((room) => room.id !== nextRoom.id)])
+    );
     sendWs({ type: 'JOIN_ROOM', roomId: nextRoom.id });
   };
 
@@ -2077,8 +2242,13 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         throw new Error(data.error || 'Room not found');
       }
 
-      const joinedRoom = reconcileRoomPresence(data.room as Room, requestStartedAt);
+      const rawJoinedRoom = reconcileRoomPresence(data.room as Room, requestStartedAt);
       const joinedMessages = Array.isArray(data.messages) ? (data.messages as Message[]) : [];
+      const joinedRoom: Room = {
+        ...rawJoinedRoom,
+        lastMessage: getLatestActiveMessage(joinedMessages) ?? rawJoinedRoom.lastMessage ?? null,
+        unreadCount: 0,
+      };
       const joinedReceipts = Array.isArray(data.readReceipts)
         ? (data.readReceipts as RoomReadReceipt[])
         : [];
@@ -2104,7 +2274,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         cachedAt: Date.now(),
       });
 
-      setRecentRooms((prev) => [joinedRoom, ...prev.filter((r) => r.id !== joinedRoom.id)]);
+      setRecentRooms((prev) =>
+        sortRoomsByActivity([joinedRoom, ...prev.filter((r) => r.id !== joinedRoom.id)])
+      );
 
       if (targetRoomIdRef.current === joinedRoom.id) {
         setPendingPermissionRoom(null);
@@ -2476,6 +2648,15 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     };
 
     setMessages((prev) => (prev.some((m) => m.id === id) ? prev : [...prev, optimisticMsg]));
+    setRecentRooms((prev) =>
+      sortRoomsByActivity(
+        prev.map((r) =>
+          r.id === currentRoom.id
+            ? { ...r, lastMessage: toRoomLastMessage(optimisticMsg), unreadCount: 0 }
+            : r
+        )
+      )
+    );
     sendWs({
       type: 'CHAT_MESSAGE',
       id,
@@ -2513,16 +2694,36 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
   const editMessage = (id: string, content: string) => {
     if (!content.trim()) return;
-    setMessages((prev) => prev.map((m) => (m.id === id ? { ...m, content, isEdited: true } : m)));
+    const nextMsgs = messagesRef.current.map((m) => (m.id === id ? { ...m, content, isEdited: true } : m));
+    messagesRef.current = nextMsgs;
+    setMessages(nextMsgs);
+    if (currentRoomIdRef.current) {
+      const targetId = currentRoomIdRef.current;
+      const nextSummary = getLatestActiveMessage(nextMsgs);
+      setRecentRooms((prev) =>
+        sortRoomsByActivity(
+          prev.map((r) => (r.id === targetId ? { ...r, lastMessage: nextSummary } : r))
+        )
+      );
+    }
     sendWs({ type: 'MESSAGE_EDIT', messageId: id, content });
   };
 
   const deleteMessage = (delId: string) => {
-    setMessages((prev) =>
-      prev.map((m) =>
-        m.id === delId ? { ...m, content: 'This message was deleted', isDeleted: true, isPinned: false } : m
-      )
+    const nextMsgs = messagesRef.current.map((m) =>
+      m.id === delId ? { ...m, content: 'This message was deleted', isDeleted: true, isPinned: false } : m
     );
+    messagesRef.current = nextMsgs;
+    setMessages(nextMsgs);
+    if (currentRoomIdRef.current) {
+      const targetId = currentRoomIdRef.current;
+      const nextSummary = getLatestActiveMessage(nextMsgs);
+      setRecentRooms((prev) =>
+        sortRoomsByActivity(
+          prev.map((r) => (r.id === targetId ? { ...r, lastMessage: nextSummary } : r))
+        )
+      );
+    }
     sendWs({ type: 'MESSAGE_DELETE', messageId: delId });
   };
 
@@ -2805,12 +3006,16 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
   const markRoomRead = useCallback(() => {
     if (!currentRoom?.id || !currentUser?.id) return;
+    const targetId = currentRoom.id;
     setUnreadByRoom((prev) => {
-      if (!prev[currentRoom.id]) return prev;
+      if (!prev[targetId]) return prev;
       const next = { ...prev };
-      delete next[currentRoom.id];
+      delete next[targetId];
       return next;
     });
+    setRecentRooms((prev) =>
+      prev.map((r) => (r.id === targetId && (r.unreadCount || 0) > 0 ? { ...r, unreadCount: 0 } : r))
+    );
     sendWs({ type: 'MARK_ROOM_READ' });
   }, [currentRoom?.id, currentUser?.id, sendWs]);
 

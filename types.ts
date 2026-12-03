@@ -265,6 +265,19 @@ export enum RoomType {
 
 export type ThemeType = 'light' | 'dark' | 'kenya' | 'midnight' | 'sunset' | 'matrix';
 
+export interface RoomLastMessageSummary {
+  id: string;
+  senderId: string;
+  senderName: string;
+  senderUsername?: string;
+  content: string;
+  type: MessageType;
+  timestamp: number;
+  isSpoiler?: boolean;
+  isBot?: boolean;
+  meta?: MessageMeta | null;
+}
+
 export interface Room {
   id: string;
   name: string;
@@ -285,6 +298,8 @@ export interface Room {
   requestStatus?: 'NONE' | 'PENDING' | 'APPROVED' | 'REJECTED';
   isDirect?: boolean;
   directParticipant?: FriendSummary;
+  lastMessage?: RoomLastMessageSummary | null;
+  unreadCount?: number;
 }
 
 export interface RoomJoinRequest {
