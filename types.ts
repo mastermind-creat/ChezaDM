@@ -217,6 +217,7 @@ export interface MessageMeta {
   gif?: GifData;
   linkPreview?: LinkPreviewData;
   file?: MediaFileData;
+  caption?: string;
 }
 
 export interface Message {

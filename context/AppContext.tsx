@@ -183,7 +183,13 @@ interface AppContextType {
   makeDuelMove: (messageId: string, cellIndex: number) => void;
   launchTimer: (label: string, durationSec: number) => void;
   controlTimer: (messageId: string, action: 'pause' | 'resume' | 'reset') => void;
-  addResource: (input: { title: string; url: string; note?: string; announce?: boolean }) => Promise<void>;
+  addResource: (input: {
+    title: string;
+    url: string;
+    note?: string;
+    announce?: boolean;
+    category?: 'link' | 'file' | 'media';
+  }) => Promise<void>;
   removeResource: (resourceId: string) => Promise<void>;
   addBotToRoom: (botType: BotType) => Promise<void>;
   removeBotFromRoom: (botType: BotType) => Promise<void>;
@@ -2280,6 +2286,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     url: string;
     note?: string;
     announce?: boolean;
+    category?: 'link' | 'file' | 'media';
   }) => {
     if (!currentUser || !currentRoom) return;
     const res = await fetch(`/api/rooms/${encodeURIComponent(currentRoom.id)}/resources`, {
@@ -2290,6 +2297,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         title: input.title,
         url: input.url,
         note: input.note,
+        category: input.category,
       }),
     });
     const data = await res.json();

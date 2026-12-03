@@ -2974,7 +2974,7 @@ export async function addRoomResource(
   roomId: string,
   userId: string,
   userName: string,
-  input: { title: string; url: string; note?: string }
+  input: { title: string; url: string; note?: string; category?: 'link' | 'file' | 'media' }
 ): Promise<RoomResource | null> {
   await initDb();
   const exec = getDefaultExecutor();
@@ -2984,16 +2984,21 @@ export async function addRoomResource(
   const title = input.title.trim().slice(0, 120);
   const url = input.url.trim().slice(0, 1000);
   const note = (input.note || '').trim().slice(0, 300);
+  const category: 'link' | 'file' | 'media' =
+    input.category === 'file' || input.category === 'media' ? input.category : 'link';
 
   if (!title || !url) return null;
 
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+  const isLocalUpload = url.startsWith('/api/uploads/files/');
+  if (!isLocalUpload) {
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        return null;
+      }
+    } catch {
       return null;
     }
-  } catch {
-    return null;
   }
 
   const id = crypto.randomUUID();
@@ -3001,8 +3006,8 @@ export async function addRoomResource(
 
   await exec.run(
     `INSERT INTO room_resources (id, room_id, title, url, note, category, added_by, added_by_name, created_at)
-     VALUES (?, ?, ?, ?, ?, 'link', ?, ?, ?)`,
-    [id, cleanId, title, url, note, userId, userName, now]
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [id, cleanId, title, url, note, category, userId, userName, now]
   );
 
   const row = await exec.get('SELECT * FROM room_resources WHERE id = ?', [id]);

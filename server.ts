@@ -1107,15 +1107,18 @@ app.post('/api/rooms/:roomId/resources', requireAuth, async (req: AuthenticatedR
     const title = typeof req.body?.title === 'string' ? req.body.title : '';
     const url = typeof req.body?.url === 'string' ? req.body.url : '';
     const note = typeof req.body?.note === 'string' ? req.body.note : '';
+    const category =
+      req.body?.category === 'file' || req.body?.category === 'media' ? req.body.category : 'link';
 
     const resource = await addRoomResource(roomId, req.auth!.user.id, req.auth!.user.name, {
       title,
       url,
       note,
+      category,
     });
 
     if (!resource) {
-      res.status(400).json({ error: 'Valid title and http(s) URL are required' });
+      res.status(400).json({ error: 'Valid title and resource URL are required' });
       return;
     }
 
@@ -1857,6 +1860,13 @@ function sanitizeMessageMeta(raw: any): MessageMeta | null {
         : undefined,
       waveform,
     };
+  }
+
+  if (typeof raw.caption === 'string') {
+    const trimmedCaption = raw.caption.trim().slice(0, 500);
+    if (trimmedCaption) {
+      out.caption = trimmedCaption;
+    }
   }
 
   return Object.keys(out).length > 0 ? out : null;

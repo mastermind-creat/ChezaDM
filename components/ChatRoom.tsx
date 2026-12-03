@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   BarChart3,
   Bell,
+  BookmarkPlus,
   Bot,
   Check,
   CheckCheck,
@@ -22,6 +23,7 @@ import {
   Image as ImageIcon,
   Info,
   Loader2,
+  Maximize2,
   Mic,
   MessageCircle,
   MoreVertical,
@@ -35,6 +37,7 @@ import {
   Pin,
   PinOff,
   Play,
+  Plus,
   Radio,
   Receipt,
   Reply,
@@ -49,6 +52,7 @@ import {
   Timer,
   Trash2,
   Trophy,
+  Upload,
   UserCheck,
   UserRound,
   Users,
@@ -83,7 +87,13 @@ import { THEMES, BOTS, getChatBgStyle } from '../constants';
 import { SOUNDBOARD_EFFECTS, playSoundEffect } from '../utils/soundEffects';
 import { getDefaultAvatarUrl } from '../utils/avatar';
 import { formatLastSeen } from '../utils/presence';
-import { formatFileSize, uploadMediaFile } from '../utils/mediaUpload';
+import {
+  ALLOWED_CLIENT_MEDIA_MIMES,
+  MAX_MEDIA_UPLOAD_BYTES,
+  formatFileSize,
+  normalizeMediaMime,
+  uploadMediaFile,
+} from '../utils/mediaUpload';
 import { MatrixBackground } from './MatrixBackground';
 import { StarfieldBackground } from './StarfieldBackground';
 import { BotControl } from './BotControl';
@@ -96,11 +106,28 @@ import { ChatProfileModal } from './ChatProfileModal';
 import { EmojiPickerPopover } from './EmojiPickerPopover';
 import { GifPickerPopover } from './GifPickerPopover';
 import { LinkPreviewCard } from './LinkPreviewCard';
-import { ImageLightboxModal } from './ImageLightboxModal';
+import { ImageLightboxModal, LightboxMediaItem } from './ImageLightboxModal';
 import { VoiceNoteBubble } from './VoiceNoteBubble';
 import { BotIcon, REACTION_ITEMS, ReactionIcon } from './Icons';
 
 const MAX_VOICE_SECONDS = 120;
+
+interface StagedAttachment {
+  id: string;
+  file: File;
+  previewUrl: string;
+  messageType: MessageType;
+  caption: string;
+}
+
+function inferAttachmentType(file: File, forcedType?: MessageType): MessageType {
+  if (forcedType) return forcedType;
+  const mime = normalizeMediaMime(file.type || '');
+  if (mime.startsWith('image/')) return MessageType.IMAGE;
+  if (mime.startsWith('video/')) return MessageType.VIDEO;
+  if (mime.startsWith('audio/')) return MessageType.AUDIO;
+  return MessageType.FILE;
+}
 
 function pickSupportedAudioMime(): string {
   if (typeof MediaRecorder === 'undefined') return '';
@@ -121,11 +148,11 @@ function formatReplyPreview(msg: Message): string {
   if (msg.isSpoiler) return 'Hidden spoiler message';
   switch (msg.type) {
     case MessageType.IMAGE:
-      return 'Photo';
+      return msg.meta?.caption ? `Photo: ${msg.meta.caption}` : 'Photo';
     case MessageType.GIF:
       return 'GIF';
     case MessageType.VIDEO:
-      return 'Video';
+      return msg.meta?.caption ? `Video: ${msg.meta.caption}` : 'Video';
     case MessageType.AUDIO:
       return 'Voice note';
     case MessageType.FILE:
@@ -272,6 +299,7 @@ export const ChatRoom: React.FC = () => {
     controlTimer,
     leaveRoom,
     addReaction,
+    addResource,
     onlineUsers,
     wsConnected,
     sendTypingSignal,
@@ -314,9 +342,22 @@ export const ChatRoom: React.FC = () => {
 
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [showGifPicker, setShowGifPicker] = useState(false);
-  const [lightboxMedia, setLightboxMedia] = useState<{ src: string; alt?: string; messageId?: string } | null>(null);
+  const [lightboxState, setLightboxState] = useState<{
+    items: LightboxMediaItem[];
+    initialIndex: number;
+  } | null>(null);
   const [uploadProgress, setUploadProgress] = useState<{ name: string; percent: number } | null>(null);
   const uploadAbortRef = useRef<AbortController | null>(null);
+  const [stagedAttachments, setStagedAttachments] = useState<StagedAttachment[]>([]);
+  const [activeStagedIdx, setActiveStagedIdx] = useState(0);
+  const [stageAsSpoiler, setStageAsSpoiler] = useState(false);
+  const [stageSaveToVault, setStageSaveToVault] = useState(false);
+  const [isSendingStaged, setIsSendingStaged] = useState(false);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const dragDepthRef = useRef(0);
+  const stageAddInputRef = useRef<HTMLInputElement | null>(null);
+  const stagedAttachmentsRef = useRef<StagedAttachment[]>([]);
+  stagedAttachmentsRef.current = stagedAttachments;
 
   const [replyTo, setReplyTo] = useState<Message | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -453,8 +494,76 @@ export const ChatRoom: React.FC = () => {
       if (touchGestureRef.current?.longPressTimer) {
         window.clearTimeout(touchGestureRef.current.longPressTimer);
       }
+      for (const item of stagedAttachmentsRef.current) {
+        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+      }
     };
   }, []);
+
+  const roomGalleryMedia = useMemo<LightboxMediaItem[]>(() => {
+    const items: LightboxMediaItem[] = [];
+    for (const m of messages) {
+      if (m.isDeleted || m.isSpoiler) continue;
+      if (m.type === MessageType.IMAGE) {
+        const mediaUrl = m.meta?.file?.url || m.content;
+        if (!mediaUrl) continue;
+        items.push({
+          id: m.id,
+          messageId: m.id,
+          src: mediaUrl,
+          alt: m.meta?.file?.name || `Photo from ${m.senderName}`,
+          kind: 'image',
+          caption: m.meta?.caption,
+          senderName: m.senderUsername ? `@${m.senderUsername}` : m.senderName,
+          timestamp: m.timestamp,
+          fileName: m.meta?.file?.name || `chezadm-photo-${m.timestamp}.png`,
+        });
+      } else if (m.type === MessageType.GIF) {
+        const gifUrl = m.meta?.gif?.url || m.content;
+        if (!gifUrl) continue;
+        items.push({
+          id: m.id,
+          messageId: m.id,
+          src: gifUrl,
+          alt: m.meta?.gif?.title || 'Animated GIF',
+          kind: 'gif',
+          caption: m.meta?.caption,
+          senderName: m.senderUsername ? `@${m.senderUsername}` : m.senderName,
+          timestamp: m.timestamp,
+          fileName: `chezadm-gif-${m.timestamp}.gif`,
+        });
+      } else if (m.type === MessageType.VIDEO) {
+        const videoUrl = m.meta?.file?.url || m.content;
+        if (!videoUrl) continue;
+        items.push({
+          id: m.id,
+          messageId: m.id,
+          src: videoUrl,
+          alt: m.meta?.file?.name || `Video from ${m.senderName}`,
+          kind: 'video',
+          caption: m.meta?.caption,
+          senderName: m.senderUsername ? `@${m.senderUsername}` : m.senderName,
+          timestamp: m.timestamp,
+          fileName: m.meta?.file?.name || `chezadm-video-${m.timestamp}.mp4`,
+        });
+      }
+    }
+    return items;
+  }, [messages]);
+
+  const openMediaInViewer = useCallback(
+    (fallbackItem: LightboxMediaItem) => {
+      if (fallbackItem.messageId) {
+        const idx = roomGalleryMedia.findIndex((item) => item.messageId === fallbackItem.messageId);
+        if (idx !== -1) {
+          setLightboxState({ items: roomGalleryMedia, initialIndex: idx });
+          return;
+        }
+      }
+      setLightboxState({ items: [fallbackItem], initialIndex: 0 });
+    },
+    [roomGalleryMedia]
+  );
 
   const pinnedMessages = useMemo(
     () => messages.filter((m) => m.isPinned && !m.isDeleted),
@@ -1013,52 +1122,239 @@ export const ChatRoom: React.FC = () => {
     setContextMenu(null);
   };
 
-  const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>, type: MessageType) => {
-    const file = e.target.files?.[0];
+  const stageFilesForPreview = useCallback(
+    (incoming: FileList | File[], forcedType?: MessageType, append = false) => {
+      const files = Array.from(incoming || []);
+      if (files.length === 0) return;
+
+      const rejected: string[] = [];
+      const nextItems: StagedAttachment[] = [];
+
+      for (const file of files) {
+        const mime = normalizeMediaMime(file.type || '');
+        if (!ALLOWED_CLIENT_MEDIA_MIMES.has(mime)) {
+          rejected.push(`${file.name} (unsupported format)`);
+          continue;
+        }
+        if (file.size <= 0 || file.size > MAX_MEDIA_UPLOAD_BYTES) {
+          rejected.push(`${file.name} (over 10 MB limit)`);
+          continue;
+        }
+        const messageType = inferAttachmentType(file, forcedType);
+        const previewUrl =
+          messageType === MessageType.IMAGE || messageType === MessageType.VIDEO
+            ? URL.createObjectURL(file)
+            : '';
+        nextItems.push({
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          file,
+          previewUrl,
+          messageType,
+          caption: '',
+        });
+      }
+
+      if (rejected.length > 0) {
+        notify({
+          kind: 'error',
+          title: 'Some files skipped',
+          body: rejected.slice(0, 2).join(', '),
+          skipInbox: true,
+        });
+      }
+
+      if (nextItems.length === 0) return;
+      setShowAttachMenu(false);
+
+      if (append && stagedAttachmentsRef.current.length > 0) {
+        setStagedAttachments((prev) => {
+          const combined = [...prev, ...nextItems];
+          setActiveStagedIdx(prev.length);
+          return combined;
+        });
+        return;
+      }
+
+      // Seed caption on first item from typed draft if user had started typing
+      if (inputText.trim() && !editingId) {
+        nextItems[0].caption = inputText.trim();
+        setInputText('');
+      }
+      setStagedAttachments((prev) => {
+        for (const item of prev) {
+          if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+        }
+        return nextItems;
+      });
+      setActiveStagedIdx(0);
+      setStageAsSpoiler(isSpoilerMode);
+      setStageSaveToVault(false);
+    },
+    [editingId, inputText, isSpoilerMode, notify]
+  );
+
+  const clearStagedAttachments = useCallback(() => {
+    setStagedAttachments((prev) => {
+      for (const item of prev) {
+        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+      }
+      return [];
+    });
+    setActiveStagedIdx(0);
+    setStageSaveToVault(false);
+  }, []);
+
+  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>, type: MessageType) => {
+    const files = e.target.files;
+    if (files && files.length > 0) {
+      stageFilesForPreview(files, type, false);
+    }
     e.target.value = '';
-    if (!file) return;
+  };
 
-    setShowAttachMenu(false);
-    const kind =
-      type === MessageType.IMAGE
-        ? 'image'
-        : type === MessageType.VIDEO
-          ? 'video'
-          : type === MessageType.AUDIO
-            ? 'audio'
-            : 'file';
+  const handleSaveMessageToVault = useCallback(
+    async (msg: Message) => {
+      if (msg.isDeleted) return;
+      let url = '';
+      let title = '';
+      let note = msg.meta?.caption || '';
+      let category: 'link' | 'file' | 'media' = 'link';
 
+      if (msg.type === MessageType.IMAGE) {
+        url = msg.meta?.file?.url || msg.content;
+        title = msg.meta?.file?.name || `Photo from ${msg.senderName}`;
+        category = 'media';
+      } else if (msg.type === MessageType.VIDEO) {
+        url = msg.meta?.file?.url || msg.content;
+        title = msg.meta?.file?.name || `Video from ${msg.senderName}`;
+        category = 'media';
+      } else if (msg.type === MessageType.GIF) {
+        url = msg.meta?.gif?.url || msg.content;
+        title = msg.meta?.gif?.title || `GIF from ${msg.senderName}`;
+        category = 'media';
+      } else if (msg.type === MessageType.FILE) {
+        let parsed: any = null;
+        try {
+          parsed = JSON.parse(msg.content);
+        } catch {
+          parsed = null;
+        }
+        url = msg.meta?.file?.url || parsed?.url || parsed?.data || '';
+        title = msg.meta?.file?.name || parsed?.name || 'Shared file';
+        category = 'file';
+      } else if (msg.type === MessageType.TEXT) {
+        const linkMatch = msg.content.match(/https?:\/\/[^\s<>"'`]+/);
+        if (linkMatch) {
+          url = linkMatch[0].replace(/[),.!?;:]+$/, '');
+          title = msg.meta?.linkPreview?.title || msg.meta?.linkPreview?.domain || url;
+          note = msg.meta?.linkPreview?.description || msg.content.slice(0, 180);
+          category = 'link';
+        }
+      }
+
+      if (!url || url.startsWith('data:')) {
+        notify({
+          kind: 'error',
+          title: 'Cannot save to vault',
+          body: 'Only uploaded files, media, or web links can be pinned to Resources.',
+          skipInbox: true,
+        });
+        return;
+      }
+
+      try {
+        await addResource({ title, url, note, category, announce: false });
+      } catch (err: any) {
+        notify({
+          kind: 'error',
+          title: 'Could not save resource',
+          body: err?.message || 'Failed to add item to room vault.',
+          skipInbox: true,
+        });
+      }
+    },
+    [addResource, notify]
+  );
+
+  const handleSendStagedAttachments = async () => {
+    if (stagedAttachments.length === 0 || isSendingStaged) return;
+    setIsSendingStaged(true);
+    const items = [...stagedAttachments];
+    const total = items.length;
     const abortController = new AbortController();
     uploadAbortRef.current = abortController;
-    setUploadProgress({ name: file.name, percent: 5 });
 
+    let sentCount = 0;
     try {
-      const uploaded = await uploadMediaFile({
-        file,
-        authToken,
-        kind,
-        signal: abortController.signal,
-        onProgress: (percent) => setUploadProgress({ name: file.name, percent }),
-      });
+      for (let i = 0; i < items.length; i++) {
+        if (abortController.signal.aborted) break;
+        const item = items[i];
+        const kind =
+          item.messageType === MessageType.IMAGE
+            ? 'image'
+            : item.messageType === MessageType.VIDEO
+              ? 'video'
+              : item.messageType === MessageType.AUDIO
+                ? 'audio'
+                : 'file';
 
-      sendMessage(
-        type === MessageType.FILE
-          ? JSON.stringify({
-              name: uploaded.name,
-              size: uploaded.size,
-              mimeType: uploaded.mimeType,
+        const label = total > 1 ? `(${i + 1}/${total}) ${item.file.name}` : item.file.name;
+        setUploadProgress({ name: label, percent: 5 });
+
+        const uploaded = await uploadMediaFile({
+          file: item.file,
+          authToken,
+          kind,
+          signal: abortController.signal,
+          onProgress: (percent) => setUploadProgress({ name: label, percent }),
+        });
+
+        const captionText = item.caption.trim();
+        const isSpoiler = item.messageType === MessageType.IMAGE ? stageAsSpoiler : false;
+
+        sendMessage(
+          item.messageType === MessageType.FILE
+            ? JSON.stringify({
+                name: uploaded.name,
+                size: uploaded.size,
+                mimeType: uploaded.mimeType,
+                url: uploaded.url,
+              })
+            : uploaded.url,
+          item.messageType,
+          sentCount === 0 ? replyTo?.id : undefined,
+          ghostSeconds > 0 ? ghostSeconds : undefined,
+          isSpoiler,
+          captionText ? { file: uploaded, caption: captionText } : { file: uploaded }
+        );
+
+        if (stageSaveToVault) {
+          const vaultCategory: 'file' | 'media' =
+            item.messageType === MessageType.IMAGE || item.messageType === MessageType.VIDEO
+              ? 'media'
+              : 'file';
+          try {
+            await addResource({
+              title: uploaded.name || item.file.name,
               url: uploaded.url,
-            })
-          : uploaded.url,
-        type,
-        replyTo?.id,
-        ghostSeconds > 0 ? ghostSeconds : undefined,
-        type === MessageType.IMAGE ? isSpoilerMode : false,
-        { file: uploaded }
-      );
-      if (type === MessageType.IMAGE) setIsSpoilerMode(false);
-      setReplyTo(null);
-      isNearBottomRef.current = true;
+              note: captionText || `${formatFileSize(uploaded.size)}`,
+              category: vaultCategory,
+              announce: false,
+            });
+          } catch {
+            // non-fatal if vault pin fails while chat message succeeded
+          }
+        }
+
+        sentCount += 1;
+      }
+
+      if (sentCount > 0) {
+        if (stageAsSpoiler) setIsSpoilerMode(false);
+        setReplyTo(null);
+        isNearBottomRef.current = true;
+        clearStagedAttachments();
+      }
     } catch (err: any) {
       if (err?.name !== 'AbortError') {
         notify({
@@ -1069,6 +1365,7 @@ export const ChatRoom: React.FC = () => {
         });
       }
     } finally {
+      setIsSendingStaged(false);
       setUploadProgress(null);
       uploadAbortRef.current = null;
     }
@@ -1143,40 +1440,52 @@ export const ChatRoom: React.FC = () => {
 
     const innerContent = (() => {
       switch (msg.type) {
-        case MessageType.IMAGE:
+        case MessageType.IMAGE: {
+          const mediaUrl = msg.meta?.file?.url || msg.content;
+          if (!mediaUrl) return null;
           return (
             <div className="relative group/image">
-              {msg.content ? (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setLightboxMedia({
-                      src: msg.meta?.file?.url || msg.content,
-                      alt: msg.meta?.file?.name || 'Shared photo',
-                      messageId: msg.id,
-                    })
-                  }
-                  aria-label="Open image viewer"
-                  className="block rounded-xl overflow-hidden focus:outline-none focus:ring-2 focus:ring-white/60"
-                >
-                  <img
-                    src={msg.meta?.file?.url || msg.content}
-                    referrerPolicy="no-referrer"
-                    className="max-w-full max-h-80 object-cover rounded-xl cursor-zoom-in"
-                    loading="lazy"
-                    alt={msg.meta?.file?.name || 'Shared media'}
-                  />
-                </button>
-              ) : null}
               <button
-                onClick={() => setImageToEdit({ id: msg.id, content: msg.meta?.file?.url || msg.content })}
-                className="mt-2 inline-flex items-center gap-1.5 bg-black/15 hover:bg-black/25 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors"
+                type="button"
+                onClick={() =>
+                  openMediaInViewer({
+                    id: msg.id,
+                    messageId: msg.id,
+                    src: mediaUrl,
+                    alt: msg.meta?.file?.name || 'Shared photo',
+                    kind: 'image',
+                    caption: msg.meta?.caption,
+                    senderName: msg.senderUsername ? `@${msg.senderUsername}` : msg.senderName,
+                    timestamp: msg.timestamp,
+                    fileName: msg.meta?.file?.name || `chezadm-photo-${msg.timestamp}.png`,
+                  })
+                }
+                aria-label="Open photo in full screen"
+                className="block w-full rounded-[13px] overflow-hidden focus:outline-none focus:ring-2 focus:ring-white/60 bg-black/15"
+              >
+                <img
+                  src={mediaUrl}
+                  referrerPolicy="no-referrer"
+                  className="block w-full max-w-[320px] sm:max-w-[360px] max-h-96 min-h-[110px] object-cover rounded-[13px] cursor-zoom-in"
+                  loading="lazy"
+                  alt={msg.meta?.file?.name || 'Shared media'}
+                />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setImageToEdit({ id: msg.id, content: mediaUrl });
+                }}
+                aria-label="Edit image with AI"
+                title="Edit image with AI"
+                className="hidden sm:flex sm:opacity-0 sm:group-hover/image:opacity-100 focus:opacity-100 absolute top-2 right-2 w-8 h-8 rounded-full bg-black/55 hover:bg-black/80 text-white backdrop-blur-sm items-center justify-center transition-opacity"
               >
                 <Wand2 className="w-3.5 h-3.5" />
-                <span>Edit image</span>
               </button>
             </div>
           );
+        }
         case MessageType.GIF: {
           const gifUrl = msg.meta?.gif?.url || msg.content;
           if (!gifUrl) return null;
@@ -1184,32 +1493,69 @@ export const ChatRoom: React.FC = () => {
             <button
               type="button"
               onClick={() =>
-                setLightboxMedia({
+                openMediaInViewer({
+                  id: msg.id,
+                  messageId: msg.id,
                   src: gifUrl,
                   alt: msg.meta?.gif?.title || 'Animated GIF',
+                  kind: 'gif',
+                  caption: msg.meta?.caption,
+                  senderName: msg.senderUsername ? `@${msg.senderUsername}` : msg.senderName,
+                  timestamp: msg.timestamp,
+                  fileName: `chezadm-gif-${msg.timestamp}.gif`,
                 })
               }
-              className="block rounded-xl overflow-hidden focus:outline-none"
-              aria-label="Expand GIF"
+              className="block w-full rounded-[13px] overflow-hidden focus:outline-none bg-black/15"
+              aria-label="Open GIF in full screen"
             >
               <img
                 src={gifUrl}
                 alt={msg.meta?.gif?.title || 'GIF'}
                 loading="lazy"
                 referrerPolicy="no-referrer"
-                className="max-w-full max-h-72 rounded-xl object-cover"
+                className="block w-full max-w-[320px] sm:max-w-[360px] max-h-80 rounded-[13px] object-cover cursor-zoom-in"
               />
             </button>
           );
         }
-        case MessageType.VIDEO:
-          return msg.content ? (
-            <video
-              src={msg.meta?.file?.url || msg.content}
-              controls
-              className="max-w-full max-h-80 rounded-xl"
-            />
-          ) : null;
+        case MessageType.VIDEO: {
+          const videoUrl = msg.meta?.file?.url || msg.content;
+          if (!videoUrl) return null;
+          return (
+            <div className="relative group/video rounded-[13px] overflow-hidden bg-black">
+              <video
+                src={videoUrl}
+                controls
+                playsInline
+                preload="metadata"
+                className="block w-full max-w-[320px] sm:max-w-[360px] max-h-96 rounded-[13px] bg-black"
+              />
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openMediaInViewer({
+                    id: msg.id,
+                    messageId: msg.id,
+                    src: videoUrl,
+                    alt: msg.meta?.file?.name || 'Shared video',
+                    kind: 'video',
+                    caption: msg.meta?.caption,
+                    senderName: msg.senderUsername ? `@${msg.senderUsername}` : msg.senderName,
+                    timestamp: msg.timestamp,
+                    fileName: msg.meta?.file?.name || `chezadm-video-${msg.timestamp}.mp4`,
+                  });
+                }}
+                aria-label="Play video in full screen"
+                title="Full screen"
+                className="absolute top-2 right-2 min-h-[32px] px-2.5 rounded-full bg-black/60 hover:bg-black/85 text-white backdrop-blur-sm text-[11px] font-semibold flex items-center gap-1 transition-colors"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Full screen</span>
+              </button>
+            </div>
+          );
+        }
         case MessageType.AUDIO:
           return msg.content ? (
             <VoiceNoteBubble
@@ -1780,11 +2126,50 @@ export const ChatRoom: React.FC = () => {
   const bgStyle = getChatBgStyle(chatBg);
 
   return (
-    <div className={`flex flex-col h-full min-h-0 min-w-0 w-full ${t.bg} transition-colors duration-300 relative overflow-hidden`}>
+    <div
+      className={`flex flex-col h-full min-h-0 min-w-0 w-full ${t.bg} transition-colors duration-300 relative overflow-hidden`}
+      onDragEnter={(e) => {
+        if (!e.dataTransfer?.types?.includes('Files')) return;
+        e.preventDefault();
+        dragDepthRef.current += 1;
+        setIsDraggingFiles(true);
+      }}
+      onDragOver={(e) => {
+        if (!e.dataTransfer?.types?.includes('Files')) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+      }}
+      onDragLeave={(e) => {
+        if (!e.dataTransfer?.types?.includes('Files')) return;
+        e.preventDefault();
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+        if (dragDepthRef.current === 0) setIsDraggingFiles(false);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        dragDepthRef.current = 0;
+        setIsDraggingFiles(false);
+        if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+          stageFilesForPreview(e.dataTransfer.files);
+        }
+      }}
+    >
       {theme === 'matrix' && <MatrixBackground />}
       {theme === 'midnight' && !chatBg && <StarfieldBackground />}
 
       {bgStyle && <div className="absolute inset-0 pointer-events-none z-0" style={bgStyle} />}
+
+      {isDraggingFiles && (
+        <div className="absolute inset-0 z-[150] bg-[#007BFF]/15 backdrop-blur-sm border-2 border-dashed border-[#007BFF] m-3 rounded-3xl flex flex-col items-center justify-center pointer-events-none">
+          <div className={`${t.card} border ${t.border} rounded-3xl px-7 py-6 shadow-2xl flex flex-col items-center text-center max-w-xs`}>
+            <div className="w-12 h-12 rounded-2xl bg-[#007BFF]/15 text-[#007BFF] flex items-center justify-center mb-3">
+              <Upload className="w-6 h-6" />
+            </div>
+            <p className={`text-sm font-bold ${t.text}`}>Drop photos, videos, or files</p>
+            <p className={`text-xs mt-1 ${t.muted}`}>Preview, add captions, or pin to room resources before sending.</p>
+          </div>
+        </div>
+      )}
 
       {/* Compact Sticky Header */}
       <header
@@ -2237,6 +2622,24 @@ export const ChatRoom: React.FC = () => {
           const isSwiping = swipeReplyState?.msgId === msg.id;
           const swipeOffset = isSwiping ? swipeReplyState.offset : 0;
           const swipeReady = isSwiping && swipeOffset <= -52;
+          const isMediaType =
+            !msg.isDeleted &&
+            !msg.isSpoiler &&
+            (msg.type === MessageType.IMAGE ||
+              msg.type === MessageType.GIF ||
+              msg.type === MessageType.VIDEO);
+          const mediaCaption = isMediaType ? msg.meta?.caption?.trim() : '';
+          const hasFloatingMediaMeta =
+            isMediaType &&
+            (msg.type === MessageType.IMAGE || msg.type === MessageType.GIF) &&
+            !mediaCaption;
+          const canSaveVault =
+            !msg.isDeleted &&
+            (msg.type === MessageType.IMAGE ||
+              msg.type === MessageType.VIDEO ||
+              msg.type === MessageType.GIF ||
+              msg.type === MessageType.FILE ||
+              (msg.type === MessageType.TEXT && /https?:\/\/[^\s<>"'`]+/.test(msg.content)));
 
           return (
             <motion.div
@@ -2394,7 +2797,7 @@ export const ChatRoom: React.FC = () => {
                 }}
               >
                 <div
-                  className={`relative px-4 py-3 rounded-2xl transition-shadow duration-300 ${
+                  className={`relative ${isMediaType ? 'p-[3px]' : 'px-4 py-3'} rounded-2xl transition-shadow duration-300 ${
                     isMe ? t.bubbleMe : t.bubbleThem
                   } ${bubbleCornerClass} ${
                     highlightedMsgId === msg.id
@@ -2405,7 +2808,7 @@ export const ChatRoom: React.FC = () => {
                   }`}
                 >
                   {!isMe && !isSamePrev && (
-                    <div className="flex items-center gap-1.5 mb-1">
+                    <div className={`flex items-center gap-1.5 ${isMediaType ? 'px-2.5 pt-1.5 pb-1' : 'mb-1'}`}>
                       {msg.isBot && msg.botType && (
                         <BotIcon type={msg.botType} className="w-3.5 h-3.5 text-emerald-500" />
                       )}
@@ -2442,7 +2845,7 @@ export const ChatRoom: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => scrollToMessage(repliedMsg.id)}
-                      className={`w-full text-left mb-2 px-3 py-2 rounded-xl border transition-colors block ${
+                      className={`w-full text-left ${isMediaType ? 'mb-1 px-2.5 py-1.5 rounded-[12px]' : 'mb-2 px-3 py-2 rounded-xl'} border transition-colors block ${
                         isMe
                           ? 'bg-black/15 hover:bg-black/25 border-white/20 text-white'
                           : `bg-black/5 dark:bg-white/5 hover:bg-black/10 border-black/10 dark:border-white/10 ${t.text}`
@@ -2460,73 +2863,144 @@ export const ChatRoom: React.FC = () => {
                     </button>
                   )}
 
-                  {renderMessageContent(msg, isMe)}
+                  <div className="relative">
+                    {renderMessageContent(msg, isMe)}
 
-                  <div className="mt-1.5 flex items-center justify-end gap-1.5">
-                    {msg.expiresAt && msg.expiresAt > nowTick && (
-                      <span className="inline-flex items-center gap-0.5 text-[10px] opacity-75 font-mono tabular-nums">
-                        <Clock className="w-2.5 h-2.5" />
-                        <span>
-                          {expiryRemaining < 60000
-                            ? `${Math.max(1, Math.ceil(expiryRemaining / 1000))}s`
-                            : expiryRemaining < 3600000
-                              ? `${Math.ceil(expiryRemaining / 60000)}m`
-                              : expiryRemaining < 86400000
-                                ? `${Math.ceil(expiryRemaining / 3600000)}h`
-                                : `${Math.ceil(expiryRemaining / 86400000)}d`}
-                        </span>
-                      </span>
-                    )}
-                    {msg.isPinned && <Pin className="w-3 h-3 opacity-75" />}
-                    <span className="text-[11px] opacity-70 font-mono tabular-nums">
-                      {new Date(msg.timestamp).toLocaleTimeString([], {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
-                    </span>
-                    {isMe && !msg.isDeleted && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setMessageInfoMsg(msg);
-                        }}
-                        aria-label={
-                          isPending
-                            ? 'Sending'
-                            : hasRead
-                              ? currentRoom?.isDirect
-                                ? 'Read'
-                                : `Read by ${readByCount}`
-                              : hasDelivered
-                                ? 'Delivered'
-                                : 'Sent'
-                        }
-                        title={
-                          isPending
-                            ? 'Sending...'
-                            : hasRead
-                              ? currentRoom?.isDirect
-                                ? 'Read · Tap for message info'
-                                : `Read by ${readByCount} · Tap for info`
-                              : hasDelivered
-                                ? 'Delivered · Tap for message info'
-                                : 'Sent · Tap for message info'
-                        }
-                        className="inline-flex items-center hover:opacity-100 transition-opacity"
-                      >
-                        {isPending ? (
-                          <Clock className="w-3.5 h-3.5 opacity-75" />
-                        ) : hasRead ? (
-                          <CheckCheck className="w-3.5 h-3.5 text-emerald-300" strokeWidth={2.5} />
-                        ) : hasDelivered ? (
-                          <CheckCheck className="w-3.5 h-3.5 opacity-80" />
-                        ) : (
-                          <Check className="w-3.5 h-3.5 opacity-80" />
+                    {hasFloatingMediaMeta && (
+                      <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded-full bg-black/60 backdrop-blur-sm text-white flex items-center gap-1 shadow-sm">
+                        {msg.expiresAt && msg.expiresAt > nowTick && (
+                          <span className="inline-flex items-center gap-0.5 text-[10px] font-mono tabular-nums">
+                            <Clock className="w-2.5 h-2.5" />
+                            <span>
+                              {expiryRemaining < 60000
+                                ? `${Math.max(1, Math.ceil(expiryRemaining / 1000))}s`
+                                : expiryRemaining < 3600000
+                                  ? `${Math.ceil(expiryRemaining / 60000)}m`
+                                  : expiryRemaining < 86400000
+                                    ? `${Math.ceil(expiryRemaining / 3600000)}h`
+                                    : `${Math.ceil(expiryRemaining / 86400000)}d`}
+                            </span>
+                          </span>
                         )}
-                      </button>
+                        {msg.isPinned && <Pin className="w-2.5 h-2.5" />}
+                        <span className="text-[10px] font-mono tabular-nums">
+                          {new Date(msg.timestamp).toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
+                        {isMe && !msg.isDeleted && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setMessageInfoMsg(msg);
+                            }}
+                            aria-label={
+                              isPending
+                                ? 'Sending'
+                                : hasRead
+                                  ? currentRoom?.isDirect
+                                    ? 'Read'
+                                    : `Read by ${readByCount}`
+                                  : hasDelivered
+                                    ? 'Delivered'
+                                    : 'Sent'
+                            }
+                            className="inline-flex items-center hover:opacity-100 transition-opacity"
+                          >
+                            {isPending ? (
+                              <Clock className="w-3 h-3" />
+                            ) : hasRead ? (
+                              <CheckCheck className="w-3 h-3 text-emerald-300" strokeWidth={2.5} />
+                            ) : hasDelivered ? (
+                              <CheckCheck className="w-3 h-3" />
+                            ) : (
+                              <Check className="w-3 h-3" />
+                            )}
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
+
+                  {mediaCaption && (
+                    <p className="whitespace-pre-wrap leading-snug text-sm font-medium break-words px-2.5 pt-2">
+                      {renderTextWithMentions(mediaCaption, isMe)}
+                    </p>
+                  )}
+
+                  {!hasFloatingMediaMeta && (
+                    <div
+                      className={`${
+                        isMediaType ? 'px-2.5 pt-1 pb-1' : 'mt-1.5'
+                      } flex items-center justify-end gap-1.5`}
+                    >
+                      {msg.expiresAt && msg.expiresAt > nowTick && (
+                        <span className="inline-flex items-center gap-0.5 text-[10px] opacity-75 font-mono tabular-nums">
+                          <Clock className="w-2.5 h-2.5" />
+                          <span>
+                            {expiryRemaining < 60000
+                              ? `${Math.max(1, Math.ceil(expiryRemaining / 1000))}s`
+                              : expiryRemaining < 3600000
+                                ? `${Math.ceil(expiryRemaining / 60000)}m`
+                                : expiryRemaining < 86400000
+                                  ? `${Math.ceil(expiryRemaining / 3600000)}h`
+                                  : `${Math.ceil(expiryRemaining / 86400000)}d`}
+                          </span>
+                        </span>
+                      )}
+                      {msg.isPinned && <Pin className="w-3 h-3 opacity-75" />}
+                      <span className="text-[11px] opacity-70 font-mono tabular-nums">
+                        {new Date(msg.timestamp).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </span>
+                      {isMe && !msg.isDeleted && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setMessageInfoMsg(msg);
+                          }}
+                          aria-label={
+                            isPending
+                              ? 'Sending'
+                              : hasRead
+                                ? currentRoom?.isDirect
+                                  ? 'Read'
+                                  : `Read by ${readByCount}`
+                                : hasDelivered
+                                  ? 'Delivered'
+                                  : 'Sent'
+                          }
+                          title={
+                            isPending
+                              ? 'Sending...'
+                              : hasRead
+                                ? currentRoom?.isDirect
+                                  ? 'Read · Tap for message info'
+                                  : `Read by ${readByCount} · Tap for info`
+                                : hasDelivered
+                                  ? 'Delivered · Tap for message info'
+                                  : 'Sent · Tap for message info'
+                          }
+                          className="inline-flex items-center hover:opacity-100 transition-opacity"
+                        >
+                          {isPending ? (
+                            <Clock className="w-3.5 h-3.5 opacity-75" />
+                          ) : hasRead ? (
+                            <CheckCheck className="w-3.5 h-3.5 text-emerald-300" strokeWidth={2.5} />
+                          ) : hasDelivered ? (
+                            <CheckCheck className="w-3.5 h-3.5 opacity-80" />
+                          ) : (
+                            <Check className="w-3.5 h-3.5 opacity-80" />
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div
@@ -2618,6 +3092,21 @@ export const ChatRoom: React.FC = () => {
                     >
                       <Share2 className="w-3.5 h-3.5" />
                       <span className="text-[10px] font-medium">Share</span>
+                    </button>
+                  )}
+                  {canSaveVault && (
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setMobileActionMsgId(null);
+                        handleSaveMessageToVault(msg);
+                      }}
+                      aria-label="Save to room resources"
+                      className={`min-w-[36px] min-h-[36px] px-2 rounded-lg flex items-center justify-center gap-1 ${t.muted} hover:bg-black/5 dark:hover:bg-white/5`}
+                    >
+                      <BookmarkPlus className="w-3.5 h-3.5" />
+                      <span className="text-[10px] font-medium">Save</span>
                     </button>
                   )}
                   {isMobileActionsOpen && (
@@ -2778,6 +3267,43 @@ export const ChatRoom: React.FC = () => {
               <span>Share</span>
             </button>
           )}
+          {!contextMenu.msg.isDeleted &&
+            contextMenu.msg.type === MessageType.IMAGE &&
+            (contextMenu.msg.meta?.file?.url || contextMenu.msg.content) && (
+              <button
+                onClick={() => {
+                  const targetMsg = contextMenu.msg;
+                  setContextMenu(null);
+                  setImageToEdit({
+                    id: targetMsg.id,
+                    content: targetMsg.meta?.file?.url || targetMsg.content,
+                  });
+                }}
+                className={`w-full text-left px-3 py-2.5 text-xs font-medium ${t.text} hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors flex items-center gap-2.5`}
+              >
+                <Wand2 className="w-4 h-4" />
+                <span>Edit image with AI</span>
+              </button>
+            )}
+          {!contextMenu.msg.isDeleted &&
+            (contextMenu.msg.type === MessageType.IMAGE ||
+              contextMenu.msg.type === MessageType.VIDEO ||
+              contextMenu.msg.type === MessageType.GIF ||
+              contextMenu.msg.type === MessageType.FILE ||
+              (contextMenu.msg.type === MessageType.TEXT &&
+                /https?:\/\/[^\s<>"'`]+/.test(contextMenu.msg.content))) && (
+              <button
+                onClick={() => {
+                  const targetMsg = contextMenu.msg;
+                  setContextMenu(null);
+                  handleSaveMessageToVault(targetMsg);
+                }}
+                className={`w-full text-left px-3 py-2.5 text-xs font-medium ${t.text} hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors flex items-center gap-2.5`}
+              >
+                <BookmarkPlus className="w-4 h-4" />
+                <span>Save to resources</span>
+              </button>
+            )}
           {contextMenu.msg.senderId === currentUser?.id && !contextMenu.msg.isDeleted && (
             <button
               onClick={() => {
@@ -3201,6 +3727,7 @@ export const ChatRoom: React.FC = () => {
                         <input
                           id={btn.id}
                           type="file"
+                          multiple
                           accept={btn.accept}
                           className="hidden"
                           onChange={(e) => handleFileSelect(e, btn.type)}
@@ -3296,6 +3823,13 @@ export const ChatRoom: React.FC = () => {
                     handleSend();
                   }
                 }}
+                onPaste={(e) => {
+                  const files = e.clipboardData?.files;
+                  if (files && files.length > 0) {
+                    e.preventDefault();
+                    stageFilesForPreview(files);
+                  }
+                }}
                 placeholder={
                   editingId
                     ? 'Edit message...'
@@ -3352,27 +3886,270 @@ export const ChatRoom: React.FC = () => {
         )}
       </div>
 
-      {lightboxMedia && (
+      {lightboxState && (
         <ImageLightboxModal
-          src={lightboxMedia.src}
-          alt={lightboxMedia.alt}
-          canEditWithAi={Boolean(lightboxMedia.messageId)}
-          onEditWithAi={
-            lightboxMedia.messageId
-              ? () =>
-                  setImageToEdit({
-                    id: lightboxMedia.messageId!,
-                    content: lightboxMedia.src,
-                  })
-              : undefined
+          items={lightboxState.items}
+          initialIndex={lightboxState.initialIndex}
+          onSaveToVault={(item) =>
+            handleSaveMessageToVault({
+              id: item.messageId || item.id || 'media',
+              roomId: currentRoom?.id || '',
+              senderId: '',
+              senderName: item.senderName || 'Member',
+              content: item.src,
+              timestamp: item.timestamp || Date.now(),
+              type:
+                item.kind === 'video'
+                  ? MessageType.VIDEO
+                  : item.kind === 'gif'
+                    ? MessageType.GIF
+                    : MessageType.IMAGE,
+              meta: {
+                caption: item.caption,
+                file: {
+                  name: item.fileName || item.alt || 'Shared media',
+                  size: 0,
+                  mimeType: item.kind === 'video' ? 'video/mp4' : 'image/png',
+                  url: item.src,
+                },
+              },
+            })
           }
-          onClose={() => setLightboxMedia(null)}
+          onEditWithAi={(item) =>
+            setImageToEdit({
+              id: item.messageId || item.id || 'media',
+              content: item.src,
+            })
+          }
+          onClose={() => setLightboxState(null)}
         />
       )}
 
+      {/* Staged Media & File Preview Sheet */}
+      {stagedAttachments.length > 0 && (() => {
+        const currentStaged = stagedAttachments[activeStagedIdx] || stagedAttachments[0];
+        const hasAnyImage = stagedAttachments.some((s) => s.messageType === MessageType.IMAGE);
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Preview and send media or files"
+            className="fixed inset-0 z-[230] bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
+            onClick={() => {
+              if (!isSendingStaged) clearStagedAttachments();
+            }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={`w-full sm:max-w-lg ${t.card} rounded-t-3xl sm:rounded-3xl border ${t.border} shadow-2xl flex flex-col max-h-[92dvh] overflow-hidden animate-slide-up`}
+            >
+              <div className={`px-5 py-3.5 border-b ${t.border} flex items-center justify-between gap-2`}>
+                <div className="min-w-0">
+                  <h3 className={`text-sm font-bold truncate ${t.text}`}>
+                    {stagedAttachments.length > 1
+                      ? `Share ${stagedAttachments.length} items`
+                      : currentStaged.messageType === MessageType.IMAGE
+                        ? 'Send photo'
+                        : currentStaged.messageType === MessageType.VIDEO
+                          ? 'Send video'
+                          : 'Share file'}
+                  </h3>
+                  <p className={`text-[11px] font-mono tabular-nums truncate ${t.muted}`}>
+                    {currentStaged.file.name} · {formatFileSize(currentStaged.file.size)}
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={isSendingStaged}
+                    onClick={() => stageAddInputRef.current?.click()}
+                    className={`min-h-[36px] px-2.5 rounded-xl border ${t.border} ${t.surface} ${t.text} text-xs font-semibold flex items-center gap-1 hover:border-[#007BFF] transition-colors disabled:opacity-50`}
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add</span>
+                  </button>
+                  <input
+                    ref={stageAddInputRef}
+                    type="file"
+                    multiple
+                    accept="image/*,video/*,.pdf,.txt,.csv,.json,.zip,.docx,.xlsx,.pptx"
+                    className="hidden"
+                    onChange={(e) => {
+                      if (e.target.files && e.target.files.length > 0) {
+                        stageFilesForPreview(e.target.files, undefined, true);
+                      }
+                      e.target.value = '';
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={isSendingStaged}
+                    onClick={clearStagedAttachments}
+                    aria-label="Discard attachments"
+                    className={`min-w-[36px] min-h-[36px] flex items-center justify-center rounded-xl hover:bg-black/5 ${t.text} disabled:opacity-50`}
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Preview Stage */}
+              <div className="bg-black flex items-center justify-center max-h-[44dvh] min-h-[180px] overflow-hidden relative">
+                {currentStaged.messageType === MessageType.IMAGE && currentStaged.previewUrl ? (
+                  <img
+                    src={currentStaged.previewUrl}
+                    alt={currentStaged.file.name}
+                    className="w-full h-full max-h-[44dvh] object-contain"
+                  />
+                ) : currentStaged.messageType === MessageType.VIDEO && currentStaged.previewUrl ? (
+                  <video
+                    key={currentStaged.id}
+                    src={currentStaged.previewUrl}
+                    controls
+                    playsInline
+                    className="w-full h-full max-h-[44dvh] object-contain"
+                  />
+                ) : (
+                  <div className="py-10 px-6 flex flex-col items-center text-center text-white">
+                    <div className="w-14 h-14 rounded-2xl bg-white/10 flex items-center justify-center mb-3">
+                      <FileText className="w-7 h-7 text-[#007BFF]" />
+                    </div>
+                    <p className="text-sm font-semibold max-w-xs truncate">{currentStaged.file.name}</p>
+                    <p className="text-xs text-white/70 font-mono mt-1">
+                      {formatFileSize(currentStaged.file.size)}
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              {/* Multi-item thumbnail strip */}
+              {stagedAttachments.length > 1 && (
+                <div className={`px-4 py-2.5 border-b ${t.border} ${t.surface} flex items-center gap-2 overflow-x-auto scrollbar-hide`}>
+                  {stagedAttachments.map((item, idx) => (
+                    <div key={item.id} className="relative shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setActiveStagedIdx(idx)}
+                        className={`w-14 h-14 rounded-xl overflow-hidden border-2 flex items-center justify-center bg-black/20 ${
+                          idx === activeStagedIdx ? 'border-[#007BFF]' : 'border-transparent opacity-75'
+                        }`}
+                      >
+                        {item.messageType === MessageType.IMAGE && item.previewUrl ? (
+                          <img src={item.previewUrl} alt="" className="w-full h-full object-cover" />
+                        ) : item.messageType === MessageType.VIDEO ? (
+                          <Film className="w-5 h-5 text-white" />
+                        ) : (
+                          <FileText className={`w-5 h-5 ${t.text}`} />
+                        )}
+                      </button>
+                      {!isSendingStaged && (
+                        <button
+                          type="button"
+                          aria-label={`Remove ${item.file.name}`}
+                          onClick={() => {
+                            setStagedAttachments((prev) => {
+                              const removed = prev[idx];
+                              if (removed?.previewUrl) URL.revokeObjectURL(removed.previewUrl);
+                              const remaining = prev.filter((_, i) => i !== idx);
+                              setActiveStagedIdx((curr) => Math.max(0, Math.min(curr, remaining.length - 1)));
+                              return remaining;
+                            });
+                          }}
+                          className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-rose-500 text-white flex items-center justify-center shadow"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Caption + Options + Send */}
+              <div className="p-4 space-y-3">
+                <input
+                  type="text"
+                  value={currentStaged.caption}
+                  disabled={isSendingStaged}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setStagedAttachments((prev) =>
+                      prev.map((item, idx) => (idx === activeStagedIdx ? { ...item, caption: val } : item))
+                    );
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !isSendingStaged) {
+                      e.preventDefault();
+                      handleSendStagedAttachments();
+                    }
+                  }}
+                  placeholder="Add an optional caption..."
+                  className={`w-full px-3.5 py-2.5 rounded-xl text-sm font-medium ${t.input} border ${t.border} ${t.text} outline-none focus:border-[#007BFF]`}
+                />
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-3">
+                    {hasAnyImage && (
+                      <label className={`inline-flex items-center gap-1.5 text-xs ${t.text} cursor-pointer`}>
+                        <input
+                          type="checkbox"
+                          checked={stageAsSpoiler}
+                          disabled={isSendingStaged}
+                          onChange={(e) => setStageAsSpoiler(e.target.checked)}
+                          className="rounded border-slate-300 text-[#007BFF]"
+                        />
+                        <span>Spoiler blur</span>
+                      </label>
+                    )}
+                    <label className={`inline-flex items-center gap-1.5 text-xs ${t.text} cursor-pointer`}>
+                      <input
+                        type="checkbox"
+                        checked={stageSaveToVault}
+                        disabled={isSendingStaged}
+                        onChange={(e) => setStageSaveToVault(e.target.checked)}
+                        className="rounded border-slate-300 text-[#007BFF]"
+                      />
+                      <span>Save to room resources</span>
+                    </label>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={isSendingStaged}
+                    onClick={handleSendStagedAttachments}
+                    className="min-h-[42px] px-5 rounded-xl bg-[#007BFF] hover:bg-blue-600 text-white text-sm font-semibold flex items-center gap-2 transition-colors disabled:opacity-60 ml-auto"
+                  >
+                    {isSendingStaged ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Uploading...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Send className="w-4 h-4" />
+                        <span>Send{stagedAttachments.length > 1 ? ` (${stagedAttachments.length})` : ''}</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {showBotControl && <BotControl onClose={() => setShowBotControl(false)} />}
       {showNotifications && <NotificationCenter onClose={() => setShowNotifications(false)} />}
-      {showResources && <ResourceVaultModal onClose={() => setShowResources(false)} />}
+      {showResources && (
+        <ResourceVaultModal
+          onClose={() => setShowResources(false)}
+          onOpenMedia={(item) => openMediaInViewer(item)}
+          onJumpToMessage={(msgId) => {
+            setShowResources(false);
+            scrollToMessage(msgId);
+          }}
+        />
+      )}
       {showPollModal && <PollModal onClose={() => setShowPollModal(false)} />}
       {showFunModal && (
         <FunActivityModal
