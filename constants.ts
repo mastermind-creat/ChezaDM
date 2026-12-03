@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react';
-import { BotConfig, BotType, ThemeType } from './types';
+import { AccentColorId, BotConfig, BotType, ThemeType } from './types';
 
 export const APP_NAME = 'ChezaDM';
 
@@ -82,6 +82,19 @@ export const THEMES: Record<ThemeType, ThemeConfig> = {
     border: 'border-slate-800',
     isDark: true,
   },
+  amoled: {
+    bg: 'bg-black',
+    text: 'text-zinc-100',
+    muted: 'text-zinc-400',
+    accent: 'bg-[#007BFF]',
+    card: 'bg-[#09090B]',
+    surface: 'bg-[#141418]',
+    bubbleMe: 'bg-[#007BFF] text-white',
+    bubbleThem: 'bg-[#141418] text-zinc-100 border border-zinc-800',
+    input: 'bg-[#141418]',
+    border: 'border-zinc-800/80',
+    isDark: true,
+  },
   kenya: {
     bg: 'bg-[#F8F6F2]',
     text: 'text-stone-900',
@@ -135,6 +148,40 @@ export const THEMES: Record<ThemeType, ThemeConfig> = {
     isDark: true,
   },
 };
+
+export interface AccentThemeOption {
+  id: AccentColorId;
+  label: string;
+  hex: string;
+  softBg: string;
+}
+
+export const ACCENT_THEMES: AccentThemeOption[] = [
+  { id: 'blue', label: 'Cobalt', hex: '#007BFF', softBg: 'rgba(0, 123, 255, 0.14)' },
+  { id: 'emerald', label: 'Emerald', hex: '#10B981', softBg: 'rgba(16, 185, 129, 0.14)' },
+  { id: 'orange', label: 'Sunset', hex: '#F97316', softBg: 'rgba(249, 115, 22, 0.14)' },
+  { id: 'rose', label: 'Crimson', hex: '#E11D48', softBg: 'rgba(225, 29, 72, 0.14)' },
+];
+
+export function resolveAccentHex(accentIdOrHex?: string, fallbackTheme?: ThemeType): string {
+  if (accentIdOrHex) {
+    if (accentIdOrHex.startsWith('#')) return accentIdOrHex;
+    const found = ACCENT_THEMES.find((a) => a.id === accentIdOrHex);
+    if (found) return found.hex;
+  }
+  switch (fallbackTheme) {
+    case 'kenya':
+      return '#C8231D';
+    case 'midnight':
+      return '#4F46E5';
+    case 'sunset':
+      return '#EA580C';
+    case 'matrix':
+      return '#10B981';
+    default:
+      return '#007BFF';
+  }
+}
 
 export interface ChatBgOption {
   id: string;

@@ -84,10 +84,11 @@ import {
   CallData,
   RoomType,
 } from '../types';
-import { THEMES, BOTS, getChatBgStyle } from '../constants';
+import { THEMES, BOTS, getChatBgStyle, resolveAccentHex } from '../constants';
 import { SOUNDBOARD_EFFECTS, playSoundEffect } from '../utils/soundEffects';
 import { getDefaultAvatarUrl } from '../utils/avatar';
 import { formatLastSeen } from '../utils/presence';
+import { triggerHaptic } from '../utils/haptics';
 import {
   ALLOWED_CLIENT_MEDIA_MIMES,
   MAX_MEDIA_UPLOAD_BYTES,
@@ -97,6 +98,7 @@ import {
 } from '../utils/mediaUpload';
 import { MatrixBackground } from './MatrixBackground';
 import { StarfieldBackground } from './StarfieldBackground';
+import { AvatarWithRings } from './AvatarWithRings';
 import { BotControl } from './BotControl';
 import { NotificationCenter } from './NotificationCenter';
 import { ResourceVaultModal } from './ResourceVaultModal';
@@ -336,6 +338,7 @@ export const ChatRoom: React.FC = () => {
     sendTypingSignal,
     typingUsers,
     theme,
+    accentColor,
     chatBg,
     authToken,
     startCall,
@@ -348,6 +351,18 @@ export const ChatRoom: React.FC = () => {
   } = useApp();
   const { unreadCount, prefs, notify } = useNotifications();
   const prefersReducedMotion = useReducedMotion();
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(max-width: 1023px)').matches : true
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 1023px)');
+    const sync = () => setIsMobileViewport(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
 
   const [inputText, setInputText] = useState('');
   const [showAttachMenu, setShowAttachMenu] = useState(false);
@@ -2337,11 +2352,23 @@ export const ChatRoom: React.FC = () => {
   };
 
   const activeBots = (currentRoom?.activeBots || []).filter((b) => b !== BotType.MODERATOR);
-  const bgStyle = getChatBgStyle(chatBg);
+  const rawWallpaper = currentRoom?.wallpaper;
+  const effectiveWallpaper = rawWallpaper === 'none' ? '' : rawWallpaper || chatBg;
+  const bgStyle = getChatBgStyle(effectiveWallpaper);
+  const effectiveAccentHex = currentRoom?.accentColor
+    ? resolveAccentHex(currentRoom.accentColor, theme)
+    : accentColor
+      ? resolveAccentHex(accentColor, theme)
+      : undefined;
 
   return (
     <div
       className={`flex flex-col h-full min-h-0 min-w-0 w-full ${t.bg} transition-colors duration-300 relative overflow-hidden`}
+      style={
+        effectiveAccentHex
+          ? ({ '--cheza-accent': effectiveAccentHex } as React.CSSProperties)
+          : undefined
+      }
       onDragEnter={(e) => {
         if (!e.dataTransfer?.types?.includes('Files')) return;
         e.preventDefault();
@@ -2369,7 +2396,7 @@ export const ChatRoom: React.FC = () => {
       }}
     >
       {theme === 'matrix' && <MatrixBackground />}
-      {theme === 'midnight' && !chatBg && <StarfieldBackground />}
+      {theme === 'midnight' && !effectiveWallpaper && <StarfieldBackground />}
 
       {bgStyle && <div className="absolute inset-0 pointer-events-none z-0" style={bgStyle} />}
 
@@ -2415,40 +2442,33 @@ export const ChatRoom: React.FC = () => {
               );
               return (
                 <>
-                  <div className="flex items-center gap-2 min-w-0">
-                    {currentRoom?.isDirect && (
-                      <div className="relative shrink-0">
-                        <img
-                          src={
-                            currentRoom.directParticipant?.avatarUrl ||
-                            getDefaultAvatarUrl(
-                              currentRoom.directParticipant?.username ||
-                                currentRoom.directParticipant?.id ||
-                                currentRoom.name
-                            )
-                          }
-                          width={32}
-                          height={32}
-                          alt=""
-                          className="w-8 h-8 rounded-full object-cover bg-slate-200"
-                        />
-                        <span
-                          title={
-                            isDirectPeerOnline
-                              ? 'Online'
-                              : formatLastSeen(currentRoom.directParticipant?.lastSeen, nowTick)
-                          }
-                          className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ${
-                            t.isDark ? 'ring-[#0B111E]' : 'ring-white'
-                          } ${
-                            isDirectPeerOnline
-                              ? 'bg-emerald-500'
-                              : t.isDark
-                                ? 'bg-slate-600'
-                                : 'bg-slate-300'
-                          }`}
-                        />
-                      </div>
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {currentRoom && (
+                      <AvatarWithRings
+                        name={
+                          currentRoom.isDirect
+                            ? currentRoom.directParticipant?.name || currentRoom.name
+                            : currentRoom.name
+                        }
+                        avatarUrl={
+                          currentRoom.isDirect
+                            ? currentRoom.directParticipant?.avatarUrl
+                            : undefined
+                        }
+                        size="sm"
+                        theme={theme}
+                        isDirect={Boolean(currentRoom.isDirect)}
+                        isGroup={currentRoom.type === RoomType.GROUP}
+                        isOnline={Boolean(
+                          currentRoom.isDirect ? isDirectPeerOnline : onlineCount > 0
+                        )}
+                        isBroadcast={Boolean(currentRoom.isBroadcast)}
+                        expiresAt={currentRoom.expiresAt}
+                        showExpiryRing={false}
+                        layoutId={
+                          isMobileViewport ? `chat-avatar-${currentRoom.id}` : undefined
+                        }
+                      />
                     )}
                     <h1 className={`font-bold text-sm sm:text-base ${t.text} truncate`}>
                       {currentRoom?.isDirect && currentRoom.directParticipant?.username
@@ -3054,6 +3074,13 @@ export const ChatRoom: React.FC = () => {
                         ? 'ring-2 ring-[#007BFF]/60 shadow-md sm:ring-0 sm:shadow-none'
                         : ''
                   }`}
+                  style={
+                    isMe && currentRoom?.accentColor
+                      ? { backgroundColor: effectiveAccentHex, color: '#ffffff' }
+                      : isMe && effectiveAccentHex && (theme === 'light' || theme === 'dark' || theme === 'amoled')
+                        ? { backgroundColor: effectiveAccentHex, color: '#ffffff' }
+                        : undefined
+                  }
                 >
                   {!isMe && !isSamePrev && (
                     <div className={`flex items-center gap-1.5 ${isMediaType ? 'px-2.5 pt-1.5 pb-1' : 'mb-1'}`}>
@@ -4104,12 +4131,16 @@ export const ChatRoom: React.FC = () => {
             {inputText.trim() ? (
               <motion.button
                 type="button"
-                onClick={handleSend}
+                onClick={() => {
+                  triggerHaptic('light');
+                  handleSend();
+                }}
                 whileTap={{ scale: 0.91 }}
                 whileHover={{ scale: 1.04 }}
                 transition={{ type: 'spring', stiffness: 520, damping: 24 }}
                 aria-label="Send message"
-                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-2xl bg-[#007BFF] hover:bg-blue-600 text-white transition-colors"
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-2xl text-white transition-opacity hover:opacity-95"
+                style={{ backgroundColor: effectiveAccentHex || 'var(--cheza-accent, #007BFF)' }}
               >
                 <Send className="w-4 h-4" />
               </motion.button>

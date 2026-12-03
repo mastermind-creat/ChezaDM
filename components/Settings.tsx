@@ -23,11 +23,12 @@ import {
 import { useApp } from '../context/AppContext';
 import { useNotifications } from '../context/NotificationContext';
 import { ThemeType } from '../types';
-import { THEMES, CHAT_BGS } from '../constants';
+import { THEMES, CHAT_BGS, ACCENT_THEMES } from '../constants';
 import { VIBE_PRESETS } from '../data/funPrompts';
 import { ThemeIcon } from './Icons';
 import { PWAInstallButton } from './PWAInstallButton';
 import { getDefaultAvatarUrl } from '../utils/avatar';
+import { triggerHaptic } from '../utils/haptics';
 import { useAppUpdate } from '../utils/appUpdater';
 
 interface SettingsProps {
@@ -44,7 +45,19 @@ const fileToBase64 = (file: File): Promise<string> => {
 };
 
 export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
-  const { theme, setAppTheme, currentUser, updateUser, upgradeAccount, chatBg, setChatBg, logout, push } = useApp();
+  const {
+    theme,
+    setAppTheme,
+    accentColor,
+    setAccentTheme,
+    currentUser,
+    updateUser,
+    upgradeAccount,
+    chatBg,
+    setChatBg,
+    logout,
+    push,
+  } = useApp();
   const { prefs, desktopPermission, toggleSound, toggleDesktopAlerts, notify } = useNotifications();
   const {
     currentBuildId,
@@ -602,24 +615,67 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
           {/* Visual Theme Section */}
           <section>
             <h3 className={`text-xs font-semibold mb-3 ${t.muted}`}>Appearance</h3>
-            <div className="grid grid-cols-3 gap-2.5 mb-6">
-              {(Object.keys(THEMES) as ThemeType[]).map((type) => (
-                <button
-                  key={type}
-                  type="button"
-                  onClick={() => setAppTheme(type)}
-                  className={`min-h-[68px] flex flex-col items-center justify-center p-3 rounded-2xl border transition-colors ${
-                    theme === type
-                      ? 'border-[#007BFF] bg-blue-500/10'
-                      : `${t.border} ${t.surface} hover:opacity-85`
-                  }`}
-                >
-                  <div className={`mb-1.5 ${theme === type ? 'text-[#007BFF]' : t.text}`}>
-                    <ThemeIcon type={type} className="w-4 h-4" />
-                  </div>
-                  <span className={`text-xs font-medium capitalize ${t.text}`}>{type}</span>
-                </button>
-              ))}
+            <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5 mb-6">
+              {(Object.keys(THEMES) as ThemeType[]).map((type) => {
+                const selected = theme === type;
+                return (
+                  <button
+                    key={type}
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('selection');
+                      setAppTheme(type);
+                    }}
+                    className={`min-h-[68px] flex flex-col items-center justify-center p-3 rounded-2xl border transition-colors ${
+                      selected
+                        ? 'bg-[var(--cheza-accent-soft,rgba(0,123,255,0.12))]'
+                        : `${t.border} ${t.surface} hover:opacity-85`
+                    }`}
+                    style={
+                      selected ? { borderColor: 'var(--cheza-accent, #007BFF)' } : undefined
+                    }
+                  >
+                    <div
+                      className={`mb-1.5 ${selected ? '' : t.text}`}
+                      style={selected ? { color: 'var(--cheza-accent, #007BFF)' } : undefined}
+                    >
+                      <ThemeIcon type={type} className="w-4 h-4" />
+                    </div>
+                    <span className={`text-xs font-medium ${type === 'amoled' ? 'uppercase' : 'capitalize'} ${t.text}`}>
+                      {type === 'amoled' ? 'AMOLED' : type}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <h4 className={`text-xs font-semibold mb-3 ${t.muted}`}>Accent theme</h4>
+            <div className="grid grid-cols-4 gap-2.5 mb-6">
+              {ACCENT_THEMES.map((acc) => {
+                const selected = accentColor === acc.id;
+                return (
+                  <button
+                    key={acc.id}
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('selection');
+                      setAccentTheme(acc.id);
+                    }}
+                    className={`min-h-[58px] flex flex-col items-center justify-center gap-1.5 p-2 rounded-2xl border transition-all ${
+                      selected ? `${t.card} shadow-sm` : `${t.border} ${t.surface} hover:opacity-90`
+                    }`}
+                    style={selected ? { borderColor: acc.hex } : undefined}
+                  >
+                    <span
+                      className="w-5 h-5 rounded-full flex items-center justify-center shadow-sm"
+                      style={{ backgroundColor: acc.hex }}
+                    >
+                      {selected && <Check className="w-3 h-3 text-white" />}
+                    </span>
+                    <span className={`text-[11px] font-semibold ${t.text}`}>{acc.label}</span>
+                  </button>
+                );
+              })}
             </div>
 
             <h4 className={`text-xs font-semibold mb-3 ${t.muted}`}>Chat backdrop</h4>
@@ -628,11 +684,18 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                 <button
                   key={bg.id}
                   type="button"
-                  onClick={() => setChatBg(bg.url)}
+                  onClick={() => {
+                    triggerHaptic('selection');
+                    setChatBg(bg.url);
+                  }}
                   className={`h-16 rounded-xl border-2 transition-all relative overflow-hidden ${
-                    chatBg === bg.url ? 'border-[#007BFF]' : `${t.border} opacity-80 hover:opacity-100`
+                    chatBg === bg.url ? '' : `${t.border} opacity-80 hover:opacity-100`
                   }`}
-                  style={{ background: bg.previewStyle }}
+                  style={{
+                    background: bg.previewStyle,
+                    borderColor:
+                      chatBg === bg.url ? 'var(--cheza-accent, #007BFF)' : undefined,
+                  }}
                 >
                   <span className="absolute inset-x-0 bottom-1 text-[10px] font-semibold text-white drop-shadow text-center">
                     {bg.label}

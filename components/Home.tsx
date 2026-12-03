@@ -4,26 +4,32 @@ import {
   ArrowRight,
   AtSign,
   Bell,
+  BellOff,
   Camera,
   Check,
   Clock,
+  Coins,
   Eye,
   EyeOff,
   Hash,
   KeyRound,
   Loader2,
   Lock,
+  LogOut,
   Mail,
   MapPin,
   Menu,
   MessageCircle,
   MessageSquare,
+  Moon,
   PanelLeftClose,
   PanelLeftOpen,
   Phone,
   PhoneIncoming,
   PhoneMissed,
   PhoneOutgoing,
+  Pin,
+  PinOff,
   Plus,
   Radio,
   RefreshCw,
@@ -31,22 +37,29 @@ import {
   Send,
   Settings as SettingsIcon,
   ShieldCheck,
+  Trash2,
   UserCheck,
   UserPlus,
   Users,
   Video,
   X,
 } from 'lucide-react';
+import { AnimatePresence, motion } from 'framer-motion';
 import { useApp } from '../context/AppContext';
 import { useNotifications } from '../context/NotificationContext';
-import { CallData, MessageType, Room, RoomType } from '../types';
+import { Room, RoomType } from '../types';
 import { THEMES } from '../constants';
 import { LoadingScreen } from './LoadingScreen';
 import { Settings } from './Settings';
 import { NotificationCenter } from './NotificationCenter';
 import { PWAInstallButton } from './PWAInstallButton';
+import { AvatarWithRings, getExpiryStatus } from './AvatarWithRings';
+import { ChatListRow } from './ChatListRow';
+import { ChatPeekOverlay } from './ChatPeekOverlay';
+import { TipModal, TipTarget } from './TipModal';
 import { getDefaultAvatarUrl, resolveAvatarUrl } from '../utils/avatar';
 import { formatLastSeen } from '../utils/presence';
+import { triggerHaptic } from '../utils/haptics';
 import { useAppUpdate } from '../utils/appUpdater';
 
 const fileToBase64 = (file: File): Promise<string> => {
@@ -80,113 +93,6 @@ function formatConversationTimestamp(timestamp?: number): string {
   return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
 }
 
-function formatChatListPreview(room: Room, currentUserId?: string): string {
-  const msg = room.lastMessage;
-  if (!msg) {
-    return room.isDirect ? 'Say hello to start chatting' : `No messages yet · ${room.id}`;
-  }
-
-  let body = '';
-  if (msg.isSpoiler) {
-    body = 'Hidden spoiler message';
-  } else {
-    switch (msg.type) {
-      case MessageType.IMAGE:
-        body = msg.meta?.caption ? `📷 Photo: ${msg.meta.caption}` : '📷 Photo';
-        break;
-      case MessageType.VIDEO:
-        body = msg.meta?.caption ? `🎬 Video: ${msg.meta.caption}` : '🎬 Video';
-        break;
-      case MessageType.AUDIO: {
-        const dur = msg.meta?.file?.durationSec;
-        if (typeof dur === 'number' && dur > 0) {
-          const mins = Math.floor(dur / 60);
-          const secs = Math.round(dur % 60);
-          body = `🎤 Voice note (${mins}:${String(secs).padStart(2, '0')})`;
-        } else {
-          body = '🎤 Voice note';
-        }
-        break;
-      }
-      case MessageType.FILE:
-        body = `📎 ${msg.meta?.file?.name || 'Attachment'}`;
-        break;
-      case MessageType.GIF:
-        body = 'GIF';
-        break;
-      case MessageType.STICKER:
-        body = 'Sticker';
-        break;
-      case MessageType.POLL: {
-        try {
-          const parsed = JSON.parse(msg.content);
-          body = parsed?.question ? `📊 Poll: ${parsed.question}` : '📊 Poll';
-        } catch {
-          body = '📊 Poll';
-        }
-        break;
-      }
-      case MessageType.TRIVIA:
-        body = '🎯 Trivia challenge';
-        break;
-      case MessageType.SPLIT:
-        body = '💸 Bill split';
-        break;
-      case MessageType.ICEBREAKER:
-        body = '✨ Icebreaker';
-        break;
-      case MessageType.SOUNDBOARD:
-        body = '🔊 Sound cue';
-        break;
-      case MessageType.DUEL:
-        body = '⚔️ Quick duel';
-        break;
-      case MessageType.TIMER:
-        body = '⏱️ Timer';
-        break;
-      case MessageType.CALL: {
-        try {
-          const call = JSON.parse(msg.content) as CallData;
-          const mediaLabel = call.kind === 'video' ? 'video' : 'voice';
-          if (call.outcome === 'missed') {
-            body =
-              msg.senderId === currentUserId
-                ? `Unanswered ${mediaLabel} call`
-                : `Missed ${mediaLabel} call`;
-          } else if (call.outcome === 'declined') {
-            body = `Declined ${mediaLabel} call`;
-          } else {
-            body = call.kind === 'video' ? 'Video call' : 'Voice call';
-          }
-        } catch {
-          body = 'Call';
-        }
-        break;
-      }
-      default:
-        body = msg.content.replace(/\s+/g, ' ').trim();
-        break;
-    }
-  }
-
-  if (msg.type === MessageType.SYSTEM || msg.type === MessageType.CALL) {
-    return body || 'New update';
-  }
-
-  if (msg.senderId === currentUserId) {
-    return `You: ${body}`;
-  }
-
-  if (!room.isDirect) {
-    const senderLabel = msg.senderUsername
-      ? `@${msg.senderUsername}`
-      : (msg.senderName || 'Someone').split(/\s+/)[0];
-    return `${senderLabel}: ${body}`;
-  }
-
-  return body;
-}
-
 export const Home: React.FC = () => {
   const {
     currentUser,
@@ -208,6 +114,7 @@ export const Home: React.FC = () => {
     markCallsSeen,
     startDirectCall,
     unreadByRoom,
+    typingByRoom,
     registerAccount,
     signIn,
     login,
@@ -219,11 +126,21 @@ export const Home: React.FC = () => {
     respondToFriendRequest,
     openFriendChat,
     requestJoinRoom,
+    togglePinRoom,
+    toggleMuteRoom,
+    extendRoomExpiry,
+    markRoomAsReadById,
+    markRoomAsUnreadById,
+    endRoomSession,
+    dropOutRoom,
+    fetchPeekMessages,
+    quickReplyToRoom,
+    initializeTip,
     isConnecting,
     connectionError,
     theme,
   } = useApp();
-  const { unreadCount, notify } = useNotifications();
+  const { unreadCount, prefs, toggleQuietHours, notify } = useNotifications();
   const { updateAvailable, isChecking, isUpdating, checkForUpdates, applyUpdate } = useAppUpdate();
 
   const [authMode, setAuthMode] = useState<'register' | 'signin' | 'guest'>('register');
@@ -248,6 +165,18 @@ export const Home: React.FC = () => {
   const [callFilter, setCallFilter] = useState<'all' | 'missed'>('all');
   const [callBusyId, setCallBusyId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [chatFilter, setChatFilter] = useState<'all' | 'unread' | 'groups' | 'live' | 'expiring'>('all');
+  const [isHeaderCollapsed, setIsHeaderCollapsed] = useState(false);
+  const lastScrollTopRef = useRef(0);
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(max-width: 1023px)').matches : true
+  );
+  const [peekRoom, setPeekRoom] = useState<Room | null>(null);
+  const [expiryRoom, setExpiryRoom] = useState<Room | null>(null);
+  const [confirmActionRoom, setConfirmActionRoom] = useState<Room | null>(null);
+  const [tipTarget, setTipTarget] = useState<TipTarget | null>(null);
+  const [roomActionBusy, setRoomActionBusy] = useState(false);
+
   const [showMobileDrawer, setShowMobileDrawer] = useState(false);
   const [isRailCollapsed, setIsRailCollapsed] = useState(false);
   const [showQuickActionsSheet, setShowQuickActionsSheet] = useState(false);
@@ -283,10 +212,25 @@ export const Home: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 1023px)');
+    const sync = () => setIsMobileViewport(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
+
+  useEffect(() => {
     if (activeTab === 'calls' && unseenMissedCalls > 0) {
       markCallsSeen();
     }
   }, [activeTab, unseenMissedCalls, markCallsSeen]);
+
+  useEffect(() => {
+    if (activeTab !== 'main' || searchQuery.trim() || chatFilter !== 'all') {
+      setIsHeaderCollapsed(false);
+    }
+  }, [activeTab, searchQuery, chatFilter]);
 
   useEffect(() => {
     if (!currentUser && !customAvatar) {
@@ -297,27 +241,69 @@ export const Home: React.FC = () => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (showCreateModal) setShowCreateModal(false);
+      if (tipTarget) setTipTarget(null);
+      else if (confirmActionRoom) setConfirmActionRoom(null);
+      else if (expiryRoom) setExpiryRoom(null);
+      else if (peekRoom) setPeekRoom(null);
+      else if (showCreateModal) setShowCreateModal(false);
       else if (showQuickActionsSheet) setShowQuickActionsSheet(false);
       else if (showMobileDrawer) setShowMobileDrawer(false);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showCreateModal, showQuickActionsSheet, showMobileDrawer]);
+  }, [
+    tipTarget,
+    confirmActionRoom,
+    expiryRoom,
+    peekRoom,
+    showCreateModal,
+    showQuickActionsSheet,
+    showMobileDrawer,
+  ]);
+
+  const pinnedRooms = useMemo(() => {
+    return recentRooms
+      .filter((r) => r.isPinned)
+      .sort((a, b) => {
+        const aOnline = a.isDirect ? (a.directParticipant?.isOnline ? 1 : 0) : (a.onlineCount || 0) > 0 ? 1 : 0;
+        const bOnline = b.isDirect ? (b.directParticipant?.isOnline ? 1 : 0) : (b.onlineCount || 0) > 0 ? 1 : 0;
+        if (bOnline !== aOnline) return bOnline - aOnline;
+        return (b.lastMessage?.timestamp || b.createdAt) - (a.lastMessage?.timestamp || a.createdAt);
+      });
+  }, [recentRooms]);
 
   const filteredConversations = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return recentRooms;
-    return recentRooms.filter((room) => {
-      const nameMatch = room.name.toLowerCase().includes(q);
-      const idMatch = room.id.toLowerCase().includes(q);
-      const friendNameMatch = room.directParticipant?.name?.toLowerCase().includes(q);
-      const friendUserMatch = room.directParticipant?.username?.toLowerCase().includes(q);
-      const noteMatch = room.broadcastNote?.toLowerCase().includes(q);
-      const lastMsgMatch = room.lastMessage?.content?.toLowerCase().includes(q);
-      return Boolean(nameMatch || idMatch || friendNameMatch || friendUserMatch || noteMatch || lastMsgMatch);
-    });
-  }, [recentRooms, searchQuery]);
+    return recentRooms
+      .filter((room) => {
+        if (chatFilter === 'unread') {
+          const unread = unreadByRoom[room.id] ?? room.unreadCount ?? 0;
+          if (unread <= 0) return false;
+        } else if (chatFilter === 'groups') {
+          if (room.isDirect || room.type !== RoomType.GROUP) return false;
+        } else if (chatFilter === 'live') {
+          if (!room.isBroadcast) return false;
+        } else if (chatFilter === 'expiring') {
+          const exp = getExpiryStatus(room.expiresAt, nowTick);
+          if (exp.remainingMs > 12 * 60 * 60 * 1000) return false;
+        }
+        if (!q) return true;
+        const nameMatch = room.name.toLowerCase().includes(q);
+        const idMatch = room.id.toLowerCase().includes(q);
+        const friendNameMatch = room.directParticipant?.name?.toLowerCase().includes(q);
+        const friendUserMatch = room.directParticipant?.username?.toLowerCase().includes(q);
+        const noteMatch = room.broadcastNote?.toLowerCase().includes(q);
+        const lastMsgMatch = room.lastMessage?.content?.toLowerCase().includes(q);
+        return Boolean(nameMatch || idMatch || friendNameMatch || friendUserMatch || noteMatch || lastMsgMatch);
+      })
+      .sort((a, b) => {
+        const pinDiff = (b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0);
+        if (pinDiff !== 0) return pinDiff;
+        const aTs = a.lastMessage?.timestamp || a.createdAt;
+        const bTs = b.lastMessage?.timestamp || b.createdAt;
+        return bTs - aTs;
+      });
+  }, [recentRooms, searchQuery, chatFilter, unreadByRoom, nowTick]);
 
   const t = THEMES[theme];
 
@@ -1002,7 +988,7 @@ export const Home: React.FC = () => {
         })}
       </nav>
 
-      {/* Bottom: Install, Update Check & Preferences */}
+      {/* Bottom: Install, Quiet Hours, Update Check & Preferences */}
       <div className={`p-2 border-t ${t.border} space-y-1 shrink-0`}>
         {!collapsed && (
           <div className="px-1.5 pb-1">
@@ -1011,8 +997,59 @@ export const Home: React.FC = () => {
         )}
         <button
           type="button"
+          onClick={() => {
+            triggerHaptic('light');
+            toggleQuietHours();
+          }}
+          title={prefs.quietHoursEnabled ? 'Quiet hours active (silenced)' : 'Enable quiet hours'}
+          aria-label="Toggle quiet hours"
+          aria-pressed={prefs.quietHoursEnabled}
+          className={`w-full min-h-[44px] flex items-center ${
+            collapsed ? 'justify-center px-0' : 'gap-3 px-2.5'
+          } py-2 rounded-xl ${
+            prefs.quietHoursEnabled
+              ? 'bg-amber-500/12 text-amber-500'
+              : `${t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'} ${t.text}`
+          } transition-colors text-left`}
+        >
+          <span
+            className={`relative w-9 h-9 rounded-xl ${
+              prefs.quietHoursEnabled
+                ? 'bg-amber-500 text-white'
+                : `${t.surface} ${t.muted}`
+            } flex items-center justify-center shrink-0`}
+          >
+            <Moon className="w-4 h-4" />
+            {prefs.quietHoursEnabled && collapsed && (
+              <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-amber-400 ring-2 ring-white" />
+            )}
+          </span>
+          {!collapsed && (
+            <span className="flex-1 min-w-0 flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold truncate whitespace-nowrap">Quiet hours</span>
+              <span
+                className={`w-8 h-4.5 rounded-full transition-colors relative shrink-0 ${
+                  prefs.quietHoursEnabled
+                    ? 'bg-amber-500'
+                    : t.isDark
+                      ? 'bg-white/15'
+                      : 'bg-slate-300'
+                }`}
+              >
+                <span
+                  className={`absolute top-0.5 left-0.5 w-3.5 h-3.5 rounded-full bg-white shadow transition-transform ${
+                    prefs.quietHoursEnabled ? 'translate-x-3.5' : 'translate-x-0'
+                  }`}
+                />
+              </span>
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
           disabled={isChecking || isUpdating}
           onClick={async () => {
+            triggerHaptic('light');
             if (updateAvailable) {
               await applyUpdate();
               return;
@@ -1040,14 +1077,16 @@ export const Home: React.FC = () => {
             collapsed ? 'justify-center px-0' : 'gap-3 px-2.5'
           } py-2 rounded-xl ${
             updateAvailable
-              ? 'bg-[#007BFF]/10 text-[#007BFF] hover:bg-[#007BFF]/15'
+              ? 'bg-blue-500/10 hover:bg-blue-500/15'
               : `${t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'} ${t.text}`
           } transition-colors text-left disabled:opacity-60`}
+          style={updateAvailable ? { color: 'var(--cheza-accent, #007BFF)' } : undefined}
         >
           <span
             className={`relative w-9 h-9 rounded-xl ${
-              updateAvailable ? 'bg-[#007BFF] text-white' : `${t.surface} ${t.muted}`
+              updateAvailable ? 'text-white' : `${t.surface} ${t.muted}`
             } flex items-center justify-center shrink-0`}
+            style={updateAvailable ? { backgroundColor: 'var(--cheza-accent, #007BFF)' } : undefined}
           >
             <RefreshCw
               className={`w-4 h-4 ${isChecking || isUpdating ? 'animate-spin' : ''}`}
@@ -1068,7 +1107,10 @@ export const Home: React.FC = () => {
                       : 'Check for updates'}
               </span>
               {updateAvailable && (
-                <span className="w-2 h-2 rounded-full bg-[#007BFF] shrink-0" />
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
+                />
               )}
             </span>
           )}
@@ -1076,6 +1118,7 @@ export const Home: React.FC = () => {
         <button
           type="button"
           onClick={() => {
+            triggerHaptic('light');
             setShowMobileDrawer(false);
             setShowSettings(true);
           }}
@@ -1137,322 +1180,403 @@ export const Home: React.FC = () => {
 
       {/* Main Column: Header + Search + Scrollable Content + Bottom Tab Bar */}
       <div className="flex-1 lg:flex-none flex flex-col min-w-0 min-h-0 h-full relative lg:w-[300px] xl:w-[350px]">
-        {/* Compact Header */}
-        <header
-          className={`px-3 sm:px-4 h-14 border-b ${t.border} ${t.card} flex items-center justify-between gap-3 shrink-0 z-20`}
+        {/* Hide-on-Scroll Header + Collapsing Search & Filter Strip */}
+        <div
+          className={`shrink-0 z-20 transition-[max-height,opacity,transform] duration-200 ease-out overflow-hidden ${
+            activeTab === 'main' && isHeaderCollapsed && !searchQuery.trim() && chatFilter === 'all'
+              ? 'max-h-0 opacity-0 -translate-y-2 pointer-events-none'
+              : 'max-h-56 opacity-100 translate-y-0'
+          }`}
         >
-          <button
-            type="button"
-            onClick={() => {
-              if (window.innerWidth < 768) {
-                setShowMobileDrawer(true);
-              } else {
-                setIsRailCollapsed((prev) => !prev);
-              }
-            }}
-            aria-label={updateAvailable ? 'Toggle sidebar menu (update available)' : 'Toggle sidebar menu'}
-            className={`relative min-w-[44px] min-h-[44px] -ml-1.5 flex items-center justify-center rounded-xl ${
-              t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
-            } transition-colors ${t.text}`}
+          <header
+            className={`px-3 sm:px-4 h-14 border-b ${t.border} ${t.card} flex items-center justify-between gap-3 shrink-0`}
           >
-            <Menu className="w-5 h-5" />
-            {updateAvailable && (
-              <span
-                aria-hidden="true"
-                className={`md:hidden absolute top-2.5 right-2.5 w-2.5 h-2.5 rounded-full bg-[#007BFF] ring-2 ${
-                  t.isDark ? 'ring-[#131C2E]' : 'ring-white'
-                }`}
-              />
-            )}
-          </button>
-
-          <h1 className={`text-base font-extrabold tracking-tight whitespace-nowrap ${t.text}`}>
-            ChezaDM
-          </h1>
-
-          <button
-            type="button"
-            onClick={() => setShowNotifications(true)}
-            aria-label={unreadCount > 0 ? `Open notifications (${unreadCount} unread)` : 'Open notifications'}
-            className={`relative min-w-[44px] min-h-[44px] -mr-1.5 flex items-center justify-center rounded-xl ${
-              t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
-            } transition-colors ${t.text}`}
-          >
-            <Bell className="w-5 h-5" />
-            {unreadCount > 0 && (
-              <span
-                aria-hidden="true"
-                className={`absolute top-2.5 right-2.5 w-2.5 h-2.5 rounded-full bg-[#007BFF] ring-2 ${
-                  t.isDark ? 'ring-[#131C2E]' : 'ring-white'
-                }`}
-              />
-            )}
-          </button>
-        </header>
-
-        {/* Rounded Search Bar (on Chats view) */}
-        {activeTab === 'main' && (
-          <div className={`px-3 sm:px-4 py-2.5 border-b ${t.border} ${t.card} shrink-0`}>
-            <div
-              className={`flex items-center gap-2 rounded-full px-3.5 py-2 ${t.input} border ${t.border} focus-within:border-[#007BFF] transition-colors`}
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                if (window.innerWidth < 768) {
+                  setShowMobileDrawer(true);
+                } else {
+                  setIsRailCollapsed((prev) => !prev);
+                }
+              }}
+              aria-label={updateAvailable ? 'Toggle sidebar menu (update available)' : 'Toggle sidebar menu'}
+              className={`relative min-w-[44px] min-h-[44px] -ml-1.5 flex items-center justify-center rounded-xl ${
+                t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+              } transition-colors ${t.text}`}
             >
-              <Search className={`w-4 h-4 shrink-0 ${t.muted}`} />
-              <input
-                type="search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search conversations..."
-                aria-label="Search conversations"
-                className={`flex-1 min-w-0 bg-transparent outline-none text-sm ${t.text} placeholder:opacity-60`}
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery('')}
-                  aria-label="Clear search"
-                  className={`w-6 h-6 rounded-full flex items-center justify-center hover:bg-black/10 dark:hover:bg-white/10 ${t.muted}`}
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
+              <Menu className="w-5 h-5" />
+              {updateAvailable && (
+                <span
+                  aria-hidden="true"
+                  className={`md:hidden absolute top-2.5 right-2.5 w-2.5 h-2.5 rounded-full ring-2 ${
+                    theme === 'amoled' ? 'ring-black' : t.isDark ? 'ring-[#131C2E]' : 'ring-white'
+                  }`}
+                  style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
+                />
+              )}
+            </button>
+
+            <div className="flex items-center gap-1.5 min-w-0">
+              <h1 className={`text-base font-extrabold tracking-tight whitespace-nowrap ${t.text}`}>
+                ChezaDM
+              </h1>
+              {prefs.quietHoursEnabled && (
+                <Moon size={13} className="text-amber-500 shrink-0" aria-label="Quiet hours active" />
               )}
             </div>
-          </div>
-        )}
+
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                setShowNotifications(true);
+              }}
+              aria-label={unreadCount > 0 ? `Open notifications (${unreadCount} unread)` : 'Open notifications'}
+              className={`relative min-w-[44px] min-h-[44px] -mr-1.5 flex items-center justify-center rounded-xl ${
+                t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+              } transition-colors ${t.text}`}
+            >
+              <Bell className="w-5 h-5" />
+              {unreadCount > 0 && (
+                <span
+                  aria-hidden="true"
+                  className={`absolute top-2.5 right-2.5 w-2.5 h-2.5 rounded-full ring-2 ${
+                    theme === 'amoled' ? 'ring-black' : t.isDark ? 'ring-[#131C2E]' : 'ring-white'
+                  }`}
+                  style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
+                />
+              )}
+            </button>
+          </header>
+
+          {/* Rounded Search Bar + Filter Chips (on Chats view) */}
+          {activeTab === 'main' && (
+            <div className={`px-3 sm:px-4 pt-2.5 pb-2 border-b ${t.border} ${t.card} space-y-2`}>
+              <div
+                className={`flex items-center gap-2 rounded-full px-3.5 py-2 ${t.input} border ${t.border} transition-colors`}
+              >
+                <Search className={`w-4 h-4 shrink-0 ${t.muted}`} />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search conversations..."
+                  aria-label="Search conversations"
+                  className={`flex-1 min-w-0 bg-transparent outline-none text-sm ${t.text} placeholder:opacity-60`}
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setSearchQuery('');
+                    }}
+                    aria-label="Clear search"
+                    className={`w-6 h-6 rounded-full flex items-center justify-center hover:bg-black/10 dark:hover:bg-white/10 ${t.muted}`}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {/* Interactive Filter Chips */}
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5" role="group" aria-label="Filter chats">
+                {(
+                  [
+                    { id: 'all', label: 'All' },
+                    { id: 'unread', label: 'Unread' },
+                    { id: 'groups', label: 'Groups' },
+                    { id: 'live', label: 'Live' },
+                    { id: 'expiring', label: 'Expiring soon' },
+                  ] as const
+                ).map((chip) => {
+                  const selected = chatFilter === chip.id;
+                  return (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('selection');
+                        setChatFilter(chip.id);
+                      }}
+                      className={`h-8 px-3 rounded-full text-xs font-semibold whitespace-nowrap transition-all shrink-0 border ${
+                        selected
+                          ? 'text-white border-transparent shadow-sm'
+                          : `${t.surface} ${t.border} ${t.muted} hover:opacity-90`
+                      }`}
+                      style={
+                        selected
+                          ? { backgroundColor: 'var(--cheza-accent, #007BFF)' }
+                          : undefined
+                      }
+                    >
+                      {chip.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
 
         {/* Scrollable Content */}
-        <div className="flex-1 min-h-0 overflow-y-auto pb-20">
-          {/* TAB 1: CHATS (WhatsApp-style flat conversation rows, hairline dividers, no cards) */}
+        <div
+          className="flex-1 min-h-0 overflow-y-auto pb-24"
+          onScroll={(e) => {
+            if (activeTab !== 'main') return;
+            const st = e.currentTarget.scrollTop;
+            const prev = lastScrollTopRef.current;
+            lastScrollTopRef.current = st;
+            if (st < 24) {
+              if (isHeaderCollapsed) setIsHeaderCollapsed(false);
+            } else if (st - prev > 14 && st > 56) {
+              if (!isHeaderCollapsed && !searchQuery.trim() && chatFilter === 'all') {
+                setIsHeaderCollapsed(true);
+              }
+            } else if (prev - st > 12) {
+              if (isHeaderCollapsed) setIsHeaderCollapsed(false);
+            }
+          }}
+        >
+          {/* TAB 1: CHATS */}
           {activeTab === 'main' && (
             <div>
+              {/* Live Rooms Carousel Strip */}
+              {broadcastRooms.length > 0 &&
+                !searchQuery.trim() &&
+                (chatFilter === 'all' || chatFilter === 'live') && (
+                  <section className={`border-b ${t.border} py-2.5`}>
+                    <div className="px-4 mb-2 flex items-center justify-between">
+                      <div className="flex items-center gap-1.5">
+                        <span className="relative flex h-2 w-2" aria-hidden="true">
+                          <span className="animate-ping motion-reduce:animate-none absolute inline-flex h-full w-full rounded-full bg-rose-500 opacity-75" />
+                          <span className="relative inline-flex rounded-full h-2 w-2 bg-rose-500" />
+                        </span>
+                        <h2 className={`text-[11px] font-bold uppercase tracking-wider ${t.muted}`}>
+                          Live now · {broadcastRooms.length}
+                        </h2>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic('light');
+                          setActiveTab('broadcasts');
+                        }}
+                        className="text-[11px] font-semibold"
+                        style={{ color: 'var(--cheza-accent, #007BFF)' }}
+                      >
+                        Directory
+                      </button>
+                    </div>
+                    <div className="px-4 flex items-start gap-3.5 overflow-x-auto no-scrollbar">
+                      {broadcastRooms.map((liveRoom) => {
+                        const canEnter =
+                          liveRoom.isMember ||
+                          !liveRoom.requiresApproval ||
+                          liveRoom.requestStatus === 'APPROVED';
+                        return (
+                          <button
+                            key={liveRoom.id}
+                            type="button"
+                            onMouseEnter={() => canEnter && prefetchRoom(liveRoom.id)}
+                            onClick={() => {
+                              triggerHaptic('light');
+                              if (canEnter) {
+                                joinRoom(liveRoom.id);
+                              } else {
+                                setActiveTab('broadcasts');
+                              }
+                            }}
+                            className="flex flex-col items-center gap-1 w-[64px] shrink-0 group active:scale-95 transition-transform"
+                          >
+                            <AvatarWithRings
+                              name={liveRoom.name}
+                              size="md"
+                              theme={theme}
+                              isGroup={liveRoom.type === RoomType.GROUP}
+                              isOnline={(liveRoom.onlineCount || 0) > 0}
+                              isBroadcast
+                            />
+                            <span className={`text-[11px] font-semibold truncate w-full text-center ${t.text}`}>
+                              {liveRoom.name}
+                            </span>
+                            <span className="text-[10px] text-rose-500 font-medium tabular-nums">
+                              {liveRoom.onlineCount || 0} active
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+                )}
+
+              {/* Pinned Favorites Strip (Online ones first) */}
+              {pinnedRooms.length > 0 && !searchQuery.trim() && chatFilter === 'all' && (
+                <section className={`border-b ${t.border} py-2.5`}>
+                  <div className="px-4 mb-2 flex items-center gap-1.5">
+                    <Pin size={11} className={t.muted} />
+                    <h2 className={`text-[11px] font-bold uppercase tracking-wider ${t.muted}`}>
+                      Pinned
+                    </h2>
+                  </div>
+                  <div className="px-4 flex items-start gap-3.5 overflow-x-auto no-scrollbar">
+                    {pinnedRooms.map((pinned) => {
+                      const pinnedTitle = pinned.isDirect
+                        ? pinned.directParticipant?.name || pinned.name
+                        : pinned.name;
+                      const pinnedOnline = Boolean(
+                        pinned.isDirect
+                          ? pinned.directParticipant?.isOnline
+                          : (pinned.onlineCount || 0) > 0
+                      );
+                      return (
+                        <button
+                          key={pinned.id}
+                          type="button"
+                          onMouseEnter={() => prefetchRoom(pinned.id)}
+                          onClick={() => {
+                            triggerHaptic('light');
+                            joinRoom(pinned.id);
+                          }}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            triggerHaptic('medium');
+                            setPeekRoom(pinned);
+                          }}
+                          className="flex flex-col items-center gap-1 w-[60px] shrink-0 active:scale-95 transition-transform"
+                        >
+                          <AvatarWithRings
+                            name={pinnedTitle}
+                            avatarUrl={pinned.isDirect ? pinned.directParticipant?.avatarUrl : undefined}
+                            size="md"
+                            theme={theme}
+                            isDirect={Boolean(pinned.isDirect)}
+                            isGroup={pinned.type === RoomType.GROUP}
+                            isOnline={pinnedOnline}
+                            isBroadcast={Boolean(pinned.isBroadcast)}
+                            expiresAt={pinned.expiresAt}
+                            showExpiryRing={!pinned.isBroadcast}
+                          />
+                          <span className={`text-[11px] font-medium truncate w-full text-center ${t.text}`}>
+                            {pinnedTitle.split(' ')[0]}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
               {recentRooms.length === 0 ? (
-                <div className="px-6 py-14 text-center flex flex-col items-center">
-                  <div className={`w-12 h-12 rounded-2xl ${t.surface} flex items-center justify-center mb-3`}>
-                    <MessageCircle className="w-6 h-6 text-[#007BFF]" />
+                <div className="px-6 py-16 text-center flex flex-col items-center">
+                  <div className={`w-14 h-14 rounded-2xl ${t.surface} border ${t.border} flex items-center justify-center mb-3.5`}>
+                    <MessageCircle
+                      className="w-6 h-6"
+                      style={{ color: 'var(--cheza-accent, #007BFF)' }}
+                    />
                   </div>
                   <p className={`text-sm font-bold ${t.text}`}>No conversations yet</p>
+                  <p className={`text-xs mt-1 max-w-xs leading-relaxed ${t.muted}`}>
+                    Start a private session, create a group, or message one of your friends.
+                  </p>
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('light');
+                        setShowQuickActionsSheet(true);
+                      }}
+                      className="min-h-[44px] px-5 rounded-full text-white text-xs font-semibold flex items-center gap-2 transition-opacity hover:opacity-90"
+                      style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>Start a chat</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('light');
+                        setActiveTab('friends');
+                      }}
+                      className={`min-h-[44px] px-4 rounded-full ${t.surface} border ${t.border} ${t.text} text-xs font-semibold`}
+                    >
+                      Browse friends
+                    </button>
+                  </div>
+                </div>
+              ) : filteredConversations.length === 0 ? (
+                <div className="px-6 py-14 text-center flex flex-col items-center">
+                  <div className={`w-12 h-12 rounded-2xl ${t.surface} border ${t.border} flex items-center justify-center mb-3 ${t.muted}`}>
+                    <Search className="w-5 h-5" />
+                  </div>
+                  <p className={`text-sm font-bold ${t.text}`}>No matching chats</p>
                   <p className={`text-xs mt-1 max-w-xs ${t.muted}`}>
-                    Tap the + button below to start a private session, create a group, or join with a code.
+                    {chatFilter !== 'all'
+                      ? 'No conversations match the active filter right now.'
+                      : 'Try another name, @username, or 6-character room code.'}
                   </p>
                   <button
                     type="button"
-                    onClick={() => setShowQuickActionsSheet(true)}
-                    className="mt-4 min-h-[44px] px-5 rounded-full bg-[#007BFF] hover:bg-blue-600 text-white text-xs font-semibold flex items-center gap-2 transition-colors"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setSearchQuery('');
+                      setChatFilter('all');
+                    }}
+                    className={`mt-4 min-h-[40px] px-4 rounded-full ${t.surface} border ${t.border} text-xs font-semibold`}
+                    style={{ color: 'var(--cheza-accent, #007BFF)' }}
                   >
-                    <Plus className="w-4 h-4" />
-                    <span>Start a conversation</span>
+                    Clear search & filters
                   </button>
                 </div>
-              ) : filteredConversations.length === 0 ? (
-                <div className="px-6 py-12 text-center">
-                  <p className={`text-sm font-semibold ${t.text}`}>No matching chats</p>
-                  <p className={`text-xs mt-1 ${t.muted}`}>
-                    Try another name, @username, or 6-character room code.
-                  </p>
-                </div>
               ) : (
-                <div className={`divide-y ${t.isDark ? 'divide-slate-800/70' : 'divide-slate-200/70'}`}>
+                <div>
                   {filteredConversations.map((room) => {
                     const unread = unreadByRoom[room.id] ?? room.unreadCount ?? 0;
-                    const isUnread = unread > 0;
-                    const isActive = currentRoom?.id === room.id;
-                    const online = room.onlineCount || 0;
-                    const isDirectOnline = Boolean(room.directParticipant?.isOnline);
-                    const displayTitle = room.isDirect
-                      ? room.directParticipant?.username
-                        ? `@${room.directParticipant.username}`
-                        : room.directParticipant?.name || room.name
-                      : room.name;
-                    const friendSeed =
-                      room.directParticipant?.username ||
-                      room.directParticipant?.id ||
-                      room.directParticipant?.name ||
-                      room.name;
-                    const directAvatarSrc = resolveAvatarUrl(room.directParticipant?.avatarUrl, friendSeed);
-                    const activityTs = room.lastMessage?.timestamp || room.createdAt;
-                    const formattedTime = formatConversationTimestamp(activityTs);
-                    const messageSnippet = formatChatListPreview(room, currentUser?.id);
-                    const directStatusLabel = isDirectOnline
-                      ? 'Online'
-                      : formatLastSeen(room.directParticipant?.lastSeen, nowTick);
+                    const roomTypingValues = Object.values(typingByRoom[room.id] || {});
+                    const typingText =
+                      roomTypingValues.length > 0 ? roomTypingValues[0] : undefined;
 
                     return (
-                      <button
+                      <ChatListRow
                         key={room.id}
-                        type="button"
-                        onMouseEnter={() => prefetchRoom(room.id)}
-                        onFocus={() => prefetchRoom(room.id)}
-                        onPointerDown={() => prefetchRoom(room.id)}
-                        onClick={() => joinRoom(room.id)}
-                        className={`w-full min-h-[70px] px-4 py-3 flex items-center gap-3.5 text-left transition-colors ${
-                          isActive
-                            ? t.surface
-                            : t.isDark
-                              ? 'hover:bg-white/[0.03]'
-                              : 'hover:bg-black/[0.03]'
-                        }`}
-                      >
-                        {/* Avatar: Profile picture for friends, Users icon for groups, Lock for private rooms + Online Dot */}
-                        <div className="relative shrink-0">
-                          {room.isDirect ? (
-                            <img
-                              src={directAvatarSrc}
-                              width={48}
-                              height={48}
-                              referrerPolicy="no-referrer"
-                              alt={displayTitle}
-                              onError={(e) => {
-                                if (e.currentTarget.dataset.fallbackApplied) return;
-                                e.currentTarget.dataset.fallbackApplied = '1';
-                                e.currentTarget.src = getDefaultAvatarUrl(friendSeed);
-                              }}
-                              className={`w-12 h-12 rounded-full object-cover ${t.surface}`}
-                            />
-                          ) : (
-                            <div
-                              className={`w-12 h-12 rounded-full flex items-center justify-center ${
-                                room.type === RoomType.PRIVATE
-                                  ? 'bg-blue-500/15 text-[#007BFF]'
-                                  : `bg-emerald-500/15 ${t.isDark ? 'text-emerald-400' : 'text-emerald-600'}`
-                              }`}
-                            >
-                              {room.type === RoomType.PRIVATE ? (
-                                <Lock className="w-5 h-5" />
-                              ) : (
-                                <Users className="w-5 h-5" />
-                              )}
-                            </div>
-                          )}
-
-                          {/* Live Online / Broadcast Dot */}
-                          {room.isBroadcast ? (
-                            <span
-                              title="Live broadcast"
-                              className={`absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full bg-rose-500 ring-2 ${
-                                t.isDark ? 'ring-[#0B111E]' : 'ring-white'
-                              }`}
-                            />
-                          ) : room.isDirect ? (
-                            isDirectOnline ? (
-                              <span
-                                title="Online"
-                                className={`absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full bg-emerald-500 ring-2 ${
-                                  t.isDark ? 'ring-[#0B111E]' : 'ring-white'
-                                }`}
-                              />
-                            ) : (
-                              <span
-                                title={formatLastSeen(room.directParticipant?.lastSeen, nowTick)}
-                                className={`absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full ${
-                                  t.isDark ? 'bg-slate-600 ring-[#0B111E]' : 'bg-slate-300 ring-white'
-                                } ring-2`}
-                              />
-                            )
-                          ) : online > 0 ? (
-                            <span
-                              title={`${online} online`}
-                              className={`absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full bg-emerald-500 ring-2 ${
-                                t.isDark ? 'ring-[#0B111E]' : 'ring-white'
-                              }`}
-                            />
-                          ) : (
-                            <span
-                              title="Offline"
-                              className={`absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full ${
-                                t.isDark ? 'bg-slate-600 ring-[#0B111E]' : 'bg-slate-300 ring-white'
-                              } ring-2`}
-                            />
-                          )}
-                        </div>
-
-                        {/* Middle: Line 1 (Title + Compact Status/Expiry Tag + Timestamp) & Line 2 (Last Message Snippet + Unread Count) */}
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              <p
-                                className={`text-[15px] truncate ${
-                                  isUnread ? 'font-bold' : 'font-semibold'
-                                } ${t.text}`}
-                              >
-                                {displayTitle}
-                              </p>
-                              {room.isDirect ? (
-                                <span
-                                  title={`${directStatusLabel} · 48h expiry`}
-                                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] leading-none font-medium max-w-[140px] truncate shrink-0 border ${
-                                    isDirectOnline
-                                      ? t.isDark
-                                        ? 'bg-emerald-500/12 text-emerald-400 border-emerald-500/25'
-                                        : 'bg-emerald-500/10 text-emerald-700 border-emerald-500/20'
-                                      : t.isDark
-                                        ? 'bg-white/[0.05] text-slate-400 border-white/10'
-                                        : 'bg-slate-100 text-slate-500 border-slate-200/80'
-                                  }`}
-                                >
-                                  <span className="truncate">{directStatusLabel}</span>
-                                  <span aria-hidden="true" className="opacity-60">·</span>
-                                  <span className="shrink-0">48h</span>
-                                </span>
-                              ) : (
-                                <span
-                                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] leading-none font-medium shrink-0 border ${
-                                    room.isBroadcast
-                                      ? t.isDark
-                                        ? 'bg-rose-500/12 text-rose-400 border-rose-500/25'
-                                        : 'bg-rose-500/10 text-rose-600 border-rose-500/20'
-                                      : t.isDark
-                                        ? 'bg-white/[0.05] text-slate-400 border-white/10'
-                                        : 'bg-slate-100 text-slate-500 border-slate-200/80'
-                                  }`}
-                                >
-                                  {online > 0 && (
-                                    <>
-                                      <span className="text-emerald-500 font-semibold">{online} online</span>
-                                      <span aria-hidden="true" className="opacity-60">·</span>
-                                    </>
-                                  )}
-                                  <span>{room.type === RoomType.PRIVATE ? 'Private' : 'Group'}</span>
-                                  {room.isBroadcast && (
-                                    <>
-                                      <span aria-hidden="true" className="opacity-60">·</span>
-                                      <span className="text-rose-500 font-semibold">Live</span>
-                                    </>
-                                  )}
-                                </span>
-                              )}
-                            </div>
-
-                            {formattedTime && (
-                              <span
-                                className={`text-[11px] font-mono tabular-nums shrink-0 ${
-                                  isUnread ? 'text-[#007BFF] font-bold' : t.muted
-                                }`}
-                              >
-                                {formattedTime}
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="flex items-center justify-between gap-2 mt-1">
-                            <p
-                              className={`text-[13px] leading-snug truncate ${
-                                isUnread
-                                  ? `font-bold ${t.text}`
-                                  : room.lastMessage
-                                    ? t.muted
-                                    : `${t.muted} italic opacity-80`
-                              }`}
-                            >
-                              {messageSnippet}
-                            </p>
-
-                            {isUnread && (
-                              <span className="min-w-[20px] h-[20px] px-1.5 rounded-full bg-[#007BFF] text-white text-[11px] font-bold tabular-nums flex items-center justify-center shrink-0">
-                                {unread > 99 ? '99+' : unread}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      </button>
+                        room={room}
+                        currentUserId={currentUser.id}
+                        unreadCount={unread}
+                        typingText={typingText}
+                        isActive={currentRoom?.id === room.id}
+                        isLoading={joiningRoomCode === room.id}
+                        theme={theme}
+                        sharedLayoutId={isMobileViewport ? `chat-avatar-${room.id}` : undefined}
+                        onSelect={(r) => joinRoom(r.id)}
+                        onPrefetch={prefetchRoom}
+                        onOpenExpirySheet={(r) => setExpiryRoom(r)}
+                        onPeek={(r) => setPeekRoom(r)}
+                        onTogglePin={(r) => togglePinRoom(r.id)}
+                        onToggleMute={(r) => toggleMuteRoom(r.id)}
+                        onToggleRead={(r, markUnread) =>
+                          markUnread
+                            ? markRoomAsUnreadById(r.id)
+                            : markRoomAsReadById(r.id)
+                        }
+                        onExtendExpiry={(r) => extendRoomExpiry(r.id)}
+                        onDeleteOrLeave={(r) => setConfirmActionRoom(r)}
+                        onTipPeer={
+                          room.isDirect && room.directParticipant
+                            ? (r) => {
+                                if (r.directParticipant) {
+                                  setTipTarget({
+                                    id: r.directParticipant.id,
+                                    name: r.directParticipant.name,
+                                    username: r.directParticipant.username,
+                                    avatarUrl: r.directParticipant.avatarUrl,
+                                  });
+                                }
+                              }
+                            : undefined
+                        }
+                      />
                     );
                   })}
                 </div>
@@ -1593,7 +1717,7 @@ export const Home: React.FC = () => {
                                 {callTime && (
                                   <>
                                     <span aria-hidden="true">·</span>
-                                    <span className="font-mono text-[11px] shrink-0">{callTime}</span>
+                                    <span className="text-[11px] tabular-nums shrink-0">{callTime}</span>
                                   </>
                                 )}
                               </div>
@@ -1669,12 +1793,14 @@ export const Home: React.FC = () => {
                             alt=""
                             className={`w-9 h-9 rounded-full object-cover ${t.surface}`}
                           />
-                          <span
-                            title={friend.isOnline ? 'Online' : formatLastSeen(friend.lastSeen, nowTick)}
-                            className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ${
-                              t.isDark ? 'ring-[#0F172A]' : 'ring-white'
-                            } ${friend.isOnline ? 'bg-emerald-500' : t.isDark ? 'bg-slate-600' : 'bg-slate-300'}`}
-                          />
+                          {friend.isOnline && (
+                            <span
+                              title="Online"
+                              className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ${
+                                theme === 'amoled' ? 'ring-black' : t.isDark ? 'ring-[#0F172A]' : 'ring-white'
+                              }`}
+                            />
+                          )}
                         </div>
                         <div className="flex-1 min-w-0">
                           <p className={`text-xs font-bold truncate ${t.text}`}>
@@ -2157,18 +2283,14 @@ export const Home: React.FC = () => {
                                 alt=""
                                 className="w-10 h-10 rounded-full object-cover"
                               />
-                              <span
-                                title={friend.isOnline ? 'Online' : formatLastSeen(friend.lastSeen, nowTick)}
-                                className={`absolute bottom-0 right-0 w-3 h-3 rounded-full ring-2 ${
-                                  t.isDark ? 'ring-[#0B111E]' : 'ring-white'
-                                } ${
-                                  friend.isOnline
-                                    ? 'bg-emerald-500'
-                                    : t.isDark
-                                      ? 'bg-slate-600'
-                                      : 'bg-slate-300'
-                                }`}
-                              />
+                              {friend.isOnline && (
+                                <span
+                                  title="Online"
+                                  className={`absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 ring-2 ${
+                                    theme === 'amoled' ? 'ring-black' : t.isDark ? 'ring-[#0B111E]' : 'ring-white'
+                                  }`}
+                                />
+                              )}
                             </div>
                             <div className="flex-1 min-w-0">
                               <p className={`text-sm font-semibold truncate ${t.text}`}>{friend.name}</p>
@@ -2185,29 +2307,54 @@ export const Home: React.FC = () => {
                                 </span>
                               </p>
                             </div>
-                            <button
-                              type="button"
-                              disabled={friendBusyId === friend.id}
-                              onClick={async () => {
-                                setFriendError(null);
-                                setFriendBusyId(friend.id);
-                                try {
-                                  await openFriendChat(friend.id);
-                                } catch (err: any) {
-                                  setFriendError(err?.message || 'Could not open friend chat.');
-                                } finally {
-                                  setFriendBusyId(null);
-                                }
-                              }}
-                              className="min-h-[40px] px-3 rounded-xl bg-[#007BFF] text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
-                            >
-                              {friendBusyId === friend.id ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : (
-                                <MessageCircle className="w-3.5 h-3.5" />
-                              )}
-                              <span>{friendBusyId === friend.id ? 'Opening' : 'Chat'}</span>
-                            </button>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  triggerHaptic('light');
+                                  setTipTarget({
+                                    id: friend.id,
+                                    name: friend.name,
+                                    username: friend.username,
+                                    avatarUrl: friend.avatarUrl,
+                                  });
+                                }}
+                                aria-label={`Tip ${friend.name}`}
+                                className={`min-h-[40px] px-2.5 rounded-xl text-xs font-semibold flex items-center gap-1 ${
+                                  t.isDark
+                                    ? 'bg-emerald-500/12 text-emerald-300 hover:bg-emerald-500/20'
+                                    : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                }`}
+                              >
+                                <Coins className="w-3.5 h-3.5" />
+                                <span>Tip</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={friendBusyId === friend.id}
+                                onClick={async () => {
+                                  triggerHaptic('light');
+                                  setFriendError(null);
+                                  setFriendBusyId(friend.id);
+                                  try {
+                                    await openFriendChat(friend.id);
+                                  } catch (err: any) {
+                                    setFriendError(err?.message || 'Could not open friend chat.');
+                                  } finally {
+                                    setFriendBusyId(null);
+                                  }
+                                }}
+                                className="min-h-[40px] px-3 rounded-xl text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+                                style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
+                              >
+                                {friendBusyId === friend.id ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <MessageCircle className="w-3.5 h-3.5" />
+                                )}
+                                <span>{friendBusyId === friend.id ? 'Opening' : 'Chat'}</span>
+                              </button>
+                            </div>
                           </div>
                         ))}
                       </div>
@@ -2239,15 +2386,21 @@ export const Home: React.FC = () => {
         </div>
 
         {/* Floating Action Button (bottom-right, above bottom tab bar) */}
-        <button
+        <motion.button
           type="button"
-          onClick={() => setShowQuickActionsSheet(true)}
+          whileTap={{ scale: 0.9 }}
+          transition={{ type: 'spring', stiffness: 420, damping: 24 }}
+          onClick={() => {
+            triggerHaptic('light');
+            setShowQuickActionsSheet(true);
+          }}
           aria-label="New conversation or broadcast"
           title="Quick actions"
-          className="absolute right-4 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-30 w-14 h-14 rounded-2xl bg-[#007BFF] hover:bg-blue-600 text-white shadow-xl flex items-center justify-center transition-transform active:scale-95"
+          className="absolute right-4 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-30 w-14 h-14 rounded-2xl text-white shadow-xl flex items-center justify-center hover:opacity-95 transition-opacity"
+          style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
         >
           <Plus className="w-6 h-6" />
-        </button>
+        </motion.button>
 
         {/* Bottom Tab Bar (Chats, Calls, Live, Join, Friends with pill highlight & safe-area-inset-bottom) */}
         <nav
@@ -2263,6 +2416,7 @@ export const Home: React.FC = () => {
                   key={tab.id}
                   type="button"
                   onClick={() => {
+                    triggerHaptic('selection');
                     setActiveTab(tab.id);
                     if (tab.id === 'calls') {
                       refreshCalls();
@@ -2277,20 +2431,26 @@ export const Home: React.FC = () => {
                     }
                   }}
                   className={`min-h-[46px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors ${
-                    isActive ? 'text-[#007BFF]' : `${t.muted} hover:opacity-85`
+                    isActive ? '' : `${t.muted} hover:opacity-85`
                   }`}
+                  style={isActive ? { color: 'var(--cheza-accent, #007BFF)' } : undefined}
                 >
                   <span
                     className={`relative px-3 py-1 rounded-full flex items-center justify-center transition-colors ${
-                      isActive ? 'bg-[#007BFF]/15 text-[#007BFF]' : ''
+                      isActive ? 'bg-[var(--cheza-accent-soft,rgba(0,123,255,0.14))]' : ''
                     }`}
                   >
                     <Icon className="w-4 h-4" />
                     {tab.badge > 0 && (
                       <span
                         className={`absolute -top-1 -right-0.5 min-w-[16px] h-[16px] px-1 rounded-full text-white text-[9px] font-bold tabular-nums flex items-center justify-center ${
-                          tab.id === 'broadcasts' || tab.id === 'calls' ? 'bg-rose-500' : 'bg-[#007BFF]'
+                          tab.id === 'broadcasts' || tab.id === 'calls' ? 'bg-rose-500' : ''
                         }`}
+                        style={
+                          tab.id !== 'broadcasts' && tab.id !== 'calls'
+                            ? { backgroundColor: 'var(--cheza-accent, #007BFF)' }
+                            : undefined
+                        }
                       >
                         {tab.badge > 9 ? '9+' : tab.badge}
                       </span>
@@ -2306,207 +2466,491 @@ export const Home: React.FC = () => {
         </nav>
       </div>
 
-      {/* FAB Bottom Sheet: 2x2 Grid of Quick Actions */}
-      {showQuickActionsSheet && (
-        <div
-          className="fixed inset-0 z-[210] bg-black/50 backdrop-blur-sm flex items-end justify-center sm:items-center sm:p-4"
-          onClick={() => setShowQuickActionsSheet(false)}
-          role="dialog"
-          aria-modal="true"
-          aria-label="Quick actions"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className={`w-full sm:max-w-md ${t.card} rounded-t-3xl sm:rounded-3xl border ${t.border} shadow-2xl p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] animate-slide-up`}
+      {/* FAB Bottom Sheet: 2x2 Grid of Quick Actions (Spring Animated) */}
+      <AnimatePresence>
+        {showQuickActionsSheet && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[210] bg-black/50 backdrop-blur-sm flex items-end justify-center sm:items-center sm:p-4"
+            onClick={() => setShowQuickActionsSheet(false)}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Quick actions"
           >
-            <div className={`sm:hidden w-10 h-1.5 ${t.isDark ? 'bg-slate-700' : 'bg-slate-300'} rounded-full mx-auto mb-3`} />
-            <div className="flex items-center justify-between mb-3 px-1">
-              <h2 className={`text-sm font-bold ${t.text}`}>Start or join</h2>
-              <button
-                type="button"
-                onClick={() => setShowQuickActionsSheet(false)}
-                aria-label="Close actions"
-                className={`min-w-[36px] min-h-[36px] flex items-center justify-center rounded-xl ${
-                  t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
-                } ${t.muted}`}
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+            <motion.div
+              initial={{ y: 48, opacity: 0, scale: 0.97 }}
+              animate={{ y: 0, opacity: 1, scale: 1 }}
+              exit={{ y: 48, opacity: 0, scale: 0.97 }}
+              transition={{ type: 'spring', stiffness: 360, damping: 28 }}
+              onClick={(e) => e.stopPropagation()}
+              className={`w-full sm:max-w-md ${t.card} rounded-t-3xl sm:rounded-3xl border ${t.border} shadow-2xl p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))]`}
+            >
+              <div className={`sm:hidden w-10 h-1.5 ${t.isDark ? 'bg-slate-700' : 'bg-slate-300'} rounded-full mx-auto mb-3`} />
+              <div className="flex items-center justify-between mb-3 px-1">
+                <h2 className={`text-sm font-bold ${t.text}`}>Start or join</h2>
+                <button
+                  type="button"
+                  onClick={() => setShowQuickActionsSheet(false)}
+                  aria-label="Close actions"
+                  className={`min-w-[36px] min-h-[36px] flex items-center justify-center rounded-xl ${
+                    t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+                  } ${t.muted}`}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
 
-            <div className="grid grid-cols-2 gap-2.5">
-              {sidebarActions.map((action) => {
-                const Icon = action.icon;
-                return (
-                  <button
-                    key={action.id}
-                    type="button"
-                    onClick={() => handleActionClick(action.id)}
-                    className={`min-h-[96px] p-3.5 rounded-2xl ${t.surface} border ${t.border} hover:border-[#007BFF] text-left flex flex-col justify-between gap-2 transition-colors`}
-                  >
-                    <span className={`w-9 h-9 rounded-xl flex items-center justify-center ${action.accent}`}>
-                      <Icon className="w-4 h-4" />
+              <div className="grid grid-cols-2 gap-2.5">
+                {sidebarActions.map((action) => {
+                  const Icon = action.icon;
+                  return (
+                    <button
+                      key={action.id}
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('light');
+                        handleActionClick(action.id);
+                      }}
+                      className={`min-h-[96px] p-3.5 rounded-2xl ${t.surface} border ${t.border} text-left flex flex-col justify-between gap-2 transition-transform active:scale-[0.98]`}
+                    >
+                      <span className={`w-9 h-9 rounded-xl flex items-center justify-center ${action.accent}`}>
+                        <Icon className="w-4 h-4" />
+                      </span>
+                      <div>
+                        <p className={`text-xs font-bold leading-snug ${t.text}`}>{action.label}</p>
+                        <p className={`text-[11px] leading-tight mt-0.5 line-clamp-2 ${t.muted}`}>
+                          {action.shortHint}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* New Private / Group / Broadcast Modal (Spring Animated) */}
+      <AnimatePresence>
+        {showCreateModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[215] bg-black/55 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
+            onClick={() => setShowCreateModal(false)}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Create room"
+          >
+            <motion.form
+              initial={{ y: 48, opacity: 0, scale: 0.97 }}
+              animate={{ y: 0, opacity: 1, scale: 1 }}
+              exit={{ y: 48, opacity: 0, scale: 0.97 }}
+              transition={{ type: 'spring', stiffness: 360, damping: 28 }}
+              onSubmit={handleSubmitCreateModal}
+              onClick={(e) => e.stopPropagation()}
+              className={`w-full sm:max-w-md ${t.card} rounded-t-3xl sm:rounded-3xl p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] border ${t.border} shadow-2xl space-y-4`}
+            >
+              <div className={`sm:hidden w-10 h-1.5 ${t.isDark ? 'bg-slate-700' : 'bg-slate-300'} rounded-full mx-auto -mt-1`} />
+              <div className="flex items-center justify-between">
+                <h2 className={`text-base font-bold ${t.text}`}>
+                  {broadcastOnCreate
+                    ? 'Broadcast Room Live'
+                    : createRoomType === RoomType.PRIVATE
+                      ? 'New Private Session'
+                      : 'Create Group'}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setShowCreateModal(false)}
+                  aria-label="Close modal"
+                  className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl ${
+                    t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+                  } ${t.text}`}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Room Type Selector */}
+              <div className={`grid grid-cols-2 gap-1 p-1 rounded-xl ${t.surface} border ${t.border}`}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('selection');
+                    setCreateRoomType(RoomType.PRIVATE);
+                  }}
+                  className={`min-h-[40px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                    createRoomType === RoomType.PRIVATE ? `${t.card} ${t.text} shadow-sm` : t.muted
+                  }`}
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>Private</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('selection');
+                    setCreateRoomType(RoomType.GROUP);
+                  }}
+                  className={`min-h-[40px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                    createRoomType === RoomType.GROUP ? `${t.card} ${t.text} shadow-sm` : t.muted
+                  }`}
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  <span>Group</span>
+                </button>
+              </div>
+
+              <div>
+                <label htmlFor="modal-room-title" className={`block text-xs font-medium ${t.muted} mb-1.5`}>
+                  Room title (optional)
+                </label>
+                <input
+                  id="modal-room-title"
+                  type="text"
+                  maxLength={50}
+                  autoFocus
+                  placeholder="e.g. Nairobi Weekend Hangout"
+                  value={roomNameInput}
+                  onChange={(e) => setRoomNameInput(e.target.value)}
+                  className={`w-full px-3.5 py-2.5 rounded-xl ${t.input} border ${t.border} focus:border-[#007BFF] outline-none text-sm font-medium ${t.text}`}
+                />
+              </div>
+
+              <div className={`p-3.5 rounded-2xl ${t.surface} border ${t.border} space-y-3`}>
+                <label className="flex items-start gap-3 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={broadcastOnCreate}
+                    onChange={(e) => setBroadcastOnCreate(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 accent-[#007BFF] rounded"
+                  />
+                  <div className="min-w-0">
+                    <span className={`text-xs font-semibold block ${t.text}`}>
+                      Broadcast active room live
                     </span>
+                    <span className={`text-[11px] ${t.muted} block`}>
+                      List this room in the Live directory so others can discover and request to join.
+                    </span>
+                  </div>
+                </label>
+
+                {broadcastOnCreate && (
+                  <div className={`pt-2.5 border-t ${t.border} space-y-2.5`}>
+                    <label className="flex items-start gap-3 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={approvalOnCreate}
+                        onChange={(e) => setApprovalOnCreate(e.target.checked)}
+                        className="mt-0.5 w-4 h-4 accent-[#007BFF] rounded"
+                      />
+                      <div className="min-w-0">
+                        <span className={`text-xs font-semibold block ${t.text}`}>
+                          Require creator permission to join
+                        </span>
+                        <span className={`text-[11px] ${t.muted} block`}>
+                          Non-members must send a join request for you to approve first.
+                        </span>
+                      </div>
+                    </label>
+
+                    <input
+                      type="text"
+                      maxLength={120}
+                      placeholder="Short broadcast note or topic (optional)"
+                      value={broadcastNoteInput}
+                      onChange={(e) => setBroadcastNoteInput(e.target.value)}
+                      className={`w-full px-3.5 py-2 rounded-xl ${t.input} border ${t.border} focus:border-[#007BFF] outline-none text-xs font-medium ${t.text}`}
+                    />
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="submit"
+                onClick={() => triggerHaptic('success')}
+                className="w-full min-h-[48px] py-3 px-4 text-white font-semibold text-sm rounded-xl transition-opacity hover:opacity-95 flex items-center justify-center gap-2"
+                style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
+              >
+                {broadcastOnCreate ? (
+                  <Radio className="w-4 h-4" />
+                ) : createRoomType === RoomType.PRIVATE ? (
+                  <Lock className="w-4 h-4" />
+                ) : (
+                  <Users className="w-4 h-4" />
+                )}
+                <span>
+                  {broadcastOnCreate
+                    ? 'Start Live Broadcast'
+                    : createRoomType === RoomType.PRIVATE
+                      ? 'Create Private Session'
+                      : 'Create Group'}
+                </span>
+              </button>
+            </motion.form>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Expiry Ring Quick Sheet (+48h Extension) */}
+      <AnimatePresence>
+        {expiryRoom && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setExpiryRoom(null)}
+            className="fixed inset-0 z-[220] bg-black/55 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Conversation expiry"
+          >
+            <motion.div
+              initial={{ y: 48, opacity: 0, scale: 0.97 }}
+              animate={{ y: 0, opacity: 1, scale: 1 }}
+              exit={{ y: 48, opacity: 0, scale: 0.97 }}
+              transition={{ type: 'spring', stiffness: 360, damping: 28 }}
+              onClick={(e) => e.stopPropagation()}
+              className={`w-full sm:max-w-sm ${t.card} rounded-t-3xl sm:rounded-3xl p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] border ${t.border} shadow-2xl space-y-4`}
+            >
+              <div className={`sm:hidden w-10 h-1.5 ${t.isDark ? 'bg-slate-700' : 'bg-slate-300'} rounded-full mx-auto -mt-1`} />
+              {(() => {
+                const exp = getExpiryStatus(expiryRoom.expiresAt, nowTick);
+                const title = expiryRoom.isDirect
+                  ? expiryRoom.directParticipant?.name || expiryRoom.name
+                  : expiryRoom.name;
+                return (
+                  <>
+                    <div className="flex items-center gap-3">
+                      <AvatarWithRings
+                        name={title}
+                        avatarUrl={expiryRoom.isDirect ? expiryRoom.directParticipant?.avatarUrl : undefined}
+                        size="md"
+                        theme={theme}
+                        isDirect={Boolean(expiryRoom.isDirect)}
+                        isGroup={expiryRoom.type === RoomType.GROUP}
+                        isOnline={Boolean(
+                          expiryRoom.isDirect
+                            ? expiryRoom.directParticipant?.isOnline
+                            : (expiryRoom.onlineCount || 0) > 0
+                        )}
+                        isBroadcast={Boolean(expiryRoom.isBroadcast)}
+                        expiresAt={expiryRoom.expiresAt}
+                        showExpiryRing={!expiryRoom.isBroadcast}
+                      />
+                      <div className="flex-1 min-w-0">
+                        <h3 className={`text-sm font-bold truncate ${t.text}`}>{title}</h3>
+                        <p
+                          className={`text-xs font-medium mt-0.5 ${
+                            exp.tone === 'critical'
+                              ? 'text-rose-500'
+                              : exp.tone === 'warning'
+                                ? 'text-amber-500'
+                                : t.muted
+                          }`}
+                        >
+                          {expiryRoom.isBroadcast ? 'Active Live room' : `Session window · ${exp.label}`}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setExpiryRoom(null)}
+                        aria-label="Close"
+                        className={`w-9 h-9 rounded-xl flex items-center justify-center ${t.muted}`}
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <div className="space-y-2">
+                      <button
+                        type="button"
+                        disabled={roomActionBusy}
+                        onClick={async () => {
+                          setRoomActionBusy(true);
+                          try {
+                            await extendRoomExpiry(expiryRoom.id);
+                            triggerHaptic('success');
+                            setExpiryRoom(null);
+                          } finally {
+                            setRoomActionBusy(false);
+                          }
+                        }}
+                        className="w-full min-h-[46px] rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
+                      >
+                        <Clock className="w-4 h-4" />
+                        <span>Extend 48h</span>
+                      </button>
+
+                      <div className="grid grid-cols-3 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const target = expiryRoom;
+                            setExpiryRoom(null);
+                            triggerHaptic('light');
+                            joinRoom(target.id);
+                          }}
+                          className={`min-h-[42px] rounded-xl ${t.surface} border ${t.border} ${t.text} text-xs font-semibold flex items-center justify-center gap-1`}
+                        >
+                          <span>Open</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            triggerHaptic('light');
+                            togglePinRoom(expiryRoom.id);
+                            setExpiryRoom(null);
+                          }}
+                          className={`min-h-[42px] rounded-xl ${t.surface} border ${t.border} ${t.text} text-xs font-semibold flex items-center justify-center gap-1`}
+                        >
+                          {expiryRoom.isPinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
+                          <span>{expiryRoom.isPinned ? 'Unpin' : 'Pin'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            triggerHaptic('light');
+                            toggleMuteRoom(expiryRoom.id);
+                            setExpiryRoom(null);
+                          }}
+                          className={`min-h-[42px] rounded-xl ${t.surface} border ${t.border} ${t.text} text-xs font-semibold flex items-center justify-center gap-1`}
+                        >
+                          {expiryRoom.isMuted ? <Bell className="w-3.5 h-3.5" /> : <BellOff className="w-3.5 h-3.5" />}
+                          <span>{expiryRoom.isMuted ? 'Unmute' : 'Mute'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                );
+              })()}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Confirm Delete / Leave Room Sheet */}
+      <AnimatePresence>
+        {confirmActionRoom && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setConfirmActionRoom(null)}
+            className="fixed inset-0 z-[225] bg-black/55 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Confirm room action"
+          >
+            <motion.div
+              initial={{ y: 40, opacity: 0, scale: 0.97 }}
+              animate={{ y: 0, opacity: 1, scale: 1 }}
+              exit={{ y: 40, opacity: 0, scale: 0.97 }}
+              transition={{ type: 'spring', stiffness: 360, damping: 28 }}
+              onClick={(e) => e.stopPropagation()}
+              className={`w-full sm:max-w-sm ${t.card} rounded-t-3xl sm:rounded-3xl p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] border ${t.border} shadow-2xl space-y-4`}
+            >
+              {(() => {
+                const isCreator = confirmActionRoom.createdBy === currentUser.id;
+                return (
+                  <>
                     <div>
-                      <p className={`text-xs font-bold leading-snug ${t.text}`}>{action.label}</p>
-                      <p className={`text-[11px] leading-tight mt-0.5 line-clamp-2 ${t.muted}`}>
-                        {action.shortHint}
+                      <h3 className={`text-base font-bold ${t.text}`}>
+                        {isCreator ? `End "${confirmActionRoom.name}"?` : `Leave "${confirmActionRoom.name}"?`}
+                      </h3>
+                      <p className={`text-xs mt-1 leading-relaxed ${t.muted}`}>
+                        {isCreator
+                          ? 'Ending this session closes it for everyone and clears its history.'
+                          : 'This removes the room from your chat list. You can rejoin with the invite code later.'}
                       </p>
                     </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* New Private / Group / Broadcast Modal */}
-      {showCreateModal && (
-        <div
-          className="fixed inset-0 z-[215] bg-black/55 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
-          onClick={() => setShowCreateModal(false)}
-          role="dialog"
-          aria-modal="true"
-          aria-label="Create room"
-        >
-          <form
-            onSubmit={handleSubmitCreateModal}
-            onClick={(e) => e.stopPropagation()}
-            className={`w-full sm:max-w-md ${t.card} rounded-t-3xl sm:rounded-3xl p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] border ${t.border} shadow-2xl space-y-4 animate-slide-up`}
-          >
-            <div className={`sm:hidden w-10 h-1.5 ${t.isDark ? 'bg-slate-700' : 'bg-slate-300'} rounded-full mx-auto -mt-1`} />
-            <div className="flex items-center justify-between">
-              <h2 className={`text-base font-bold ${t.text}`}>
-                {broadcastOnCreate
-                  ? 'Broadcast Room Live'
-                  : createRoomType === RoomType.PRIVATE
-                    ? 'New Private Session'
-                    : 'Create Group'}
-              </h2>
-              <button
-                type="button"
-                onClick={() => setShowCreateModal(false)}
-                aria-label="Close modal"
-                className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl ${
-                  t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
-                } ${t.text}`}
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {/* Room Type Selector */}
-            <div className={`grid grid-cols-2 gap-1 p-1 rounded-xl ${t.surface} border ${t.border}`}>
-              <button
-                type="button"
-                onClick={() => setCreateRoomType(RoomType.PRIVATE)}
-                className={`min-h-[40px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
-                  createRoomType === RoomType.PRIVATE ? `${t.card} ${t.text} shadow-sm` : t.muted
-                }`}
-              >
-                <Lock className="w-3.5 h-3.5" />
-                <span>Private</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setCreateRoomType(RoomType.GROUP)}
-                className={`min-h-[40px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
-                  createRoomType === RoomType.GROUP ? `${t.card} ${t.text} shadow-sm` : t.muted
-                }`}
-              >
-                <Users className="w-3.5 h-3.5" />
-                <span>Group</span>
-              </button>
-            </div>
-
-            <div>
-              <label htmlFor="modal-room-title" className={`block text-xs font-medium ${t.muted} mb-1.5`}>
-                Room title (optional)
-              </label>
-              <input
-                id="modal-room-title"
-                type="text"
-                maxLength={50}
-                autoFocus
-                placeholder="e.g. Nairobi Weekend Hangout"
-                value={roomNameInput}
-                onChange={(e) => setRoomNameInput(e.target.value)}
-                className={`w-full px-3.5 py-2.5 rounded-xl ${t.input} border ${t.border} focus:border-[#007BFF] outline-none text-sm font-medium ${t.text}`}
-              />
-            </div>
-
-            <div className={`p-3.5 rounded-2xl ${t.surface} border ${t.border} space-y-3`}>
-              <label className="flex items-start gap-3 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={broadcastOnCreate}
-                  onChange={(e) => setBroadcastOnCreate(e.target.checked)}
-                  className="mt-0.5 w-4 h-4 accent-[#007BFF] rounded"
-                />
-                <div className="min-w-0">
-                  <span className={`text-xs font-semibold block ${t.text}`}>
-                    Broadcast active room live
-                  </span>
-                  <span className={`text-[11px] ${t.muted} block`}>
-                    List this room in the Live directory so others can discover and request to join.
-                  </span>
-                </div>
-              </label>
-
-              {broadcastOnCreate && (
-                <div className={`pt-2.5 border-t ${t.border} space-y-2.5`}>
-                  <label className="flex items-start gap-3 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={approvalOnCreate}
-                      onChange={(e) => setApprovalOnCreate(e.target.checked)}
-                      className="mt-0.5 w-4 h-4 accent-[#007BFF] rounded"
-                    />
-                    <div className="min-w-0">
-                      <span className={`text-xs font-semibold block ${t.text}`}>
-                        Require creator permission to join
-                      </span>
-                      <span className={`text-[11px] ${t.muted} block`}>
-                        Non-members must send a join request for you to approve first.
-                      </span>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmActionRoom(null)}
+                        className={`flex-1 min-h-[44px] rounded-xl ${t.surface} border ${t.border} ${t.text} text-xs font-semibold`}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={roomActionBusy}
+                        onClick={async () => {
+                          setRoomActionBusy(true);
+                          try {
+                            if (isCreator) {
+                              await endRoomSession(confirmActionRoom.id);
+                            } else {
+                              await dropOutRoom(confirmActionRoom.id);
+                            }
+                            triggerHaptic('warning');
+                            setConfirmActionRoom(null);
+                          } finally {
+                            setRoomActionBusy(false);
+                          }
+                        }}
+                        className="flex-1 min-h-[44px] rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-60"
+                      >
+                        {isCreator ? <Trash2 className="w-3.5 h-3.5" /> : <LogOut className="w-3.5 h-3.5" />}
+                        <span>{isCreator ? 'End Session' : 'Leave Room'}</span>
+                      </button>
                     </div>
-                  </label>
+                  </>
+                );
+              })()}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
-                  <input
-                    type="text"
-                    maxLength={120}
-                    placeholder="Short broadcast note or topic (optional)"
-                    value={broadcastNoteInput}
-                    onChange={(e) => setBroadcastNoteInput(e.target.value)}
-                    className={`w-full px-3.5 py-2 rounded-xl ${t.input} border ${t.border} focus:border-[#007BFF] outline-none text-xs font-medium ${t.text}`}
-                  />
-                </div>
-              )}
-            </div>
+      {/* Long-Press Peek & Quick Reply */}
+      <AnimatePresence>
+        {peekRoom && (
+          <ChatPeekOverlay
+            room={peekRoom}
+            currentUserId={currentUser.id}
+            theme={theme}
+            loadMessages={fetchPeekMessages}
+            onQuickReply={quickReplyToRoom}
+            onOpenChat={(r) => joinRoom(r.id)}
+            onTogglePin={(r) => togglePinRoom(r.id)}
+            onToggleMute={(r) => toggleMuteRoom(r.id)}
+            onExtendExpiry={(r) => extendRoomExpiry(r.id)}
+            onTip={
+              peekRoom.isDirect && peekRoom.directParticipant
+                ? (r) => {
+                    if (r.directParticipant) {
+                      setTipTarget({
+                        id: r.directParticipant.id,
+                        name: r.directParticipant.name,
+                        username: r.directParticipant.username,
+                        avatarUrl: r.directParticipant.avatarUrl,
+                      });
+                    }
+                  }
+                : undefined
+            }
+            onClose={() => setPeekRoom(null)}
+          />
+        )}
+      </AnimatePresence>
 
-            <button
-              type="submit"
-              className="w-full min-h-[48px] py-3 px-4 bg-[#007BFF] hover:bg-blue-600 text-white font-semibold text-sm rounded-xl transition-colors flex items-center justify-center gap-2"
-            >
-              {broadcastOnCreate ? (
-                <Radio className="w-4 h-4" />
-              ) : createRoomType === RoomType.PRIVATE ? (
-                <Lock className="w-4 h-4" />
-              ) : (
-                <Users className="w-4 h-4" />
-              )}
-              <span>
-                {broadcastOnCreate
-                  ? 'Start Live Broadcast'
-                  : createRoomType === RoomType.PRIVATE
-                    ? 'Create Private Session'
-                    : 'Create Group'}
-              </span>
-            </button>
-          </form>
-        </div>
-      )}
+      {/* Paystack KES Tipping Modal */}
+      <AnimatePresence>
+        {tipTarget && (
+          <TipModal
+            target={tipTarget}
+            theme={theme}
+            onInitializeTip={initializeTip}
+            onClose={() => setTipTarget(null)}
+          />
+        )}
+      </AnimatePresence>
 
       {showSettings && <Settings onClose={() => setShowSettings(false)} />}
       {showNotifications && <NotificationCenter onClose={() => setShowNotifications(false)} />}

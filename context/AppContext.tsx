@@ -28,6 +28,7 @@ import {
   CallLogEntry,
 } from '../types';
 import { generateUUID } from '../utils';
+import { resolveAccentHex } from '../constants';
 import { editChatImage, generateBotResponse, polishDraft } from '../services/geminiService';
 import { useNotifications } from './NotificationContext';
 import { usePushNotifications, UsePushNotificationsResult } from '../hooks/usePushNotifications';
@@ -205,12 +206,38 @@ interface AppContextType {
   peers: string[];
   sendTypingSignal: (isTyping: boolean) => void;
   typingUsers: Record<string, string>;
+  typingByRoom: Record<string, Record<string, string>>;
   isConnecting: boolean;
   connectionError: string | null;
   theme: ThemeType;
   setAppTheme: (t: ThemeType) => void;
+  accentColor: string;
+  setAccentTheme: (accent: string) => void;
   chatBg: string;
   setChatBg: (url: string) => void;
+  togglePinRoom: (roomId: string) => Promise<void>;
+  toggleMuteRoom: (roomId: string) => Promise<void>;
+  extendRoomExpiry: (roomId: string) => Promise<void>;
+  markRoomAsReadById: (roomId: string) => Promise<void>;
+  markRoomAsUnreadById: (roomId: string) => Promise<void>;
+  updateRoomAppearance: (
+    roomId: string,
+    updates: { accentColor?: string; wallpaper?: string }
+  ) => Promise<void>;
+  fetchPeekMessages: (roomId: string) => Promise<Message[]>;
+  quickReplyToRoom: (roomId: string, content: string) => Promise<Message>;
+  initializeTip: (
+    recipientId: string,
+    amountKes: number,
+    note?: string
+  ) => Promise<{
+    configured: boolean;
+    authorizationUrl?: string;
+    reference?: string;
+    amountKes: number;
+    recipientName: string;
+    message?: string;
+  }>;
   authToken: string | null;
   push: UsePushNotificationsResult;
   activeCall: CallSessionState | null;
@@ -305,9 +332,16 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const [joiningRoomCode, setJoiningRoomCode] = useState<string | null>(null);
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [theme, setTheme] = useState<ThemeType>('light');
+  const [accentColor, setAccentColorState] = useState<string>(() => {
+    try {
+      return localStorage.getItem('cheza_accent_theme') || 'blue';
+    } catch {
+      return 'blue';
+    }
+  });
   const [chatBg, setChatBgState] = useState('');
   const [onlineUsers, setOnlineUsers] = useState<OnlineUser[]>([]);
-  const [typingUsers, setTypingUsers] = useState<Record<string, string>>({});
+  const [typingByRoom, setTypingByRoom] = useState<Record<string, Record<string, string>>>({});
   const [activeCall, setActiveCall] = useState<CallSessionState | null>(null);
   const [activeCallMinimized, setActiveCallMinimized] = useState(false);
   const [incomingCall, setIncomingCall] = useState<IncomingCallState | null>(null);
@@ -354,13 +388,19 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     Map<string, Array<{ resolve: () => void; reject: (err: Error) => void }>>
   >(new Map());
 
+  const typingTimersRef = useRef<Map<string, number>>(new Map());
+
+  useEffect(() => {
+    const resolvedHex = resolveAccentHex(accentColor, theme);
+    document.documentElement.style.setProperty('--cheza-accent', resolvedHex);
+  }, [accentColor, theme]);
+
   useEffect(() => {
     activeCallRef.current = activeCall;
   }, [activeCall]);
 
   useEffect(() => {
     currentRoomIdRef.current = currentRoom?.id || null;
-    setTypingUsers({});
   }, [currentRoom?.id]);
 
   useEffect(() => {
@@ -913,7 +953,6 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                 setJoinRequests(incomingJoinRequests);
                 onlineUsersRef.current = incomingOnline;
                 setOnlineUsers(incomingOnline);
-                setTypingUsers({});
                 setPendingPermissionRoom(null);
                 setLoadingRoomId((prev) => (prev === enrichedStateRoom.id ? null : prev));
                 setJoiningRoomCode((prev) => (prev === enrichedStateRoom.id ? null : prev));
@@ -942,30 +981,48 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             break;
           }
           case 'ROOM_UPDATED': {
-            if (data.room && data.room.id === currentRoomIdRef.current) {
-              setCurrentRoom(data.room);
-              if (Array.isArray(data.members)) {
-                setRoomMembers(data.members);
-              }
-            }
             if (data.room) {
+              const incomingRoom = data.room as Room;
+              if (incomingRoom.id === currentRoomIdRef.current) {
+                setCurrentRoom((prev) =>
+                  prev
+                    ? {
+                        ...incomingRoom,
+                        isPinned: prev.isPinned,
+                        isMuted: prev.isMuted,
+                        accentColor: prev.accentColor,
+                        wallpaper: prev.wallpaper,
+                        unreadCount: 0,
+                      }
+                    : incomingRoom
+                );
+                if (Array.isArray(data.members)) {
+                  setRoomMembers(data.members);
+                }
+              }
               setRecentRooms((prev) =>
                 sortRoomsByActivity(
                   prev.map((r) =>
-                    r.id === data.room.id
+                    r.id === incomingRoom.id
                       ? {
-                          ...data.room,
-                          lastMessage: data.room.lastMessage ?? r.lastMessage ?? null,
+                          ...incomingRoom,
+                          isPinned: r.isPinned,
+                          isMuted: r.isMuted,
+                          accentColor: r.accentColor,
+                          wallpaper: r.wallpaper,
+                          lastMessage: incomingRoom.lastMessage ?? r.lastMessage ?? null,
                           unreadCount:
-                            typeof data.room.unreadCount === 'number'
-                              ? data.room.unreadCount
+                            typeof incomingRoom.unreadCount === 'number'
+                              ? incomingRoom.unreadCount
                               : r.unreadCount,
                         }
                       : r
                   )
                 )
               );
-              setBroadcastRooms((prev) => prev.map((r) => (r.id === data.room.id ? data.room : r)));
+              setBroadcastRooms((prev) =>
+                prev.map((r) => (r.id === incomingRoom.id ? incomingRoom : r))
+              );
             }
             break;
           }
@@ -1000,7 +1057,6 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
               setJoinRequests([]);
               onlineUsersRef.current = [];
               setOnlineUsers([]);
-              setTypingUsers({});
             }
             if (data.endedById !== currentUserIdRef.current) {
               notify({
@@ -1181,8 +1237,24 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
               );
             }
 
+            if (msg.senderId) {
+              setTypingByRoom((prev) => {
+                const roomMap = prev[msg.roomId];
+                if (!roomMap || !roomMap[msg.senderId]) return prev;
+                const nextRoomMap = { ...roomMap };
+                delete nextRoomMap[msg.senderId];
+                const next = { ...prev };
+                if (Object.keys(nextRoomMap).length === 0) delete next[msg.roomId];
+                else next[msg.roomId] = nextRoomMap;
+                return next;
+              });
+            }
+
             if (msg.senderId !== currentUserIdRef.current) {
               const isHidden = document.hidden;
+              const isRoomMuted = Boolean(
+                recentRoomsRef.current.find((r) => r.id === msg.roomId)?.isMuted
+              );
               if (isHidden) {
                 setUnreadByRoom((prev) => ({
                   ...prev,
@@ -1208,8 +1280,8 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                         })()
                       : `Sent ${msg.type.toLowerCase()}`,
                 roomId: msg.roomId,
-                silent: !isHidden || msg.type === MessageType.CALL,
-                skipInbox: !isHidden || msg.type === MessageType.CALL,
+                silent: !isHidden || msg.type === MessageType.CALL || isRoomMuted,
+                skipInbox: !isHidden || msg.type === MessageType.CALL || isRoomMuted,
               });
             }
             break;
@@ -1294,11 +1366,16 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                                 }
                               })()
                             : `Shared ${String(message.type || 'media').toLowerCase()}`;
+            const isRoomMuted = Boolean(
+              recentRoomsRef.current.find((r) => r.id === roomId)?.isMuted
+            );
             notify({
               kind: message.isBot ? 'bot' : message.type === MessageType.CALL ? 'missed_call' : 'message',
               title: `${message.senderUsername ? `@${message.senderUsername}` : message.senderName} · ${roomName || roomId}`,
               body: preview,
               roomId,
+              silent: isRoomMuted,
+              skipInbox: isRoomMuted,
             });
             break;
           }
@@ -1356,12 +1433,38 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             break;
           }
           case 'TYPING_INDICATOR': {
-            if (data.roomId !== currentRoomIdRef.current) return;
+            const targetRoomId = typeof data.roomId === 'string' ? data.roomId : '';
             const { userId, userName, userUsername, isTyping } = data;
-            setTypingUsers((prev) => {
+            if (!targetRoomId || !userId || userId === currentUserIdRef.current) return;
+            const timerKey = `${targetRoomId}:${userId}`;
+            const existingTimer = typingTimersRef.current.get(timerKey);
+            if (existingTimer) {
+              window.clearTimeout(existingTimer);
+              typingTimersRef.current.delete(timerKey);
+            }
+            if (isTyping) {
+              const tid = window.setTimeout(() => {
+                typingTimersRef.current.delete(timerKey);
+                setTypingByRoom((prev) => {
+                  const roomMap = prev[targetRoomId];
+                  if (!roomMap || !roomMap[userId]) return prev;
+                  const nextRoomMap = { ...roomMap };
+                  delete nextRoomMap[userId];
+                  const next = { ...prev };
+                  if (Object.keys(nextRoomMap).length === 0) delete next[targetRoomId];
+                  else next[targetRoomId] = nextRoomMap;
+                  return next;
+                });
+              }, 6000);
+              typingTimersRef.current.set(timerKey, tid);
+            }
+            setTypingByRoom((prev) => {
+              const roomMap = { ...(prev[targetRoomId] || {}) };
+              if (isTyping) roomMap[userId] = userUsername ? `@${userUsername}` : userName;
+              else delete roomMap[userId];
               const next = { ...prev };
-              if (isTyping) next[userId] = userUsername ? `@${userUsername}` : userName;
-              else delete next[userId];
+              if (Object.keys(roomMap).length === 0) delete next[targetRoomId];
+              else next[targetRoomId] = roomMap;
               return next;
             });
             break;
@@ -2038,7 +2141,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     setResources([]);
     onlineUsersRef.current = [];
     setOnlineUsers([]);
-    setTypingUsers({});
+    typingTimersRef.current.forEach((tid) => window.clearTimeout(tid));
+    typingTimersRef.current.clear();
+    setTypingByRoom({});
     setActiveCall(null);
     setActiveCallMinimized(false);
     setIncomingCall(null);
@@ -2091,6 +2196,15 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     }
   };
 
+  const setAccentTheme = (nextAccent: string) => {
+    setAccentColorState(nextAccent);
+    try {
+      localStorage.setItem('cheza_accent_theme', nextAccent);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
   const setChatBg = (url: string) => {
     setChatBgState(url);
     if (currentUser) {
@@ -2101,6 +2215,258 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         body: JSON.stringify({ chatBg: url }),
       }).catch(() => {});
     }
+  };
+
+  const patchRoomPref = async (
+    roomId: string,
+    updates: { isPinned?: boolean; isMuted?: boolean; accentColor?: string; wallpaper?: string }
+  ) => {
+    const cleanId = roomId.trim().toUpperCase();
+    if (!currentUser || !cleanId) return;
+
+    const applyUpdate = (r: Room): Room => ({
+      ...r,
+      isPinned: typeof updates.isPinned === 'boolean' ? updates.isPinned : r.isPinned,
+      isMuted: typeof updates.isMuted === 'boolean' ? updates.isMuted : r.isMuted,
+      accentColor:
+        typeof updates.accentColor === 'string'
+          ? updates.accentColor || undefined
+          : r.accentColor,
+      wallpaper:
+        typeof updates.wallpaper === 'string' ? updates.wallpaper || undefined : r.wallpaper,
+    });
+
+    setRecentRooms((prev) => prev.map((r) => (r.id === cleanId ? applyUpdate(r) : r)));
+    setCurrentRoom((prev) => (prev && prev.id === cleanId ? applyUpdate(prev) : prev));
+    const cached = roomCacheRef.current.get(cleanId);
+    if (cached) {
+      roomCacheRef.current.set(cleanId, { ...cached, room: applyUpdate(cached.room) });
+    }
+
+    const res = await fetch(`/api/rooms/${encodeURIComponent(cleanId)}/prefs`, {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: buildAuthHeaders(authTokenRef.current, true),
+      body: JSON.stringify(updates),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Could not update chat preference');
+    }
+    if (data.prefs) {
+      const syncServerPrefs = (r: Room): Room => ({
+        ...r,
+        isPinned: Boolean(data.prefs.isPinned),
+        isMuted: Boolean(data.prefs.isMuted),
+        accentColor: data.prefs.accentColor || undefined,
+        wallpaper: data.prefs.wallpaper || undefined,
+      });
+      setRecentRooms((prev) => prev.map((r) => (r.id === cleanId ? syncServerPrefs(r) : r)));
+      setCurrentRoom((prev) => (prev && prev.id === cleanId ? syncServerPrefs(prev) : prev));
+    }
+  };
+
+  const togglePinRoom = async (roomId: string) => {
+    const existing =
+      recentRoomsRef.current.find((r) => r.id === roomId) ||
+      (currentRoom?.id === roomId ? currentRoom : undefined);
+    const nextPinned = !Boolean(existing?.isPinned);
+    await patchRoomPref(roomId, { isPinned: nextPinned });
+    notify({
+      kind: 'success',
+      title: nextPinned ? 'Chat pinned' : 'Chat unpinned',
+      body: nextPinned ? 'Pinned to top strip for instant access.' : 'Removed from pinned strip.',
+      skipInbox: true,
+    });
+  };
+
+  const toggleMuteRoom = async (roomId: string) => {
+    const existing =
+      recentRoomsRef.current.find((r) => r.id === roomId) ||
+      (currentRoom?.id === roomId ? currentRoom : undefined);
+    const nextMuted = !Boolean(existing?.isMuted);
+    await patchRoomPref(roomId, { isMuted: nextMuted });
+    notify({
+      kind: 'info',
+      title: nextMuted ? 'Notifications muted' : 'Notifications restored',
+      body: nextMuted ? 'New messages in this chat will stay silent.' : 'Alerts enabled for this chat.',
+      skipInbox: true,
+    });
+  };
+
+  const extendRoomExpiry = async (roomId: string) => {
+    const cleanId = roomId.trim().toUpperCase();
+    if (!currentUser || !cleanId) return;
+    const res = await fetch(`/api/rooms/${encodeURIComponent(cleanId)}/extend`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildAuthHeaders(authTokenRef.current, true),
+      body: JSON.stringify({}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Could not extend expiry');
+    }
+    const nextExpiresAt = data.room?.expiresAt || Date.now() + 48 * 60 * 60 * 1000;
+    setRecentRooms((prev) =>
+      prev.map((r) => (r.id === cleanId ? { ...r, expiresAt: nextExpiresAt } : r))
+    );
+    setCurrentRoom((prev) =>
+      prev && prev.id === cleanId ? { ...prev, expiresAt: nextExpiresAt } : prev
+    );
+    const cached = roomCacheRef.current.get(cleanId);
+    if (cached) {
+      roomCacheRef.current.set(cleanId, {
+        ...cached,
+        room: { ...cached.room, expiresAt: nextExpiresAt },
+      });
+    }
+    notify({
+      kind: 'success',
+      title: 'Timer reset to 48h',
+      body: 'This conversation now stays active for another 48 hours.',
+      skipInbox: true,
+    });
+  };
+
+  const markRoomAsReadById = async (roomId: string) => {
+    const cleanId = roomId.trim().toUpperCase();
+    if (!currentUser || !cleanId) return;
+    setUnreadByRoom((prev) => {
+      if (!prev[cleanId]) return prev;
+      const next = { ...prev };
+      delete next[cleanId];
+      return next;
+    });
+    setRecentRooms((prev) =>
+      prev.map((r) => (r.id === cleanId ? { ...r, unreadCount: 0 } : r))
+    );
+    await fetch(`/api/rooms/${encodeURIComponent(cleanId)}/mark-read`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildAuthHeaders(authTokenRef.current, true),
+      body: JSON.stringify({}),
+    });
+  };
+
+  const markRoomAsUnreadById = async (roomId: string) => {
+    const cleanId = roomId.trim().toUpperCase();
+    if (!currentUser || !cleanId) return;
+    const res = await fetch(`/api/rooms/${encodeURIComponent(cleanId)}/mark-unread`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildAuthHeaders(authTokenRef.current, true),
+      body: JSON.stringify({}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) {
+      const nextCount = typeof data.unreadCount === 'number' && data.unreadCount > 0 ? data.unreadCount : 1;
+      setUnreadByRoom((prev) => ({ ...prev, [cleanId]: nextCount }));
+      setRecentRooms((prev) =>
+        prev.map((r) => (r.id === cleanId ? { ...r, unreadCount: nextCount } : r))
+      );
+    }
+  };
+
+  const updateRoomAppearance = async (
+    roomId: string,
+    updates: { accentColor?: string; wallpaper?: string }
+  ) => {
+    await patchRoomPref(roomId, updates);
+    notify({
+      kind: 'success',
+      title: 'Chat theme updated',
+      body: 'Applied custom look for this conversation.',
+      skipInbox: true,
+    });
+  };
+
+  const fetchPeekMessages = async (roomId: string): Promise<Message[]> => {
+    const cleanId = roomId.trim().toUpperCase();
+    if (!cleanId) return [];
+    const cached = roomCacheRef.current.get(cleanId);
+    if (cached && cached.messages.length > 0 && Date.now() - cached.cachedAt < 25_000) {
+      return cached.messages.filter((m) => !m.isDeleted).slice(-6);
+    }
+    const res = await fetch(`/api/rooms/${encodeURIComponent(cleanId)}`, {
+      credentials: 'include',
+      headers: buildAuthHeaders(authTokenRef.current),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !Array.isArray(data.messages)) {
+      return cached ? cached.messages.filter((m) => !m.isDeleted).slice(-6) : [];
+    }
+    const msgs = data.messages as Message[];
+    if (data.room) {
+      roomCacheRef.current.set(cleanId, {
+        room: reconcileRoomPresence(data.room as Room),
+        messages: msgs,
+        resources: Array.isArray(data.resources) ? data.resources : [],
+        joinRequests: cached?.joinRequests || [],
+        readReceipts: cached?.readReceipts || [],
+        members: cached?.members || [],
+        onlineUsers: cached?.onlineUsers || [],
+        cachedAt: Date.now(),
+      });
+    }
+    return msgs.filter((m) => !m.isDeleted).slice(-6);
+  };
+
+  const quickReplyToRoom = async (roomId: string, content: string): Promise<Message> => {
+    const cleanId = roomId.trim().toUpperCase();
+    const res = await fetch(`/api/rooms/${encodeURIComponent(cleanId)}/messages`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildAuthHeaders(authTokenRef.current, true),
+      body: JSON.stringify({ content: content.trim(), messageType: 'TEXT' }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.message) {
+      throw new Error(data.error || 'Could not send quick reply');
+    }
+    const saved = data.message as Message;
+    const summary = toRoomLastMessage(saved);
+    setRecentRooms((prev) =>
+      sortRoomsByActivity(
+        prev.map((r) => (r.id === cleanId ? { ...r, lastMessage: summary, unreadCount: 0 } : r))
+      )
+    );
+    const cached = roomCacheRef.current.get(cleanId);
+    if (cached) {
+      roomCacheRef.current.set(cleanId, {
+        ...cached,
+        messages: cached.messages.some((m) => m.id === saved.id)
+          ? cached.messages
+          : [...cached.messages, saved],
+        room: { ...cached.room, lastMessage: summary, unreadCount: 0 },
+        cachedAt: Date.now(),
+      });
+    }
+    if (currentRoomIdRef.current === cleanId) {
+      setMessages((prev) => (prev.some((m) => m.id === saved.id) ? prev : [...prev, saved]));
+    }
+    return saved;
+  };
+
+  const initializeTip = async (recipientId: string, amountKes: number, note?: string) => {
+    const res = await fetch('/api/tips/initialize', {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildAuthHeaders(authTokenRef.current, true),
+      body: JSON.stringify({ recipientId, amountKes, note }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Could not start tip');
+    }
+    return data as {
+      configured: boolean;
+      authorizationUrl?: string;
+      reference?: string;
+      amountKes: number;
+      recipientName: string;
+      message?: string;
+    };
   };
 
   const createRoom = async (type: RoomType, options?: CreateRoomOptions) => {
@@ -2518,7 +2884,6 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       setJoinRequests([]);
       onlineUsersRef.current = [];
       setOnlineUsers([]);
-      setTypingUsers({});
     }
     setRecentRooms((prev) => prev.filter((r) => r.id !== targetId));
     setBroadcastRooms((prev) => prev.filter((r) => r.id !== targetId));
@@ -2558,7 +2923,6 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       setJoinRequests([]);
       onlineUsersRef.current = [];
       setOnlineUsers([]);
-      setTypingUsers({});
     }
 
     setRecentRooms((prev) => prev.filter((r) => r.id !== targetId));
@@ -2584,7 +2948,6 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     setJoinRequests([]);
     onlineUsersRef.current = [];
     setOnlineUsers([]);
-    setTypingUsers({});
     setIsConnecting(false);
     if (currentUser) {
       fetchRecentRooms(authToken);
@@ -3207,6 +3570,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
   const isRoomAdmin = !!(currentUser && currentRoom && currentRoom.adminIds.includes(currentUser.id));
   const peers = onlineUsers.filter((u) => u.id !== currentUser?.id).map((u) => u.id);
+  const typingUsers = (currentRoom ? typingByRoom[currentRoom.id] : undefined) || {};
 
   return (
     <AppContext.Provider
@@ -3287,12 +3651,24 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         peers,
         sendTypingSignal,
         typingUsers,
+        typingByRoom,
         isConnecting,
         connectionError,
         theme,
         setAppTheme,
+        accentColor,
+        setAccentTheme,
         chatBg,
         setChatBg,
+        togglePinRoom,
+        toggleMuteRoom,
+        extendRoomExpiry,
+        markRoomAsReadById,
+        markRoomAsUnreadById,
+        updateRoomAppearance,
+        fetchPeekMessages,
+        quickReplyToRoom,
+        initializeTip,
         authToken,
         push,
         activeCall,

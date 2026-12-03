@@ -200,6 +200,7 @@ export async function initDb(): Promise<void> {
           is_direct INTEGER NOT NULL DEFAULT 0,
           direct_user_a TEXT,
           direct_user_b TEXT,
+          expires_at BIGINT,
           FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE CASCADE
         );
 
@@ -210,6 +211,19 @@ export async function initDb(): Promise<void> {
           PRIMARY KEY (room_id, user_id),
           FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE,
           FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS user_room_prefs (
+          user_id TEXT NOT NULL,
+          room_id TEXT NOT NULL,
+          is_pinned INTEGER NOT NULL DEFAULT 0,
+          is_muted INTEGER NOT NULL DEFAULT 0,
+          accent_color TEXT NOT NULL DEFAULT '',
+          wallpaper TEXT NOT NULL DEFAULT '',
+          updated_at BIGINT NOT NULL,
+          PRIMARY KEY (user_id, room_id),
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+          FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
         );
 
         CREATE TABLE IF NOT EXISTS room_read_receipts (
@@ -336,6 +350,7 @@ export async function initDb(): Promise<void> {
         ALTER TABLE rooms ADD COLUMN IF NOT EXISTS is_direct INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE rooms ADD COLUMN IF NOT EXISTS direct_user_a TEXT;
         ALTER TABLE rooms ADD COLUMN IF NOT EXISTS direct_user_b TEXT;
+        ALTER TABLE rooms ADD COLUMN IF NOT EXISTS expires_at BIGINT;
         ALTER TABLE messages ADD COLUMN IF NOT EXISTS is_pinned INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE messages ADD COLUMN IF NOT EXISTS is_spoiler INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE messages ADD COLUMN IF NOT EXISTS meta TEXT;
@@ -352,6 +367,7 @@ export async function initDb(): Promise<void> {
         CREATE INDEX IF NOT EXISTS idx_messages_room_time ON messages(room_id, timestamp);
         CREATE INDEX IF NOT EXISTS idx_messages_expires ON messages(expires_at);
         CREATE INDEX IF NOT EXISTS idx_room_members_user ON room_members(user_id);
+        CREATE INDEX IF NOT EXISTS idx_user_room_prefs_user ON user_room_prefs(user_id);
         CREATE INDEX IF NOT EXISTS idx_room_read_receipts_room ON room_read_receipts(room_id);
         CREATE INDEX IF NOT EXISTS idx_room_resources_room ON room_resources(room_id, created_at);
         CREATE INDEX IF NOT EXISTS idx_join_requests_room_status ON room_join_requests(room_id, status);
@@ -447,6 +463,7 @@ export async function initDb(): Promise<void> {
         is_direct INTEGER NOT NULL DEFAULT 0,
         direct_user_a TEXT,
         direct_user_b TEXT,
+        expires_at BIGINT,
         FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE CASCADE
       );
 
@@ -457,6 +474,19 @@ export async function initDb(): Promise<void> {
         PRIMARY KEY (room_id, user_id),
         FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE,
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS user_room_prefs (
+        user_id TEXT NOT NULL,
+        room_id TEXT NOT NULL,
+        is_pinned INTEGER NOT NULL DEFAULT 0,
+        is_muted INTEGER NOT NULL DEFAULT 0,
+        accent_color TEXT NOT NULL DEFAULT '',
+        wallpaper TEXT NOT NULL DEFAULT '',
+        updated_at BIGINT NOT NULL,
+        PRIMARY KEY (user_id, room_id),
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+        FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
       );
 
       CREATE TABLE IF NOT EXISTS room_read_receipts (
@@ -572,6 +602,7 @@ export async function initDb(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_friendships_user_b ON friendships(user_b_id, status);
       CREATE INDEX IF NOT EXISTS idx_messages_room_time ON messages(room_id, timestamp);
       CREATE INDEX IF NOT EXISTS idx_room_members_user ON room_members(user_id);
+      CREATE INDEX IF NOT EXISTS idx_user_room_prefs_user ON user_room_prefs(user_id);
       CREATE INDEX IF NOT EXISTS idx_room_read_receipts_room ON room_read_receipts(room_id);
       CREATE INDEX IF NOT EXISTS idx_room_resources_room ON room_resources(room_id, created_at);
       CREATE INDEX IF NOT EXISTS idx_join_requests_room_status ON room_join_requests(room_id, status);
@@ -628,6 +659,9 @@ export async function initDb(): Promise<void> {
     }
     if (!roomCols.some((c) => c.name === 'direct_user_b')) {
       sqliteDb.exec('ALTER TABLE rooms ADD COLUMN direct_user_b TEXT');
+    }
+    if (!roomCols.some((c) => c.name === 'expires_at')) {
+      sqliteDb.exec('ALTER TABLE rooms ADD COLUMN expires_at BIGINT');
     }
     sqliteDb.exec(`
       CREATE UNIQUE INDEX IF NOT EXISTS idx_rooms_direct_pair
@@ -744,7 +778,7 @@ async function withTransaction<T>(fn: (exec: SqlExecutor) => Promise<T>): Promis
   throw new Error('Database not initialized.');
 }
 
-const VALID_THEMES: ReadonlySet<string> = new Set(['light', 'dark', 'kenya', 'midnight', 'sunset', 'matrix']);
+const VALID_THEMES: ReadonlySet<string> = new Set(['light', 'dark', 'amoled', 'kenya', 'midnight', 'sunset', 'matrix']);
 const VALID_BOTS: ReadonlySet<string> = new Set(['MODERATOR', 'MEME', 'TRANSLATOR', 'SUMMARY', 'HELPER']);
 const VALID_MSG_TYPES: ReadonlySet<string> = new Set([
   'TEXT',
@@ -871,12 +905,15 @@ function mapRoomRow(row: any): Room {
   } catch {
     adminIds = [];
   }
+  const createdAt = Number(row.created_at);
+  const rawExpires = row.expires_at ? Number(row.expires_at) : 0;
   return {
     id: row.id,
     name: row.direct_name || row.name,
     type: row.type as RoomType,
     createdBy: row.created_by,
-    createdAt: Number(row.created_at),
+    createdAt,
+    expiresAt: rawExpires > 0 ? rawExpires : createdAt + 48 * 60 * 60 * 1000,
     activeBots,
     adminIds,
     isBroadcast: Boolean(row.is_broadcast),
@@ -895,6 +932,10 @@ function mapRoomRow(row: any): Room {
       : undefined,
     creatorName: row.creator_name || undefined,
     memberCount: typeof row.member_count !== 'undefined' ? Number(row.member_count) : undefined,
+    isPinned: Boolean(row.pref_is_pinned),
+    isMuted: Boolean(row.pref_is_muted),
+    accentColor: row.pref_accent_color || undefined,
+    wallpaper: row.pref_wallpaper || undefined,
   };
 }
 
@@ -1567,6 +1608,10 @@ export async function getOrCreateFriendRoom(
     const roomRow = await exec.get(
       `SELECT r.*, u.name AS creator_name,
               (SELECT COUNT(*) FROM room_members rm WHERE rm.room_id = r.id) AS member_count,
+              up.is_pinned AS pref_is_pinned,
+              up.is_muted AS pref_is_muted,
+              up.accent_color AS pref_accent_color,
+              up.wallpaper AS pref_wallpaper,
               CASE WHEN r.direct_user_a = ? THEN direct_b.id ELSE direct_a.id END AS direct_user_id,
               CASE WHEN r.direct_user_a = ? THEN direct_b.name ELSE direct_a.name END AS direct_name,
               CASE WHEN r.direct_user_a = ? THEN direct_b.username ELSE direct_a.username END AS direct_username,
@@ -1577,8 +1622,9 @@ export async function getOrCreateFriendRoom(
        LEFT JOIN users u ON u.id = r.created_by
        LEFT JOIN users direct_a ON direct_a.id = r.direct_user_a
        LEFT JOIN users direct_b ON direct_b.id = r.direct_user_b
+       LEFT JOIN user_room_prefs up ON up.room_id = r.id AND up.user_id = ?
        WHERE r.id = ?`,
-      [userId, userId, userId, userId, userId, userId, directRoom.id]
+      [userId, userId, userId, userId, userId, userId, userId, directRoom.id]
     );
     if (!roomRow) throw new Error('Could not load the friend chat.');
 
@@ -1619,6 +1665,7 @@ export async function createRoom(
           ? 'Private Session'
           : 'Group Space';
     const now = Date.now();
+    const expiresAt = now + 48 * 60 * 60 * 1000;
     const adminIds = JSON.stringify([userId]);
     const isBroadcast = options?.isBroadcast ? 1 : 0;
     const requiresApproval =
@@ -1633,9 +1680,9 @@ export async function createRoom(
         : '';
 
     await exec.run(
-      `INSERT INTO rooms (id, name, type, created_by, created_at, active_bots, admin_ids, is_broadcast, requires_approval, broadcast_note)
-       VALUES (?, ?, ?, ?, ?, '[]', ?, ?, ?, ?)`,
-      [id, name, safeType, userId, now, adminIds, isBroadcast, requiresApproval, broadcastNote]
+      `INSERT INTO rooms (id, name, type, created_by, created_at, expires_at, active_bots, admin_ids, is_broadcast, requires_approval, broadcast_note)
+       VALUES (?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?)`,
+      [id, name, safeType, userId, now, expiresAt, adminIds, isBroadcast, requiresApproval, broadcastNote]
     );
 
     await exec.run(
@@ -1682,6 +1729,10 @@ export async function attemptJoinRoom(
     exec.get(
       `SELECT r.*, u.name AS creator_name,
               (SELECT COUNT(*) FROM room_members rm WHERE rm.room_id = r.id) AS member_count,
+              up.is_pinned AS pref_is_pinned,
+              up.is_muted AS pref_is_muted,
+              up.accent_color AS pref_accent_color,
+              up.wallpaper AS pref_wallpaper,
               CASE WHEN r.direct_user_a = ? THEN direct_b.id ELSE direct_a.id END AS direct_user_id,
               CASE WHEN r.direct_user_a = ? THEN direct_b.name ELSE direct_a.name END AS direct_name,
               CASE WHEN r.direct_user_a = ? THEN direct_b.username ELSE direct_a.username END AS direct_username,
@@ -1692,8 +1743,9 @@ export async function attemptJoinRoom(
        LEFT JOIN users u ON u.id = r.created_by
        LEFT JOIN users direct_a ON direct_a.id = r.direct_user_a
        LEFT JOIN users direct_b ON direct_b.id = r.direct_user_b
+       LEFT JOIN user_room_prefs up ON up.room_id = r.id AND up.user_id = ?
        WHERE r.id = ?`,
-      [userId, userId, userId, userId, userId, userId, cleanId]
+      [userId, userId, userId, userId, userId, userId, userId, cleanId]
     ),
     isRoomMember(cleanId, userId),
   ]);
@@ -2019,6 +2071,10 @@ export async function getRoomWithMessages(
     exec.get(
       `SELECT r.*, u.name AS creator_name,
               (SELECT COUNT(*) FROM room_members rm WHERE rm.room_id = r.id) AS member_count,
+              up.is_pinned AS pref_is_pinned,
+              up.is_muted AS pref_is_muted,
+              up.accent_color AS pref_accent_color,
+              up.wallpaper AS pref_wallpaper,
               CASE WHEN r.direct_user_a = ? THEN direct_b.id ELSE direct_a.id END AS direct_user_id,
               CASE WHEN r.direct_user_a = ? THEN direct_b.name ELSE direct_a.name END AS direct_name,
               CASE WHEN r.direct_user_a = ? THEN direct_b.username ELSE direct_a.username END AS direct_username,
@@ -2029,8 +2085,9 @@ export async function getRoomWithMessages(
        LEFT JOIN users u ON u.id = r.created_by
        LEFT JOIN users direct_a ON direct_a.id = r.direct_user_a
        LEFT JOIN users direct_b ON direct_b.id = r.direct_user_b
+       LEFT JOIN user_room_prefs up ON up.room_id = r.id AND up.user_id = ?
        WHERE r.id = ?`,
-      [userId, userId, userId, userId, userId, userId, cleanId]
+      [userId, userId, userId, userId, userId, userId, userId, cleanId]
     ),
   ]);
   if (!member || !roomRow) return null;
@@ -2077,6 +2134,10 @@ export async function listUserRooms(userId: string): Promise<Room[]> {
   const rows = await exec.all(
     `SELECT r.*, u.name AS creator_name,
             (SELECT COUNT(*) FROM room_members rm2 WHERE rm2.room_id = r.id) AS member_count
+            , up.is_pinned AS pref_is_pinned
+            , up.is_muted AS pref_is_muted
+            , up.accent_color AS pref_accent_color
+            , up.wallpaper AS pref_wallpaper
             , CASE WHEN r.direct_user_a = ? THEN direct_b.id ELSE direct_a.id END AS direct_user_id
             , CASE WHEN r.direct_user_a = ? THEN direct_b.name ELSE direct_a.name END AS direct_name
             , CASE WHEN r.direct_user_a = ? THEN direct_b.username ELSE direct_a.username END AS direct_username
@@ -2095,10 +2156,11 @@ export async function listUserRooms(userId: string): Promise<Room[]> {
      LEFT JOIN users u ON u.id = r.created_by
      LEFT JOIN users direct_a ON direct_a.id = r.direct_user_a
      LEFT JOIN users direct_b ON direct_b.id = r.direct_user_b
+     LEFT JOIN user_room_prefs up ON up.room_id = r.id AND up.user_id = ?
      WHERE rm.user_id = ?
      ORDER BY last_activity_at DESC, r.created_at DESC
      LIMIT 30`,
-    [userId, userId, userId, userId, userId, userId, now, userId]
+    [userId, userId, userId, userId, userId, userId, now, userId, userId]
   );
 
   if (rows.length === 0) return [];
@@ -2109,11 +2171,11 @@ export async function listUserRooms(userId: string): Promise<Room[]> {
   const [lastMsgRows, unreadRows] = await Promise.all([
     exec.all(
       `SELECT t.id, t.room_id, t.sender_id, t.sender_name, t.resolved_sender_username,
-              t.content, t.type, t.timestamp, t.is_spoiler, t.is_bot, t.meta
+              t.content, t.type, t.timestamp, t.expires_at, t.is_spoiler, t.is_bot, t.meta
        FROM (
          SELECT m.id, m.room_id, m.sender_id, m.sender_name,
                 COALESCE(NULLIF(m.sender_username, ''), u.username, '') AS resolved_sender_username,
-                m.content, m.type, m.timestamp, m.is_spoiler, m.is_bot, m.meta,
+                m.content, m.type, m.timestamp, m.expires_at, m.is_spoiler, m.is_bot, m.meta,
                 ROW_NUMBER() OVER (PARTITION BY m.room_id ORDER BY m.timestamp DESC) AS rn
          FROM messages m
          LEFT JOIN users u ON u.id = m.sender_id
@@ -2146,6 +2208,7 @@ export async function listUserRooms(userId: string): Promise<Room[]> {
   ]);
 
   const lastMsgMap = new Map<string, RoomLastMessageSummary>();
+  const lastMsgExpiresMap = new Map<string, number>();
   for (const row of lastMsgRows) {
     let meta: MessageMeta | null = null;
     if (row.meta && typeof row.meta === 'string') {
@@ -2156,7 +2219,11 @@ export async function listUserRooms(userId: string): Promise<Room[]> {
         meta = null;
       }
     }
-    lastMsgMap.set(String(row.room_id), {
+    const rid = String(row.room_id);
+    if (row.expires_at) {
+      lastMsgExpiresMap.set(rid, Number(row.expires_at));
+    }
+    lastMsgMap.set(rid, {
       id: String(row.id),
       senderId: String(row.sender_id),
       senderName: String(row.sender_name || ''),
@@ -2175,13 +2242,21 @@ export async function listUserRooms(userId: string): Promise<Room[]> {
     unreadMap.set(String(row.room_id), Number(row.unread_count || 0));
   }
 
+  const windowMs = 48 * 60 * 60 * 1000;
   return rows
     .map((row) => {
       const room = mapRoomRow(row);
+      const lastMsg = lastMsgMap.get(room.id) || null;
+      const computedExpires = Math.max(
+        Number(row.expires_at || 0),
+        lastMsgExpiresMap.get(room.id) || 0,
+        (lastMsg?.timestamp || room.createdAt) + windowMs
+      );
       return {
         ...room,
+        expiresAt: computedExpires,
         isMember: true,
-        lastMessage: lastMsgMap.get(room.id) || null,
+        lastMessage: lastMsg,
         unreadCount: unreadMap.get(room.id) || 0,
       };
     })
@@ -2190,6 +2265,170 @@ export async function listUserRooms(userId: string): Promise<Room[]> {
       const bTime = Math.max(b.lastMessage?.timestamp || 0, b.createdAt);
       return bTime - aTime;
     });
+}
+
+const VALID_ACCENT_IDS: ReadonlySet<string> = new Set(['blue', 'emerald', 'orange', 'rose']);
+
+function sanitizePrefAccentColor(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (VALID_ACCENT_IDS.has(trimmed)) return trimmed;
+  if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) return trimmed.toUpperCase();
+  return undefined;
+}
+
+function sanitizePrefWallpaper(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('pattern:') && trimmed.length <= 48) return trimmed;
+  if (trimmed.startsWith('https://') && trimmed.length <= 1024) return trimmed;
+  return undefined;
+}
+
+export async function updateUserRoomPrefs(
+  userId: string,
+  roomId: string,
+  input: {
+    isPinned?: boolean;
+    isMuted?: boolean;
+    accentColor?: string;
+    wallpaper?: string;
+  }
+): Promise<{ isPinned: boolean; isMuted: boolean; accentColor: string; wallpaper: string } | null> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const cleanId = roomId.trim().toUpperCase();
+  if (!(await isRoomMember(cleanId, userId))) return null;
+
+  const existing = await exec.get<{
+    is_pinned: number;
+    is_muted: number;
+    accent_color: string;
+    wallpaper: string;
+  }>(
+    'SELECT is_pinned, is_muted, accent_color, wallpaper FROM user_room_prefs WHERE user_id = ? AND room_id = ?',
+    [userId, cleanId]
+  );
+
+  const nextPinned =
+    typeof input.isPinned === 'boolean'
+      ? input.isPinned
+        ? 1
+        : 0
+      : Number(existing?.is_pinned || 0);
+  const nextMuted =
+    typeof input.isMuted === 'boolean'
+      ? input.isMuted
+        ? 1
+        : 0
+      : Number(existing?.is_muted || 0);
+  const parsedAccent = sanitizePrefAccentColor(input.accentColor);
+  const nextAccent =
+    typeof parsedAccent === 'string' ? parsedAccent : existing?.accent_color || '';
+  const parsedWallpaper = sanitizePrefWallpaper(input.wallpaper);
+  const nextWallpaper =
+    typeof parsedWallpaper === 'string' ? parsedWallpaper : existing?.wallpaper || '';
+  const now = Date.now();
+
+  await exec.run(
+    `INSERT INTO user_room_prefs (user_id, room_id, is_pinned, is_muted, accent_color, wallpaper, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (user_id, room_id) DO UPDATE SET
+       is_pinned = excluded.is_pinned,
+       is_muted = excluded.is_muted,
+       accent_color = excluded.accent_color,
+       wallpaper = excluded.wallpaper,
+       updated_at = excluded.updated_at`,
+    [userId, cleanId, nextPinned, nextMuted, nextAccent, nextWallpaper, now]
+  );
+
+  return {
+    isPinned: Boolean(nextPinned),
+    isMuted: Boolean(nextMuted),
+    accentColor: nextAccent,
+    wallpaper: nextWallpaper,
+  };
+}
+
+export async function extendRoomExpiry(roomId: string, userId: string): Promise<Room | null> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const cleanId = roomId.trim().toUpperCase();
+  if (!(await isRoomMember(cleanId, userId))) return null;
+
+  const now = Date.now();
+  const nextExpiresAt = now + 48 * 60 * 60 * 1000;
+  await exec.run('UPDATE rooms SET expires_at = ? WHERE id = ?', [nextExpiresAt, cleanId]);
+  await exec.run(
+    `UPDATE messages
+     SET expires_at = ?
+     WHERE room_id = ? AND expires_at IS NOT NULL AND expires_at > ? AND expires_at < ?`,
+    [nextExpiresAt, cleanId, now, nextExpiresAt]
+  );
+
+  const updated = await exec.get(
+    `SELECT r.*, u.name AS creator_name,
+            (SELECT COUNT(*) FROM room_members rm WHERE rm.room_id = r.id) AS member_count,
+            up.is_pinned AS pref_is_pinned,
+            up.is_muted AS pref_is_muted,
+            up.accent_color AS pref_accent_color,
+            up.wallpaper AS pref_wallpaper,
+            CASE WHEN r.direct_user_a = ? THEN direct_b.id ELSE direct_a.id END AS direct_user_id,
+            CASE WHEN r.direct_user_a = ? THEN direct_b.name ELSE direct_a.name END AS direct_name,
+            CASE WHEN r.direct_user_a = ? THEN direct_b.username ELSE direct_a.username END AS direct_username,
+            CASE WHEN r.direct_user_a = ? THEN direct_b.avatar_url ELSE direct_a.avatar_url END AS direct_avatar_url,
+            CASE WHEN r.direct_user_a = ? THEN direct_b.vibe ELSE direct_a.vibe END AS direct_vibe,
+            CASE WHEN r.direct_user_a = ? THEN direct_b.last_seen ELSE direct_a.last_seen END AS direct_last_seen
+     FROM rooms r
+     LEFT JOIN users u ON u.id = r.created_by
+     LEFT JOIN users direct_a ON direct_a.id = r.direct_user_a
+     LEFT JOIN users direct_b ON direct_b.id = r.direct_user_b
+     LEFT JOIN user_room_prefs up ON up.room_id = r.id AND up.user_id = ?
+     WHERE r.id = ?`,
+    [userId, userId, userId, userId, userId, userId, userId, cleanId]
+  );
+  return updated ? { ...mapRoomRow(updated), expiresAt: nextExpiresAt, isMember: true } : null;
+}
+
+export async function markRoomAsUnread(
+  roomId: string,
+  userId: string
+): Promise<{ unreadCount: number } | null> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const cleanId = roomId.trim().toUpperCase();
+  if (!(await isRoomMember(cleanId, userId))) return null;
+
+  const now = Date.now();
+  const latestPeerMsg = await exec.get<{ timestamp: number }>(
+    `SELECT m.timestamp
+     FROM messages m
+     WHERE m.room_id = ?
+       AND m.is_deleted = 0
+       AND (m.expires_at IS NULL OR m.expires_at > ?)
+       AND m.sender_id <> ?
+       AND m.type <> 'SYSTEM'
+     ORDER BY m.timestamp DESC
+     LIMIT 1`,
+    [cleanId, now, userId]
+  );
+
+  if (!latestPeerMsg) {
+    return { unreadCount: 0 };
+  }
+
+  const targetReadAt = Math.max(0, Number(latestPeerMsg.timestamp) - 1);
+  await exec.run(
+    `INSERT INTO room_read_receipts (room_id, user_id, last_read_at, last_delivered_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT (room_id, user_id) DO UPDATE SET
+       last_read_at = excluded.last_read_at`,
+    [cleanId, userId, targetReadAt, now]
+  );
+
+  return { unreadCount: 1 };
 }
 
 export async function listBroadcastRooms(userId: string): Promise<Room[]> {

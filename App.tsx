@@ -1,6 +1,6 @@
 import React, { ReactNode, useEffect, useState } from 'react';
 import { AlertTriangle, MessageSquare, Phone, PhoneOff, RotateCcw, Video, Volume2, VolumeX } from 'lucide-react';
-import { MotionConfig } from 'framer-motion';
+import { LayoutGroup, MotionConfig } from 'framer-motion';
 import { Layout } from './components/Layout';
 import { Home } from './components/Home';
 import { ChatRoom } from './components/ChatRoom';
@@ -74,13 +74,18 @@ const DesktopEmptyWorkspace: React.FC = () => {
   const { theme } = useApp();
   const t = THEMES[theme];
   return (
-    <div className={`hidden lg:flex flex-1 flex-col items-center justify-center p-12 text-center ${t.bg}`}>
-      <div className={`w-16 h-16 rounded-2xl ${t.surface} border ${t.border} flex items-center justify-center mb-5`}>
-        <MessageSquare className="w-7 h-7 text-[#007BFF]" />
+    <div className={`hidden lg:flex flex-1 flex-col items-center justify-center p-12 text-center relative overflow-hidden ${t.bg}`}>
+      <div
+        aria-hidden="true"
+        className="w-80 h-80 rounded-full blur-3xl opacity-20 pointer-events-none absolute"
+        style={{ background: 'radial-gradient(circle, var(--cheza-accent, #007BFF), transparent 70%)' }}
+      />
+      <div className={`relative w-16 h-16 rounded-2xl ${t.surface} border ${t.border} flex items-center justify-center mb-5 shadow-sm`}>
+        <MessageSquare className="w-7 h-7" style={{ color: 'var(--cheza-accent, #007BFF)' }} />
       </div>
-      <h2 className={`text-xl font-bold mb-2 ${t.text}`}>Select or start a conversation</h2>
-      <p className={`text-sm max-w-sm leading-relaxed ${t.muted}`}>
-        Create a new private or group room from the sidebar, enter an invite code, or reopen one of your recent rooms.
+      <h2 className={`relative text-xl font-bold mb-2 tracking-tight ${t.text}`}>Select or start a conversation</h2>
+      <p className={`relative text-sm max-w-sm leading-relaxed ${t.muted}`}>
+        Create a private or group room, tap a friend row to send a message or tip, or join an active live room.
       </p>
     </div>
   );
@@ -88,6 +93,18 @@ const DesktopEmptyWorkspace: React.FC = () => {
 
 const AppContent = () => {
   const { currentUser, currentRoom } = useApp();
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : false
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const sync = () => setIsDesktop(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
 
   if (!currentUser) {
     return (
@@ -98,23 +115,26 @@ const AppContent = () => {
   }
 
   return (
-    <Layout>
-      <div className="flex h-full min-h-0 w-full min-w-0 overflow-hidden">
-        {/* Sidebar on Desktop, Fullscreen on Mobile when no room active */}
-        <div
-          className={`${
-            currentRoom ? 'hidden lg:flex' : 'flex'
-          } w-full min-w-0 lg:w-auto lg:shrink-0 h-full min-h-0 flex-col lg:border-r border-slate-200 dark:border-slate-800`}
-        >
-          <Home />
+    <LayoutGroup>
+      <Layout>
+        <div className="flex h-full min-h-0 w-full min-w-0 overflow-hidden">
+          {isDesktop ? (
+            <>
+              <div className="flex w-auto shrink-0 h-full min-h-0 flex-col lg:border-r border-slate-200 dark:border-slate-800">
+                <Home />
+              </div>
+              <div className="flex flex-1 h-full min-h-0 min-w-0">
+                {currentRoom ? <ChatRoom /> : <DesktopEmptyWorkspace />}
+              </div>
+            </>
+          ) : (
+            <div className="flex flex-1 h-full min-h-0 min-w-0">
+              {currentRoom ? <ChatRoom /> : <Home />}
+            </div>
+          )}
         </div>
-
-        {/* Main Chat Workspace */}
-        <div className={`${currentRoom ? 'flex' : 'hidden lg:flex'} flex-1 h-full min-h-0 min-w-0`}>
-          {currentRoom ? <ChatRoom /> : <DesktopEmptyWorkspace />}
-        </div>
-      </div>
-    </Layout>
+      </Layout>
+    </LayoutGroup>
   );
 };
 
@@ -128,10 +148,10 @@ const IncomingCallBanner: React.FC = () => {
   }, [incomingCall?.callId]);
 
   useEffect(() => {
-    if (!incomingCall || !prefs.soundEnabled || ringSilenced) return;
+    if (!incomingCall || !prefs.soundEnabled || prefs.quietHoursEnabled || ringSilenced) return;
     const stop = startIncomingRingtone();
     return () => stop();
-  }, [incomingCall?.callId, prefs.soundEnabled, ringSilenced]);
+  }, [incomingCall?.callId, prefs.soundEnabled, prefs.quietHoursEnabled, ringSilenced]);
 
   if (!incomingCall) return null;
 

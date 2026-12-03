@@ -23,6 +23,7 @@ export interface AppNotification {
 export interface NotificationPrefs {
   soundEnabled: boolean;
   desktopEnabled: boolean;
+  quietHoursEnabled: boolean;
 }
 
 interface NotifyInput {
@@ -46,6 +47,7 @@ interface NotificationContextType {
   markAllRead: () => void;
   clearNotifications: () => void;
   toggleSound: () => void;
+  toggleQuietHours: () => void;
   requestDesktopPermission: () => Promise<void>;
   toggleDesktopAlerts: () => Promise<void>;
 }
@@ -103,12 +105,14 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         return {
           soundEnabled: typeof parsed.soundEnabled === 'boolean' ? parsed.soundEnabled : true,
           desktopEnabled: typeof parsed.desktopEnabled === 'boolean' ? parsed.desktopEnabled : false,
+          quietHoursEnabled:
+            typeof parsed.quietHoursEnabled === 'boolean' ? parsed.quietHoursEnabled : false,
         };
       }
     } catch {
       // ignore
     }
-    return { soundEnabled: true, desktopEnabled: false };
+    return { soundEnabled: true, desktopEnabled: false, quietHoursEnabled: false };
   });
 
   const [desktopPermission, setDesktopPermission] = useState<NotificationPermission | 'unsupported'>(() =>
@@ -150,8 +154,11 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         setNotifications((prev) => [item, ...prev].slice(0, 50));
       }
 
+      const isQuiet = prefsRef.current.quietHoursEnabled;
+
       if (
         !silent &&
+        !isQuiet &&
         prefsRef.current.soundEnabled &&
         (kind === 'message' || kind === 'bot' || kind === 'error' || kind === 'missed_call')
       ) {
@@ -159,6 +166,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       }
 
       if (
+        !isQuiet &&
         prefsRef.current.desktopEnabled &&
         typeof window !== 'undefined' &&
         'Notification' in window &&
@@ -195,6 +203,10 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
   const toggleSound = useCallback(() => {
     setPrefs((prev) => ({ ...prev, soundEnabled: !prev.soundEnabled }));
+  }, []);
+
+  const toggleQuietHours = useCallback(() => {
+    setPrefs((prev) => ({ ...prev, quietHoursEnabled: !prev.quietHoursEnabled }));
   }, []);
 
   const requestDesktopPermission = useCallback(async () => {
@@ -237,6 +249,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         markAllRead,
         clearNotifications,
         toggleSound,
+        toggleQuietHours,
         requestDesktopPermission,
         toggleDesktopAlerts,
       }}

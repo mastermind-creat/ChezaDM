@@ -263,7 +263,17 @@ export enum RoomType {
   GROUP = 'GROUP',
 }
 
-export type ThemeType = 'light' | 'dark' | 'kenya' | 'midnight' | 'sunset' | 'matrix';
+export type ThemeType = 'light' | 'dark' | 'amoled' | 'kenya' | 'midnight' | 'sunset' | 'matrix';
+
+export type AccentColorId = 'blue' | 'emerald' | 'orange' | 'rose';
+
+export interface RoomUserPrefs {
+  roomId: string;
+  isPinned: boolean;
+  isMuted: boolean;
+  accentColor?: string;
+  wallpaper?: string;
+}
 
 export interface RoomLastMessageSummary {
   id: string;
@@ -300,6 +310,10 @@ export interface Room {
   directParticipant?: FriendSummary;
   lastMessage?: RoomLastMessageSummary | null;
   unreadCount?: number;
+  isPinned?: boolean;
+  isMuted?: boolean;
+  accentColor?: string;
+  wallpaper?: string;
 }
 
 export interface RoomJoinRequest {

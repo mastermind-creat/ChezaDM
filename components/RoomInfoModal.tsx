@@ -1,9 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Bell,
+  BellOff,
   Check,
+  Clock,
   Copy,
   LogOut,
+  Palette,
   Pencil,
+  Pin,
+  PinOff,
   Radio,
   ShieldCheck,
   Trash2,
@@ -14,9 +20,10 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { THEMES } from '../constants';
+import { ACCENT_THEMES, CHAT_BGS, THEMES } from '../constants';
 import { getDefaultAvatarUrl } from '../utils/avatar';
 import { formatLastSeen } from '../utils/presence';
+import { triggerHaptic } from '../utils/haptics';
 import { MessageType, TriviaData } from '../types';
 
 interface RoomInfoModalProps {
@@ -39,6 +46,10 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
     addMemberToRoom,
     endRoomSession,
     dropOutRoom,
+    togglePinRoom,
+    toggleMuteRoom,
+    extendRoomExpiry,
+    updateRoomAppearance,
     theme,
   } = useApp();
   const [nameInput, setNameInput] = useState(currentRoom?.name || '');
@@ -298,14 +309,151 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
               <button
                 onClick={handleCopy}
                 className={`min-h-[40px] px-3.5 rounded-xl font-semibold text-xs flex items-center gap-1.5 ${
-                  copied ? 'bg-emerald-600 text-white' : 'bg-[#007BFF] text-white hover:bg-blue-600'
+                  copied ? 'bg-emerald-600 text-white' : 'text-white hover:opacity-90'
                 }`}
+                style={!copied ? { backgroundColor: 'var(--cheza-accent, #007BFF)' } : undefined}
               >
                 {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                 <span>{copied ? 'Copied' : 'Copy'}</span>
               </button>
             </div>
           )}
+
+          {/* Quick Chat Actions (Pin, Mute, +48h) */}
+          <div className="grid grid-cols-3 gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                togglePinRoom(currentRoom.id);
+              }}
+              className={`min-h-[44px] px-3 rounded-2xl border ${t.border} ${
+                currentRoom.isPinned ? 'bg-amber-500/12 text-amber-500 border-amber-500/30' : `${t.surface} ${t.text}`
+              } text-xs font-semibold flex items-center justify-center gap-1.5`}
+            >
+              {currentRoom.isPinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
+              <span>{currentRoom.isPinned ? 'Pinned' : 'Pin'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                toggleMuteRoom(currentRoom.id);
+              }}
+              className={`min-h-[44px] px-3 rounded-2xl border ${t.border} ${
+                currentRoom.isMuted ? 'bg-slate-500/15 text-slate-400' : `${t.surface} ${t.text}`
+              } text-xs font-semibold flex items-center justify-center gap-1.5`}
+            >
+              {currentRoom.isMuted ? <BellOff className="w-3.5 h-3.5" /> : <Bell className="w-3.5 h-3.5" />}
+              <span>{currentRoom.isMuted ? 'Muted' : 'Mute'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('success');
+                extendRoomExpiry(currentRoom.id);
+              }}
+              className={`min-h-[44px] px-3 rounded-2xl border ${t.border} ${t.surface} text-emerald-500 text-xs font-semibold flex items-center justify-center gap-1.5`}
+            >
+              <Clock className="w-3.5 h-3.5" />
+              <span>+48h</span>
+            </button>
+          </div>
+
+          {/* Per-Chat Accent & Wallpaper */}
+          <div className={`p-4 rounded-2xl ${t.surface} border ${t.border} space-y-3.5`}>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Palette className="w-4 h-4" style={{ color: 'var(--cheza-accent, #007BFF)' }} />
+                <p className={`text-xs font-bold ${t.text}`}>This chat's look</p>
+              </div>
+              {(currentRoom.accentColor || currentRoom.wallpaper) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('light');
+                    updateRoomAppearance(currentRoom.id, { accentColor: '', wallpaper: '' });
+                  }}
+                  className={`text-[11px] font-semibold ${t.muted} hover:underline`}
+                >
+                  Reset to default
+                </button>
+              )}
+            </div>
+
+            <div>
+              <p className={`text-[11px] font-medium mb-2 ${t.muted}`}>Bubble & highlight accent</p>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('selection');
+                    updateRoomAppearance(currentRoom.id, { accentColor: '' });
+                  }}
+                  className={`h-8 px-2.5 rounded-xl text-[11px] font-semibold border ${
+                    !currentRoom.accentColor ? `${t.card} ${t.text}` : `${t.border} ${t.muted}`
+                  }`}
+                  style={
+                    !currentRoom.accentColor
+                      ? { borderColor: 'var(--cheza-accent, #007BFF)' }
+                      : undefined
+                  }
+                >
+                  Default
+                </button>
+                {ACCENT_THEMES.map((acc) => {
+                  const selected = currentRoom.accentColor === acc.id;
+                  return (
+                    <button
+                      key={acc.id}
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('selection');
+                        updateRoomAppearance(currentRoom.id, { accentColor: acc.id });
+                      }}
+                      aria-label={`Set ${acc.label} accent for this chat`}
+                      className={`w-8 h-8 rounded-full flex items-center justify-center border-2 transition-transform active:scale-95 ${
+                        selected ? 'scale-105 border-white shadow' : 'border-transparent opacity-85 hover:opacity-100'
+                      }`}
+                      style={{ backgroundColor: acc.hex }}
+                    >
+                      {selected && <Check className="w-3.5 h-3.5 text-white" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <p className={`text-[11px] font-medium mb-2 ${t.muted}`}>Chat wallpaper</p>
+              <div className="grid grid-cols-6 gap-1.5">
+                {CHAT_BGS.map((bg) => {
+                  const roomVal = bg.url || 'none';
+                  const selected = currentRoom.wallpaper === roomVal;
+                  return (
+                    <button
+                      key={bg.id}
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('selection');
+                        updateRoomAppearance(currentRoom.id, { wallpaper: roomVal });
+                      }}
+                      title={bg.label}
+                      className={`h-10 rounded-xl border-2 relative overflow-hidden transition-all ${
+                        selected ? '' : `${t.border} opacity-80 hover:opacity-100`
+                      }`}
+                      style={{
+                        background: bg.previewStyle,
+                        borderColor: selected ? 'var(--cheza-accent, #007BFF)' : undefined,
+                      }}
+                    >
+                      <span className="sr-only">{bg.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
 
           {/* Pending Join Requests (Creator / Admin) */}
           {isRoomAdmin && joinRequests.length > 0 && (
@@ -604,12 +752,18 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
                           alt={member.name}
                           className="w-9 h-9 rounded-xl object-cover bg-slate-200"
                         />
-                        <span
-                          title={statusLabel}
-                          className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 ${
-                            t.isDark ? 'border-slate-900' : 'border-white'
-                          } ${isOnline ? 'bg-emerald-500' : 'bg-slate-400'}`}
-                        />
+                        {isOnline && (
+                          <span
+                            title="Online"
+                            className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-emerald-500 border-2 ${
+                              theme === 'amoled'
+                                ? 'border-black'
+                                : t.isDark
+                                  ? 'border-slate-900'
+                                  : 'border-white'
+                            }`}
+                          />
+                        )}
                       </div>
                       <div className="min-w-0">
                         <p className={`text-sm font-semibold truncate ${t.text}`}>{member.name}</p>

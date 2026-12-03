@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   Bot,
+  Contrast,
   FileText,
   Flame,
   Heart,
@@ -74,6 +75,8 @@ export const ThemeIcon: React.FC<{ type: ThemeType; className?: string }> = ({
   switch (type) {
     case 'light':
       return <Sun className={className} />;
+    case 'amoled':
+      return <Contrast className={className} />;
     case 'dark':
     case 'midnight':
       return <Moon className={className} />;

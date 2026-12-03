@@ -24,6 +24,7 @@ import {
   dropOutOfRoom,
   editMessage,
   endRoomSession,
+  extendRoomExpiry,
   finalizeCallLog,
   forwardMessageToRoom,
   getCachedLinkPreview,
@@ -52,6 +53,7 @@ import {
   markCalleeDeclined,
   markRoomAsDelivered,
   markRoomAsRead,
+  markRoomAsUnread,
   markUserCallsSeen,
   playDuelMove,
   purgeExpiredMessages,
@@ -72,6 +74,7 @@ import {
   updateRoomBroadcast,
   updateUserLastSeen,
   updateUserProfile,
+  updateUserRoomPrefs,
   upgradeGuestAccount,
   upsertPushSubscription,
   voteIcebreaker,
@@ -699,6 +702,87 @@ app.post(
   }
 );
 
+app.post('/api/tips/initialize', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    if (req.auth!.user.isAnonymous) {
+      res.status(403).json({ error: 'Register or sign in to send tips.' });
+      return;
+    }
+    const recipientId = typeof req.body?.recipientId === 'string' ? req.body.recipientId.trim() : '';
+    const amountKes = Math.round(Number(req.body?.amountKes));
+    const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 120) : '';
+
+    if (!recipientId || recipientId === req.auth!.user.id) {
+      res.status(400).json({ error: 'Choose a valid recipient to tip.' });
+      return;
+    }
+    if (!Number.isFinite(amountKes) || amountKes < 10 || amountKes > 100000) {
+      res.status(400).json({ error: 'Tip amount must be between KES 10 and KES 100,000.' });
+      return;
+    }
+
+    const recipient = await getUserSummaryById(recipientId);
+    if (!recipient || !recipient.username) {
+      res.status(404).json({ error: 'Recipient not found or cannot receive tips.' });
+      return;
+    }
+
+    const paystackSecret = process.env.PAYSTACK_SECRET_KEY?.trim();
+    if (!paystackSecret) {
+      res.json({
+        configured: false,
+        amountKes,
+        recipientName: recipient.name,
+        message: 'Add PAYSTACK_SECRET_KEY on the server to enable live Paystack checkout.',
+      });
+      return;
+    }
+
+    const senderEmail =
+      req.auth!.user.email && req.auth!.user.email.includes('@')
+        ? req.auth!.user.email
+        : `${(req.auth!.user.username || req.auth!.user.id).replace(/[^a-zA-Z0-9._-]/g, '')}@chezadm.app`;
+
+    const initResp = await fetch('https://api.paystack.co/transaction/initialize', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${paystackSecret}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        email: senderEmail,
+        amount: amountKes * 100,
+        currency: 'KES',
+        metadata: {
+          senderId: req.auth!.user.id,
+          senderName: req.auth!.user.name,
+          recipientId: recipient.id,
+          recipientName: recipient.name,
+          note,
+        },
+      }),
+    });
+
+    const initData: any = await initResp.json().catch(() => null);
+    if (!initResp.ok || !initData?.status || !initData?.data?.authorization_url) {
+      res.status(502).json({
+        error: initData?.message || 'Unable to initialize Paystack checkout right now.',
+      });
+      return;
+    }
+
+    res.json({
+      configured: true,
+      authorizationUrl: String(initData.data.authorization_url),
+      reference: String(initData.data.reference || ''),
+      amountKes,
+      recipientName: recipient.name,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // Rooms
 app.get('/api/rooms', requireAuth, async (req: AuthenticatedRequest, res, next) => {
   try {
@@ -1172,6 +1256,127 @@ app.patch('/api/rooms/:roomId', requireAuth, async (req: AuthenticatedRequest, r
     const enriched = enrichRoomWithPresence(updated);
     broadcastToRoom(roomId, { type: 'ROOM_UPDATED', room: enriched });
     res.json({ room: enriched });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/rooms/:roomId/extend', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const roomId = String(req.params.roomId || '').trim().toUpperCase();
+    const updated = await extendRoomExpiry(roomId, req.auth!.user.id);
+    if (!updated) {
+      res.status(403).json({ error: 'Only room members can extend expiry' });
+      return;
+    }
+    const enriched = enrichRoomWithPresence(updated);
+    broadcastToRoom(roomId, { type: 'ROOM_UPDATED', room: enriched });
+    const memberIds = await getRoomMemberIds(roomId);
+    for (const memberId of memberIds) {
+      sendToUser(memberId, { type: 'ROOM_UPDATED', room: enriched });
+    }
+    res.json({ room: enriched });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.patch('/api/rooms/:roomId/prefs', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const roomId = String(req.params.roomId || '').trim().toUpperCase();
+    const prefs = await updateUserRoomPrefs(req.auth!.user.id, roomId, {
+      isPinned: typeof req.body?.isPinned === 'boolean' ? req.body.isPinned : undefined,
+      isMuted: typeof req.body?.isMuted === 'boolean' ? req.body.isMuted : undefined,
+      accentColor: typeof req.body?.accentColor === 'string' ? req.body.accentColor : undefined,
+      wallpaper: typeof req.body?.wallpaper === 'string' ? req.body.wallpaper : undefined,
+    });
+    if (!prefs) {
+      res.status(403).json({ error: 'Join the room before updating preferences' });
+      return;
+    }
+    res.json({ roomId, prefs });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/rooms/:roomId/mark-read', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const roomId = String(req.params.roomId || '').trim().toUpperCase();
+    const receipt = await markRoomAsRead(roomId, req.auth!.user.id);
+    if (!receipt) {
+      res.status(403).json({ error: 'Only room members can mark as read' });
+      return;
+    }
+    broadcastToRoom(roomId, { type: 'READ_RECEIPT_UPDATED', roomId, receipt });
+    res.json({ ok: true, receipt });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/rooms/:roomId/mark-unread', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const roomId = String(req.params.roomId || '').trim().toUpperCase();
+    const result = await markRoomAsUnread(roomId, req.auth!.user.id);
+    if (!result) {
+      res.status(403).json({ error: 'Only room members can mark as unread' });
+      return;
+    }
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/rooms/:roomId/messages', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const roomId = String(req.params.roomId || '').trim().toUpperCase();
+    const content = typeof req.body?.content === 'string' ? req.body.content : '';
+    const messageType = typeof req.body?.messageType === 'string' ? req.body.messageType : 'TEXT';
+    const replyTo = typeof req.body?.replyTo === 'string' ? req.body.replyTo : undefined;
+    const isSpoiler = Boolean(req.body?.isSpoiler);
+    const meta = sanitizeMessageMeta(req.body?.meta);
+
+    if (!content.trim() && !meta?.gif && !meta?.file) {
+      res.status(400).json({ error: 'Message content is required' });
+      return;
+    }
+
+    const saved = await createMessage({
+      id: typeof req.body?.id === 'string' ? req.body.id : undefined,
+      roomId,
+      senderId: req.auth!.user.id,
+      senderName: req.auth!.user.name,
+      senderUsername: req.auth!.user.username,
+      content: content.trim() ? content : meta?.gif?.url || meta?.file?.url || '',
+      type: messageType,
+      replyTo,
+      isSpoiler,
+      meta,
+    });
+
+    if (!saved) {
+      res.status(403).json({ error: 'Unable to send message to this chat' });
+      return;
+    }
+
+    broadcastToRoom(roomId, { type: 'CHAT_MESSAGE', message: saved });
+    await markConnectedMembersDelivered(roomId, req.auth!.user.id, saved.timestamp);
+    resolveAndAttachLinkPreview(roomId, saved).catch(() => {});
+
+    const room = await getRoomById(roomId);
+    if (room) {
+      await notifyOffscreenRoomMembers(
+        roomId,
+        room.isDirect ? 'Friend chat' : room.name,
+        saved,
+        req.auth!.user.id
+      );
+      dispatchOfflinePushNotifications(room, saved, req.auth!.user.id).catch(() => {});
+    }
+
+    res.status(201).json({ message: saved });
   } catch (err) {
     next(err);
   }
@@ -1872,18 +2077,34 @@ function updateRoomTypingState(
     if (roomUsers?.size === 0) roomTypingSockets.delete(roomId);
   }
 
-  broadcastToRoom(
+  const typingPayload = {
+    type: 'TYPING_INDICATOR',
     roomId,
-    {
-      type: 'TYPING_INDICATOR',
-      roomId,
-      userId,
-      userName: socketSessions.get(ws)?.userName || '',
-      userUsername: socketSessions.get(ws)?.userUsername || '',
-      isTyping: Boolean(roomTypingSockets.get(roomId)?.get(userId)?.size),
-    },
-    excludeWs
-  );
+    userId,
+    userName: socketSessions.get(ws)?.userName || '',
+    userUsername: socketSessions.get(ws)?.userUsername || '',
+    isTyping: Boolean(roomTypingSockets.get(roomId)?.get(userId)?.size),
+  };
+
+  broadcastToRoom(roomId, typingPayload, excludeWs);
+
+  getRoomMemberIds(roomId)
+    .then((memberIds) => {
+      const serialized = JSON.stringify(typingPayload);
+      for (const memberId of memberIds) {
+        if (memberId === userId) continue;
+        const sockets = userSockets.get(memberId);
+        if (!sockets) continue;
+        for (const client of sockets) {
+          if (client === excludeWs || client.readyState !== WebSocket.OPEN) continue;
+          const session = socketSessions.get(client);
+          if (session && session.roomId !== roomId) {
+            client.send(serialized);
+          }
+        }
+      }
+    })
+    .catch(() => {});
 }
 
 async function markConnectedMembersDelivered(roomId: string, senderId: string, timestamp: number) {
