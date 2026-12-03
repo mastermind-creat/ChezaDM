@@ -37,7 +37,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     steps:
       - name: Check out
@@ -70,6 +70,35 @@ jobs:
       - name: Install Bubblewrap
         run: npm install --global @bubblewrap/cli@1.28.1
 
+      - name: Install Android platform and build tools
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          if [ ! -d "$SDK" ]; then
+            echo "::error::Android SDK not found at $SDK"
+            exit 1
+          fi
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+          echo "Using $SDKMANAGER"
+
+          yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses > /dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK" \
+            "platform-tools" "platforms;android-36" "build-tools;36.1.0"
+
+          # `bubblewrap doctor` validates the SDK path by checking for a `tools/` or
+          # `bin/` folder (AndroidSdkTools.validatePath) -- a layout Google stopped
+          # shipping with cmdline-tools. Everything Bubblewrap actually executes
+          # (zipalign, apksigner, aapt2) lives in build-tools/36.1.0, so an empty
+          # `tools/` is all it takes to satisfy the check.
+          mkdir -p "$SDK/tools"
+
+          ls -l "$SDK/build-tools/36.1.0/zipalign" "$SDK/build-tools/36.1.0/apksigner"
+
       - name: Point Bubblewrap at the preinstalled JDK and Android SDK
         run: |
           node -e '
@@ -82,11 +111,6 @@ jobs:
             );
           '
           bubblewrap doctor
-
-      - name: Install Android platform and build tools
-        run: |
-          yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses > /dev/null
-          sdkmanager --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-36" "build-tools;36.1.0"
 
       - name: Restore signing key
         env:
@@ -108,7 +132,11 @@ jobs:
 
       - name: Regenerate the Gradle project
         working-directory: android-twa
-        run: bubblewrap update --skipVersionUpgrade
+        run: |
+          bubblewrap update --skipVersionUpgrade
+          # Bubblewrap invokes `./gradlew` directly; the template copy loses its
+          # executable bit on some checkouts.
+          chmod +x gradlew
 
       - name: Build and sign
         working-directory: android-twa
