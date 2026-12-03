@@ -8,6 +8,7 @@ import {
   Bot,
   Check,
   CheckCheck,
+  ChevronDown,
   Clock,
   Copy,
   Download,
@@ -272,6 +273,36 @@ function renderTextWithMentions(text: string, isMe: boolean): React.ReactNode {
   return parts;
 }
 
+type CollapsedCallCategory = 'missed' | 'declined';
+
+interface ParsedCallAttempt {
+  msg: Message;
+  call: CallData;
+  category: CollapsedCallCategory;
+}
+
+interface TimelineItem {
+  msg: Message;
+  collapsedCalls?: ParsedCallAttempt[];
+}
+
+function parseCollapsibleCallAttempt(msg: Message): ParsedCallAttempt | null {
+  if (msg.type !== MessageType.CALL || msg.isDeleted) return null;
+  try {
+    const call = JSON.parse(msg.content) as CallData;
+    if (!call || typeof call !== 'object') return null;
+    if (call.outcome === 'missed' || call.outcome === 'busy') {
+      return { msg, call, category: 'missed' };
+    }
+    if (call.outcome === 'declined') {
+      return { msg, call, category: 'declined' };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export const ChatRoom: React.FC = () => {
   const {
     currentRoom,
@@ -338,6 +369,7 @@ export const ChatRoom: React.FC = () => {
   const [messageInfoMsg, setMessageInfoMsg] = useState<Message | null>(null);
   const [forwardMsg, setForwardMsg] = useState<Message | null>(null);
   const [forwardingRoomId, setForwardingRoomId] = useState<string | null>(null);
+  const [expandedCallGroupIds, setExpandedCallGroupIds] = useState<Set<string>>(() => new Set());
   const [nowTick, setNowTick] = useState(() => Date.now());
 
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
@@ -582,8 +614,10 @@ export const ChatRoom: React.FC = () => {
     return resources.length + msgMediaCount;
   }, [resources.length, messages]);
 
+  const isSearchFiltering = Boolean(showSearch && searchQuery.trim());
+
   const displayedMessages = useMemo(() => {
-    if (!showSearch || !searchQuery.trim()) return messages;
+    if (!isSearchFiltering) return messages;
     const q = searchQuery.trim().toLowerCase();
     return messages.filter(
       (m) =>
@@ -594,7 +628,61 @@ export const ChatRoom: React.FC = () => {
           Boolean(m.senderUsername?.toLowerCase().includes(q))
         )
     );
-  }, [messages, showSearch, searchQuery]);
+  }, [messages, isSearchFiltering, searchQuery]);
+
+  const { timelineItems, collapsedCallAnchorMap } = useMemo(() => {
+    const items: TimelineItem[] = [];
+    const anchorMap = new Map<string, string>();
+
+    if (isSearchFiltering) {
+      for (const msg of displayedMessages) {
+        items.push({ msg });
+      }
+      return { timelineItems: items, collapsedCallAnchorMap: anchorMap };
+    }
+
+    for (const msg of displayedMessages) {
+      const attempt = parseCollapsibleCallAttempt(msg);
+      const canJoinGroup = Boolean(attempt && !msg.isPinned && !msg.replyTo);
+      const prevItem = items.length > 0 ? items[items.length - 1] : null;
+      const prevAttempts = prevItem?.collapsedCalls;
+      const prevLast = prevAttempts && prevAttempts.length > 0 ? prevAttempts[prevAttempts.length - 1] : null;
+
+      if (
+        canJoinGroup &&
+        attempt &&
+        prevItem &&
+        prevLast &&
+        !prevLast.msg.isPinned &&
+        !prevLast.msg.replyTo &&
+        Object.keys(prevLast.msg.reactions || {}).length === 0 &&
+        prevLast.msg.senderId === msg.senderId &&
+        prevLast.category === attempt.category &&
+        msg.timestamp - prevLast.msg.timestamp <= 6 * 60 * 60 * 1000 &&
+        new Date(prevLast.msg.timestamp).toDateString() === new Date(msg.timestamp).toDateString()
+      ) {
+        prevAttempts!.push(attempt);
+        prevItem.msg = msg;
+        continue;
+      }
+
+      if (canJoinGroup && attempt) {
+        items.push({ msg, collapsedCalls: [attempt] });
+      } else {
+        items.push({ msg });
+      }
+    }
+
+    for (const item of items) {
+      if (item.collapsedCalls && item.collapsedCalls.length > 1) {
+        for (const attempt of item.collapsedCalls) {
+          anchorMap.set(attempt.msg.id, item.msg.id);
+        }
+      }
+    }
+
+    return { timelineItems: items, collapsedCallAnchorMap: anchorMap };
+  }, [displayedMessages, isSearchFiltering]);
 
   const scrollToBottom = (behavior: ScrollBehavior = 'smooth') => {
     messagesEndRef.current?.scrollIntoView({ behavior });
@@ -638,10 +726,11 @@ export const ChatRoom: React.FC = () => {
   }, [markVisibleMessagesRead]);
 
   const scrollToMessage = (messageId: string) => {
-    const el = document.getElementById(`msg-${messageId}`);
+    const targetId = collapsedCallAnchorMap.get(messageId) || messageId;
+    const el = document.getElementById(`msg-${targetId}`);
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      setHighlightedMsgId(messageId);
+      setHighlightedMsgId(targetId);
       if (highlightTimeoutRef.current) window.clearTimeout(highlightTimeoutRef.current);
       highlightTimeoutRef.current = window.setTimeout(() => setHighlightedMsgId(null), 1800);
     }
@@ -1435,7 +1524,11 @@ export const ChatRoom: React.FC = () => {
     }
   };
 
-  const renderMessageContent = (msg: Message, isMe: boolean) => {
+  const renderMessageContent = (
+    msg: Message,
+    isMe: boolean,
+    collapsedCalls?: ParsedCallAttempt[]
+  ) => {
     if (msg.isDeleted) return <p className="italic opacity-60 text-xs">This message was deleted</p>;
 
     const innerContent = (() => {
@@ -1970,6 +2063,127 @@ export const ChatRoom: React.FC = () => {
         }
         case MessageType.CALL: {
           try {
+            if (collapsedCalls && collapsedCalls.length > 1) {
+              const count = collapsedCalls.length;
+              const category = collapsedCalls[0].category;
+              const isMissed = category === 'missed';
+              const allAudio = collapsedCalls.every((c) => c.call.kind === 'audio');
+              const allVideo = collapsedCalls.every((c) => c.call.kind === 'video');
+              const latestCall = collapsedCalls[collapsedCalls.length - 1].call;
+              const kindWord = allVideo ? 'video ' : allAudio ? 'voice ' : '';
+              const label = isMissed
+                ? isMe
+                  ? `${count} unanswered ${kindWord}calls`
+                  : `${count} missed ${kindWord}calls`
+                : `${count} declined ${kindWord}calls`;
+              const firstTime = new Date(collapsedCalls[0].msg.timestamp).toLocaleTimeString([], {
+                hour: '2-digit',
+                minute: '2-digit',
+              });
+              const lastTime = new Date(msg.timestamp).toLocaleTimeString([], {
+                hour: '2-digit',
+                minute: '2-digit',
+              });
+              const timeRange = firstTime === lastTime ? lastTime : `${firstTime}–${lastTime}`;
+              const groupKey = collapsedCalls[0].msg.id;
+              const isExpanded = expandedCallGroupIds.has(groupKey);
+
+              return (
+                <div className="min-w-[215px] space-y-2">
+                  <div className="flex items-center gap-3">
+                    <div
+                      className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                        isMissed && !isMe
+                          ? 'bg-rose-500/20 text-rose-400'
+                          : 'bg-black/15 text-current'
+                      }`}
+                    >
+                      {isMissed ? (
+                        <PhoneMissed className="w-4 h-4" />
+                      ) : allVideo ? (
+                        <Video className="w-4 h-4" />
+                      ) : (
+                        <PhoneOutgoing className="w-4 h-4" />
+                      )}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <p className="text-xs font-bold truncate">{label}</p>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setExpandedCallGroupIds((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(groupKey)) next.delete(groupKey);
+                            else next.add(groupKey);
+                            return next;
+                          });
+                        }}
+                        aria-expanded={isExpanded}
+                        className="inline-flex items-center gap-1 text-[11px] opacity-80 hover:opacity-100 transition-opacity"
+                      >
+                        <span className="tabular-nums truncate">
+                          {isMissed && !isMe
+                            ? `Tap to call back · ${timeRange}`
+                            : `${category === 'declined' ? 'Declined' : 'No answer'} · ${timeRange}`}
+                        </span>
+                        <ChevronDown
+                          className={`w-3 h-3 shrink-0 transition-transform ${
+                            isExpanded ? 'rotate-180' : ''
+                          }`}
+                        />
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        startCall(latestCall.kind);
+                      }}
+                      className="min-h-[32px] px-2.5 rounded-lg bg-black/15 hover:bg-black/25 text-[11px] font-semibold shrink-0"
+                    >
+                      Call
+                    </button>
+                  </div>
+
+                  {isExpanded && (
+                    <div className="pt-1.5 border-t border-current/15 space-y-1 text-[11px] opacity-85">
+                      {collapsedCalls.map((attempt) => {
+                        const attemptTime = new Date(attempt.msg.timestamp).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        });
+                        const attemptStatus =
+                          attempt.category === 'declined'
+                            ? 'Declined'
+                            : isMe
+                              ? 'Unanswered'
+                              : 'Missed';
+                        return (
+                          <div
+                            key={attempt.msg.id}
+                            className="flex items-center justify-between gap-3 tabular-nums"
+                          >
+                            <span className="inline-flex items-center gap-1.5">
+                              {attempt.call.kind === 'video' ? (
+                                <Video className="w-3 h-3 opacity-80" />
+                              ) : (
+                                <Phone className="w-3 h-3 opacity-80" />
+                              )}
+                              <span>
+                                {attempt.call.kind === 'video' ? 'Video' : 'Voice'} · {attemptStatus}
+                              </span>
+                            </span>
+                            <span className="font-mono text-[10px] opacity-80">{attemptTime}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            }
+
             const call = JSON.parse(msg.content) as CallData;
             const isMissed = call.outcome === 'missed' || call.outcome === 'busy';
             const isDeclined = call.outcome === 'declined';
@@ -2592,7 +2806,8 @@ export const ChatRoom: React.FC = () => {
           </div>
         )}
 
-        {displayedMessages.map((msg, idx) => {
+        {timelineItems.map((item, idx) => {
+          const msg = item.msg;
           if (msg.type === MessageType.SYSTEM) {
             return (
               <div id={`msg-${msg.id}`} key={msg.id} className="flex justify-center py-2">
@@ -2603,8 +2818,8 @@ export const ChatRoom: React.FC = () => {
             );
           }
 
-          const prevMsg = idx > 0 ? displayedMessages[idx - 1] : null;
-          const nextMsg = idx < displayedMessages.length - 1 ? displayedMessages[idx + 1] : null;
+          const prevMsg = idx > 0 ? timelineItems[idx - 1].msg : null;
+          const nextMsg = idx < timelineItems.length - 1 ? timelineItems[idx + 1].msg : null;
           const isSamePrev = Boolean(
             prevMsg &&
               prevMsg.type !== MessageType.SYSTEM &&
@@ -2677,7 +2892,7 @@ export const ChatRoom: React.FC = () => {
           return (
             <motion.div
               id={`msg-${msg.id}`}
-              key={msg.id}
+              key={item.collapsedCalls?.[0]?.msg.id || msg.id}
               initial={shouldAnimateEnter ? { opacity: 0, y: 10, scale: 0.98 } : false}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               transition={{ duration: 0.18, ease: 'easeOut' }}
@@ -2897,7 +3112,7 @@ export const ChatRoom: React.FC = () => {
                   )}
 
                   <div className="relative">
-                    {renderMessageContent(msg, isMe)}
+                    {renderMessageContent(msg, isMe, item.collapsedCalls)}
 
                     {hasFloatingMediaMeta && (
                       <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded-full bg-black/60 backdrop-blur-sm text-white flex items-center gap-1 shadow-sm">
