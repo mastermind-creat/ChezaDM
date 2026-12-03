@@ -8,11 +8,13 @@ import {
   Copy,
   Eye,
   EyeOff,
+  Loader2,
   LogOut,
   Mail,
   MapPin,
   MessageCircle,
   Phone,
+  RefreshCw,
   ShieldCheck,
   Volume2,
   VolumeX,
@@ -26,6 +28,7 @@ import { VIBE_PRESETS } from '../data/funPrompts';
 import { ThemeIcon } from './Icons';
 import { PWAInstallButton } from './PWAInstallButton';
 import { getDefaultAvatarUrl } from '../utils/avatar';
+import { useAppUpdate } from '../utils/appUpdater';
 
 interface SettingsProps {
   onClose: () => void;
@@ -43,6 +46,19 @@ const fileToBase64 = (file: File): Promise<string> => {
 export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
   const { theme, setAppTheme, currentUser, updateUser, upgradeAccount, chatBg, setChatBg, logout, push } = useApp();
   const { prefs, desktopPermission, toggleSound, toggleDesktopAlerts, notify } = useNotifications();
+  const {
+    currentBuildId,
+    currentBuiltAt,
+    latestDeploy,
+    updateAvailable,
+    isChecking,
+    isUpdating,
+    lastCheckedAt,
+    statusMessage,
+    error: updateError,
+    checkForUpdates,
+    applyUpdate,
+  } = useAppUpdate();
   const [profileName, setProfileName] = useState(currentUser?.name || '');
   const [profileUsername, setProfileUsername] = useState(currentUser?.username || '');
   const [profileEmail, setProfileEmail] = useState(currentUser?.email || '');
@@ -503,6 +519,84 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
               </p>
             </div>
             <PWAInstallButton variant="card" />
+          </section>
+
+          {/* App Updates Section */}
+          <section className={`p-4 rounded-2xl ${t.surface} border ${t.border} space-y-3`}>
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className={`text-xs font-semibold ${t.muted}`}>App Updates</h3>
+                <p className={`text-xs mt-1 ${t.muted}`}>
+                  Check if a newer deploy is live and clear cached app assets if your view feels outdated.
+                </p>
+              </div>
+              <span className={`text-[11px] font-mono tabular-nums shrink-0 ${t.muted}`}>
+                {currentBuildId.slice(0, 12)}
+              </span>
+            </div>
+
+            <div className={`text-[11px] ${t.muted} flex flex-wrap items-center gap-x-2 gap-y-1 font-mono tabular-nums`}>
+              <span>
+                Built {new Date(currentBuiltAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+              </span>
+              {lastCheckedAt && (
+                <span>
+                  · Checked {new Date(lastCheckedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                </span>
+              )}
+            </div>
+
+            {statusMessage && (
+              <p
+                className={`text-xs font-medium ${
+                  updateAvailable ? 'text-[#007BFF]' : 'text-emerald-500'
+                }`}
+              >
+                {statusMessage}
+                {updateAvailable && latestDeploy?.buildId ? ` (${latestDeploy.buildId.slice(0, 12)})` : ''}
+              </p>
+            )}
+            {updateError && <p className="text-xs font-medium text-rose-500">{updateError}</p>}
+
+            <div className="flex flex-wrap gap-2">
+              {updateAvailable && (
+                <button
+                  type="button"
+                  disabled={isUpdating}
+                  onClick={() => applyUpdate()}
+                  className="flex-1 min-h-[44px] px-4 py-2.5 rounded-xl bg-[#007BFF] hover:bg-blue-600 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
+                >
+                  {isUpdating ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-4 h-4" />
+                  )}
+                  <span>{isUpdating ? 'Updating...' : 'Install Update & Reload'}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={isChecking || isUpdating}
+                onClick={async () => {
+                  const found = await checkForUpdates();
+                  if (!found) {
+                    notify({
+                      kind: 'success',
+                      title: 'Up to date',
+                      body: 'You are on the latest deployed version of ChezaDM.',
+                      skipInbox: true,
+                    });
+                  }
+                }}
+                className={`${
+                  updateAvailable ? '' : 'w-full'
+                } min-h-[44px] px-4 py-2.5 rounded-xl border ${t.border} ${t.card} ${t.text} hover:border-[#007BFF] text-xs font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-60`}
+              >
+                <RefreshCw className={`w-4 h-4 ${isChecking ? 'animate-spin text-[#007BFF]' : ''}`} />
+                <span>{isChecking ? 'Checking...' : 'Check for Updates'}</span>
+              </button>
+            </div>
           </section>
 
           {/* Visual Theme Section */}

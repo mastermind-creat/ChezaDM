@@ -1,18 +1,61 @@
-import path from 'path';
-import { defineConfig } from 'vite';
+import fs from 'node:fs';
+import path from 'node:path';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
 
+const pkgPath = path.resolve(__dirname, 'package.json');
+let appVersion = '0.0.0';
+try {
+  const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+  if (typeof pkg.version === 'string' && pkg.version.trim()) {
+    appVersion = pkg.version.trim();
+  }
+} catch {
+  // ignore fallback
+}
+
+const gitCommit = (process.env.RENDER_GIT_COMMIT || process.env.SOURCE_VERSION || '')
+  .trim()
+  .slice(0, 8);
+const builtAt = Date.now();
+const buildId =
+  process.env.CHEZADM_DEV_BUILD_ID ||
+  `${appVersion}${gitCommit ? `-${gitCommit}` : ''}-${builtAt.toString(36)}`;
+
+function buildInfoPlugin(): Plugin {
+  return {
+    name: 'chezadm-build-info',
+    closeBundle() {
+      const outDir = path.resolve(__dirname, 'dist');
+      if (!fs.existsSync(outDir)) return;
+      const payload = {
+        buildId,
+        builtAt,
+        version: appVersion,
+        commit: gitCommit || null,
+      };
+      fs.writeFileSync(path.join(outDir, 'build-info.json'), JSON.stringify(payload, null, 2));
+    },
+  };
+}
+
 export default defineConfig(() => {
   return {
+    define: {
+      __APP_BUILD_ID__: JSON.stringify(buildId),
+      __APP_BUILT_AT__: JSON.stringify(builtAt),
+      __APP_VERSION__: JSON.stringify(appVersion),
+    },
     server: {
       port: 3000,
       host: '0.0.0.0',
     },
     plugins: [
       react(),
+      buildInfoPlugin(),
       VitePWA({
-        registerType: 'autoUpdate',
+        registerType: 'prompt',
         includeAssets: [
           'icon.svg',
           'apple-touch-icon.png',
@@ -62,6 +105,7 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           importScripts: ['/push-sw.js'],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,webmanifest}'],

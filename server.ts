@@ -260,6 +260,79 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true, timestamp: Date.now() });
 });
 
+const SERVER_BOOT_TIME = Date.now();
+const DEV_BUILD_ID = `dev-${SERVER_BOOT_TIME.toString(36)}`;
+
+function getDeployedVersionInfo() {
+  let pkgVersion = '0.0.0';
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
+    if (typeof pkg.version === 'string' && pkg.version.trim()) {
+      pkgVersion = pkg.version.trim();
+    }
+  } catch {
+    // ignore fallback
+  }
+
+  const commit = (process.env.RENDER_GIT_COMMIT || process.env.SOURCE_VERSION || '')
+    .trim()
+    .slice(0, 8) || null;
+
+  if (!IS_PROD) {
+    return {
+      buildId: process.env.CHEZADM_DEV_BUILD_ID || DEV_BUILD_ID,
+      builtAt: SERVER_BOOT_TIME,
+      version: pkgVersion,
+      commit,
+      mode: 'development',
+    };
+  }
+
+  const distDir = path.resolve(process.cwd(), 'dist');
+  const buildInfoPath = path.join(distDir, 'build-info.json');
+  try {
+    if (fs.existsSync(buildInfoPath)) {
+      const parsed = JSON.parse(fs.readFileSync(buildInfoPath, 'utf8'));
+      if (parsed && typeof parsed.buildId === 'string') {
+        return {
+          buildId: parsed.buildId,
+          builtAt: Number(parsed.builtAt) || SERVER_BOOT_TIME,
+          version: typeof parsed.version === 'string' ? parsed.version : pkgVersion,
+          commit: typeof parsed.commit === 'string' ? parsed.commit : commit,
+          mode: 'production',
+        };
+      }
+    }
+  } catch {
+    // fallback below
+  }
+
+  const indexPath = path.join(distDir, 'index.html');
+  let indexMtime = SERVER_BOOT_TIME;
+  try {
+    if (fs.existsSync(indexPath)) {
+      indexMtime = Math.round(fs.statSync(indexPath).mtimeMs);
+    }
+  } catch {
+    // ignore
+  }
+
+  return {
+    buildId: `${pkgVersion}${commit ? `-${commit}` : ''}-${indexMtime.toString(36)}`,
+    builtAt: indexMtime,
+    version: pkgVersion,
+    commit,
+    mode: 'production',
+  };
+}
+
+app.get('/api/version', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  res.json(getDeployedVersionInfo());
+});
+
 // Auth & User Profile
 app.post('/api/auth/register', async (req, res, next) => {
   try {
@@ -2742,6 +2815,9 @@ async function startServer() {
   });
 
   if (!IS_PROD) {
+    if (!process.env.CHEZADM_DEV_BUILD_ID) {
+      process.env.CHEZADM_DEV_BUILD_ID = DEV_BUILD_ID;
+    }
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false, ws: false },
@@ -2750,7 +2826,24 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          const baseName = path.basename(filePath);
+          if (
+            filePath.endsWith('.html') ||
+            baseName === 'sw.js' ||
+            baseName === 'registerSW.js' ||
+            filePath.endsWith('.webmanifest') ||
+            baseName === 'build-info.json'
+          ) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      })
+    );
 
     app.use((req, res, next) => {
       if (req.path.startsWith('/api/') || req.path.startsWith('/ws')) {
@@ -2759,6 +2852,7 @@ async function startServer() {
       }
       const indexFile = path.join(distDir, 'index.html');
       if (fs.existsSync(indexFile)) {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.sendFile(indexFile);
       } else {
         res.status(404).send('Not built');

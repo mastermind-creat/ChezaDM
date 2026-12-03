@@ -47,6 +47,7 @@ import { NotificationCenter } from './NotificationCenter';
 import { PWAInstallButton } from './PWAInstallButton';
 import { getDefaultAvatarUrl, resolveAvatarUrl } from '../utils/avatar';
 import { formatLastSeen } from '../utils/presence';
+import { useAppUpdate } from '../utils/appUpdater';
 
 const fileToBase64 = (file: File): Promise<string> => {
   return new Promise((resolve, reject) => {
@@ -115,7 +116,8 @@ export const Home: React.FC = () => {
     connectionError,
     theme,
   } = useApp();
-  const { unreadCount } = useNotifications();
+  const { unreadCount, notify } = useNotifications();
+  const { updateAvailable, isChecking, isUpdating, checkForUpdates, applyUpdate } = useAppUpdate();
 
   const [authMode, setAuthMode] = useState<'register' | 'signin' | 'guest'>('register');
   const [usernameInput, setUsernameInput] = useState('');
@@ -892,13 +894,77 @@ export const Home: React.FC = () => {
         })}
       </nav>
 
-      {/* Bottom: Install & Preferences */}
+      {/* Bottom: Install, Update Check & Preferences */}
       <div className={`p-2 border-t ${t.border} space-y-1 shrink-0`}>
         {!collapsed && (
           <div className="px-1.5 pb-1">
             <PWAInstallButton variant="compact" />
           </div>
         )}
+        <button
+          type="button"
+          disabled={isChecking || isUpdating}
+          onClick={async () => {
+            if (updateAvailable) {
+              await applyUpdate();
+              return;
+            }
+            const found = await checkForUpdates();
+            if (found) {
+              notify({
+                kind: 'info',
+                title: 'Update available',
+                body: 'A newer deploy is ready. Tap Update in the banner or sidebar to reload.',
+                skipInbox: true,
+              });
+            } else {
+              notify({
+                kind: 'success',
+                title: 'Up to date',
+                body: 'ChezaDM is running the latest deploy.',
+                skipInbox: true,
+              });
+            }
+          }}
+          title={updateAvailable ? 'Install new update' : 'Check for updates'}
+          aria-label={updateAvailable ? 'Install new update' : 'Check for updates'}
+          className={`w-full min-h-[44px] flex items-center ${
+            collapsed ? 'justify-center px-0' : 'gap-3 px-2.5'
+          } py-2 rounded-xl ${
+            updateAvailable
+              ? 'bg-[#007BFF]/10 text-[#007BFF] hover:bg-[#007BFF]/15'
+              : `${t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'} ${t.text}`
+          } transition-colors text-left disabled:opacity-60`}
+        >
+          <span
+            className={`relative w-9 h-9 rounded-xl ${
+              updateAvailable ? 'bg-[#007BFF] text-white' : `${t.surface} ${t.muted}`
+            } flex items-center justify-center shrink-0`}
+          >
+            <RefreshCw
+              className={`w-4 h-4 ${isChecking || isUpdating ? 'animate-spin' : ''}`}
+            />
+            {updateAvailable && collapsed && (
+              <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-white" />
+            )}
+          </span>
+          {!collapsed && (
+            <span className="flex-1 min-w-0 flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold truncate whitespace-nowrap">
+                {isUpdating
+                  ? 'Updating...'
+                  : isChecking
+                    ? 'Checking...'
+                    : updateAvailable
+                      ? 'Update ready'
+                      : 'Check for updates'}
+              </span>
+              {updateAvailable && (
+                <span className="w-2 h-2 rounded-full bg-[#007BFF] shrink-0" />
+              )}
+            </span>
+          )}
+        </button>
         <button
           type="button"
           onClick={() => {
@@ -976,12 +1042,20 @@ export const Home: React.FC = () => {
                 setIsRailCollapsed((prev) => !prev);
               }
             }}
-            aria-label="Toggle sidebar menu"
-            className={`min-w-[44px] min-h-[44px] -ml-1.5 flex items-center justify-center rounded-xl ${
+            aria-label={updateAvailable ? 'Toggle sidebar menu (update available)' : 'Toggle sidebar menu'}
+            className={`relative min-w-[44px] min-h-[44px] -ml-1.5 flex items-center justify-center rounded-xl ${
               t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
             } transition-colors ${t.text}`}
           >
             <Menu className="w-5 h-5" />
+            {updateAvailable && (
+              <span
+                aria-hidden="true"
+                className={`md:hidden absolute top-2.5 right-2.5 w-2.5 h-2.5 rounded-full bg-[#007BFF] ring-2 ${
+                  t.isDark ? 'ring-[#131C2E]' : 'ring-white'
+                }`}
+              />
+            )}
           </button>
 
           <h1 className={`text-base font-extrabold tracking-tight whitespace-nowrap ${t.text}`}>
