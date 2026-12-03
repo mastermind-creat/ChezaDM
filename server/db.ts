@@ -389,7 +389,15 @@ export async function initDb(): Promise<void> {
       }
     }
 
-    const { default: Database } = await import('better-sqlite3');
+    // better-sqlite3 is an optional dependency: hosted deploys run on PostgreSQL, so a host whose
+    // Node ABI has no prebuilt binary still installs and boots. Local/preview SQLite mode needs it.
+    const sqliteModule = await import('better-sqlite3').catch(() => null);
+    if (!sqliteModule) {
+      throw new Error(
+        'SQLite mode requires the optional better-sqlite3 package, which is unavailable on this runtime. Set DATABASE_URL to use PostgreSQL or install better-sqlite3 locally.'
+      );
+    }
+    const Database = sqliteModule.default;
     const dbPath = process.env.DATABASE_PATH
       ? path.resolve(process.env.DATABASE_PATH)
       : path.resolve(process.cwd(), 'data', 'chezadm.db');
