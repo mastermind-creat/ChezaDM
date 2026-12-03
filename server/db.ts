@@ -1677,26 +1677,28 @@ export async function attemptJoinRoom(
   await initDb();
   const exec = getDefaultExecutor();
   const cleanId = roomId.trim().toUpperCase();
-  const roomRow = await exec.get(
-    `SELECT r.*, u.name AS creator_name,
-            (SELECT COUNT(*) FROM room_members rm WHERE rm.room_id = r.id) AS member_count,
-            CASE WHEN r.direct_user_a = ? THEN direct_b.id ELSE direct_a.id END AS direct_user_id,
-            CASE WHEN r.direct_user_a = ? THEN direct_b.name ELSE direct_a.name END AS direct_name,
-            CASE WHEN r.direct_user_a = ? THEN direct_b.username ELSE direct_a.username END AS direct_username,
-            CASE WHEN r.direct_user_a = ? THEN direct_b.avatar_url ELSE direct_a.avatar_url END AS direct_avatar_url,
-            CASE WHEN r.direct_user_a = ? THEN direct_b.vibe ELSE direct_a.vibe END AS direct_vibe,
-            CASE WHEN r.direct_user_a = ? THEN direct_b.last_seen ELSE direct_a.last_seen END AS direct_last_seen
-     FROM rooms r
-     LEFT JOIN users u ON u.id = r.created_by
-     LEFT JOIN users direct_a ON direct_a.id = r.direct_user_a
-     LEFT JOIN users direct_b ON direct_b.id = r.direct_user_b
-     WHERE r.id = ?`,
-    [userId, userId, userId, userId, userId, userId, cleanId]
-  );
+  const [roomRow, alreadyMember] = await Promise.all([
+    exec.get(
+      `SELECT r.*, u.name AS creator_name,
+              (SELECT COUNT(*) FROM room_members rm WHERE rm.room_id = r.id) AS member_count,
+              CASE WHEN r.direct_user_a = ? THEN direct_b.id ELSE direct_a.id END AS direct_user_id,
+              CASE WHEN r.direct_user_a = ? THEN direct_b.name ELSE direct_a.name END AS direct_name,
+              CASE WHEN r.direct_user_a = ? THEN direct_b.username ELSE direct_a.username END AS direct_username,
+              CASE WHEN r.direct_user_a = ? THEN direct_b.avatar_url ELSE direct_a.avatar_url END AS direct_avatar_url,
+              CASE WHEN r.direct_user_a = ? THEN direct_b.vibe ELSE direct_a.vibe END AS direct_vibe,
+              CASE WHEN r.direct_user_a = ? THEN direct_b.last_seen ELSE direct_a.last_seen END AS direct_last_seen
+       FROM rooms r
+       LEFT JOIN users u ON u.id = r.created_by
+       LEFT JOIN users direct_a ON direct_a.id = r.direct_user_a
+       LEFT JOIN users direct_b ON direct_b.id = r.direct_user_b
+       WHERE r.id = ?`,
+      [userId, userId, userId, userId, userId, userId, cleanId]
+    ),
+    isRoomMember(cleanId, userId),
+  ]);
   if (!roomRow) return { status: 'NOT_FOUND' };
 
   const room = mapRoomRow(roomRow);
-  const alreadyMember = await isRoomMember(cleanId, userId);
 
   if (room.isDirect && !alreadyMember) return { status: 'NOT_FOUND' };
 
@@ -1716,35 +1718,37 @@ export async function attemptJoinRoom(
     }
   }
 
-  await exec.run(
-    `INSERT INTO room_members (room_id, user_id, joined_at)
-     VALUES (?, ?, ?)
-     ON CONFLICT (room_id, user_id) DO NOTHING`,
-    [cleanId, userId, Date.now()]
-  );
+  if (!alreadyMember) {
+    await exec.run(
+      `INSERT INTO room_members (room_id, user_id, joined_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT (room_id, user_id) DO NOTHING`,
+      [cleanId, userId, Date.now()]
+    );
+  }
 
   const now = Date.now();
-  const messageRows = await exec.all(
-    `SELECT m.*, COALESCE(NULLIF(m.sender_username, ''), u.username, '') AS resolved_sender_username
-     FROM messages m
-     LEFT JOIN users u ON u.id = m.sender_id
-     WHERE m.room_id = ? AND (m.expires_at IS NULL OR m.expires_at > ?)
-     ORDER BY m.timestamp ASC LIMIT 250`,
-    [cleanId, now]
-  );
-
-  const resourceRows = await exec.all(
-    'SELECT * FROM room_resources WHERE room_id = ? ORDER BY created_at DESC LIMIT 100',
-    [cleanId]
-  );
-
   const isAdmin = room.createdBy === userId || room.adminIds.includes(userId);
-  const joinRequestRows = isAdmin
-    ? await exec.all(
-        "SELECT * FROM room_join_requests WHERE room_id = ? AND status = 'PENDING' ORDER BY created_at ASC",
-        [cleanId]
-      )
-    : [];
+  const [messageRows, resourceRows, joinRequestRows] = await Promise.all([
+    exec.all(
+      `SELECT m.*, COALESCE(NULLIF(m.sender_username, ''), u.username, '') AS resolved_sender_username
+       FROM messages m
+       LEFT JOIN users u ON u.id = m.sender_id
+       WHERE m.room_id = ? AND (m.expires_at IS NULL OR m.expires_at > ?)
+       ORDER BY m.timestamp ASC LIMIT 250`,
+      [cleanId, now]
+    ),
+    exec.all(
+      'SELECT * FROM room_resources WHERE room_id = ? ORDER BY created_at DESC LIMIT 100',
+      [cleanId]
+    ),
+    isAdmin
+      ? exec.all(
+          "SELECT * FROM room_join_requests WHERE room_id = ? AND status = 'PENDING' ORDER BY created_at ASC",
+          [cleanId]
+        )
+      : Promise.resolve([]),
+  ]);
 
   return {
     status: 'JOINED',
@@ -2006,37 +2010,41 @@ export async function getRoomWithMessages(
   await initDb();
   const exec = getDefaultExecutor();
   const cleanId = roomId.trim().toUpperCase();
-  if (!(await isRoomMember(cleanId, userId))) return null;
-  const roomRow = await exec.get(
-    `SELECT r.*, u.name AS creator_name,
-            (SELECT COUNT(*) FROM room_members rm WHERE rm.room_id = r.id) AS member_count,
-            CASE WHEN r.direct_user_a = ? THEN direct_b.id ELSE direct_a.id END AS direct_user_id,
-            CASE WHEN r.direct_user_a = ? THEN direct_b.name ELSE direct_a.name END AS direct_name,
-            CASE WHEN r.direct_user_a = ? THEN direct_b.username ELSE direct_a.username END AS direct_username,
-            CASE WHEN r.direct_user_a = ? THEN direct_b.avatar_url ELSE direct_a.avatar_url END AS direct_avatar_url,
-            CASE WHEN r.direct_user_a = ? THEN direct_b.vibe ELSE direct_a.vibe END AS direct_vibe,
-            CASE WHEN r.direct_user_a = ? THEN direct_b.last_seen ELSE direct_a.last_seen END AS direct_last_seen
-     FROM rooms r
-     LEFT JOIN users u ON u.id = r.created_by
-     LEFT JOIN users direct_a ON direct_a.id = r.direct_user_a
-     LEFT JOIN users direct_b ON direct_b.id = r.direct_user_b
-     WHERE r.id = ?`,
-    [userId, userId, userId, userId, userId, userId, cleanId]
-  );
-  if (!roomRow) return null;
+  const [member, roomRow] = await Promise.all([
+    isRoomMember(cleanId, userId),
+    exec.get(
+      `SELECT r.*, u.name AS creator_name,
+              (SELECT COUNT(*) FROM room_members rm WHERE rm.room_id = r.id) AS member_count,
+              CASE WHEN r.direct_user_a = ? THEN direct_b.id ELSE direct_a.id END AS direct_user_id,
+              CASE WHEN r.direct_user_a = ? THEN direct_b.name ELSE direct_a.name END AS direct_name,
+              CASE WHEN r.direct_user_a = ? THEN direct_b.username ELSE direct_a.username END AS direct_username,
+              CASE WHEN r.direct_user_a = ? THEN direct_b.avatar_url ELSE direct_a.avatar_url END AS direct_avatar_url,
+              CASE WHEN r.direct_user_a = ? THEN direct_b.vibe ELSE direct_a.vibe END AS direct_vibe,
+              CASE WHEN r.direct_user_a = ? THEN direct_b.last_seen ELSE direct_a.last_seen END AS direct_last_seen
+       FROM rooms r
+       LEFT JOIN users u ON u.id = r.created_by
+       LEFT JOIN users direct_a ON direct_a.id = r.direct_user_a
+       LEFT JOIN users direct_b ON direct_b.id = r.direct_user_b
+       WHERE r.id = ?`,
+      [userId, userId, userId, userId, userId, userId, cleanId]
+    ),
+  ]);
+  if (!member || !roomRow) return null;
   const now = Date.now();
-  const messageRows = await exec.all(
-    `SELECT m.*, COALESCE(NULLIF(m.sender_username, ''), u.username, '') AS resolved_sender_username
-     FROM messages m
-     LEFT JOIN users u ON u.id = m.sender_id
-     WHERE m.room_id = ? AND (m.expires_at IS NULL OR m.expires_at > ?)
-     ORDER BY m.timestamp ASC LIMIT 250`,
-    [cleanId, now]
-  );
-  const resourceRows = await exec.all(
-    'SELECT * FROM room_resources WHERE room_id = ? ORDER BY created_at DESC LIMIT 100',
-    [cleanId]
-  );
+  const [messageRows, resourceRows] = await Promise.all([
+    exec.all(
+      `SELECT m.*, COALESCE(NULLIF(m.sender_username, ''), u.username, '') AS resolved_sender_username
+       FROM messages m
+       LEFT JOIN users u ON u.id = m.sender_id
+       WHERE m.room_id = ? AND (m.expires_at IS NULL OR m.expires_at > ?)
+       ORDER BY m.timestamp ASC LIMIT 250`,
+      [cleanId, now]
+    ),
+    exec.all(
+      'SELECT * FROM room_resources WHERE room_id = ? ORDER BY created_at DESC LIMIT 100',
+      [cleanId]
+    ),
+  ]);
   return {
     room: { ...mapRoomRow(roomRow), isMember: true },
     messages: messageRows.map(mapMessageRow),

@@ -248,6 +248,7 @@ function renderTextWithMentions(text: string, isMe: boolean): React.ReactNode {
 export const ChatRoom: React.FC = () => {
   const {
     currentRoom,
+    isLoadingRoom,
     recentRooms,
     messages,
     resources,
@@ -1842,12 +1843,17 @@ export const ChatRoom: React.FC = () => {
               )}
             </div>
             <div className={`flex items-center gap-1.5 text-xs ${t.muted}`}>
-              {wsConnected ? (
+              {isLoadingRoom ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#007BFF] shrink-0" />
+              ) : wsConnected ? (
                 <Wifi className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
               ) : (
                 <WifiOff className="w-3.5 h-3.5 text-amber-500 shrink-0" />
               )}
               {(() => {
+                if (isLoadingRoom) {
+                  return <span className="text-[#007BFF] font-medium truncate">Loading messages...</span>;
+                }
                 if (!wsConnected) {
                   return <span className="tabular-nums truncate">Reconnecting...</span>;
                 }
@@ -2120,7 +2126,12 @@ export const ChatRoom: React.FC = () => {
       >
         {displayedMessages.length === 0 && (
           <div className="flex flex-col items-center justify-center h-full animate-pop-in">
-            {searchQuery.trim() ? (
+            {isLoadingRoom ? (
+              <div className={`px-5 py-4 rounded-2xl ${t.card} border ${t.border} shadow-sm flex items-center gap-3`}>
+                <Loader2 className="w-5 h-5 animate-spin text-[#007BFF] shrink-0" />
+                <span className={`text-sm font-medium ${t.text}`}>Loading conversation...</span>
+              </div>
+            ) : searchQuery.trim() ? (
               <p className={`text-sm ${t.muted}`}>No messages match "{searchQuery}".</p>
             ) : currentRoom?.isDirect ? (
               <div className={`p-6 rounded-3xl ${t.card} border ${t.border} text-center shadow-sm max-w-sm w-full`}>

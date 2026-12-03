@@ -119,6 +119,9 @@ interface AppContextType {
   clearConnectionError: () => void;
   refreshRooms: () => Promise<void>;
   refreshFriends: () => Promise<void>;
+  prefetchRoom: (roomId: string) => void;
+  isLoadingRoom: boolean;
+  joiningRoomCode: string | null;
   sendFriendRequest: (username: string) => Promise<void>;
   respondToFriendRequest: (friendId: string, action: 'accept' | 'decline') => Promise<void>;
   openFriendChat: (friendId: string) => Promise<void>;
@@ -257,6 +260,8 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const [wsConnected, setWsConnected] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
+  const [loadingRoomId, setLoadingRoomId] = useState<string | null>(null);
+  const [joiningRoomCode, setJoiningRoomCode] = useState<string | null>(null);
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [theme, setTheme] = useState<ThemeType>('light');
   const [chatBg, setChatBgState] = useState('');
@@ -273,10 +278,33 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
   const currentRoomIdRef = useRef<string | null>(null);
+  const targetRoomIdRef = useRef<string | null>(null);
+  const loadingRoomIdRef = useRef<string | null>(null);
   const currentUserIdRef = useRef<string | null>(null);
   const authTokenRef = useRef<string | null>(null);
   const onlineUsersRef = useRef<OnlineUser[]>([]);
   const activeCallRef = useRef<CallSessionState | null>(null);
+  const recentRoomsRef = useRef<Room[]>([]);
+  const broadcastRoomsRef = useRef<Room[]>([]);
+  const roomCacheRef = useRef<
+    Map<
+      string,
+      {
+        room: Room;
+        messages: Message[];
+        resources: RoomResource[];
+        joinRequests: RoomJoinRequest[];
+        readReceipts: RoomReadReceipt[];
+        members: RoomMemberSummary[];
+        onlineUsers: OnlineUser[];
+        cachedAt: number;
+      }
+    >
+  >(new Map());
+  const prefetchInFlightRef = useRef<Map<string, Promise<void>>>(new Map());
+  const pendingWsJoinRef = useRef<
+    Map<string, Array<{ resolve: () => void; reject: (err: Error) => void }>>
+  >(new Map());
 
   useEffect(() => {
     activeCallRef.current = activeCall;
@@ -288,12 +316,38 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   }, [currentRoom?.id]);
 
   useEffect(() => {
+    loadingRoomIdRef.current = loadingRoomId;
+  }, [loadingRoomId]);
+
+  useEffect(() => {
+    recentRoomsRef.current = recentRooms;
+  }, [recentRooms]);
+
+  useEffect(() => {
+    broadcastRoomsRef.current = broadcastRooms;
+  }, [broadcastRooms]);
+
+  useEffect(() => {
     currentUserIdRef.current = currentUser?.id || null;
   }, [currentUser?.id]);
 
   useEffect(() => {
     authTokenRef.current = authToken;
   }, [authToken]);
+
+  useEffect(() => {
+    if (!currentRoom || loadingRoomId === currentRoom.id) return;
+    roomCacheRef.current.set(currentRoom.id, {
+      room: currentRoom,
+      messages,
+      resources,
+      joinRequests,
+      readReceipts,
+      members: roomMembers,
+      onlineUsers,
+      cachedAt: Date.now(),
+    });
+  }, [currentRoom, messages, resources, joinRequests, readReceipts, roomMembers, onlineUsers, loadingRoomId]);
 
   useEffect(() => {
     const handleOnline = () => {
@@ -431,25 +485,63 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             break;
           }
           case 'ROOM_STATE': {
-            if (data.room) {
-              setCurrentRoom(data.room);
-              setTypingUsers({});
-              setPendingPermissionRoom(null);
-              setUnreadByRoom((prev) => {
-                if (!prev[data.room.id]) return prev;
-                const next = { ...prev };
-                delete next[data.room.id];
-                return next;
+            const stateRoom = data.room as Room | undefined;
+            if (stateRoom) {
+              const incomingMessages = Array.isArray(data.messages) ? (data.messages as Message[]) : [];
+              const incomingReceipts = Array.isArray(data.readReceipts)
+                ? (data.readReceipts as RoomReadReceipt[])
+                : [];
+              const incomingMembers = Array.isArray(data.members)
+                ? (data.members as RoomMemberSummary[])
+                : [];
+              const incomingResources = Array.isArray(data.resources)
+                ? (data.resources as RoomResource[])
+                : [];
+              const incomingJoinRequests = Array.isArray(data.joinRequests)
+                ? (data.joinRequests as RoomJoinRequest[])
+                : [];
+              const incomingOnline = Array.isArray(data.onlineUsers)
+                ? (data.onlineUsers as OnlineUser[])
+                : [];
+
+              roomCacheRef.current.set(stateRoom.id, {
+                room: stateRoom,
+                messages: incomingMessages,
+                resources: incomingResources,
+                joinRequests: incomingJoinRequests,
+                readReceipts: incomingReceipts,
+                members: incomingMembers,
+                onlineUsers: incomingOnline,
+                cachedAt: Date.now(),
               });
-            }
-            if (Array.isArray(data.messages)) setMessages(data.messages);
-            setReadReceipts(Array.isArray(data.readReceipts) ? data.readReceipts : []);
-            if (Array.isArray(data.members)) setRoomMembers(data.members);
-            if (Array.isArray(data.resources)) setResources(data.resources);
-            setJoinRequests(Array.isArray(data.joinRequests) ? data.joinRequests : []);
-            if (Array.isArray(data.onlineUsers)) {
-              onlineUsersRef.current = data.onlineUsers;
-              setOnlineUsers(data.onlineUsers);
+
+              const waiters = pendingWsJoinRef.current.get(stateRoom.id);
+              if (waiters) {
+                pendingWsJoinRef.current.delete(stateRoom.id);
+                waiters.forEach((w) => w.resolve());
+              }
+
+              const intendedRoomId = targetRoomIdRef.current || currentRoomIdRef.current;
+              if (!intendedRoomId || intendedRoomId === stateRoom.id) {
+                setCurrentRoom(stateRoom);
+                setMessages(incomingMessages);
+                setReadReceipts(incomingReceipts);
+                setRoomMembers(incomingMembers);
+                setResources(incomingResources);
+                setJoinRequests(incomingJoinRequests);
+                onlineUsersRef.current = incomingOnline;
+                setOnlineUsers(incomingOnline);
+                setTypingUsers({});
+                setPendingPermissionRoom(null);
+                setLoadingRoomId((prev) => (prev === stateRoom.id ? null : prev));
+                setJoiningRoomCode((prev) => (prev === stateRoom.id ? null : prev));
+                setUnreadByRoom((prev) => {
+                  if (!prev[stateRoom.id]) return prev;
+                  const next = { ...prev };
+                  delete next[stateRoom.id];
+                  return next;
+                });
+              }
             }
             setIsConnecting(false);
             break;
@@ -482,9 +574,12 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           case 'ROOM_ENDED': {
             const endedId = typeof data.roomId === 'string' ? data.roomId : '';
             if (!endedId) break;
+            roomCacheRef.current.delete(endedId);
             setRecentRooms((prev) => prev.filter((r) => r.id !== endedId));
             setBroadcastRooms((prev) => prev.filter((r) => r.id !== endedId));
-            if (currentRoomIdRef.current === endedId) {
+            if (currentRoomIdRef.current === endedId || targetRoomIdRef.current === endedId) {
+              targetRoomIdRef.current = null;
+              setLoadingRoomId(null);
               setCurrentRoom(null);
               setMessages([]);
               setReadReceipts([]);
@@ -608,8 +703,21 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           }
           case 'APPROVAL_REQUIRED': {
             if (data.room) {
+              const reqRoom = data.room as Room;
+              roomCacheRef.current.delete(reqRoom.id);
+              const waiters = pendingWsJoinRef.current.get(reqRoom.id);
+              if (waiters) {
+                pendingWsJoinRef.current.delete(reqRoom.id);
+                waiters.forEach((w) => w.resolve());
+              }
+              if (targetRoomIdRef.current === reqRoom.id || currentRoomIdRef.current === reqRoom.id) {
+                targetRoomIdRef.current = null;
+                setCurrentRoom((prev) => (prev?.id === reqRoom.id ? null : prev));
+                setLoadingRoomId(null);
+                setJoiningRoomCode(null);
+              }
               setPendingPermissionRoom({
-                room: data.room,
+                room: reqRoom,
                 requestStatus: data.requestStatus || 'NONE',
               });
             }
@@ -746,6 +854,13 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           case 'ROOM_NOTIFICATION': {
             const { roomId, roomName, message } = data;
             if (!roomId || !message) return;
+            const cachedEntry = roomCacheRef.current.get(roomId);
+            if (cachedEntry && message.id && !cachedEntry.messages.some((m) => m.id === message.id)) {
+              roomCacheRef.current.set(roomId, {
+                ...cachedEntry,
+                messages: [...cachedEntry.messages, message as Message],
+              });
+            }
             setUnreadByRoom((prev) => ({
               ...prev,
               [roomId]: (prev[roomId] || 0) + 1,
@@ -957,6 +1072,16 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
               setConnectionError(data.error);
               notify({ kind: 'error', title: 'Connection issue', body: data.error });
             }
+            for (const [pendingId, waiters] of pendingWsJoinRef.current.entries()) {
+              pendingWsJoinRef.current.delete(pendingId);
+              if (loadingRoomIdRef.current === pendingId && currentRoomIdRef.current === pendingId) {
+                targetRoomIdRef.current = null;
+                setCurrentRoom(null);
+              }
+              waiters.forEach((w) => w.reject(new Error(data.error || 'Unable to join room')));
+            }
+            setLoadingRoomId(null);
+            setJoiningRoomCode(null);
             setIsConnecting(false);
             break;
           }
@@ -1017,25 +1142,67 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     return () => window.clearInterval(timer);
   }, [messages]);
 
-  const fetchRecentRooms = useCallback(async (token: string | null) => {
-    try {
-      const headers = buildAuthHeaders(token);
-      const [roomsRes, broadcastsRes] = await Promise.all([
-        fetch('/api/rooms', { credentials: 'include', headers }),
-        fetch('/api/rooms/broadcasts', { credentials: 'include', headers }),
-      ]);
-      if (roomsRes.ok) {
-        const data = await roomsRes.json();
-        setRecentRooms(data.rooms || []);
-      }
-      if (broadcastsRes.ok) {
-        const bData = await broadcastsRes.json();
-        setBroadcastRooms(bData.rooms || []);
-      }
-    } catch {
-      // ignore transient errors
-    }
+  const prefetchRoom = useCallback((roomId: string) => {
+    const cleanId = roomId.trim().toUpperCase();
+    if (!cleanId || !currentUserIdRef.current) return;
+    const existing = roomCacheRef.current.get(cleanId);
+    if (existing && Date.now() - existing.cachedAt < 20_000) return;
+    if (prefetchInFlightRef.current.has(cleanId)) return;
+
+    const task = fetch(`/api/rooms/${encodeURIComponent(cleanId)}`, {
+      credentials: 'include',
+      headers: buildAuthHeaders(authTokenRef.current),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!data?.room) return;
+        const prev = roomCacheRef.current.get(cleanId);
+        roomCacheRef.current.set(cleanId, {
+          room: data.room,
+          messages: Array.isArray(data.messages) ? data.messages : prev?.messages || [],
+          resources: Array.isArray(data.resources) ? data.resources : prev?.resources || [],
+          joinRequests: prev?.joinRequests || [],
+          readReceipts: prev?.readReceipts || [],
+          members: prev?.members || [],
+          onlineUsers: prev?.onlineUsers || [],
+          cachedAt: Date.now(),
+        });
+      })
+      .catch(() => {})
+      .finally(() => {
+        prefetchInFlightRef.current.delete(cleanId);
+      });
+
+    prefetchInFlightRef.current.set(cleanId, task);
   }, []);
+
+  const fetchRecentRooms = useCallback(
+    async (token: string | null) => {
+      try {
+        const headers = buildAuthHeaders(token);
+        const [roomsRes, broadcastsRes] = await Promise.all([
+          fetch('/api/rooms', { credentials: 'include', headers }),
+          fetch('/api/rooms/broadcasts', { credentials: 'include', headers }),
+        ]);
+        if (roomsRes.ok) {
+          const data = await roomsRes.json();
+          const roomsList = (data.rooms || []) as Room[];
+          setRecentRooms(roomsList);
+          // Warm up the top few conversations silently so first click feels instantaneous
+          roomsList.slice(0, 4).forEach((room) => {
+            prefetchRoom(room.id);
+          });
+        }
+        if (broadcastsRes.ok) {
+          const bData = await broadcastsRes.json();
+          setBroadcastRooms(bData.rooms || []);
+        }
+      } catch {
+        // ignore transient errors
+      }
+    },
+    [prefetchRoom]
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -1100,6 +1267,14 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   };
 
   const openFriendChat = async (friendId: string) => {
+    const existingDirect = recentRoomsRef.current.find(
+      (room) => room.isDirect && room.directParticipant?.id === friendId
+    );
+    if (existingDirect) {
+      await joinRoom(existingDirect.id);
+      return;
+    }
+
     const res = await fetch(`/api/friends/${encodeURIComponent(friendId)}/chat`, {
       method: 'POST',
       credentials: 'include',
@@ -1108,21 +1283,38 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'Could not open friend chat');
-    setCurrentRoom(data.room);
-    setMessages(Array.isArray(data.messages) ? data.messages : []);
-    setReadReceipts(Array.isArray(data.readReceipts) ? data.readReceipts : []);
-    setRoomMembers(Array.isArray(data.members) ? data.members : []);
-    setResources(Array.isArray(data.resources) ? data.resources : []);
+    const nextRoom = data.room as Room;
+    const nextMessages = Array.isArray(data.messages) ? data.messages : [];
+    const nextReceipts = Array.isArray(data.readReceipts) ? data.readReceipts : [];
+    const nextMembers = Array.isArray(data.members) ? data.members : [];
+    const nextResources = Array.isArray(data.resources) ? data.resources : [];
+    targetRoomIdRef.current = nextRoom.id;
+    roomCacheRef.current.set(nextRoom.id, {
+      room: nextRoom,
+      messages: nextMessages,
+      resources: nextResources,
+      joinRequests: [],
+      readReceipts: nextReceipts,
+      members: nextMembers,
+      onlineUsers: [],
+      cachedAt: Date.now(),
+    });
+    setLoadingRoomId(null);
+    setCurrentRoom(nextRoom);
+    setMessages(nextMessages);
+    setReadReceipts(nextReceipts);
+    setRoomMembers(nextMembers);
+    setResources(nextResources);
     setJoinRequests([]);
     setPendingPermissionRoom(null);
     setUnreadByRoom((prev) => {
-      if (!prev[data.room.id]) return prev;
+      if (!prev[nextRoom.id]) return prev;
       const next = { ...prev };
-      delete next[data.room.id];
+      delete next[nextRoom.id];
       return next;
     });
-    setRecentRooms((prev) => [data.room, ...prev.filter((room) => room.id !== data.room.id)]);
-    sendWs({ type: 'JOIN_ROOM', roomId: data.room.id });
+    setRecentRooms((prev) => [nextRoom, ...prev.filter((room) => room.id !== nextRoom.id)]);
+    sendWs({ type: 'JOIN_ROOM', roomId: nextRoom.id });
   };
 
   const clearPendingPermission = useCallback(() => {
@@ -1270,6 +1462,11 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     } catch {
       // ignore network error on logout
     }
+    roomCacheRef.current.clear();
+    prefetchInFlightRef.current.clear();
+    targetRoomIdRef.current = null;
+    setLoadingRoomId(null);
+    setJoiningRoomCode(null);
     setAuthToken(null);
     setCurrentUser(null);
     setCurrentRoom(null);
@@ -1411,16 +1608,69 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     const cleanId = roomId.trim().toUpperCase();
     if (!cleanId) return;
 
-    setIsConnecting(true);
     setConnectionError(null);
-    try {
+    targetRoomIdRef.current = cleanId;
+
+    const cached = roomCacheRef.current.get(cleanId);
+    const knownInRecent = recentRoomsRef.current.find((r) => r.id === cleanId);
+    const knownInBroadcast = broadcastRoomsRef.current.find((r) => r.id === cleanId);
+    const knownRoom = cached?.room || knownInRecent || knownInBroadcast;
+    const canOptimisticEnter = Boolean(
+      cached ||
+        knownInRecent ||
+        (knownInBroadcast &&
+          (knownInBroadcast.isMember ||
+            !knownInBroadcast.requiresApproval ||
+            knownInBroadcast.requestStatus === 'APPROVED'))
+    );
+
+    if (canOptimisticEnter && knownRoom) {
+      setPendingPermissionRoom(null);
+      setUnreadByRoom((prev) => {
+        if (!prev[cleanId]) return prev;
+        const next = { ...prev };
+        delete next[cleanId];
+        return next;
+      });
+      setCurrentRoom(knownRoom);
+
+      if (cached) {
+        setMessages(cached.messages);
+        setReadReceipts(cached.readReceipts);
+        setRoomMembers(cached.members);
+        setResources(cached.resources);
+        setJoinRequests(cached.joinRequests);
+        onlineUsersRef.current = cached.onlineUsers;
+        setOnlineUsers(cached.onlineUsers);
+        setLoadingRoomId(null);
+      } else {
+        setMessages([]);
+        setReadReceipts([]);
+        setRoomMembers([]);
+        setResources([]);
+        setJoinRequests([]);
+        onlineUsersRef.current = [];
+        setOnlineUsers([]);
+        setLoadingRoomId(cleanId);
+      }
+    } else {
+      setJoiningRoomCode(cleanId);
+    }
+
+    const joinViaHttp = async () => {
       const res = await fetch(`/api/rooms/${encodeURIComponent(cleanId)}/join`, {
         method: 'POST',
         credentials: 'include',
-        headers: buildAuthHeaders(authToken),
+        headers: buildAuthHeaders(authTokenRef.current),
       });
       const data = await res.json();
       if (res.status === 403 && data.requiresPermission && data.room) {
+        roomCacheRef.current.delete(cleanId);
+        if (targetRoomIdRef.current === cleanId) {
+          targetRoomIdRef.current = null;
+          setCurrentRoom((prev) => (prev?.id === cleanId ? null : prev));
+          setLoadingRoomId(null);
+        }
         setPendingPermissionRoom({
           room: data.room,
           requestStatus: data.requestStatus || 'NONE',
@@ -1436,27 +1686,101 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       if (!res.ok) {
         throw new Error(data.error || 'Room not found');
       }
-      setPendingPermissionRoom(null);
-      setCurrentRoom(data.room);
-      setMessages(data.messages || []);
-      setReadReceipts(Array.isArray(data.readReceipts) ? data.readReceipts : []);
-      setRoomMembers(Array.isArray(data.members) ? data.members : []);
-      setResources(data.resources || []);
-      setJoinRequests(Array.isArray(data.joinRequests) ? data.joinRequests : []);
-      setUnreadByRoom((prev) => {
-        if (!prev[data.room.id]) return prev;
-        const next = { ...prev };
-        delete next[data.room.id];
-        return next;
+
+      const joinedRoom = data.room as Room;
+      const joinedMessages = Array.isArray(data.messages) ? (data.messages as Message[]) : [];
+      const joinedReceipts = Array.isArray(data.readReceipts)
+        ? (data.readReceipts as RoomReadReceipt[])
+        : [];
+      const joinedMembers = Array.isArray(data.members)
+        ? (data.members as RoomMemberSummary[])
+        : [];
+      const joinedResources = Array.isArray(data.resources)
+        ? (data.resources as RoomResource[])
+        : [];
+      const joinedRequests = Array.isArray(data.joinRequests)
+        ? (data.joinRequests as RoomJoinRequest[])
+        : [];
+
+      roomCacheRef.current.set(joinedRoom.id, {
+        room: joinedRoom,
+        messages: joinedMessages,
+        resources: joinedResources,
+        joinRequests: joinedRequests,
+        readReceipts: joinedReceipts,
+        members: joinedMembers,
+        onlineUsers: [],
+        cachedAt: Date.now(),
       });
-      setRecentRooms((prev) => [data.room, ...prev.filter((r) => r.id !== data.room.id)]);
-      sendWs({ type: 'JOIN_ROOM', roomId: data.room.id });
+
+      setRecentRooms((prev) => [joinedRoom, ...prev.filter((r) => r.id !== joinedRoom.id)]);
+
+      if (targetRoomIdRef.current === joinedRoom.id) {
+        setPendingPermissionRoom(null);
+        setCurrentRoom(joinedRoom);
+        setMessages(joinedMessages);
+        setReadReceipts(joinedReceipts);
+        setRoomMembers(joinedMembers);
+        setResources(joinedResources);
+        setJoinRequests(joinedRequests);
+        setLoadingRoomId(null);
+        setUnreadByRoom((prev) => {
+          if (!prev[joinedRoom.id]) return prev;
+          const next = { ...prev };
+          delete next[joinedRoom.id];
+          return next;
+        });
+        sendWs({ type: 'JOIN_ROOM', roomId: joinedRoom.id });
+      }
+    };
+
+    try {
+      const wsReady = wsRef.current?.readyState === WebSocket.OPEN && wsConnected;
+      if (wsReady) {
+        await new Promise<void>((resolve, reject) => {
+          const list = pendingWsJoinRef.current.get(cleanId) || [];
+          const entry = { resolve, reject };
+          list.push(entry);
+          pendingWsJoinRef.current.set(cleanId, list);
+
+          const timeoutId = window.setTimeout(() => {
+            const currentWaiters = pendingWsJoinRef.current.get(cleanId);
+            if (!currentWaiters) return;
+            const remaining = currentWaiters.filter((w) => w !== entry);
+            if (remaining.length > 0) pendingWsJoinRef.current.set(cleanId, remaining);
+            else pendingWsJoinRef.current.delete(cleanId);
+            joinViaHttp().then(resolve, reject);
+          }, 3000);
+
+          const origResolve = entry.resolve;
+          const origReject = entry.reject;
+          entry.resolve = () => {
+            window.clearTimeout(timeoutId);
+            origResolve();
+          };
+          entry.reject = (err: Error) => {
+            window.clearTimeout(timeoutId);
+            origReject(err);
+          };
+
+          sendWs({ type: 'JOIN_ROOM', roomId: cleanId });
+        });
+      } else {
+        await joinViaHttp();
+      }
     } catch (err: any) {
       const msg = err?.message || 'Could not find room. Check the code.';
-      setConnectionError(msg);
+      if (targetRoomIdRef.current === cleanId) {
+        targetRoomIdRef.current = null;
+        if (!cached) {
+          setCurrentRoom((prev) => (prev?.id === cleanId ? null : prev));
+        }
+        setLoadingRoomId(null);
+        setConnectionError(msg);
+      }
       notify({ kind: 'error', title: 'Unable to join room', body: msg, skipInbox: true });
     } finally {
-      setIsConnecting(false);
+      setJoiningRoomCode((prev) => (prev === cleanId ? null : prev));
     }
   };
 
@@ -1658,7 +1982,10 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       throw new Error(msg);
     }
 
-    if (currentRoomIdRef.current === targetId) {
+    roomCacheRef.current.delete(targetId);
+    if (currentRoomIdRef.current === targetId || targetRoomIdRef.current === targetId) {
+      targetRoomIdRef.current = null;
+      setLoadingRoomId(null);
       sendWs({ type: 'LEAVE_ROOM' });
       setCurrentRoom(null);
       setMessages([]);
@@ -1682,6 +2009,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   };
 
   const leaveRoom = () => {
+    targetRoomIdRef.current = null;
+    setLoadingRoomId(null);
+    setJoiningRoomCode(null);
     sendWs({ type: 'LEAVE_ROOM' });
     setCurrentRoom(null);
     setMessages([]);
@@ -2297,6 +2627,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         clearConnectionError,
         refreshRooms,
         refreshFriends,
+        prefetchRoom,
+        isLoadingRoom: Boolean(loadingRoomId && loadingRoomId === currentRoom?.id),
+        joiningRoomCode,
         sendFriendRequest,
         respondToFriendRequest,
         openFriendChat,

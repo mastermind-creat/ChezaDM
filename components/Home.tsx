@@ -11,6 +11,7 @@ import {
   EyeOff,
   Hash,
   KeyRound,
+  Loader2,
   Lock,
   Mail,
   MapPin,
@@ -104,6 +105,8 @@ export const Home: React.FC = () => {
     login,
     createRoom,
     joinRoom,
+    prefetchRoom,
+    joiningRoomCode,
     sendFriendRequest,
     respondToFriendRequest,
     openFriendChat,
@@ -227,11 +230,7 @@ export const Home: React.FC = () => {
   }
 
   if (isConnecting && currentUser && !currentRoom) {
-    return (
-      <LoadingScreen
-        message={activeTab === 'join' || activeTab === 'broadcasts' ? 'Joining room...' : 'Creating space...'}
-      />
-    );
+    return <LoadingScreen message="Creating room..." />;
   }
 
   if (!currentUser) {
@@ -1092,6 +1091,9 @@ export const Home: React.FC = () => {
                       <button
                         key={room.id}
                         type="button"
+                        onMouseEnter={() => prefetchRoom(room.id)}
+                        onFocus={() => prefetchRoom(room.id)}
+                        onPointerDown={() => prefetchRoom(room.id)}
                         onClick={() => joinRoom(room.id)}
                         className={`w-full min-h-[68px] px-4 py-3 flex items-center gap-3.5 text-left transition-colors ${
                           isActive
@@ -1586,6 +1588,9 @@ export const Home: React.FC = () => {
                           {canEnterDirectly ? (
                             <button
                               type="button"
+                              onMouseEnter={() => prefetchRoom(room.id)}
+                              onFocus={() => prefetchRoom(room.id)}
+                              onPointerDown={() => prefetchRoom(room.id)}
                               onClick={() => joinRoom(room.id)}
                               className="flex-1 min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
                             >
@@ -1686,11 +1691,20 @@ export const Home: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => joinRoom(joinId)}
-                  disabled={!joinId.trim()}
+                  disabled={!joinId.trim() || Boolean(joiningRoomCode)}
                   className="w-full min-h-[48px] py-3 px-4 bg-[#007BFF] hover:bg-blue-600 text-white font-semibold text-sm rounded-xl disabled:opacity-40 transition-colors flex items-center justify-center gap-2"
                 >
-                  <span>Join Room</span>
-                  <ArrowRight className="w-4 h-4" />
+                  {joiningRoomCode ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Joining...</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>Join Room</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </>
+                  )}
                 </button>
               </div>
 
@@ -1937,8 +1951,12 @@ export const Home: React.FC = () => {
                               }}
                               className="min-h-[40px] px-3 rounded-xl bg-[#007BFF] text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
                             >
-                              <MessageCircle className="w-3.5 h-3.5" />
-                              <span>Chat</span>
+                              {friendBusyId === friend.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <MessageCircle className="w-3.5 h-3.5" />
+                              )}
+                              <span>{friendBusyId === friend.id ? 'Opening' : 'Chat'}</span>
                             </button>
                           </div>
                         ))}
