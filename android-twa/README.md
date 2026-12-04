@@ -72,6 +72,7 @@ $env:NODE_OPTIONS = "--dns-result-order=ipv4first"
 
 # 1. Regenerate the Gradle project from twa-manifest.json (skips the version bump)
 bubblewrap update --skipVersionUpgrade
+node apply-native-notifications.mjs
 
 # 2. Build, sign and package
 bubblewrap build

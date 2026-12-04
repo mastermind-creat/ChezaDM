@@ -1,4 +1,11 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import {
+  hasNativeNotificationBridge,
+  isAndroidShell,
+  openNativeNotificationSettings,
+} from '../utils/androidApp';
+
+const SYS_ALERTS_OPT_OUT_KEY = 'chezadm:sys-alerts-opted-out';
 
 export type NotificationKind =
   | 'message'
@@ -123,8 +130,19 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
   useEffect(() => {
     if (typeof window === 'undefined' || !('Notification' in window)) return;
     const syncPermission = () => {
-      setDesktopPermission(Notification.permission);
+      const next = Notification.permission;
+      setDesktopPermission(next);
+      if (next === 'granted' && isAndroidShell()) {
+        try {
+          if (window.localStorage.getItem(SYS_ALERTS_OPT_OUT_KEY) !== '1') {
+            setPrefs((prev) => (prev.desktopEnabled ? prev : { ...prev, desktopEnabled: true }));
+          }
+        } catch {
+          // ignore
+        }
+      }
     };
+    syncPermission();
     window.addEventListener('focus', syncPermission);
     document.addEventListener('visibilitychange', syncPermission);
     return () => {
@@ -256,10 +274,17 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       setDesktopPermission('unsupported');
       return;
     }
+    try {
+      window.localStorage.removeItem(SYS_ALERTS_OPT_OUT_KEY);
+    } catch {
+      // ignore
+    }
     const result = await Notification.requestPermission();
     setDesktopPermission(result);
     if (result === 'granted') {
       setPrefs((prev) => ({ ...prev, desktopEnabled: true }));
+    } else if (isAndroidShell() && hasNativeNotificationBridge()) {
+      openNativeNotificationSettings(result === 'denied' ? 'settings' : 'prompt');
     }
   }, []);
 
@@ -272,7 +297,16 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       await requestDesktopPermission();
       return;
     }
-    setPrefs((prev) => ({ ...prev, desktopEnabled: !prev.desktopEnabled }));
+    setPrefs((prev) => {
+      const nextEnabled = !prev.desktopEnabled;
+      try {
+        if (nextEnabled) window.localStorage.removeItem(SYS_ALERTS_OPT_OUT_KEY);
+        else window.localStorage.setItem(SYS_ALERTS_OPT_OUT_KEY, '1');
+      } catch {
+        // ignore
+      }
+      return { ...prev, desktopEnabled: nextEnabled };
+    });
   }, [requestDesktopPermission]);
 
   const sendTestNotification = useCallback(async (): Promise<boolean> => {
@@ -286,6 +320,9 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       setDesktopPermission(perm);
     }
     if (perm !== 'granted') {
+      if (isAndroidShell() && hasNativeNotificationBridge()) {
+        openNativeNotificationSettings(perm === 'denied' ? 'settings' : 'prompt');
+      }
       return false;
     }
     setPrefs((prev) => ({ ...prev, desktopEnabled: true }));

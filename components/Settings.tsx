@@ -38,7 +38,12 @@ import { VIBE_PRESETS } from '../data/funPrompts';
 import { ThemeIcon } from './Icons';
 import { PWAInstallButton } from './PWAInstallButton';
 import { getDefaultAvatarUrl } from '../utils/avatar';
-import { ANDROID_RELEASES_URL } from '../utils/androidApp';
+import {
+  ANDROID_RELEASES_URL,
+  hasNativeNotificationBridge,
+  isAndroidShell,
+  openNativeNotificationSettings,
+} from '../utils/androidApp';
 import { triggerHaptic } from '../utils/haptics';
 import { useAppUpdate } from '../utils/appUpdater';
 import { useBackHandler } from '../utils/backNavigation';
@@ -160,6 +165,8 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
 
   const isAndroidBrowser =
     typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
+  const inAndroidApp = isAndroidShell();
+  const hasNativeNotifBridge = hasNativeNotificationBridge();
   const t = THEMES[theme];
 
   const [activeTab, setActiveTab] = useState<SettingsTab>('account');
@@ -342,6 +349,11 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
     setBusyPerm('notifications');
     setPermMessage(null);
     try {
+      if (inAndroidApp && hasNativeNotifBridge && notifState !== 'granted') {
+        openNativeNotificationSettings(notifState === 'denied' ? 'settings' : 'prompt');
+        setPermMessage('Allow ChezaDM notifications in the Android prompt, then return here.');
+        return;
+      }
       await requestDesktopPermission();
       if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
         if (push.isSupported && push.serverConfigured && !push.isSubscribed) {
@@ -349,8 +361,12 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
         }
         triggerHaptic('success');
         setPermMessage('Notifications enabled.');
+      } else if (inAndroidApp) {
+        setPermMessage(
+          'Open Android Settings → Apps → ChezaDM → Notifications to allow notifications, or install the latest APK update.'
+        );
       } else if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'denied') {
-        setPermMessage('Notifications are blocked. Allow them in Android App Info → Notifications or browser Site Settings.');
+        setPermMessage('Notifications are blocked. Allow them in your browser Site Settings.');
       }
       await refreshPermissions();
     } finally {
@@ -409,8 +425,12 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
       } else {
         notify({
           kind: 'error',
-          title: 'Notifications blocked or unavailable',
-          body: 'Allow notifications in Android App Settings or Chrome Site Settings first.',
+          title: inAndroidApp ? 'Enable ChezaDM notifications' : 'Notifications blocked or unavailable',
+          body: inAndroidApp
+            ? hasNativeNotifBridge
+              ? 'Allow ChezaDM notifications in the Android dialog or App Notification Settings.'
+              : 'Open Android Settings → Apps → ChezaDM → Notifications to enable alerts (or install the updated APK).'
+            : 'Allow notifications in your browser Site Settings first.',
           skipInbox: true,
         });
       }
@@ -955,22 +975,30 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                     </div>
                     <p className={`text-[11px] mt-1 leading-relaxed ${t.muted}`}>
                       {notifState === 'granted'
-                        ? 'ChezaDM can post alerts to your notification shade for messages, calls, and @mentions.'
+                        ? 'ChezaDM can post native alerts to your notification shade for messages, calls, and @mentions.'
                         : notifState === 'denied'
-                          ? 'Notifications are blocked at the OS/browser level. Enable them in Android Settings → Apps → ChezaDM → Notifications.'
-                          : 'Grant notification permission so Android can show message and call alerts.'}
+                          ? inAndroidApp
+                            ? 'Notifications are turned off for ChezaDM. Enable them in Android Settings → Apps → ChezaDM → Notifications.'
+                            : 'Notifications are blocked in your browser. Enable them in Site Settings.'
+                          : inAndroidApp
+                            ? 'Grant ChezaDM notification permission so Android delivers native message and call alerts.'
+                            : 'Grant notification permission so system alerts can appear for new messages and calls.'}
                     </p>
                   </div>
                 </div>
 
-                {notifState === 'prompt' && (
+                {notifState !== 'granted' && notifState !== 'unsupported' && (
                   <button
                     type="button"
                     disabled={busyPerm === 'notifications'}
                     onClick={handleRequestNotifications}
                     className="shrink-0 min-h-[36px] px-3 rounded-xl bg-[var(--cheza-accent,#007BFF)] text-white text-xs font-semibold hover:brightness-110 disabled:opacity-50"
                   >
-                    {busyPerm === 'notifications' ? 'Asking...' : 'Allow'}
+                    {busyPerm === 'notifications'
+                      ? 'Opening...'
+                      : notifState === 'denied' && inAndroidApp && hasNativeNotifBridge
+                        ? 'App Settings'
+                        : 'Allow'}
                   </button>
                 )}
               </div>
@@ -1075,15 +1103,31 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
               )}
               {push.error && <p className="text-xs text-rose-500 font-medium px-1">{push.error}</p>}
 
-              <button
-                type="button"
-                disabled={isTestingNotif || notifState === 'unsupported'}
-                onClick={handleSendTestAlert}
-                className={`w-full min-h-[46px] px-4 py-2.5 rounded-2xl border ${t.border} ${t.card} ${t.text} hover:border-[var(--cheza-accent,#007BFF)] text-xs font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-50`}
-              >
-                {isTestingNotif ? <Loader2 className="w-4 h-4 animate-spin" /> : <Bell className="w-4 h-4" />}
-                <span>{isTestingNotif ? 'Sending test notification...' : 'Send Test Notification'}</span>
-              </button>
+              <div className="flex flex-wrap gap-2.5">
+                <button
+                  type="button"
+                  disabled={isTestingNotif || notifState === 'unsupported'}
+                  onClick={handleSendTestAlert}
+                  className={`flex-1 min-h-[46px] px-4 py-2.5 rounded-2xl border ${t.border} ${t.card} ${t.text} hover:border-[var(--cheza-accent,#007BFF)] text-xs font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-50`}
+                >
+                  {isTestingNotif ? <Loader2 className="w-4 h-4 animate-spin" /> : <Bell className="w-4 h-4" />}
+                  <span>{isTestingNotif ? 'Sending test...' : 'Send Test Notification'}</span>
+                </button>
+
+                {inAndroidApp && hasNativeNotifBridge && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      openNativeNotificationSettings('settings');
+                    }}
+                    className={`min-h-[46px] px-4 py-2.5 rounded-2xl border ${t.border} ${t.surface} ${t.text} hover:border-[var(--cheza-accent,#007BFF)] text-xs font-semibold flex items-center justify-center gap-2 transition-colors`}
+                  >
+                    <Smartphone className="w-4 h-4" />
+                    <span>Android Settings</span>
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
@@ -1144,7 +1188,13 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                       onClick={handleRequestNotifications}
                       className="shrink-0 min-h-[38px] px-3.5 rounded-xl bg-[var(--cheza-accent,#007BFF)] text-white text-xs font-semibold hover:brightness-110 disabled:opacity-50"
                     >
-                      {busyPerm === 'notifications' ? '...' : notifState === 'denied' ? 'Retry' : 'Allow'}
+                      {busyPerm === 'notifications'
+                        ? '...'
+                        : notifState === 'denied'
+                          ? inAndroidApp && hasNativeNotifBridge
+                            ? 'Settings'
+                            : 'Retry'
+                          : 'Allow'}
                     </button>
                   )}
                 </div>

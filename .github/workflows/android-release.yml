@@ -155,6 +155,7 @@ jobs:
         working-directory: android-twa
         run: |
           bubblewrap update --skipVersionUpgrade
+          node apply-native-notifications.mjs
           # Bubblewrap invokes `./gradlew` directly; the template copy loses its
           # executable bit on some checkouts.
           chmod +x gradlew

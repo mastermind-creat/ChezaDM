@@ -79,3 +79,29 @@ export function isShellOutdated(latestVersionName: string | null | undefined): b
   if (!VERSION_PATTERN.test(latestVersionName)) return false;
   return compareVersions(latestVersionName, current) > 0;
 }
+
+export const NATIVE_NOTIF_BRIDGE_MIN_VERSION = '1.0.1';
+
+/** True when the installed Android shell includes the native notification bridge (`chezadm://notifications`). */
+export function hasNativeNotificationBridge(): boolean {
+  const current = getShellVersion();
+  if (!current) return false;
+  return compareVersions(current, NATIVE_NOTIF_BRIDGE_MIN_VERSION) >= 0;
+}
+
+/**
+ * Triggers the Android wrapper's native NotificationSettingsActivity to either
+ * present the OS POST_NOTIFICATIONS dialog or open Android App Notification Settings.
+ */
+export function openNativeNotificationSettings(mode: 'prompt' | 'settings' = 'prompt'): boolean {
+  if (typeof document === 'undefined' || !isAndroidShell()) return false;
+  const query = mode === 'settings' ? '?mode=settings' : '';
+  const intentUri = `intent://notifications${query}#Intent;scheme=chezadm;package=com.mastermind.chezadm;end`;
+  const link = document.createElement('a');
+  link.href = intentUri;
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  return true;
+}

@@ -12,7 +12,7 @@
   "navigationDividerColorDark": "#0B111E",
   "backgroundColor": "#0B111E",
   "enableNotifications": true,
-  "startUrl": "/?shell=1.0.0",
+  "startUrl": "/?shell=1.0.1",
   "iconUrl": "https://chezadm.onrender.com/pwa-512x512.png",
   "maskableIconUrl": "https://chezadm.onrender.com/pwa-maskable-512x512.png",
   "splashScreenFadeOutDuration": 300,
@@ -20,8 +20,8 @@
     "path": "C:\\Mastermind\\ChezaDM\\android-twa\\chezadm.keystore",
     "alias": "chezadm"
   },
-  "appVersionName": "1.0.0",
-  "appVersionCode": 1,
+  "appVersionName": "1.0.1",
+  "appVersionCode": 2,
   "shortcuts": [],
   "generatorApp": "bubblewrap-cli",
   "webManifestUrl": "https://chezadm.onrender.com/manifest.webmanifest",
@@ -45,5 +45,5 @@
   "additionalTrustedOrigins": [],
   "retainedBundles": [],
   "displayOverride": [],
-  "appVersion": "1.0.0"
+  "appVersion": "1.0.1"
 }
