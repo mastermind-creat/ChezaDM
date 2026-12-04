@@ -368,6 +368,7 @@ export const ChatRoom: React.FC = () => {
     authToken,
     startCall,
     isRoomAdmin,
+    canApproveRequests,
     joinRequests,
     respondJoinRequest,
     triggerBot,
@@ -770,7 +771,7 @@ export const ChatRoom: React.FC = () => {
         label: 'Room members',
         icon: <Users className="w-4 h-4" />,
         onClick: () => setShowRoomInfo(true),
-        count: isRoomAdmin && joinRequests.length > 0 ? joinRequests.length : undefined,
+        count: canApproveRequests && joinRequests.length > 0 ? joinRequests.length : undefined,
       },
       {
         id: 'mute',
@@ -801,6 +802,7 @@ export const ChatRoom: React.FC = () => {
     resourceBadgeCount,
     activeBotCount,
     isRoomAdmin,
+    canApproveRequests,
     joinRequests.length,
     isRoomMuted,
     currentRoom,
@@ -2942,8 +2944,8 @@ export const ChatRoom: React.FC = () => {
         </div>
       )}
 
-      {/* Pending Join Request Banner (Creator / Admin) */}
-      {isRoomAdmin && joinRequests.length > 0 && currentRoom && (
+      {/* Pending Join Request Banner (Admins or authorized group members) */}
+      {canApproveRequests && joinRequests.length > 0 && currentRoom && (
         <div
           className={`px-4 py-2.5 border-b ${t.border} ${t.surface} z-10 flex flex-wrap items-center justify-between gap-2.5`}
         >

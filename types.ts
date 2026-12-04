@@ -300,6 +300,7 @@ export interface Room {
   theme?: ThemeType;
   isBroadcast?: boolean;
   requiresApproval?: boolean;
+  allowMemberApproval?: boolean;
   broadcastNote?: string;
   onlineCount?: number;
   memberCount?: number;

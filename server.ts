@@ -21,6 +21,7 @@ import {
   deletePushSubscriptionByEndpoint,
   deleteRoomResource,
   deleteSessionByToken,
+  dropEmptyBroadcast,
   dropOutOfRoom,
   editMessage,
   endRoomSession,
@@ -40,6 +41,7 @@ import {
   initDb,
   isPostgresMode,
   isRoomMember,
+  listActiveBroadcastTracking,
   listBroadcastRooms,
   listRoomJoinRequests,
   listRoomMembers,
@@ -64,6 +66,7 @@ import {
   respondToFriendRequest,
   saveCachedLinkPreview,
   sendFriendRequest,
+  setBroadcastEmptySince,
   togglePinMessage,
   toggleReaction,
   toggleSharedTimer,
@@ -977,12 +980,14 @@ app.post('/api/rooms', requireAuth, async (req: AuthenticatedRequest, res, next)
     const isBroadcast = Boolean(req.body?.isBroadcast);
     const requiresApproval =
       typeof req.body?.requiresApproval === 'boolean' ? req.body.requiresApproval : isBroadcast;
+    const allowMemberApproval = Boolean(req.body?.allowMemberApproval);
     const broadcastNote =
       typeof req.body?.broadcastNote === 'string' ? req.body.broadcastNote : '';
 
     const room = await createRoom(req.auth!.user.id, type, name, {
       isBroadcast,
       requiresApproval,
+      allowMemberApproval,
       broadcastNote,
     });
     const members = await listRoomMembers(room.id, req.auth!.user.id);
@@ -1056,7 +1061,12 @@ app.patch('/api/rooms/:roomId/broadcast', requireAuth, async (req: Authenticated
       isBroadcast: typeof req.body?.isBroadcast === 'boolean' ? req.body.isBroadcast : undefined,
       requiresApproval:
         typeof req.body?.requiresApproval === 'boolean' ? req.body.requiresApproval : undefined,
+      allowMemberApproval:
+        typeof req.body?.allowMemberApproval === 'boolean'
+          ? req.body.allowMemberApproval
+          : undefined,
       broadcastNote: typeof req.body?.broadcastNote === 'string' ? req.body.broadcastNote : undefined,
+      hasActiveUsers: getRoomOnlineCount(roomId) > 0,
     });
     if (!updated) {
       res.status(403).json({ error: 'Only the room creator or admins can change broadcast settings' });
@@ -1089,7 +1099,7 @@ app.post('/api/rooms/:roomId/request-join', requireAuth, async (req: Authenticat
       return;
     }
 
-    const notifyTargets = new Set<string>([result.room.createdBy, ...result.room.adminIds]);
+    const notifyTargets = await getJoinRequestApproverIds(result.room);
     for (const targetId of notifyTargets) {
       sendToUser(targetId, {
         type: 'JOIN_REQUEST_RECEIVED',
@@ -1151,7 +1161,7 @@ app.post(
         room: enrichedRoom,
       });
 
-      const notifyTargets = new Set<string>([enrichedRoom.createdBy, ...enrichedRoom.adminIds]);
+      const notifyTargets = await getJoinRequestApproverIds(enrichedRoom);
       for (const targetId of notifyTargets) {
         sendToUser(targetId, {
           type: 'JOIN_REQUEST_HANDLED',
@@ -2120,6 +2130,19 @@ function getRoomOnlineCount(roomId: string): number {
   return getRoomOnlineUsers(roomId).length;
 }
 
+const BROADCAST_EMPTY_TTL_MS = 10 * 60 * 1000;
+
+async function getJoinRequestApproverIds(room: Room): Promise<Set<string>> {
+  const targets = new Set<string>([room.createdBy, ...room.adminIds]);
+  if (room.allowMemberApproval && !room.isDirect) {
+    const memberIds = await getRoomMemberIds(room.id);
+    for (const memberId of memberIds) {
+      targets.add(memberId);
+    }
+  }
+  return targets;
+}
+
 function enrichRoomWithPresence<T extends Room>(room: T): T {
   const onlineCount = getRoomOnlineCount(room.id);
   if (room.isDirect && room.directParticipant) {
@@ -2500,6 +2523,9 @@ function detachSocketFromRoom(ws: WebSocket) {
     }
   }
   session.roomId = null;
+  if (getRoomOnlineCount(roomId) === 0) {
+    setBroadcastEmptySince(roomId, Date.now(), true).catch(() => {});
+  }
   broadcastToRoom(roomId, {
     type: 'PRESENCE_UPDATE',
     roomId,
@@ -2629,6 +2655,9 @@ wss.on('connection', (ws, req) => {
             roomSockets.set(roomId, new Set());
           }
           roomSockets.get(roomId)!.add(ws);
+          if (joined.room.isBroadcast) {
+            setBroadcastEmptySince(roomId, null).catch(() => {});
+          }
 
           const onlineUsers = getRoomOnlineUsers(roomId);
           const readReceipt = await markRoomAsRead(roomId, session.userId);
@@ -3340,6 +3369,41 @@ async function startServer() {
         }
         for (const [roomId, messageIds] of byRoom.entries()) {
           broadcastToRoom(roomId, { type: 'MESSAGES_EXPIRED', roomId, messageIds });
+        }
+      })
+      .catch(() => {});
+
+    listActiveBroadcastTracking()
+      .then(async (activeBroadcasts) => {
+        if (activeBroadcasts.length === 0) return;
+        const now = Date.now();
+        let anyDropped = false;
+        for (const item of activeBroadcasts) {
+          if (getRoomOnlineCount(item.id) > 0) {
+            if (item.broadcastEmptySince !== null) {
+              await setBroadcastEmptySince(item.id, null);
+            }
+            continue;
+          }
+          if (item.broadcastEmptySince === null) {
+            await setBroadcastEmptySince(item.id, now, true);
+            continue;
+          }
+          if (now - item.broadcastEmptySince >= BROADCAST_EMPTY_TTL_MS) {
+            const droppedRoom = await dropEmptyBroadcast(item.id);
+            if (droppedRoom) {
+              anyDropped = true;
+              const enriched = enrichRoomWithPresence(droppedRoom);
+              broadcastToRoom(item.id, { type: 'ROOM_UPDATED', room: enriched });
+              const memberIds = await getRoomMemberIds(item.id);
+              for (const memberId of memberIds) {
+                sendToUser(memberId, { type: 'ROOM_UPDATED', room: enriched });
+              }
+            }
+          }
+        }
+        if (anyDropped) {
+          broadcastToAllAuthenticated({ type: 'DISCOVER_ROOMS_UPDATED' });
         }
       })
       .catch(() => {});

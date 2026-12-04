@@ -207,6 +207,7 @@ export const Home: React.FC = () => {
   const [roomNameInput, setRoomNameInput] = useState('');
   const [broadcastOnCreate, setBroadcastOnCreate] = useState(false);
   const [approvalOnCreate, setApprovalOnCreate] = useState(true);
+  const [memberApprovalOnCreate, setMemberApprovalOnCreate] = useState(false);
   const [broadcastNoteInput, setBroadcastNoteInput] = useState('');
 
   // Permission knock state
@@ -814,6 +815,8 @@ export const Home: React.FC = () => {
   const openCreateRoomModal = (opts: { type: RoomType; broadcast: boolean }) => {
     setCreateRoomType(opts.type);
     setBroadcastOnCreate(opts.broadcast);
+    setApprovalOnCreate(opts.broadcast);
+    setMemberApprovalOnCreate(false);
     setShowMobileDrawer(false);
     setShowQuickActionsSheet(false);
     setShowCreateModal(true);
@@ -835,15 +838,22 @@ export const Home: React.FC = () => {
 
   const handleSubmitCreateModal = (e: React.FormEvent) => {
     e.preventDefault();
+    const allowApprovalSetting = createRoomType === RoomType.GROUP || broadcastOnCreate;
+    const effectiveRequiresApproval = allowApprovalSetting ? approvalOnCreate : false;
     createRoom(createRoomType, {
       name: roomNameInput.trim() || undefined,
       isBroadcast: broadcastOnCreate,
-      requiresApproval: broadcastOnCreate ? approvalOnCreate : false,
+      requiresApproval: effectiveRequiresApproval,
+      allowMemberApproval:
+        createRoomType === RoomType.GROUP && effectiveRequiresApproval
+          ? memberApprovalOnCreate
+          : false,
       broadcastNote: broadcastOnCreate ? broadcastNoteInput.trim() : '',
     });
     setShowCreateModal(false);
     setRoomNameInput('');
     setBroadcastNoteInput('');
+    setMemberApprovalOnCreate(false);
   };
 
   const handleRefreshBroadcasts = async () => {
@@ -868,7 +878,7 @@ export const Home: React.FC = () => {
     }
   };
 
-  const sidebarActions = [
+  const quickActions = [
     {
       id: 'private' as const,
       label: 'New Private Session',
@@ -879,7 +889,7 @@ export const Home: React.FC = () => {
     {
       id: 'group' as const,
       label: 'Create Group',
-      shortHint: 'Multi-member chat & games',
+      shortHint: 'Multi-member chat & permissions',
       icon: Users,
       accent: `bg-emerald-500/15 ${t.isDark ? 'text-emerald-400' : 'text-emerald-600'}`,
     },
@@ -898,6 +908,112 @@ export const Home: React.FC = () => {
       accent: 'bg-rose-500/15 text-rose-500',
     },
   ];
+
+  const unreadChatCount = useMemo(
+    () =>
+      recentRooms.reduce((sum, room) => {
+        const count = unreadByRoom[room.id] ?? room.unreadCount ?? 0;
+        return count > 0 ? sum + 1 : sum;
+      }, 0),
+    [recentRooms, unreadByRoom]
+  );
+
+  const expiringSoonCount = useMemo(
+    () =>
+      recentRooms.filter((room) => {
+        if (room.isBroadcast) return false;
+        const exp = getExpiryStatus(room.expiresAt, nowTick);
+        return exp.remainingMs <= 12 * 60 * 60 * 1000;
+      }).length,
+    [recentRooms, nowTick]
+  );
+
+  const sidebarActions = [
+    {
+      id: 'all-chats' as const,
+      label: 'All Conversations',
+      icon: MessageCircle,
+      accent: 'bg-blue-500/15 text-[var(--cheza-accent,#007BFF)]',
+      active: activeTab === 'main' && chatFilter === 'all',
+      badge: 0,
+    },
+    {
+      id: 'unread-chats' as const,
+      label: 'Unread Chats',
+      icon: MessageSquare,
+      accent: `bg-sky-500/15 ${t.isDark ? 'text-sky-400' : 'text-sky-600'}`,
+      active: activeTab === 'main' && chatFilter === 'unread',
+      badge: unreadChatCount,
+    },
+    {
+      id: 'expiring-chats' as const,
+      label: 'Expiring Soon',
+      icon: Clock,
+      accent: 'bg-amber-500/15 text-amber-500',
+      active: activeTab === 'main' && chatFilter === 'expiring',
+      badge: expiringSoonCount,
+    },
+    {
+      id: 'live-directory' as const,
+      label: 'Live Directory',
+      icon: Radio,
+      accent: 'bg-rose-500/15 text-rose-500',
+      active: activeTab === 'broadcasts',
+      badge: broadcastRooms.length,
+    },
+    {
+      id: 'call-history' as const,
+      label: 'Call History',
+      icon: Phone,
+      accent: `bg-emerald-500/15 ${t.isDark ? 'text-emerald-400' : 'text-emerald-600'}`,
+      active: activeTab === 'calls',
+      badge: unseenMissedCalls,
+    },
+    {
+      id: 'friends-list' as const,
+      label: 'Friends & Requests',
+      icon: UserPlus,
+      accent: `bg-indigo-500/15 ${t.isDark ? 'text-indigo-400' : 'text-indigo-600'}`,
+      active: activeTab === 'friends',
+      badge: incomingFriendRequests.length,
+    },
+    {
+      id: 'inbox-alerts' as const,
+      label: 'Notifications Inbox',
+      icon: Bell,
+      accent: `bg-purple-500/15 ${t.isDark ? 'text-purple-400' : 'text-purple-600'}`,
+      active: false,
+      badge: unreadCount,
+    },
+  ];
+
+  const handleSidebarActionClick = (actionId: (typeof sidebarActions)[number]['id']) => {
+    triggerHaptic('selection');
+    setShowMobileDrawer(false);
+    if (actionId === 'all-chats') {
+      setActiveTab('main');
+      setChatFilter('all');
+    } else if (actionId === 'unread-chats') {
+      setActiveTab('main');
+      setChatFilter('unread');
+    } else if (actionId === 'expiring-chats') {
+      setActiveTab('main');
+      setChatFilter('expiring');
+    } else if (actionId === 'live-directory') {
+      setActiveTab('broadcasts');
+      refreshRooms();
+    } else if (actionId === 'call-history') {
+      setActiveTab('calls');
+      refreshCalls();
+      if (unseenMissedCalls > 0) markCallsSeen();
+    } else if (actionId === 'friends-list') {
+      setActiveTab('friends');
+      setFriendError(null);
+      refreshFriends().catch((err) => setFriendError(err?.message || 'Could not load friends.'));
+    } else if (actionId === 'inbox-alerts') {
+      setShowNotifications(true);
+    }
+  };
 
   const renderSidebarContent = (collapsed: boolean, isMobileDrawer: boolean) => (
     <div className={`flex flex-col h-full ${t.card}`}>
@@ -977,10 +1093,12 @@ export const Home: React.FC = () => {
         </button>
       </div>
 
-      {/* Actions */}
-      <nav aria-label="Workspace actions" className="flex-1 overflow-y-auto p-2 space-y-1">
+      {/* Workspace Navigation */}
+      <nav aria-label="Workspace navigation" className="flex-1 overflow-y-auto p-2 space-y-1">
         {!collapsed && (
-          <p className={`px-2.5 pt-1 pb-1.5 text-[11px] font-semibold ${t.muted}`}>Actions</p>
+          <p className={`px-2.5 pt-1 pb-1.5 text-[11px] font-semibold uppercase tracking-wider ${t.muted}`}>
+            Workspace
+          </p>
         )}
         {sidebarActions.map((action) => {
           const Icon = action.icon;
@@ -988,18 +1106,40 @@ export const Home: React.FC = () => {
             <button
               key={action.id}
               type="button"
-              onClick={() => handleActionClick(action.id)}
+              onClick={() => handleSidebarActionClick(action.id)}
               title={action.label}
               aria-label={action.label}
               className={`w-full min-h-[44px] flex items-center ${
                 collapsed ? 'justify-center px-0' : 'gap-3 px-2.5'
-              } py-2 rounded-xl ${t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'} transition-colors text-left ${t.text}`}
+              } py-2 rounded-xl transition-colors text-left ${
+                action.active
+                  ? 'bg-[var(--cheza-accent-soft,rgba(0,123,255,0.12))] text-[var(--cheza-accent,#007BFF)]'
+                  : `${t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'} ${t.text}`
+              }`}
             >
-              <span className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${action.accent}`}>
+              <span className={`relative w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${action.accent}`}>
                 <Icon className="w-4 h-4" />
+                {collapsed && action.badge > 0 && (
+                  <span
+                    className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full text-white text-[9px] font-bold flex items-center justify-center"
+                    style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
+                  >
+                    {action.badge > 9 ? '9+' : action.badge}
+                  </span>
+                )}
               </span>
               {!collapsed && (
-                <span className="text-xs font-semibold truncate whitespace-nowrap">{action.label}</span>
+                <span className="flex-1 min-w-0 flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold truncate whitespace-nowrap">{action.label}</span>
+                  {action.badge > 0 && (
+                    <span
+                      className="min-w-[20px] h-5 px-1.5 rounded-full text-white text-[10px] font-bold tabular-nums flex items-center justify-center shrink-0"
+                      style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
+                    >
+                      {action.badge > 99 ? '99+' : action.badge}
+                    </span>
+                  )}
+                </span>
               )}
             </button>
           );
@@ -1161,7 +1301,6 @@ export const Home: React.FC = () => {
     { id: 'main' as const, label: 'Chats', icon: MessageCircle, badge: 0 },
     { id: 'calls' as const, label: 'Calls', icon: Phone, badge: unseenMissedCalls },
     { id: 'broadcasts' as const, label: 'Live', icon: Radio, badge: broadcastRooms.length },
-    { id: 'join' as const, label: 'Join', icon: Hash, badge: 0 },
     { id: 'friends' as const, label: 'Friends', icon: UserPlus, badge: incomingFriendRequests.length },
   ];
 
@@ -1908,7 +2047,11 @@ export const Home: React.FC = () => {
                                 {online} online · {members} {members === 1 ? 'member' : 'members'}
                                 {room.creatorName ? ` · by ${room.creatorName}` : ''} ·{' '}
                                 <span className="font-mono">{room.id}</span>
-                                {room.requiresApproval ? ' · Creator approval' : ' · Open'}
+                                {room.requiresApproval
+                                  ? room.allowMemberApproval
+                                    ? ' · Member approval'
+                                    : ' · Admin approval'
+                                  : ' · Open'}
                               </p>
                             </div>
                           </div>
@@ -2068,7 +2211,11 @@ export const Home: React.FC = () => {
                       <ShieldCheck className="w-5 h-5" />
                     </div>
                     <div className="min-w-0">
-                      <h3 className={`text-sm font-bold ${t.text}`}>Creator permission required</h3>
+                      <h3 className={`text-sm font-bold ${t.text}`}>
+                        {pendingPermissionRoom.room.allowMemberApproval
+                          ? 'Member approval required'
+                          : 'Admin approval required'}
+                      </h3>
                       <p className={`text-xs ${t.muted} mt-0.5`}>
                         {pendingPermissionRoom.room.name}
                         {pendingPermissionRoom.room.creatorName
@@ -2384,29 +2531,37 @@ export const Home: React.FC = () => {
           )}
         </div>
 
-        {/* Floating Action Button (bottom-right, above bottom tab bar) */}
+        {/* Restyled Floating Action Button -> Opens Start / Join Quick Actions Sheet */}
         <motion.button
           type="button"
-          whileTap={{ scale: 0.9 }}
+          whileHover={{ scale: 1.05 }}
+          whileTap={{ scale: 0.92 }}
           transition={{ type: 'spring', stiffness: 420, damping: 24 }}
           onClick={() => {
             triggerHaptic('light');
             setShowQuickActionsSheet(true);
           }}
-          aria-label="New conversation or broadcast"
-          title="Quick actions"
-          className="absolute right-4 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-30 w-14 h-14 rounded-2xl text-white shadow-xl flex items-center justify-center hover:opacity-95 transition-opacity"
-          style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
+          aria-label="New conversation, group, or join with code"
+          title="Start or join"
+          className="absolute right-4 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-30 w-14 h-14 rounded-full text-white flex items-center justify-center ring-1 ring-white/25 overflow-hidden group"
+          style={{
+            backgroundColor: 'var(--cheza-accent, #007BFF)',
+            boxShadow: '0 12px 28px -6px var(--cheza-accent-glow, rgba(0, 123, 255, 0.55))',
+          }}
         >
-          <Plus className="w-6 h-6" />
+          <span
+            aria-hidden="true"
+            className="absolute inset-0 bg-gradient-to-br from-white/25 via-transparent to-black/20 pointer-events-none"
+          />
+          <Plus className="relative w-6 h-6 stroke-[2.4] transition-transform duration-200 group-hover:rotate-90" />
         </motion.button>
 
-        {/* Bottom Tab Bar (Chats, Calls, Live, Join, Friends with pill highlight & safe-area-inset-bottom) */}
+        {/* Bottom Tab Bar (Chats, Calls, Live, Friends with pill highlight & safe-area-inset-bottom) */}
         <nav
           aria-label="Main sections"
-          className={`shrink-0 z-20 ${t.card} border-t ${t.border} px-1.5 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]`}
+          className={`shrink-0 z-20 ${t.card} border-t ${t.border} px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]`}
         >
-          <div className="grid grid-cols-5 gap-0.5">
+          <div className="grid grid-cols-4 gap-1">
             {navTabs.map((tab) => {
               const Icon = tab.icon;
               const isActive = activeTab === tab.id;
@@ -2490,8 +2645,11 @@ export const Home: React.FC = () => {
               className={`w-full sm:max-w-md ${t.card} rounded-t-3xl sm:rounded-3xl border ${t.border} shadow-2xl p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))]`}
             >
               <div className={`sm:hidden w-10 h-1.5 ${t.isDark ? 'bg-slate-700' : 'bg-slate-300'} rounded-full mx-auto mb-3`} />
-              <div className="flex items-center justify-between mb-3 px-1">
-                <h2 className={`text-sm font-bold ${t.text}`}>Start or join</h2>
+              <div className="flex items-center justify-between mb-3.5 px-1">
+                <div>
+                  <h2 className={`text-sm font-extrabold tracking-tight ${t.text}`}>Start or join</h2>
+                  <p className={`text-[11px] ${t.muted}`}>Create a room or enter an invite code</p>
+                </div>
                 <button
                   type="button"
                   onClick={() => setShowQuickActionsSheet(false)}
@@ -2505,7 +2663,7 @@ export const Home: React.FC = () => {
               </div>
 
               <div className="grid grid-cols-2 gap-2.5">
-                {sidebarActions.map((action) => {
+                {quickActions.map((action) => {
                   const Icon = action.icon;
                   return (
                     <button
@@ -2515,11 +2673,14 @@ export const Home: React.FC = () => {
                         triggerHaptic('light');
                         handleActionClick(action.id);
                       }}
-                      className={`min-h-[96px] p-3.5 rounded-2xl ${t.surface} border ${t.border} text-left flex flex-col justify-between gap-2 transition-transform active:scale-[0.98]`}
+                      className={`group min-h-[100px] p-3.5 rounded-2xl ${t.surface} border ${t.border} hover:border-[var(--cheza-accent-line,rgba(0,123,255,0.4))] text-left flex flex-col justify-between gap-2.5 transition-all active:scale-[0.98]`}
                     >
-                      <span className={`w-9 h-9 rounded-xl flex items-center justify-center ${action.accent}`}>
-                        <Icon className="w-4 h-4" />
-                      </span>
+                      <div className="flex items-center justify-between w-full">
+                        <span className={`w-9 h-9 rounded-xl flex items-center justify-center ${action.accent}`}>
+                          <Icon className="w-4 h-4" />
+                        </span>
+                        <ArrowRight className={`w-3.5 h-3.5 opacity-0 group-hover:opacity-70 transition-opacity ${t.muted}`} />
+                      </div>
                       <div>
                         <p className={`text-xs font-bold leading-snug ${t.text}`}>{action.label}</p>
                         <p className={`text-[11px] leading-tight mt-0.5 line-clamp-2 ${t.muted}`}>
@@ -2629,7 +2790,11 @@ export const Home: React.FC = () => {
                   <input
                     type="checkbox"
                     checked={broadcastOnCreate}
-                    onChange={(e) => setBroadcastOnCreate(e.target.checked)}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setBroadcastOnCreate(next);
+                      if (next) setApprovalOnCreate(true);
+                    }}
                     className="mt-0.5 w-4 h-4 accent-[var(--cheza-accent,#007BFF)] rounded"
                   />
                   <div className="min-w-0">
@@ -2637,13 +2802,67 @@ export const Home: React.FC = () => {
                       Broadcast active room live
                     </span>
                     <span className={`text-[11px] ${t.muted} block`}>
-                      List this room in the Live directory so others can discover and request to join.
+                      List in Live directory (auto-drops after 10 min with 0 active users while keeping the room).
                     </span>
                   </div>
                 </label>
 
-                {broadcastOnCreate && (
+                {createRoomType === RoomType.GROUP && (
                   <div className={`pt-2.5 border-t ${t.border} space-y-2.5`}>
+                    <p className={`text-[11px] font-semibold ${t.text}`}>Group join permission</p>
+                    <div className={`grid grid-cols-2 gap-1.5 p-1 rounded-xl ${t.card} border ${t.border}`}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic('selection');
+                          setApprovalOnCreate(false);
+                          setMemberApprovalOnCreate(false);
+                        }}
+                        className={`min-h-[36px] px-2 rounded-lg text-[11px] font-semibold transition-colors ${
+                          !approvalOnCreate ? 'text-white shadow-sm' : t.muted
+                        }`}
+                        style={!approvalOnCreate ? { backgroundColor: 'var(--cheza-accent, #007BFF)' } : undefined}
+                      >
+                        Join without approval
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic('selection');
+                          setApprovalOnCreate(true);
+                        }}
+                        className={`min-h-[36px] px-2 rounded-lg text-[11px] font-semibold transition-colors ${
+                          approvalOnCreate ? 'text-white shadow-sm' : t.muted
+                        }`}
+                        style={approvalOnCreate ? { backgroundColor: 'var(--cheza-accent, #007BFF)' } : undefined}
+                      >
+                        Require approval
+                      </button>
+                    </div>
+
+                    {approvalOnCreate && (
+                      <label className="flex items-start gap-3 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={memberApprovalOnCreate}
+                          onChange={(e) => setMemberApprovalOnCreate(e.target.checked)}
+                          className="mt-0.5 w-4 h-4 accent-[var(--cheza-accent,#007BFF)] rounded"
+                        />
+                        <div className="min-w-0">
+                          <span className={`text-xs font-semibold block ${t.text}`}>
+                            Allow group members to approve others
+                          </span>
+                          <span className={`text-[11px] ${t.muted} block`}>
+                            Any current group member can approve new join requests (otherwise admins only).
+                          </span>
+                        </div>
+                      </label>
+                    )}
+                  </div>
+                )}
+
+                {broadcastOnCreate && createRoomType !== RoomType.GROUP && (
+                  <div className={`pt-2.5 border-t ${t.border}`}>
                     <label className="flex items-start gap-3 cursor-pointer select-none">
                       <input
                         type="checkbox"
@@ -2660,16 +2879,18 @@ export const Home: React.FC = () => {
                         </span>
                       </div>
                     </label>
-
-                    <input
-                      type="text"
-                      maxLength={120}
-                      placeholder="Short broadcast note or topic (optional)"
-                      value={broadcastNoteInput}
-                      onChange={(e) => setBroadcastNoteInput(e.target.value)}
-                      className={`w-full px-3.5 py-2 rounded-xl ${t.input} border ${t.border} focus:border-[var(--cheza-accent,#007BFF)] outline-none text-xs font-medium ${t.text}`}
-                    />
                   </div>
+                )}
+
+                {broadcastOnCreate && (
+                  <input
+                    type="text"
+                    maxLength={120}
+                    placeholder="Short broadcast note or topic (optional)"
+                    value={broadcastNoteInput}
+                    onChange={(e) => setBroadcastNoteInput(e.target.value)}
+                    className={`w-full px-3.5 py-2 rounded-xl ${t.input} border ${t.border} focus:border-[var(--cheza-accent,#007BFF)] outline-none text-xs font-medium ${t.text}`}
+                  />
                 )}
               </div>
 

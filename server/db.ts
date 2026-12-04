@@ -196,7 +196,9 @@ export async function initDb(): Promise<void> {
           admin_ids TEXT NOT NULL DEFAULT '[]',
           is_broadcast INTEGER NOT NULL DEFAULT 0,
           requires_approval INTEGER NOT NULL DEFAULT 0,
+          allow_member_approval INTEGER NOT NULL DEFAULT 0,
           broadcast_note TEXT NOT NULL DEFAULT '',
+          broadcast_empty_since BIGINT,
           is_direct INTEGER NOT NULL DEFAULT 0,
           direct_user_a TEXT,
           direct_user_b TEXT,
@@ -346,7 +348,9 @@ export async function initDb(): Promise<void> {
         ALTER TABLE users ALTER COLUMN token_hash DROP NOT NULL;
         ALTER TABLE rooms ADD COLUMN IF NOT EXISTS is_broadcast INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE rooms ADD COLUMN IF NOT EXISTS requires_approval INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE rooms ADD COLUMN IF NOT EXISTS allow_member_approval INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE rooms ADD COLUMN IF NOT EXISTS broadcast_note TEXT NOT NULL DEFAULT '';
+        ALTER TABLE rooms ADD COLUMN IF NOT EXISTS broadcast_empty_since BIGINT;
         ALTER TABLE rooms ADD COLUMN IF NOT EXISTS is_direct INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE rooms ADD COLUMN IF NOT EXISTS direct_user_a TEXT;
         ALTER TABLE rooms ADD COLUMN IF NOT EXISTS direct_user_b TEXT;
@@ -467,7 +471,9 @@ export async function initDb(): Promise<void> {
         admin_ids TEXT NOT NULL DEFAULT '[]',
         is_broadcast INTEGER NOT NULL DEFAULT 0,
         requires_approval INTEGER NOT NULL DEFAULT 0,
+        allow_member_approval INTEGER NOT NULL DEFAULT 0,
         broadcast_note TEXT NOT NULL DEFAULT '',
+        broadcast_empty_since BIGINT,
         is_direct INTEGER NOT NULL DEFAULT 0,
         direct_user_a TEXT,
         direct_user_b TEXT,
@@ -656,8 +662,14 @@ export async function initDb(): Promise<void> {
     if (!roomCols.some((c) => c.name === 'requires_approval')) {
       sqliteDb.exec('ALTER TABLE rooms ADD COLUMN requires_approval INTEGER NOT NULL DEFAULT 0');
     }
+    if (!roomCols.some((c) => c.name === 'allow_member_approval')) {
+      sqliteDb.exec('ALTER TABLE rooms ADD COLUMN allow_member_approval INTEGER NOT NULL DEFAULT 0');
+    }
     if (!roomCols.some((c) => c.name === 'broadcast_note')) {
       sqliteDb.exec("ALTER TABLE rooms ADD COLUMN broadcast_note TEXT NOT NULL DEFAULT ''");
+    }
+    if (!roomCols.some((c) => c.name === 'broadcast_empty_since')) {
+      sqliteDb.exec('ALTER TABLE rooms ADD COLUMN broadcast_empty_since BIGINT');
     }
     if (!roomCols.some((c) => c.name === 'is_direct')) {
       sqliteDb.exec('ALTER TABLE rooms ADD COLUMN is_direct INTEGER NOT NULL DEFAULT 0');
@@ -926,6 +938,7 @@ function mapRoomRow(row: any): Room {
     adminIds,
     isBroadcast: Boolean(row.is_broadcast),
     requiresApproval: Boolean(row.requires_approval),
+    allowMemberApproval: Boolean(row.allow_member_approval),
     broadcastNote: row.broadcast_note || '',
     isDirect: Boolean(row.is_direct),
     directParticipant: row.direct_user_id
@@ -1661,7 +1674,12 @@ export async function createRoom(
   userId: string,
   type: 'PRIVATE' | 'GROUP',
   customName?: string,
-  options?: { isBroadcast?: boolean; requiresApproval?: boolean; broadcastNote?: string }
+  options?: {
+    isBroadcast?: boolean;
+    requiresApproval?: boolean;
+    allowMemberApproval?: boolean;
+    broadcastNote?: string;
+  }
 ): Promise<Room> {
   return withTransaction(async (exec) => {
     const id = await generateUniqueRoomId(exec);
@@ -1682,15 +1700,31 @@ export async function createRoom(
           ? 1
           : 0
         : isBroadcast;
+    const allowMemberApproval =
+      safeType === 'GROUP' && options?.allowMemberApproval ? 1 : 0;
     const broadcastNote =
       typeof options?.broadcastNote === 'string'
         ? options.broadcastNote.trim().slice(0, 120)
         : '';
+    const broadcastEmptySince = isBroadcast ? now : null;
 
     await exec.run(
-      `INSERT INTO rooms (id, name, type, created_by, created_at, expires_at, active_bots, admin_ids, is_broadcast, requires_approval, broadcast_note)
-       VALUES (?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?)`,
-      [id, name, safeType, userId, now, expiresAt, adminIds, isBroadcast, requiresApproval, broadcastNote]
+      `INSERT INTO rooms (id, name, type, created_by, created_at, expires_at, active_bots, admin_ids, is_broadcast, requires_approval, allow_member_approval, broadcast_note, broadcast_empty_since)
+       VALUES (?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        name,
+        safeType,
+        userId,
+        now,
+        expiresAt,
+        adminIds,
+        isBroadcast,
+        requiresApproval,
+        allowMemberApproval,
+        broadcastNote,
+        broadcastEmptySince,
+      ]
     );
 
     await exec.run(
@@ -1789,7 +1823,10 @@ export async function attemptJoinRoom(
   }
 
   const now = Date.now();
-  const isAdmin = room.createdBy === userId || room.adminIds.includes(userId);
+  const canModerateRequests =
+    room.createdBy === userId ||
+    room.adminIds.includes(userId) ||
+    (Boolean(room.allowMemberApproval) && !room.isDirect);
   const [messageRows, resourceRows, joinRequestRows] = await Promise.all([
     exec.all(
       `SELECT m.*, COALESCE(NULLIF(m.sender_username, ''), u.username, '') AS resolved_sender_username
@@ -1803,7 +1840,7 @@ export async function attemptJoinRoom(
       'SELECT * FROM room_resources WHERE room_id = ? ORDER BY created_at DESC LIMIT 100',
       [cleanId]
     ),
-    isAdmin
+    canModerateRequests
       ? exec.all(
           "SELECT * FROM room_join_requests WHERE room_id = ? AND status = 'PENDING' ORDER BY created_at ASC",
           [cleanId]
@@ -2470,10 +2507,65 @@ export async function listBroadcastRooms(userId: string): Promise<Room[]> {
   });
 }
 
+export async function listActiveBroadcastTracking(): Promise<
+  Array<{ id: string; broadcastEmptySince: number | null }>
+> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const rows = await exec.all<{ id: string; broadcast_empty_since: number | string | null }>(
+    'SELECT id, broadcast_empty_since FROM rooms WHERE is_broadcast = 1'
+  );
+  return rows.map((row) => ({
+    id: row.id,
+    broadcastEmptySince:
+      row.broadcast_empty_since !== null && row.broadcast_empty_since !== undefined
+        ? Number(row.broadcast_empty_since)
+        : null,
+  }));
+}
+
+export async function setBroadcastEmptySince(
+  roomId: string,
+  emptySince: number | null,
+  onlyIfNull = false
+): Promise<void> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const cleanId = roomId.trim().toUpperCase();
+  if (onlyIfNull && emptySince !== null) {
+    await exec.run(
+      'UPDATE rooms SET broadcast_empty_since = ? WHERE id = ? AND is_broadcast = 1 AND broadcast_empty_since IS NULL',
+      [emptySince, cleanId]
+    );
+    return;
+  }
+  await exec.run(
+    'UPDATE rooms SET broadcast_empty_since = ? WHERE id = ? AND is_broadcast = 1',
+    [emptySince, cleanId]
+  );
+}
+
+export async function dropEmptyBroadcast(roomId: string): Promise<Room | null> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const cleanId = roomId.trim().toUpperCase();
+  await exec.run(
+    'UPDATE rooms SET is_broadcast = 0, broadcast_empty_since = NULL WHERE id = ? AND is_broadcast = 1',
+    [cleanId]
+  );
+  return getRoomById(cleanId);
+}
+
 export async function updateRoomBroadcast(
   roomId: string,
   userId: string,
-  input: { isBroadcast?: boolean; requiresApproval?: boolean; broadcastNote?: string }
+  input: {
+    isBroadcast?: boolean;
+    requiresApproval?: boolean;
+    allowMemberApproval?: boolean;
+    broadcastNote?: string;
+    hasActiveUsers?: boolean;
+  }
 ): Promise<Room | null> {
   await initDb();
   const exec = getDefaultExecutor();
@@ -2498,14 +2590,31 @@ export async function updateRoomBroadcast(
         ? 1
         : 0
       : roomRow.requires_approval;
+  const nextMemberApproval =
+    room.type === 'GROUP'
+      ? typeof input.allowMemberApproval === 'boolean'
+        ? input.allowMemberApproval
+          ? 1
+          : 0
+        : roomRow.allow_member_approval
+      : 0;
   const nextNote =
     typeof input.broadcastNote === 'string'
       ? input.broadcastNote.trim().slice(0, 120)
       : roomRow.broadcast_note || '';
+  let nextEmptySince: number | null =
+    roomRow.broadcast_empty_since !== null && roomRow.broadcast_empty_since !== undefined
+      ? Number(roomRow.broadcast_empty_since)
+      : null;
+  if (!nextBroadcast) {
+    nextEmptySince = null;
+  } else if (!roomRow.is_broadcast) {
+    nextEmptySince = input.hasActiveUsers ? null : Date.now();
+  }
 
   await exec.run(
-    'UPDATE rooms SET is_broadcast = ?, requires_approval = ?, broadcast_note = ? WHERE id = ?',
-    [nextBroadcast, nextApproval, nextNote, cleanId]
+    'UPDATE rooms SET is_broadcast = ?, requires_approval = ?, allow_member_approval = ?, broadcast_note = ?, broadcast_empty_since = ? WHERE id = ?',
+    [nextBroadcast, nextApproval, nextMemberApproval, nextNote, nextEmptySince, cleanId]
   );
 
   return getRoomById(cleanId);
@@ -2558,6 +2667,24 @@ export async function createJoinRequest(
   };
 }
 
+async function canModerateJoinRequests(
+  exec: SqlExecutor,
+  room: Room,
+  userId: string
+): Promise<boolean> {
+  if (room.createdBy === userId || room.adminIds.includes(userId)) {
+    return true;
+  }
+  if (room.allowMemberApproval && !room.isDirect) {
+    const memberRow = await exec.get(
+      'SELECT 1 AS ok FROM room_members WHERE room_id = ? AND user_id = ?',
+      [room.id, userId]
+    );
+    return Boolean(memberRow);
+  }
+  return false;
+}
+
 export async function listRoomJoinRequests(
   roomId: string,
   userId: string
@@ -2567,7 +2694,7 @@ export async function listRoomJoinRequests(
   const cleanId = roomId.trim().toUpperCase();
   const room = await getRoomById(cleanId);
   if (!room) return null;
-  if (room.createdBy !== userId && !room.adminIds.includes(userId)) {
+  if (!(await canModerateJoinRequests(exec, room, userId))) {
     return null;
   }
   const rows = await exec.all(
@@ -2590,7 +2717,7 @@ export async function respondToJoinRequest(
     const roomRow = await exec.get('SELECT * FROM rooms WHERE id = ?', [cleanId]);
     if (!roomRow) return null;
     const room = mapRoomRow(roomRow);
-    if (room.createdBy !== responderId && !room.adminIds.includes(responderId)) {
+    if (!(await canModerateJoinRequests(exec, room, responderId))) {
       return null;
     }
 

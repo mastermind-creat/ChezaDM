@@ -74,6 +74,7 @@ export interface CreateRoomOptions {
   name?: string;
   isBroadcast?: boolean;
   requiresApproval?: boolean;
+  allowMemberApproval?: boolean;
   broadcastNote?: string;
 }
 
@@ -149,6 +150,7 @@ interface AppContextType {
   updateBroadcastSettings: (input: {
     isBroadcast?: boolean;
     requiresApproval?: boolean;
+    allowMemberApproval?: boolean;
     broadcastNote?: string;
   }) => Promise<void>;
   dropOutRoom: (roomId?: string) => Promise<void>;
@@ -200,6 +202,7 @@ interface AppContextType {
   editImageWithAI: (image: string, prompt: string) => Promise<void>;
   addReaction: (messageId: string, emoji: string) => void;
   isRoomAdmin: boolean;
+  canApproveRequests: boolean;
   isOnline: boolean;
   wsConnected: boolean;
   onlineUsers: OnlineUser[];
@@ -1028,6 +1031,28 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                 if (Array.isArray(data.members)) {
                   setRoomMembers(data.members);
                 }
+                const uid = currentUserIdRef.current;
+                const canMod = Boolean(
+                  uid &&
+                    (incomingRoom.createdBy === uid ||
+                      incomingRoom.adminIds.includes(uid) ||
+                      (incomingRoom.allowMemberApproval && !incomingRoom.isDirect))
+                );
+                if (canMod) {
+                  fetch(`/api/rooms/${encodeURIComponent(incomingRoom.id)}/requests`, {
+                    credentials: 'include',
+                    headers: buildAuthHeaders(authTokenRef.current),
+                  })
+                    .then((r) => (r.ok ? r.json() : null))
+                    .then((reqData) => {
+                      if (reqData && Array.isArray(reqData.requests) && currentRoomIdRef.current === incomingRoom.id) {
+                        setJoinRequests(reqData.requests);
+                      }
+                    })
+                    .catch(() => {});
+                } else {
+                  setJoinRequests([]);
+                }
               }
               setRecentRooms((prev) =>
                 sortRoomsByActivity(
@@ -1050,7 +1075,11 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                 )
               );
               setBroadcastRooms((prev) =>
-                prev.map((r) => (r.id === incomingRoom.id ? incomingRoom : r))
+                incomingRoom.isBroadcast
+                  ? prev.some((r) => r.id === incomingRoom.id)
+                    ? prev.map((r) => (r.id === incomingRoom.id ? incomingRoom : r))
+                    : [incomingRoom, ...prev]
+                  : prev.filter((r) => r.id !== incomingRoom.id)
               );
             }
             break;
@@ -2515,6 +2544,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             typeof options?.requiresApproval === 'boolean'
               ? options.requiresApproval
               : Boolean(options?.isBroadcast),
+          allowMemberApproval: Boolean(options?.allowMemberApproval),
           broadcastNote: options?.broadcastNote?.trim() || '',
         }),
       });
@@ -2829,6 +2859,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const updateBroadcastSettings = async (input: {
     isBroadcast?: boolean;
     requiresApproval?: boolean;
+    allowMemberApproval?: boolean;
     broadcastNote?: string;
   }) => {
     if (!currentUser || !currentRoom) return;
@@ -2840,19 +2871,20 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     });
     const data = await res.json();
     if (!res.ok) {
-      throw new Error(data.error || 'Unable to update broadcast settings');
+      throw new Error(data.error || 'Unable to update room permissions');
     }
     setCurrentRoom(data.room);
     setRecentRooms((prev) => prev.map((r) => (r.id === data.room.id ? data.room : r)));
     fetchRecentRooms(authToken);
+    const entryRule = data.room.requiresApproval
+      ? data.room.allowMemberApproval
+        ? 'Members can approve requests'
+        : 'Admin approval required'
+      : 'Open entry (no approval required)';
     notify({
       kind: 'success',
-      title: data.room.isBroadcast ? 'Room broadcast live' : 'Broadcast paused',
-      body: data.room.isBroadcast
-        ? data.room.requiresApproval
-          ? 'Visible in Live Rooms · Creator permission required'
-          : 'Visible in Live Rooms · Open entry'
-        : 'Room hidden from Live Rooms directory.',
+      title: data.room.isBroadcast ? 'Room settings & broadcast updated' : 'Room permissions updated',
+      body: data.room.isBroadcast ? `Visible in Live Rooms · ${entryRule}` : entryRule,
       skipInbox: true,
     });
   };
@@ -3598,6 +3630,11 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   }, []);
 
   const isRoomAdmin = !!(currentUser && currentRoom && currentRoom.adminIds.includes(currentUser.id));
+  const canApproveRequests = !!(
+    currentUser &&
+    currentRoom &&
+    (isRoomAdmin || (currentRoom.allowMemberApproval && !currentRoom.isDirect))
+  );
   const peers = onlineUsers.filter((u) => u.id !== currentUser?.id).map((u) => u.id);
   const typingUsers = (currentRoom ? typingByRoom[currentRoom.id] : undefined) || {};
 
@@ -3674,6 +3711,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         editImageWithAI,
         addReaction,
         isRoomAdmin,
+        canApproveRequests,
         isOnline,
         wsConnected,
         onlineUsers,

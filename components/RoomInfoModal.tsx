@@ -24,7 +24,7 @@ import { ACCENT_THEMES, CHAT_BGS, THEMES } from '../constants';
 import { getDefaultAvatarUrl } from '../utils/avatar';
 import { formatLastSeen } from '../utils/presence';
 import { triggerHaptic } from '../utils/haptics';
-import { MessageType, TriviaData } from '../types';
+import { MessageType, RoomType, TriviaData } from '../types';
 
 interface RoomInfoModalProps {
   onClose: () => void;
@@ -40,6 +40,7 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
     messages,
     joinRequests,
     isRoomAdmin,
+    canApproveRequests,
     renameCurrentRoom,
     updateBroadcastSettings,
     respondJoinRequest,
@@ -67,9 +68,12 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
   const [confirmEndSession, setConfirmEndSession] = useState(false);
   const [endingSession, setEndingSession] = useState(false);
 
-  // Broadcast controls state
+  // Broadcast & Group permissions state
   const [isBroadcast, setIsBroadcast] = useState(Boolean(currentRoom?.isBroadcast));
   const [requiresApproval, setRequiresApproval] = useState(Boolean(currentRoom?.requiresApproval));
+  const [allowMemberApproval, setAllowMemberApproval] = useState(
+    Boolean(currentRoom?.allowMemberApproval)
+  );
   const [broadcastNote, setBroadcastNote] = useState(currentRoom?.broadcastNote || '');
   const [savingBroadcast, setSavingBroadcast] = useState(false);
   const [handlingRequestId, setHandlingRequestId] = useState<string | null>(null);
@@ -82,6 +86,7 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
     setNameInput(currentRoom.name);
     setIsBroadcast(Boolean(currentRoom.isBroadcast));
     setRequiresApproval(Boolean(currentRoom.requiresApproval));
+    setAllowMemberApproval(Boolean(currentRoom.allowMemberApproval));
     setBroadcastNote(currentRoom.broadcastNote || '');
     setConfirmEndSession(false);
     setMemberActionMsg(null);
@@ -153,7 +158,8 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
   const handleSaveBroadcast = async (
     nextBroadcast = isBroadcast,
     nextApproval = requiresApproval,
-    nextNote = broadcastNote
+    nextNote = broadcastNote,
+    nextMemberApproval = allowMemberApproval
   ) => {
     setSavingBroadcast(true);
     setError(null);
@@ -161,10 +167,11 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
       await updateBroadcastSettings({
         isBroadcast: nextBroadcast,
         requiresApproval: nextApproval,
+        allowMemberApproval: nextMemberApproval,
         broadcastNote: nextNote,
       });
     } catch (err: any) {
-      setError(err?.message || 'Unable to update broadcast settings');
+      setError(err?.message || 'Unable to update room permissions');
     } finally {
       setSavingBroadcast(false);
     }
@@ -455,8 +462,8 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
             </div>
           </div>
 
-          {/* Pending Join Requests (Creator / Admin) */}
-          {isRoomAdmin && joinRequests.length > 0 && (
+          {/* Pending Join Requests (Admins or approved group members) */}
+          {canApproveRequests && joinRequests.length > 0 && (
             <div className={`p-4 rounded-2xl ${t.surface} border border-[var(--cheza-accent-line)] space-y-3`}>
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
@@ -519,12 +526,16 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
             </div>
           )}
 
-          {/* Broadcast & Entry Control (Admin) */}
+          {/* Broadcast & Group Entry Permissions (Admin) */}
           {isRoomAdmin && !currentRoom.isDirect && (
-            <div className={`p-4 rounded-2xl ${t.surface} border ${t.border} space-y-3`}>
+            <div className={`p-4 rounded-2xl ${t.surface} border ${t.border} space-y-3.5`}>
               <div className="flex items-center gap-2">
                 <Radio className="w-4 h-4 text-[var(--cheza-accent,#007BFF)]" />
-                <p className={`text-xs font-bold ${t.text}`}>Broadcast & entry control</p>
+                <p className={`text-xs font-bold ${t.text}`}>
+                  {currentRoom.type === RoomType.GROUP
+                    ? 'Group permissions & live broadcast'
+                    : 'Broadcast & entry control'}
+                </p>
               </div>
 
               <label className="flex items-start gap-3 cursor-pointer select-none">
@@ -536,7 +547,7 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
                     setIsBroadcast(checked);
                     const nextApproval = checked ? requiresApproval || true : requiresApproval;
                     if (checked && !requiresApproval) setRequiresApproval(true);
-                    handleSaveBroadcast(checked, nextApproval, broadcastNote);
+                    handleSaveBroadcast(checked, nextApproval, broadcastNote, allowMemberApproval);
                   }}
                   className="mt-0.5 w-4 h-4 accent-[var(--cheza-accent,#007BFF)] rounded"
                 />
@@ -545,32 +556,80 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
                     Broadcast room live
                   </span>
                   <span className={`text-[11px] ${t.muted} block`}>
-                    Show this active room in the Live directory for others to find
+                    Show in Live directory (auto-drops after 10 min with 0 active users while keeping the room)
                   </span>
                 </div>
               </label>
 
-              <label className="flex items-start gap-3 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={requiresApproval}
-                  onChange={(e) => {
-                    const checked = e.target.checked;
-                    setRequiresApproval(checked);
-                    handleSaveBroadcast(isBroadcast, checked, broadcastNote);
-                  }}
-                  className="mt-0.5 w-4 h-4 accent-[var(--cheza-accent,#007BFF)] rounded"
-                />
-                <div className="min-w-0">
-                  <span className={`text-xs font-semibold flex items-center gap-1.5 ${t.text}`}>
-                    <ShieldCheck className="w-3.5 h-3.5 text-[var(--cheza-accent,#007BFF)]" />
-                    <span>Require creator permission to join</span>
-                  </span>
-                  <span className={`text-[11px] ${t.muted} block`}>
-                    New members or dropped-out users must request approval first
-                  </span>
+              <div className={`pt-2.5 border-t ${t.border} space-y-2`}>
+                <p className={`text-[11px] font-semibold flex items-center gap-1.5 ${t.text}`}>
+                  <ShieldCheck className="w-3.5 h-3.5 text-[var(--cheza-accent,#007BFF)]" />
+                  <span>Who can join this {currentRoom.type === RoomType.GROUP ? 'group' : 'room'}</span>
+                </p>
+
+                <div className={`grid grid-cols-2 gap-1.5 p-1 rounded-xl ${t.card} border ${t.border}`}>
+                  <button
+                    type="button"
+                    disabled={savingBroadcast}
+                    onClick={() => {
+                      triggerHaptic('selection');
+                      setRequiresApproval(false);
+                      setAllowMemberApproval(false);
+                      handleSaveBroadcast(isBroadcast, false, broadcastNote, false);
+                    }}
+                    className={`min-h-[36px] px-2.5 rounded-lg text-[11px] font-semibold transition-colors ${
+                      !requiresApproval
+                        ? 'text-white shadow-sm'
+                        : `${t.muted} hover:opacity-85`
+                    }`}
+                    style={!requiresApproval ? { backgroundColor: 'var(--cheza-accent, #007BFF)' } : undefined}
+                  >
+                    Join without approval
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingBroadcast}
+                    onClick={() => {
+                      triggerHaptic('selection');
+                      setRequiresApproval(true);
+                      handleSaveBroadcast(isBroadcast, true, broadcastNote, allowMemberApproval);
+                    }}
+                    className={`min-h-[36px] px-2.5 rounded-lg text-[11px] font-semibold transition-colors ${
+                      requiresApproval
+                        ? 'text-white shadow-sm'
+                        : `${t.muted} hover:opacity-85`
+                    }`}
+                    style={requiresApproval ? { backgroundColor: 'var(--cheza-accent, #007BFF)' } : undefined}
+                  >
+                    Require approval
+                  </button>
                 </div>
-              </label>
+
+                {requiresApproval && currentRoom.type === RoomType.GROUP && (
+                  <label className="flex items-start gap-3 cursor-pointer select-none pt-1">
+                    <input
+                      type="checkbox"
+                      checked={allowMemberApproval}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setAllowMemberApproval(checked);
+                        handleSaveBroadcast(isBroadcast, requiresApproval, broadcastNote, checked);
+                      }}
+                      className="mt-0.5 w-4 h-4 accent-[var(--cheza-accent,#007BFF)] rounded"
+                    />
+                    <div className="min-w-0">
+                      <span className={`text-xs font-semibold block ${t.text}`}>
+                        Allow group members to approve others
+                      </span>
+                      <span className={`text-[11px] ${t.muted} block`}>
+                        {allowMemberApproval
+                          ? 'Any current group member can approve or decline join requests'
+                          : 'Only group admins can approve or decline join requests'}
+                      </span>
+                    </div>
+                  </label>
+                )}
+              </div>
 
               {isBroadcast && (
                 <div className="flex gap-2 pt-1">
@@ -585,7 +644,9 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
                   <button
                     type="button"
                     disabled={savingBroadcast}
-                    onClick={() => handleSaveBroadcast(isBroadcast, requiresApproval, broadcastNote)}
+                    onClick={() =>
+                      handleSaveBroadcast(isBroadcast, requiresApproval, broadcastNote, allowMemberApproval)
+                    }
                     className="min-h-[38px] px-3.5 rounded-xl bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white text-xs font-semibold disabled:opacity-50"
                   >
                     {savingBroadcast ? 'Saving' : 'Save'}
