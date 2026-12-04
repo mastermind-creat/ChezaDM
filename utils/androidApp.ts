@@ -65,7 +65,21 @@ export function getShellVersion(): string | null {
   return cachedShellVersion;
 }
 
-/** True when the page is displaying inside the Android wrapper. */
+/** True when the page is running inside the standalone ChezaDM Android APK (not a Chrome WebAPK). */
+export function isStandaloneAndroidApk(): boolean {
+  return Boolean(getShellVersion());
+}
+
+/** True when the page was opened via Chrome's "Add to Home screen" WebAPK rather than the standalone APK. */
+export function isChromeWebApk(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (getShellVersion()) return false;
+  return Boolean(
+    document.referrer && document.referrer.startsWith('android-app://org.chromium.webapk')
+  );
+}
+
+/** True when the page is displaying inside any Android TWA/WebAPK wrapper. */
 export function isAndroidShell(): boolean {
   if (typeof window === 'undefined') return false;
   if (getShellVersion()) return true;

@@ -39,9 +39,11 @@ import { ThemeIcon } from './Icons';
 import { PWAInstallButton } from './PWAInstallButton';
 import { getDefaultAvatarUrl } from '../utils/avatar';
 import {
+  ANDROID_APK_URL,
   ANDROID_RELEASES_URL,
   hasNativeNotificationBridge,
   isAndroidShell,
+  isChromeWebApk,
   openNativeNotificationSettings,
 } from '../utils/androidApp';
 import { triggerHaptic } from '../utils/haptics';
@@ -166,6 +168,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
   const isAndroidBrowser =
     typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
   const inAndroidApp = isAndroidShell();
+  const inChromeWebApk = isChromeWebApk();
   const hasNativeNotifBridge = hasNativeNotificationBridge();
   const t = THEMES[theme];
 
@@ -1128,6 +1131,26 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                   </button>
                 )}
               </div>
+
+              {inChromeWebApk && (
+                <div className={`p-3.5 rounded-2xl border border-amber-500/30 bg-amber-500/10 space-y-2`}>
+                  <p className={`text-xs font-bold ${t.text}`}>
+                    Running Chrome Web Shortcut
+                  </p>
+                  <p className={`text-[11px] leading-relaxed ${t.muted}`}>
+                    This icon was installed from Chrome, so notifications depend on Chrome&apos;s site permission. Use the standalone ChezaDM Android APK for native app notifications.
+                  </p>
+                  <a
+                    href={ANDROID_APK_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--cheza-accent,#007BFF)] hover:underline"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download standalone ChezaDM APK</span>
+                  </a>
+                </div>
+              )}
             </div>
           )}
 
