@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import {
   AlertCircle,
   Bell,
@@ -25,7 +25,7 @@ interface NotificationCenterProps {
 const NotificationIcon: React.FC<{ kind: AppNotification['kind'] }> = ({ kind }) => {
   switch (kind) {
     case 'message':
-      return <MessageSquare className="w-4 h-4 text-[#007BFF]" />;
+      return <MessageSquare className="w-4 h-4 text-[var(--cheza-accent,#007BFF)]" />;
     case 'presence':
       return <Users className="w-4 h-4 text-emerald-500" />;
     case 'bot':
@@ -55,14 +55,25 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({ onClose 
   const { currentRoom, joinRoom, theme, push } = useApp();
   const t = THEMES[theme];
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Notifications"
       className="fixed inset-0 z-[220] bg-black/50 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`w-full sm:max-w-md ${t.card} rounded-t-3xl sm:rounded-3xl border ${t.border} shadow-2xl flex flex-col max-h-[85vh] animate-slide-up`}
+        className={`w-full sm:max-w-md ${t.card} rounded-t-3xl sm:rounded-3xl border ${t.border} shadow-2xl flex flex-col max-h-[85dvh] animate-slide-up`}
       >
         <div className="sm:hidden w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mt-3" />
 
@@ -90,17 +101,17 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({ onClose 
           <button
             onClick={toggleSound}
             className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium border ${t.border} ${
-              prefs.soundEnabled ? 'bg-[#007BFF] text-white border-[#007BFF]' : `${t.card} ${t.text}`
+              prefs.soundEnabled ? 'bg-[var(--cheza-accent,#007BFF)] text-white border-[var(--cheza-accent,#007BFF)]' : `${t.card} ${t.text}`
             } transition-colors whitespace-nowrap`}
           >
             {prefs.soundEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
             <span>{prefs.soundEnabled ? 'Sound on' : 'Sound muted'}</span>
           </button>
 
-          {push.supported && push.serverEnabled && !push.requiresIosPwaInstall && (
+          {push.isSupported && push.serverConfigured && !push.needsIosInstall && (
             <button
               type="button"
-              disabled={push.busy || push.permission === 'denied'}
+              disabled={push.isBusy || push.permission === 'denied'}
               onClick={() => (push.isSubscribed ? push.disablePush() : push.enablePush())}
               className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium border ${t.border} ${
                 push.isSubscribed
@@ -142,6 +153,12 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({ onClose 
               </span>
             </button>
           )}
+
+          {push.error && (
+            <p role="alert" className="w-full text-[11px] font-medium text-rose-500 leading-snug">
+              {push.error}
+            </p>
+          )}
         </div>
 
         {/* Notification Actions */}
@@ -149,7 +166,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({ onClose 
           <div className={`px-5 py-2.5 border-b ${t.border} flex items-center justify-between`}>
             <button
               onClick={markAllRead}
-              className="flex items-center gap-1.5 text-xs font-semibold text-[#007BFF] hover:underline py-1"
+              className="flex items-center gap-1.5 text-xs font-semibold text-[var(--cheza-accent,#007BFF)] hover:underline py-1"
             >
               <CheckCheck className="w-3.5 h-3.5" />
               <span>Mark all read</span>
@@ -206,7 +223,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({ onClose 
                   </div>
                   <p className={`text-xs mt-0.5 line-clamp-2 ${t.muted}`}>{item.body}</p>
                   {item.roomId && (
-                    <p className="text-[11px] font-medium text-[#007BFF] mt-1">
+                    <p className="text-[11px] font-medium text-[var(--cheza-accent,#007BFF)] mt-1">
                       Room {item.roomId}
                     </p>
                   )}

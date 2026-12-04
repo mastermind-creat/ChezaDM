@@ -7,7 +7,7 @@ import { THEMES } from '../constants';
 const ToastKindIcon: React.FC<{ kind: AppNotification['kind'] }> = ({ kind }) => {
   switch (kind) {
     case 'message':
-      return <MessageSquare className="w-4 h-4 text-[#007BFF]" />;
+      return <MessageSquare className="w-4 h-4 text-[var(--cheza-accent,#007BFF)]" />;
     case 'presence':
       return <Users className="w-4 h-4 text-emerald-500" />;
     case 'bot':
@@ -32,7 +32,7 @@ export const ToastContainer: React.FC = () => {
   return (
     <div
       aria-live="polite"
-      className="fixed top-4 right-4 left-4 sm:left-auto sm:w-96 z-[250] flex flex-col gap-2 pointer-events-none"
+      className="toast-stack fixed right-4 left-4 sm:left-auto sm:w-96 z-[250] flex flex-col gap-2 pointer-events-none"
     >
       {toasts.map((toast) => {
         const canJump = Boolean(toast.roomId && toast.roomId !== currentRoom?.id);
@@ -54,7 +54,7 @@ export const ToastContainer: React.FC = () => {
                     dismissToast(toast.id);
                     joinRoom(toast.roomId!);
                   }}
-                  className="mt-1.5 text-xs font-semibold text-[#007BFF] hover:underline"
+                  className="mt-1.5 text-xs font-semibold text-[var(--cheza-accent,#007BFF)] hover:underline"
                 >
                   Open room {toast.roomId}
                 </button>

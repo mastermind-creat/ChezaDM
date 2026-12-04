@@ -113,6 +113,7 @@ import { LinkPreviewCard } from './LinkPreviewCard';
 import { ImageLightboxModal, LightboxMediaItem } from './ImageLightboxModal';
 import { VoiceNoteBubble } from './VoiceNoteBubble';
 import { BotIcon, REACTION_ITEMS, ReactionIcon } from './Icons';
+import { useKeyboardInset } from '../hooks/useKeyboardInset';
 
 const MAX_VOICE_SECONDS = 120;
 
@@ -268,7 +269,7 @@ function renderTextWithMentions(text: string, isMe: boolean): React.ReactNode {
             target="_blank"
             rel="noopener noreferrer"
             className={`underline break-all ${
-              isMe ? 'text-white decoration-white/80 hover:opacity-85' : 'text-[#007BFF] dark:text-sky-400 hover:opacity-85'
+              isMe ? 'text-white decoration-white/80 hover:opacity-85' : 'text-[var(--cheza-accent,#007BFF)] dark:text-sky-400 hover:opacity-85'
             }`}
           >
             {cleanUrl}
@@ -281,7 +282,7 @@ function renderTextWithMentions(text: string, isMe: boolean): React.ReactNode {
         <span
           key={`m-${keyIdx++}`}
           className={`font-bold ${
-            isMe ? 'underline decoration-white/60' : 'text-[#007BFF] dark:text-sky-400'
+            isMe ? 'underline decoration-white/60' : 'text-[var(--cheza-accent,#007BFF)] dark:text-sky-400'
           }`}
         >
           {token}
@@ -374,6 +375,7 @@ export const ChatRoom: React.FC = () => {
   } = useApp();
   const { unreadCount, prefs, notify } = useNotifications();
   const prefersReducedMotion = useReducedMotion();
+  const keyboardInset = useKeyboardInset();
   const [isMobileViewport, setIsMobileViewport] = useState(() =>
     typeof window !== 'undefined' ? window.matchMedia('(max-width: 1023px)').matches : true
   );
@@ -2560,9 +2562,12 @@ export const ChatRoom: React.FC = () => {
     <div
       className={`flex flex-col h-full min-h-0 min-w-0 w-full ${t.bg} transition-colors duration-300 relative overflow-hidden`}
       style={
-        effectiveAccentHex
-          ? ({ '--cheza-accent': effectiveAccentHex } as React.CSSProperties)
-          : undefined
+        {
+          ...(effectiveAccentHex ? { '--cheza-accent': effectiveAccentHex } : null),
+          // iOS floats the keyboard over the page instead of resizing it: lift the whole
+          // column so the composer stays reachable. 0 on Chrome, which resizes for us.
+          paddingBottom: keyboardInset > 0 ? `${keyboardInset}px` : undefined,
+        } as React.CSSProperties
       }
       onDragEnter={(e) => {
         if (!e.dataTransfer?.types?.includes('Files')) return;
@@ -2596,9 +2601,9 @@ export const ChatRoom: React.FC = () => {
       {bgStyle && <div className="absolute inset-0 pointer-events-none z-0" style={bgStyle} />}
 
       {isDraggingFiles && (
-        <div className="absolute inset-0 z-[150] bg-[#007BFF]/15 backdrop-blur-sm border-2 border-dashed border-[#007BFF] m-3 rounded-3xl flex flex-col items-center justify-center pointer-events-none">
+        <div className="absolute inset-0 z-[150] bg-[var(--cheza-accent-soft)] backdrop-blur-sm border-2 border-dashed border-[var(--cheza-accent,#007BFF)] m-3 rounded-3xl flex flex-col items-center justify-center pointer-events-none">
           <div className={`${t.card} border ${t.border} rounded-3xl px-7 py-6 shadow-2xl flex flex-col items-center text-center max-w-xs`}>
-            <div className="w-12 h-12 rounded-2xl bg-[#007BFF]/15 text-[#007BFF] flex items-center justify-center mb-3">
+            <div className="w-12 h-12 rounded-2xl bg-[var(--cheza-accent-soft)] text-[var(--cheza-accent,#007BFF)] flex items-center justify-center mb-3">
               <Upload className="w-6 h-6" />
             </div>
             <p className={`text-sm font-bold ${t.text}`}>Drop photos, videos, or files</p>
@@ -2693,7 +2698,7 @@ export const ChatRoom: React.FC = () => {
                   </div>
                   <div className={`flex items-center gap-1.5 text-xs ${t.muted} min-w-0 overflow-hidden`}>
                     {isLoadingRoom ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#007BFF] shrink-0" />
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--cheza-accent,#007BFF)] shrink-0" />
                     ) : wsConnected ? (
                       <Wifi className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                     ) : (
@@ -2702,7 +2707,7 @@ export const ChatRoom: React.FC = () => {
                     {(() => {
                       if (isLoadingRoom) {
                         return (
-                          <span className="text-[#007BFF] font-medium truncate">
+                          <span className="text-[var(--cheza-accent,#007BFF)] font-medium truncate">
                             Loading messages...
                           </span>
                         );
@@ -2751,7 +2756,7 @@ export const ChatRoom: React.FC = () => {
               aria-pressed={action.active}
               className={`relative min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl transition-colors ${
                 action.active
-                  ? 'bg-[#007BFF] text-white'
+                  ? 'bg-[var(--cheza-accent,#007BFF)] text-white'
                   : `hover:bg-black/5 dark:hover:bg-white/5 ${t.text}`
               }`}
             >
@@ -2763,7 +2768,7 @@ export const ChatRoom: React.FC = () => {
                 />
               )}
               {typeof action.count === 'number' && action.count > 0 && (
-                <span className="absolute top-1 right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-[#007BFF] text-white text-[10px] font-bold tabular-nums flex items-center justify-center">
+                <span className="absolute top-1 right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-[var(--cheza-accent,#007BFF)] text-white text-[10px] font-bold tabular-nums flex items-center justify-center">
                   {action.count > 9 ? '9+' : action.count}
                 </span>
               )}
@@ -2781,7 +2786,7 @@ export const ChatRoom: React.FC = () => {
                 aria-expanded={isHeaderMenuOpen}
                 className={`relative min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl transition-colors ${
                   isHeaderMenuOpen
-                    ? 'bg-[#007BFF] text-white'
+                    ? 'bg-[var(--cheza-accent,#007BFF)] text-white'
                     : `hover:bg-black/5 dark:hover:bg-white/5 ${t.text}`
                 }`}
               >
@@ -2827,7 +2832,7 @@ export const ChatRoom: React.FC = () => {
                         </span>
                         <span className="truncate flex-1">{action.label}</span>
                         {typeof action.count === 'number' && action.count > 0 && (
-                          <span className="font-mono tabular-nums text-[11px] text-[#007BFF]">
+                          <span className="font-mono tabular-nums text-[11px] text-[var(--cheza-accent,#007BFF)]">
                             {action.count}
                           </span>
                         )}
@@ -2850,7 +2855,7 @@ export const ChatRoom: React.FC = () => {
                       </span>
                       <span className="truncate flex-1">Notifications</span>
                       {unreadCount > 0 && (
-                        <span className="font-mono tabular-nums text-[11px] text-[#007BFF]">
+                        <span className="font-mono tabular-nums text-[11px] text-[var(--cheza-accent,#007BFF)]">
                           {unreadCount > 9 ? '9+' : unreadCount}
                         </span>
                       )}
@@ -2923,7 +2928,7 @@ export const ChatRoom: React.FC = () => {
           className={`px-4 py-2.5 border-b ${t.border} ${t.surface} z-10 flex flex-wrap items-center justify-between gap-2.5`}
         >
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
-            <UserCheck className="w-4 h-4 text-[#007BFF] shrink-0" />
+            <UserCheck className="w-4 h-4 text-[var(--cheza-accent,#007BFF)] shrink-0" />
             <div className="min-w-0">
               <p className={`text-xs font-bold truncate ${t.text}`}>
                 {joinRequests[0].userName} wants to join
@@ -2990,7 +2995,7 @@ export const ChatRoom: React.FC = () => {
             onClick={() => scrollToMessage(pinnedMessages[pinnedMessages.length - 1].id)}
             className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
           >
-            <Pin className="w-3.5 h-3.5 text-[#007BFF] shrink-0" />
+            <Pin className="w-3.5 h-3.5 text-[var(--cheza-accent,#007BFF)] shrink-0" />
             <div className="min-w-0">
               <span className={`text-xs font-semibold mr-1.5 ${t.text}`}>
                 Pinned · {pinnedMessages[pinnedMessages.length - 1].senderUsername
@@ -3031,14 +3036,14 @@ export const ChatRoom: React.FC = () => {
           <div className="flex flex-col items-center justify-center h-full animate-pop-in">
             {isLoadingRoom ? (
               <div className={`px-5 py-4 rounded-2xl ${t.card} border ${t.border} shadow-sm flex items-center gap-3`}>
-                <Loader2 className="w-5 h-5 animate-spin text-[#007BFF] shrink-0" />
+                <Loader2 className="w-5 h-5 animate-spin text-[var(--cheza-accent,#007BFF)] shrink-0" />
                 <span className={`text-sm font-medium ${t.text}`}>Loading conversation...</span>
               </div>
             ) : searchQuery.trim() ? (
               <p className={`text-sm ${t.muted}`}>No messages match "{searchQuery}".</p>
             ) : currentRoom?.isDirect ? (
               <div className={`p-6 rounded-3xl ${t.card} border ${t.border} text-center shadow-sm max-w-sm w-full`}>
-                <div className="w-12 h-12 bg-blue-500/10 text-[#007BFF] rounded-2xl flex items-center justify-center mx-auto mb-4">
+                <div className="w-12 h-12 bg-blue-500/10 text-[var(--cheza-accent,#007BFF)] rounded-2xl flex items-center justify-center mx-auto mb-4">
                   <MessageCircle className="w-5 h-5" />
                 </div>
                 <h3 className={`text-lg font-bold mb-1.5 ${t.text}`}>Say hello to {currentRoom.name}</h3>
@@ -3048,7 +3053,7 @@ export const ChatRoom: React.FC = () => {
               </div>
             ) : (
               <div className={`p-7 rounded-3xl ${t.card} border ${t.border} text-center shadow-sm max-w-sm w-full`}>
-                <div className="w-12 h-12 bg-blue-500/10 text-[#007BFF] rounded-2xl flex items-center justify-center mx-auto mb-4">
+                <div className="w-12 h-12 bg-blue-500/10 text-[var(--cheza-accent,#007BFF)] rounded-2xl flex items-center justify-center mx-auto mb-4">
                   <Copy className="w-5 h-5" />
                 </div>
                 <h3 className={`text-lg font-bold mb-1.5 ${t.text}`}>Invite others to this room</h3>
@@ -3058,7 +3063,7 @@ export const ChatRoom: React.FC = () => {
 
                 <button
                   onClick={handleCopyCode}
-                  className={`w-full p-4 rounded-2xl ${t.surface} border ${t.border} hover:border-[#007BFF] transition-colors mb-3`}
+                  className={`w-full p-4 rounded-2xl ${t.surface} border ${t.border} hover:border-[var(--cheza-accent,#007BFF)] transition-colors mb-3`}
                 >
                   <span className={`font-mono font-bold text-2xl tracking-[0.2em] ${t.text}`}>
                     {currentRoom?.id}
@@ -3067,7 +3072,7 @@ export const ChatRoom: React.FC = () => {
 
                 <button
                   onClick={handleCopyCode}
-                  className="w-full min-h-[44px] py-2.5 px-4 bg-[#007BFF] hover:bg-blue-600 text-white rounded-xl font-semibold text-sm transition-colors flex items-center justify-center gap-2"
+                  className="w-full min-h-[44px] py-2.5 px-4 bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white rounded-xl font-semibold text-sm transition-colors flex items-center justify-center gap-2"
                 >
                   {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
                   <span>{copied ? 'Code copied' : 'Copy invite code'}</span>
@@ -3176,7 +3181,7 @@ export const ChatRoom: React.FC = () => {
                   aria-hidden="true"
                   className={`sm:hidden absolute right-1 top-1/2 w-8 h-8 rounded-full flex items-center justify-center transition-colors pointer-events-none ${
                     swipeReady
-                      ? 'bg-[#007BFF] text-white shadow-md'
+                      ? 'bg-[var(--cheza-accent,#007BFF)] text-white shadow-md'
                       : `${t.surface} border ${t.border} ${t.muted}`
                   }`}
                   style={{
@@ -3322,7 +3327,7 @@ export const ChatRoom: React.FC = () => {
                     highlightedMsgId === msg.id
                       ? 'ring-2 ring-amber-400 shadow-lg'
                       : isMobileActionsOpen
-                        ? 'ring-2 ring-[#007BFF]/60 shadow-md sm:ring-0 sm:shadow-none'
+                        ? 'ring-2 ring-[var(--cheza-accent-glow)] shadow-md sm:ring-0 sm:shadow-none'
                         : ''
                   }`}
                   style={
@@ -3348,7 +3353,7 @@ export const ChatRoom: React.FC = () => {
                             ? 'text-emerald-500'
                             : theme === 'matrix'
                               ? 'text-emerald-300'
-                              : 'text-[#007BFF]'
+                              : 'text-[var(--cheza-accent,#007BFF)]'
                         }`}
                       >
                         {senderAvatar ? (
@@ -3687,7 +3692,7 @@ export const ChatRoom: React.FC = () => {
                 {[0, 1, 2].map((dot) => (
                   <motion.span
                     key={dot}
-                    className="w-1.5 h-1.5 rounded-full bg-[#007BFF]"
+                    className="w-1.5 h-1.5 rounded-full bg-[var(--cheza-accent,#007BFF)]"
                     animate={{ y: [0, -3.5, 0], opacity: [0.45, 1, 0.45] }}
                     transition={{
                       duration: 0.9,
@@ -3709,7 +3714,7 @@ export const ChatRoom: React.FC = () => {
       {hasUnreadBelow && (
         <button
           onClick={() => scrollToBottom('smooth')}
-          className="absolute bottom-24 right-5 z-30 min-h-[40px] px-3.5 py-2 rounded-xl bg-[#007BFF] text-white text-xs font-semibold shadow-lg flex items-center gap-1.5 hover:bg-blue-600 transition-colors"
+          className="absolute bottom-24 right-5 z-30 min-h-[40px] px-3.5 py-2 rounded-xl bg-[var(--cheza-accent,#007BFF)] text-white text-xs font-semibold shadow-lg flex items-center gap-1.5 hover:brightness-110 transition-colors"
         >
           <ArrowDown className="w-4 h-4" />
           <span>New messages</span>
@@ -3886,12 +3891,12 @@ export const ChatRoom: React.FC = () => {
                   key={botKey}
                   onClick={() => handleTriggerBot(botKey)}
                   disabled={!!isBotThinking}
-                  className={`shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border ${t.border} ${t.surface} hover:border-[#007BFF] transition-colors ${t.text} disabled:opacity-40 whitespace-nowrap`}
+                  className={`shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border ${t.border} ${t.surface} hover:border-[var(--cheza-accent,#007BFF)] transition-colors ${t.text} disabled:opacity-40 whitespace-nowrap`}
                 >
                   {busy ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   ) : (
-                    <BotIcon type={botKey} className="w-3.5 h-3.5 text-[#007BFF]" />
+                    <BotIcon type={botKey} className="w-3.5 h-3.5 text-[var(--cheza-accent,#007BFF)]" />
                   )}
                   <span>{busy ? 'Thinking...' : bot.name}</span>
                 </button>
@@ -3907,9 +3912,9 @@ export const ChatRoom: React.FC = () => {
                 key={member.id}
                 type="button"
                 onClick={() => applyMention(member.username!)}
-                className={`shrink-0 px-2.5 py-1.5 rounded-lg ${t.card} border ${t.border} hover:border-[#007BFF] text-xs font-semibold ${t.text} flex items-center gap-1.5`}
+                className={`shrink-0 px-2.5 py-1.5 rounded-lg ${t.card} border ${t.border} hover:border-[var(--cheza-accent,#007BFF)] text-xs font-semibold ${t.text} flex items-center gap-1.5`}
               >
-                <span className="text-[#007BFF]">@{member.username}</span>
+                <span className="text-[var(--cheza-accent,#007BFF)]">@{member.username}</span>
                 <span className={`font-normal ${t.muted}`}>{member.name}</span>
               </button>
             ))}
@@ -3939,7 +3944,7 @@ export const ChatRoom: React.FC = () => {
                 }}
                 className={`w-full text-left px-3 py-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/5 flex items-center justify-between gap-2 text-xs`}
               >
-                <span className="font-mono font-bold text-[#007BFF]">{item.cmd}</span>
+                <span className="font-mono font-bold text-[var(--cheza-accent,#007BFF)]">{item.cmd}</span>
                 <span className={t.muted}>{item.hint}</span>
               </button>
             ))}
@@ -3951,7 +3956,7 @@ export const ChatRoom: React.FC = () => {
             className={`mb-2.5 p-3 ${t.surface} rounded-xl border ${t.border} flex items-center justify-between gap-3 animate-slide-up`}
           >
             <div className="truncate flex-1">
-              <p className="text-xs font-semibold text-[#007BFF]">
+              <p className="text-xs font-semibold text-[var(--cheza-accent,#007BFF)]">
                 Replying to {replyTo.senderUsername ? `@${replyTo.senderUsername}` : replyTo.senderName}
               </p>
               <p className={`text-xs truncate ${t.muted}`}>{formatReplyPreview(replyTo)}</p>
@@ -3975,13 +3980,13 @@ export const ChatRoom: React.FC = () => {
                 <span className={`font-semibold truncate ${t.text}`}>
                   Uploading {uploadProgress.name}
                 </span>
-                <span className="font-mono tabular-nums text-[#007BFF] shrink-0">
+                <span className="font-mono tabular-nums text-[var(--cheza-accent,#007BFF)] shrink-0">
                   {uploadProgress.percent}%
                 </span>
               </div>
               <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
                 <div
-                  className="h-full bg-[#007BFF] transition-all duration-150"
+                  className="h-full bg-[var(--cheza-accent,#007BFF)] transition-all duration-150"
                   style={{ width: `${uploadProgress.percent}%` }}
                 />
               </div>
@@ -4093,7 +4098,7 @@ export const ChatRoom: React.FC = () => {
                 title="Emojis"
                 className={`min-w-[40px] min-h-[44px] flex items-center justify-center rounded-xl transition-colors ${
                   showEmojiPicker
-                    ? 'bg-[#007BFF] text-white'
+                    ? 'bg-[var(--cheza-accent,#007BFF)] text-white'
                     : `hover:bg-black/5 dark:hover:bg-white/5 ${t.text}`
                 }`}
               >
@@ -4112,7 +4117,7 @@ export const ChatRoom: React.FC = () => {
                 title="Send GIF"
                 className={`min-w-[40px] min-h-[44px] px-1.5 flex items-center justify-center rounded-xl text-[11px] font-extrabold tracking-tight transition-colors ${
                   showGifPicker
-                    ? 'bg-[#007BFF] text-white'
+                    ? 'bg-[var(--cheza-accent,#007BFF)] text-white'
                     : `hover:bg-black/5 dark:hover:bg-white/5 ${t.text}`
                 }`}
               >
@@ -4133,7 +4138,7 @@ export const ChatRoom: React.FC = () => {
                 title="Trivia, Duel, Timer, Split Bill & Debates"
                 className={`hidden md:flex min-w-[40px] min-h-[44px] items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/5 transition-colors ${t.text}`}
               >
-                <Gamepad2 className="w-5 h-5 text-[#007BFF]" />
+                <Gamepad2 className="w-5 h-5 text-[var(--cheza-accent,#007BFF)]" />
               </button>
 
               <button
@@ -4148,7 +4153,7 @@ export const ChatRoom: React.FC = () => {
                 title="Soundboard"
                 className={`hidden sm:flex min-w-[40px] min-h-[44px] items-center justify-center rounded-xl transition-colors ${
                   showSoundboard
-                    ? 'bg-[#007BFF] text-white'
+                    ? 'bg-[var(--cheza-accent,#007BFF)] text-white'
                     : `hover:bg-black/5 dark:hover:bg-white/5 ${t.text}`
                 }`}
               >
@@ -4216,7 +4221,7 @@ export const ChatRoom: React.FC = () => {
                           setShowSoundboard(false);
                           isNearBottomRef.current = true;
                         }}
-                        className={`min-h-[42px] px-2.5 py-2 rounded-xl border ${t.border} ${t.surface} hover:border-[#007BFF] text-left transition-colors`}
+                        className={`min-h-[42px] px-2.5 py-2 rounded-xl border ${t.border} ${t.surface} hover:border-[var(--cheza-accent,#007BFF)] text-left transition-colors`}
                       >
                         <p className={`text-xs font-semibold truncate ${t.text}`}>{fx.label}</p>
                         <p className={`text-[10px] truncate ${t.muted}`}>{fx.hint}</p>
@@ -4248,7 +4253,7 @@ export const ChatRoom: React.FC = () => {
                         onClick={() => document.getElementById(btn.id)?.click()}
                         className={`min-h-[44px] flex items-center px-3 gap-3 hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors ${t.text}`}
                       >
-                        <Icon className="w-4 h-4 text-[#007BFF]" />
+                        <Icon className="w-4 h-4 text-[var(--cheza-accent,#007BFF)]" />
                         <span className="text-xs font-medium text-left">{btn.label}</span>
                         <input
                           id={btn.id}
@@ -4291,7 +4296,7 @@ export const ChatRoom: React.FC = () => {
                     }}
                     className={`min-h-[44px] flex items-center px-3 gap-3 hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors ${t.text}`}
                   >
-                    <Swords className="w-4 h-4 text-[#007BFF]" />
+                    <Swords className="w-4 h-4 text-[var(--cheza-accent,#007BFF)]" />
                     <span className="text-xs font-medium">Tic-Tac-Toe Duel</span>
                   </button>
                   <button
@@ -4313,7 +4318,7 @@ export const ChatRoom: React.FC = () => {
                     }}
                     className={`min-h-[44px] flex items-center px-3 gap-3 hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors ${t.text}`}
                   >
-                    <Receipt className="w-4 h-4 text-[#007BFF]" />
+                    <Receipt className="w-4 h-4 text-[var(--cheza-accent,#007BFF)]" />
                     <span className="text-xs font-medium">Split a bill</span>
                   </button>
                   <button
@@ -4331,7 +4336,7 @@ export const ChatRoom: React.FC = () => {
             </div>
 
             <div
-              className={`${t.input} rounded-2xl flex-1 min-w-0 flex items-end px-3 sm:px-4 py-1 border ${t.border} focus-within:border-[#007BFF] transition-colors`}
+              className={`${t.input} rounded-2xl flex-1 min-w-0 flex items-end px-3 sm:px-4 py-1 border ${t.border} focus-within:border-[var(--cheza-accent,#007BFF)] transition-colors`}
             >
               <textarea
                 ref={textareaRef}
@@ -4371,7 +4376,7 @@ export const ChatRoom: React.FC = () => {
                   onClick={handlePolishDraft}
                   disabled={isPolishing}
                   aria-label="Polish message with AI"
-                  className="ml-2 mb-0.5 min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[#007BFF] hover:bg-blue-500/10 transition-colors disabled:opacity-40 shrink-0"
+                  className="ml-2 mb-0.5 min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[var(--cheza-accent,#007BFF)] hover:bg-blue-500/10 transition-colors disabled:opacity-40 shrink-0"
                   title="Polish message"
                 >
                   {isPolishing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
@@ -4407,7 +4412,7 @@ export const ChatRoom: React.FC = () => {
                 }}
                 title="Tap to record or hold & slide left to cancel (max 2 min)"
                 aria-label="Record voice note"
-                className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-2xl ${t.surface} border ${t.border} ${t.text} hover:border-[#007BFF] transition-colors touch-none`}
+                className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-2xl ${t.surface} border ${t.border} ${t.text} hover:border-[var(--cheza-accent,#007BFF)] transition-colors touch-none`}
               >
                 <Mic className="w-4 h-4" />
               </button>
@@ -4493,7 +4498,7 @@ export const ChatRoom: React.FC = () => {
                     type="button"
                     disabled={isSendingStaged}
                     onClick={() => stageAddInputRef.current?.click()}
-                    className={`min-h-[36px] px-2.5 rounded-xl border ${t.border} ${t.surface} ${t.text} text-xs font-semibold flex items-center gap-1 hover:border-[#007BFF] transition-colors disabled:opacity-50`}
+                    className={`min-h-[36px] px-2.5 rounded-xl border ${t.border} ${t.surface} ${t.text} text-xs font-semibold flex items-center gap-1 hover:border-[var(--cheza-accent,#007BFF)] transition-colors disabled:opacity-50`}
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>Add</span>
@@ -4542,7 +4547,7 @@ export const ChatRoom: React.FC = () => {
                 ) : (
                   <div className="py-10 px-6 flex flex-col items-center text-center text-white">
                     <div className="w-14 h-14 rounded-2xl bg-white/10 flex items-center justify-center mb-3">
-                      <FileText className="w-7 h-7 text-[#007BFF]" />
+                      <FileText className="w-7 h-7 text-[var(--cheza-accent,#007BFF)]" />
                     </div>
                     <p className="text-sm font-semibold max-w-xs truncate">{currentStaged.file.name}</p>
                     <p className="text-xs text-white/70 font-mono mt-1">
@@ -4561,7 +4566,7 @@ export const ChatRoom: React.FC = () => {
                         type="button"
                         onClick={() => setActiveStagedIdx(idx)}
                         className={`w-14 h-14 rounded-xl overflow-hidden border-2 flex items-center justify-center bg-black/20 ${
-                          idx === activeStagedIdx ? 'border-[#007BFF]' : 'border-transparent opacity-75'
+                          idx === activeStagedIdx ? 'border-[var(--cheza-accent,#007BFF)]' : 'border-transparent opacity-75'
                         }`}
                       >
                         {item.messageType === MessageType.IMAGE && item.previewUrl ? (
@@ -4614,7 +4619,7 @@ export const ChatRoom: React.FC = () => {
                     }
                   }}
                   placeholder="Add an optional caption..."
-                  className={`w-full px-3.5 py-2.5 rounded-xl text-sm font-medium ${t.input} border ${t.border} ${t.text} outline-none focus:border-[#007BFF]`}
+                  className={`w-full px-3.5 py-2.5 rounded-xl text-sm font-medium ${t.input} border ${t.border} ${t.text} outline-none focus:border-[var(--cheza-accent,#007BFF)]`}
                 />
 
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -4626,7 +4631,7 @@ export const ChatRoom: React.FC = () => {
                           checked={stageAsSpoiler}
                           disabled={isSendingStaged}
                           onChange={(e) => setStageAsSpoiler(e.target.checked)}
-                          className="rounded border-slate-300 text-[#007BFF]"
+                          className="rounded border-slate-300 text-[var(--cheza-accent,#007BFF)]"
                         />
                         <span>Spoiler blur</span>
                       </label>
@@ -4637,7 +4642,7 @@ export const ChatRoom: React.FC = () => {
                         checked={stageSaveToVault}
                         disabled={isSendingStaged}
                         onChange={(e) => setStageSaveToVault(e.target.checked)}
-                        className="rounded border-slate-300 text-[#007BFF]"
+                        className="rounded border-slate-300 text-[var(--cheza-accent,#007BFF)]"
                       />
                       <span>Save to room resources</span>
                     </label>
@@ -4647,7 +4652,7 @@ export const ChatRoom: React.FC = () => {
                     type="button"
                     disabled={isSendingStaged}
                     onClick={handleSendStagedAttachments}
-                    className="min-h-[42px] px-5 rounded-xl bg-[#007BFF] hover:bg-blue-600 text-white text-sm font-semibold flex items-center gap-2 transition-colors disabled:opacity-60 ml-auto"
+                    className="min-h-[42px] px-5 rounded-xl bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white text-sm font-semibold flex items-center gap-2 transition-colors disabled:opacity-60 ml-auto"
                   >
                     {isSendingStaged ? (
                       <>
@@ -4708,7 +4713,7 @@ export const ChatRoom: React.FC = () => {
           >
             <div className="flex items-center justify-between mb-4">
               <div className="flex items-center gap-2">
-                <Info className="w-4 h-4 text-[#007BFF]" />
+                <Info className="w-4 h-4 text-[var(--cheza-accent,#007BFF)]" />
                 <h3 className={`text-base font-bold ${t.text}`}>Message Info</h3>
               </div>
               <button
@@ -4803,7 +4808,7 @@ export const ChatRoom: React.FC = () => {
           >
             <div className="flex items-center justify-between mb-4">
               <div className="flex items-center gap-2">
-                <Forward className="w-4 h-4 text-[#007BFF]" />
+                <Forward className="w-4 h-4 text-[var(--cheza-accent,#007BFF)]" />
                 <h3 className={`text-base font-bold ${t.text}`}>Forward Message</h3>
               </div>
               <button
@@ -4851,7 +4856,7 @@ export const ChatRoom: React.FC = () => {
                             setForwardingRoomId(null);
                           }
                         }}
-                        className={`w-full min-h-[52px] px-4 py-2.5 rounded-xl ${t.surface} border ${t.border} hover:border-[#007BFF] flex items-center justify-between gap-3 text-left transition-colors disabled:opacity-50`}
+                        className={`w-full min-h-[52px] px-4 py-2.5 rounded-xl ${t.surface} border ${t.border} hover:border-[var(--cheza-accent,#007BFF)] flex items-center justify-between gap-3 text-left transition-colors disabled:opacity-50`}
                       >
                         <div className="min-w-0">
                           <p className={`text-sm font-semibold truncate ${t.text}`}>
@@ -4869,7 +4874,7 @@ export const ChatRoom: React.FC = () => {
                             )}
                           </p>
                         </div>
-                        <span className="text-xs font-semibold text-[#007BFF] shrink-0">
+                        <span className="text-xs font-semibold text-[var(--cheza-accent,#007BFF)] shrink-0">
                           {busy ? 'Sending...' : 'Send'}
                         </span>
                       </button>
@@ -4900,7 +4905,7 @@ export const ChatRoom: React.FC = () => {
               value={editPrompt}
               onChange={(e) => setEditPrompt(e.target.value)}
               placeholder="Describe the changes..."
-              className={`w-full px-4 py-3 ${t.input} rounded-xl mb-5 text-sm font-medium outline-none border ${t.border} focus:border-[#007BFF] ${t.text}`}
+              className={`w-full px-4 py-3 ${t.input} rounded-xl mb-5 text-sm font-medium outline-none border ${t.border} focus:border-[var(--cheza-accent,#007BFF)] ${t.text}`}
             />
             <div className="flex gap-2.5">
               <button
@@ -4924,7 +4929,7 @@ export const ChatRoom: React.FC = () => {
                   }
                 }}
                 disabled={isEditingImage || !editPrompt.trim()}
-                className="flex-1 min-h-[44px] py-2.5 bg-[#007BFF] hover:bg-blue-600 text-white rounded-xl font-semibold text-sm disabled:opacity-40 flex items-center justify-center gap-2"
+                className="flex-1 min-h-[44px] py-2.5 bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white rounded-xl font-semibold text-sm disabled:opacity-40 flex items-center justify-center gap-2"
               >
                 {isEditingImage ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wand2 className="w-4 h-4" />}
                 <span>{isEditingImage ? 'Editing...' : 'Apply'}</span>

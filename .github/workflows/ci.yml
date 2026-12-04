@@ -1,0 +1,45 @@
+name: Web checks
+
+# Type-check and build the web client on every push and pull request.
+# Nothing here publishes: Render deploys from the deploy target, and the Android
+# wrapper has its own workflow. This job exists so type errors and broken builds
+# fail in CI instead of shipping to users (a stale `t.panel` theme key and a
+# misnamed push-notification flag both reached production unnoticed).
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  typecheck-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          # package.json engines: node >=22.18.0 <25
+          node-version: '24'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check
+        run: npx tsc --noEmit -p tsconfig.json
+
+      - name: Build
+        run: npm run build

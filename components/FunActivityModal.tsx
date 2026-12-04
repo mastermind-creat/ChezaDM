@@ -168,7 +168,7 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
             type="button"
             onClick={() => setTab('trivia')}
             className={`min-h-[40px] px-1 rounded-xl text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors ${
-              tab === 'trivia' ? 'bg-[#007BFF] text-white' : `${t.text} hover:bg-black/5`
+              tab === 'trivia' ? 'bg-[var(--cheza-accent,#007BFF)] text-white' : `${t.text} hover:bg-black/5`
             }`}
           >
             <Trophy className="w-3.5 h-3.5 shrink-0" />
@@ -178,7 +178,7 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
             type="button"
             onClick={() => setTab('duel')}
             className={`min-h-[40px] px-1 rounded-xl text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors ${
-              tab === 'duel' ? 'bg-[#007BFF] text-white' : `${t.text} hover:bg-black/5`
+              tab === 'duel' ? 'bg-[var(--cheza-accent,#007BFF)] text-white' : `${t.text} hover:bg-black/5`
             }`}
           >
             <Swords className="w-3.5 h-3.5 shrink-0" />
@@ -188,7 +188,7 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
             type="button"
             onClick={() => setTab('timer')}
             className={`min-h-[40px] px-1 rounded-xl text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors ${
-              tab === 'timer' ? 'bg-[#007BFF] text-white' : `${t.text} hover:bg-black/5`
+              tab === 'timer' ? 'bg-[var(--cheza-accent,#007BFF)] text-white' : `${t.text} hover:bg-black/5`
             }`}
           >
             <Timer className="w-3.5 h-3.5 shrink-0" />
@@ -198,7 +198,7 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
             type="button"
             onClick={() => setTab('split')}
             className={`min-h-[40px] px-1 rounded-xl text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors ${
-              tab === 'split' ? 'bg-[#007BFF] text-white' : `${t.text} hover:bg-black/5`
+              tab === 'split' ? 'bg-[var(--cheza-accent,#007BFF)] text-white' : `${t.text} hover:bg-black/5`
             }`}
           >
             <Receipt className="w-3.5 h-3.5 shrink-0" />
@@ -208,7 +208,7 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
             type="button"
             onClick={() => setTab('icebreaker')}
             className={`min-h-[40px] px-1 rounded-xl text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors ${
-              tab === 'icebreaker' ? 'bg-[#007BFF] text-white' : `${t.text} hover:bg-black/5`
+              tab === 'icebreaker' ? 'bg-[var(--cheza-accent,#007BFF)] text-white' : `${t.text} hover:bg-black/5`
             }`}
           >
             <Flame className="w-3.5 h-3.5 shrink-0" />
@@ -232,7 +232,7 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
                       }}
                       className={`shrink-0 px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors ${
                         selectedCategory === cat
-                          ? 'border-[#007BFF] bg-blue-500/10 text-[#007BFF]'
+                          ? 'border-[var(--cheza-accent,#007BFF)] bg-blue-500/10 text-[var(--cheza-accent,#007BFF)]'
                           : `${t.border} ${t.surface} ${t.muted}`
                       }`}
                     >
@@ -243,7 +243,7 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
               <button
                 type="button"
                 onClick={() => setTriviaMode(triviaMode === 'bank' ? 'custom' : 'bank')}
-                className="shrink-0 text-xs font-semibold text-[#007BFF] hover:underline px-2 py-1"
+                className="shrink-0 text-xs font-semibold text-[var(--cheza-accent,#007BFF)] hover:underline px-2 py-1"
               >
                 {triviaMode === 'bank' ? 'Write custom' : 'Use pack'}
               </button>
@@ -252,7 +252,7 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
             {triviaMode === 'bank' ? (
               <div className={`p-4 rounded-2xl ${t.surface} border ${t.border} space-y-3`}>
                 <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-[#007BFF]">{activeTrivia.category}</span>
+                  <span className="font-semibold text-[var(--cheza-accent,#007BFF)]">{activeTrivia.category}</span>
                   <span className={`font-mono tabular-nums ${t.muted}`}>
                     {activeTrivia.points} pts
                   </span>
@@ -283,7 +283,7 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
                   <button
                     type="button"
                     onClick={handleLaunchBankTrivia}
-                    className="flex-1 min-h-[44px] px-4 rounded-xl bg-[#007BFF] hover:bg-blue-600 text-white text-xs font-semibold flex items-center justify-center gap-2"
+                    className="flex-1 min-h-[44px] px-4 rounded-xl bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white text-xs font-semibold flex items-center justify-center gap-2"
                   >
                     <Send className="w-3.5 h-3.5" />
                     <span>Drop Trivia into Chat</span>
@@ -297,7 +297,7 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
                   value={customCategory}
                   onChange={(e) => setCustomCategory(e.target.value)}
                   placeholder="Category (e.g., Squad Lore)"
-                  className={`w-full px-3.5 py-2.5 rounded-xl text-xs font-medium border ${t.border} ${t.input} ${t.text} outline-none focus:border-[#007BFF]`}
+                  className={`w-full px-3.5 py-2.5 rounded-xl text-xs font-medium border ${t.border} ${t.input} ${t.text} outline-none focus:border-[var(--cheza-accent,#007BFF)]`}
                 />
                 <input
                   type="text"
@@ -305,7 +305,7 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
                   value={customQuestion}
                   onChange={(e) => setCustomQuestion(e.target.value)}
                   placeholder="Ask your trivia question..."
-                  className={`w-full px-3.5 py-2.5 rounded-xl text-sm font-medium border ${t.border} ${t.input} ${t.text} outline-none focus:border-[#007BFF]`}
+                  className={`w-full px-3.5 py-2.5 rounded-xl text-sm font-medium border ${t.border} ${t.input} ${t.text} outline-none focus:border-[var(--cheza-accent,#007BFF)]`}
                 />
                 <div className="space-y-2">
                   <p className={`text-xs ${t.muted}`}>Tap the check mark next to the correct answer</p>
@@ -332,7 +332,7 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
                           )
                         }
                         placeholder={`Option ${String.fromCharCode(65 + idx)}${idx < 2 ? ' (required)' : ' (optional)'}`}
-                        className={`flex-1 px-3.5 py-2.5 rounded-xl text-xs font-medium border ${t.border} ${t.input} ${t.text} outline-none focus:border-[#007BFF]`}
+                        className={`flex-1 px-3.5 py-2.5 rounded-xl text-xs font-medium border ${t.border} ${t.input} ${t.text} outline-none focus:border-[var(--cheza-accent,#007BFF)]`}
                       />
                     </div>
                   ))}
@@ -343,7 +343,7 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
                     !customQuestion.trim() ||
                     customOptions.filter((o) => o.trim()).length < 2
                   }
-                  className="w-full min-h-[46px] rounded-2xl bg-[#007BFF] hover:bg-blue-600 text-white text-sm font-semibold disabled:opacity-40 flex items-center justify-center gap-2"
+                  className="w-full min-h-[46px] rounded-2xl bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white text-sm font-semibold disabled:opacity-40 flex items-center justify-center gap-2"
                 >
                   <Send className="w-4 h-4" />
                   <span>Launch Custom Trivia</span>
@@ -366,7 +366,7 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
                 value={splitTitle}
                 onChange={(e) => setSplitTitle(e.target.value)}
                 placeholder="e.g., Nyama Choma, Road Trip Fuel, Chama Pool"
-                className={`w-full px-4 py-3 rounded-xl text-sm font-medium border ${t.border} ${t.input} ${t.text} outline-none focus:border-[#007BFF]`}
+                className={`w-full px-4 py-3 rounded-xl text-sm font-medium border ${t.border} ${t.input} ${t.text} outline-none focus:border-[var(--cheza-accent,#007BFF)]`}
               />
             </div>
 
@@ -381,7 +381,7 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
                   value={splitTotal}
                   onChange={(e) => setSplitTotal(e.target.value)}
                   placeholder="4000"
-                  className={`w-full px-4 py-3 rounded-xl text-sm font-mono tabular-nums font-semibold border ${t.border} ${t.input} ${t.text} outline-none focus:border-[#007BFF]`}
+                  className={`w-full px-4 py-3 rounded-xl text-sm font-mono tabular-nums font-semibold border ${t.border} ${t.input} ${t.text} outline-none focus:border-[var(--cheza-accent,#007BFF)]`}
                 />
               </div>
               <div>
@@ -389,7 +389,7 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
                 <select
                   value={splitCurrency}
                   onChange={(e) => setSplitCurrency(e.target.value)}
-                  className={`w-full px-3 py-3 rounded-xl text-sm font-semibold border ${t.border} ${t.input} ${t.text} outline-none focus:border-[#007BFF]`}
+                  className={`w-full px-3 py-3 rounded-xl text-sm font-semibold border ${t.border} ${t.input} ${t.text} outline-none focus:border-[var(--cheza-accent,#007BFF)]`}
                 >
                   <option value="KES">KES</option>
                   <option value="USD">USD</option>
@@ -409,7 +409,7 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
                 max="50"
                 value={splitPeople}
                 onChange={(e) => setSplitPeople(e.target.value)}
-                className={`w-full px-4 py-3 rounded-xl text-sm font-mono tabular-nums font-semibold border ${t.border} ${t.input} ${t.text} outline-none focus:border-[#007BFF]`}
+                className={`w-full px-4 py-3 rounded-xl text-sm font-mono tabular-nums font-semibold border ${t.border} ${t.input} ${t.text} outline-none focus:border-[var(--cheza-accent,#007BFF)]`}
               />
             </div>
 
@@ -423,7 +423,7 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
             <button
               type="submit"
               disabled={!splitTitle.trim() || numericTotal <= 0}
-              className="w-full min-h-[46px] rounded-2xl bg-[#007BFF] hover:bg-blue-600 text-white text-sm font-semibold disabled:opacity-40 flex items-center justify-center gap-2"
+              className="w-full min-h-[46px] rounded-2xl bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white text-sm font-semibold disabled:opacity-40 flex items-center justify-center gap-2"
             >
               <Receipt className="w-4 h-4" />
               <span>Share Split Tracker</span>
@@ -441,7 +441,7 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
               <button
                 type="button"
                 onClick={() => setIceMode(iceMode === 'bank' ? 'custom' : 'bank')}
-                className="text-xs font-semibold text-[#007BFF] hover:underline"
+                className="text-xs font-semibold text-[var(--cheza-accent,#007BFF)] hover:underline"
               >
                 {iceMode === 'bank' ? 'Write custom' : 'Use presets'}
               </button>
@@ -452,7 +452,7 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
                 <p className={`text-sm font-bold ${t.text}`}>{activeIcebreaker.prompt}</p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div className={`p-3 rounded-xl border ${t.border} ${t.card}`}>
-                    <span className="text-[11px] font-semibold text-[#007BFF]">Side A</span>
+                    <span className="text-[11px] font-semibold text-[var(--cheza-accent,#007BFF)]">Side A</span>
                     <p className={`text-xs font-semibold mt-0.5 ${t.text}`}>{activeIcebreaker.optionA}</p>
                   </div>
                   <div className={`p-3 rounded-xl border ${t.border} ${t.card}`}>
@@ -471,7 +471,7 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
                   </button>
                   <button
                     type="submit"
-                    className="flex-1 min-h-[44px] px-4 rounded-xl bg-[#007BFF] hover:bg-blue-600 text-white text-xs font-semibold flex items-center justify-center gap-2"
+                    className="flex-1 min-h-[44px] px-4 rounded-xl bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white text-xs font-semibold flex items-center justify-center gap-2"
                   >
                     <Flame className="w-3.5 h-3.5" />
                     <span>Start Debate</span>
@@ -486,7 +486,7 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
                   value={customIcePrompt}
                   onChange={(e) => setCustomIcePrompt(e.target.value)}
                   placeholder="Question or dilemma..."
-                  className={`w-full px-4 py-3 rounded-xl text-sm font-medium border ${t.border} ${t.input} ${t.text} outline-none focus:border-[#007BFF]`}
+                  className={`w-full px-4 py-3 rounded-xl text-sm font-medium border ${t.border} ${t.input} ${t.text} outline-none focus:border-[var(--cheza-accent,#007BFF)]`}
                 />
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <input
@@ -495,7 +495,7 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
                     value={customOptionA}
                     onChange={(e) => setCustomOptionA(e.target.value)}
                     placeholder="Option A"
-                    className={`px-3.5 py-2.5 rounded-xl text-xs font-medium border ${t.border} ${t.input} ${t.text} outline-none focus:border-[#007BFF]`}
+                    className={`px-3.5 py-2.5 rounded-xl text-xs font-medium border ${t.border} ${t.input} ${t.text} outline-none focus:border-[var(--cheza-accent,#007BFF)]`}
                   />
                   <input
                     type="text"
@@ -503,13 +503,13 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
                     value={customOptionB}
                     onChange={(e) => setCustomOptionB(e.target.value)}
                     placeholder="Option B"
-                    className={`px-3.5 py-2.5 rounded-xl text-xs font-medium border ${t.border} ${t.input} ${t.text} outline-none focus:border-[#007BFF]`}
+                    className={`px-3.5 py-2.5 rounded-xl text-xs font-medium border ${t.border} ${t.input} ${t.text} outline-none focus:border-[var(--cheza-accent,#007BFF)]`}
                   />
                 </div>
                 <button
                   type="submit"
                   disabled={!customIcePrompt.trim() || !customOptionA.trim() || !customOptionB.trim()}
-                  className="w-full min-h-[46px] rounded-2xl bg-[#007BFF] hover:bg-blue-600 text-white text-sm font-semibold disabled:opacity-40 flex items-center justify-center gap-2"
+                  className="w-full min-h-[46px] rounded-2xl bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white text-sm font-semibold disabled:opacity-40 flex items-center justify-center gap-2"
                 >
                   <Flame className="w-4 h-4" />
                   <span>Start Debate</span>
@@ -524,7 +524,7 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
           <div className="space-y-4">
             <div className={`p-4 rounded-2xl ${t.surface} border ${t.border} space-y-3`}>
               <div className="flex items-center gap-2.5">
-                <div className="w-10 h-10 rounded-xl bg-blue-500/10 text-[#007BFF] flex items-center justify-center shrink-0">
+                <div className="w-10 h-10 rounded-xl bg-blue-500/10 text-[var(--cheza-accent,#007BFF)] flex items-center justify-center shrink-0">
                   <Swords className="w-5 h-5" />
                 </div>
                 <div>
@@ -539,7 +539,7 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
                   <div
                     key={idx}
                     className={`h-11 rounded-xl border ${t.border} ${t.card} flex items-center justify-center font-mono font-bold text-sm ${
-                      mark === 'X' ? 'text-[#007BFF]' : mark === 'O' ? 'text-emerald-500' : t.muted
+                      mark === 'X' ? 'text-[var(--cheza-accent,#007BFF)]' : mark === 'O' ? 'text-emerald-500' : t.muted
                     }`}
                   >
                     {mark || '·'}
@@ -549,7 +549,7 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
               <button
                 type="button"
                 onClick={handleLaunchDuel}
-                className="w-full min-h-[46px] rounded-2xl bg-[#007BFF] hover:bg-blue-600 text-white text-sm font-semibold flex items-center justify-center gap-2"
+                className="w-full min-h-[46px] rounded-2xl bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white text-sm font-semibold flex items-center justify-center gap-2"
               >
                 <Swords className="w-4 h-4" />
                 <span>Drop Live Duel Board</span>
@@ -572,7 +572,7 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
                 value={timerLabel}
                 onChange={(e) => setTimerLabel(e.target.value)}
                 placeholder="e.g., Focus Sprint, Game Round, Break"
-                className={`w-full px-4 py-3 rounded-xl text-sm font-medium border ${t.border} ${t.input} ${t.text} outline-none focus:border-[#007BFF]`}
+                className={`w-full px-4 py-3 rounded-xl text-sm font-medium border ${t.border} ${t.input} ${t.text} outline-none focus:border-[var(--cheza-accent,#007BFF)]`}
               />
             </div>
 
@@ -588,7 +588,7 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
                     onClick={() => setTimerMinutes(preset)}
                     className={`min-h-[40px] rounded-xl text-xs font-mono font-semibold border transition-colors ${
                       timerMinutes === preset
-                        ? 'border-[#007BFF] bg-blue-500/10 text-[#007BFF]'
+                        ? 'border-[var(--cheza-accent,#007BFF)] bg-blue-500/10 text-[var(--cheza-accent,#007BFF)]'
                         : `${t.border} ${t.surface} ${t.text}`
                     }`}
                   >
@@ -610,13 +610,13 @@ export const FunActivityModal: React.FC<FunActivityModalProps> = ({
                 required
                 value={timerMinutes}
                 onChange={(e) => setTimerMinutes(e.target.value)}
-                className={`w-full px-4 py-3 rounded-xl text-sm font-mono tabular-nums font-semibold border ${t.border} ${t.input} ${t.text} outline-none focus:border-[#007BFF]`}
+                className={`w-full px-4 py-3 rounded-xl text-sm font-mono tabular-nums font-semibold border ${t.border} ${t.input} ${t.text} outline-none focus:border-[var(--cheza-accent,#007BFF)]`}
               />
             </div>
 
             <button
               type="submit"
-              className="w-full min-h-[46px] rounded-2xl bg-[#007BFF] hover:bg-blue-600 text-white text-sm font-semibold flex items-center justify-center gap-2"
+              className="w-full min-h-[46px] rounded-2xl bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white text-sm font-semibold flex items-center justify-center gap-2"
             >
               <Timer className="w-4 h-4" />
               <span>Start Synced Room Timer</span>

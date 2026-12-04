@@ -385,7 +385,8 @@ export const CallModal: React.FC = () => {
     const lkRoom = lkRoomRef.current;
     if (!lkRoom) return;
     try {
-      const data = new TextEncoder().encode(JSON.stringify({ type: 'call_reaction', emoji }));
+      const encoded = new TextEncoder().encode(JSON.stringify({ type: 'call_reaction', emoji }));
+      const data = new Uint8Array(encoded.buffer as ArrayBuffer, encoded.byteOffset, encoded.byteLength);
       await lkRoom.localParticipant.publishData(data, { reliable: true });
     } catch {
       // ignore data publish errors

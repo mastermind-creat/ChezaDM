@@ -28,7 +28,7 @@ import {
   CallLogEntry,
 } from '../types';
 import { generateUUID } from '../utils';
-import { resolveAccentHex } from '../constants';
+import { resolveAccentHex, THEMES, THEME_BACKDROP, withAlpha } from '../constants';
 import { editChatImage, generateBotResponse, polishDraft } from '../services/geminiService';
 import { useNotifications } from './NotificationContext';
 import { usePushNotifications, UsePushNotificationsResult } from '../hooks/usePushNotifications';
@@ -331,7 +331,17 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const [loadingRoomId, setLoadingRoomId] = useState<string | null>(null);
   const [joiningRoomCode, setJoiningRoomCode] = useState<string | null>(null);
   const [connectionError, setConnectionError] = useState<string | null>(null);
-  const [theme, setTheme] = useState<ThemeType>('light');
+  const [theme, setTheme] = useState<ThemeType>(() => {
+    // Resolve before the first render so the app never paints light and then flips to dark.
+    // index.html runs the same lookup pre-paint; this keeps React in step with it.
+    try {
+      const stored = localStorage.getItem('cheza_theme');
+      if (stored && stored in THEMES) return stored as ThemeType;
+    } catch {
+      // ignore storage errors
+    }
+    return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  });
   const [accentColor, setAccentColorState] = useState<string>(() => {
     try {
       return localStorage.getItem('cheza_accent_theme') || 'blue';
@@ -391,8 +401,27 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const typingTimersRef = useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
+    const resolved = THEMES[theme];
+    const root = document.documentElement;
+    root.classList.toggle('dark', resolved.isDark);
+    root.dataset.theme = theme;
+    root.style.colorScheme = resolved.isDark ? 'dark' : 'light';
+    root.style.backgroundColor = THEME_BACKDROP[theme];
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', THEME_BACKDROP[theme]);
+    try {
+      localStorage.setItem('cheza_theme', theme);
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme]);
+
+  useEffect(() => {
     const resolvedHex = resolveAccentHex(accentColor, theme);
-    document.documentElement.style.setProperty('--cheza-accent', resolvedHex);
+    const root = document.documentElement;
+    root.style.setProperty('--cheza-accent', resolvedHex);
+    root.style.setProperty('--cheza-accent-soft', withAlpha(resolvedHex, 0.14));
+    root.style.setProperty('--cheza-accent-line', withAlpha(resolvedHex, 0.4));
+    root.style.setProperty('--cheza-accent-glow', withAlpha(resolvedHex, 0.6));
   }, [accentColor, theme]);
 
   useEffect(() => {

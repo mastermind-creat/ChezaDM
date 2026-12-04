@@ -52,7 +52,7 @@ export const BotControl: React.FC<BotControlProps> = ({ onClose }) => {
                 className={`flex items-center justify-between gap-3 p-3.5 ${t.surface} rounded-2xl border ${t.border}`}
               >
                 <div className="flex items-center gap-3 min-w-0">
-                  <div className={`w-10 h-10 rounded-xl ${t.card} border ${t.border} flex items-center justify-center text-[#007BFF] shrink-0`}>
+                  <div className={`w-10 h-10 rounded-xl ${t.card} border ${t.border} flex items-center justify-center text-[var(--cheza-accent,#007BFF)] shrink-0`}>
                     <BotIcon type={botKey} className="w-5 h-5" />
                   </div>
                   <div className="min-w-0">
@@ -65,7 +65,7 @@ export const BotControl: React.FC<BotControlProps> = ({ onClose }) => {
                   className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors flex items-center gap-1.5 shrink-0 ${
                     isActive
                       ? 'bg-emerald-600/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30'
-                      : 'bg-[#007BFF] hover:bg-blue-600 text-white'
+                      : 'bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white'
                   }`}
                 >
                   {isActive ? (

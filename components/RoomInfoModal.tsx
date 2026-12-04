@@ -273,7 +273,7 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
 
         <div className="flex items-center justify-between mb-5">
           <div className="flex items-center gap-2.5 min-w-0">
-            <Users className="w-5 h-5 text-[#007BFF] shrink-0" />
+            <Users className="w-5 h-5 text-[var(--cheza-accent,#007BFF)] shrink-0" />
             <h2 className={`text-lg font-bold truncate ${t.text}`}>Room Details</h2>
             {currentRoom.isBroadcast && (
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-rose-500 shrink-0">
@@ -457,10 +457,10 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
 
           {/* Pending Join Requests (Creator / Admin) */}
           {isRoomAdmin && joinRequests.length > 0 && (
-            <div className={`p-4 rounded-2xl ${t.surface} border border-[#007BFF]/40 space-y-3`}>
+            <div className={`p-4 rounded-2xl ${t.surface} border border-[var(--cheza-accent-line)] space-y-3`}>
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <UserCheck className="w-4 h-4 text-[#007BFF]" />
+                  <UserCheck className="w-4 h-4 text-[var(--cheza-accent,#007BFF)]" />
                   <p className={`text-xs font-bold ${t.text}`}>
                     Join requests · <span className="font-mono tabular-nums">{joinRequests.length}</span>
                   </p>
@@ -523,7 +523,7 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
           {isRoomAdmin && !currentRoom.isDirect && (
             <div className={`p-4 rounded-2xl ${t.surface} border ${t.border} space-y-3`}>
               <div className="flex items-center gap-2">
-                <Radio className="w-4 h-4 text-[#007BFF]" />
+                <Radio className="w-4 h-4 text-[var(--cheza-accent,#007BFF)]" />
                 <p className={`text-xs font-bold ${t.text}`}>Broadcast & entry control</p>
               </div>
 
@@ -538,7 +538,7 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
                     if (checked && !requiresApproval) setRequiresApproval(true);
                     handleSaveBroadcast(checked, nextApproval, broadcastNote);
                   }}
-                  className="mt-0.5 w-4 h-4 accent-[#007BFF] rounded"
+                  className="mt-0.5 w-4 h-4 accent-[var(--cheza-accent,#007BFF)] rounded"
                 />
                 <div className="min-w-0">
                   <span className={`text-xs font-semibold block ${t.text}`}>
@@ -559,11 +559,11 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
                     setRequiresApproval(checked);
                     handleSaveBroadcast(isBroadcast, checked, broadcastNote);
                   }}
-                  className="mt-0.5 w-4 h-4 accent-[#007BFF] rounded"
+                  className="mt-0.5 w-4 h-4 accent-[var(--cheza-accent,#007BFF)] rounded"
                 />
                 <div className="min-w-0">
                   <span className={`text-xs font-semibold flex items-center gap-1.5 ${t.text}`}>
-                    <ShieldCheck className="w-3.5 h-3.5 text-[#007BFF]" />
+                    <ShieldCheck className="w-3.5 h-3.5 text-[var(--cheza-accent,#007BFF)]" />
                     <span>Require creator permission to join</span>
                   </span>
                   <span className={`text-[11px] ${t.muted} block`}>
@@ -580,13 +580,13 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
                     value={broadcastNote}
                     onChange={(e) => setBroadcastNote(e.target.value)}
                     placeholder="Broadcast topic or welcome note..."
-                    className={`flex-1 px-3 py-2 rounded-xl ${t.input} border ${t.border} focus:border-[#007BFF] outline-none text-xs ${t.text}`}
+                    className={`flex-1 px-3 py-2 rounded-xl ${t.input} border ${t.border} focus:border-[var(--cheza-accent,#007BFF)] outline-none text-xs ${t.text}`}
                   />
                   <button
                     type="button"
                     disabled={savingBroadcast}
                     onClick={() => handleSaveBroadcast(isBroadcast, requiresApproval, broadcastNote)}
-                    className="min-h-[38px] px-3.5 rounded-xl bg-[#007BFF] hover:bg-blue-600 text-white text-xs font-semibold disabled:opacity-50"
+                    className="min-h-[38px] px-3.5 rounded-xl bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white text-xs font-semibold disabled:opacity-50"
                   >
                     {savingBroadcast ? 'Saving' : 'Save'}
                   </button>
@@ -624,7 +624,7 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
                         {entry.userName}
                       </span>
                     </div>
-                    <span className="text-xs font-mono font-bold tabular-nums text-[#007BFF]">
+                    <span className="text-xs font-mono font-bold tabular-nums text-[var(--cheza-accent,#007BFF)]">
                       {entry.points} pts · {entry.correct} right
                     </span>
                   </div>
@@ -642,12 +642,12 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
                   type="text"
                   value={nameInput}
                   onChange={(e) => setNameInput(e.target.value)}
-                  className={`flex-1 px-3.5 py-2.5 rounded-xl ${t.input} border ${t.border} focus:border-[#007BFF] outline-none text-sm font-medium ${t.text}`}
+                  className={`flex-1 px-3.5 py-2.5 rounded-xl ${t.input} border ${t.border} focus:border-[var(--cheza-accent,#007BFF)] outline-none text-sm font-medium ${t.text}`}
                 />
                 <button
                   type="submit"
                   disabled={saving || !nameInput.trim() || nameInput.trim() === currentRoom.name}
-                  className="min-h-[42px] px-4 rounded-xl bg-[#007BFF] text-white text-xs font-semibold disabled:opacity-40 flex items-center gap-1.5"
+                  className="min-h-[42px] px-4 rounded-xl bg-[var(--cheza-accent,#007BFF)] text-white text-xs font-semibold disabled:opacity-40 flex items-center gap-1.5"
                 >
                   <Pencil className="w-3.5 h-3.5" />
                   <span>{saving ? 'Saving' : 'Rename'}</span>
@@ -661,7 +661,7 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
           {isCreator && !currentRoom.isDirect && (
             <div className={`p-4 rounded-2xl ${t.surface} border ${t.border} space-y-3`}>
               <div className="flex items-center gap-2">
-                <UserPlus className="w-4 h-4 text-[#007BFF]" />
+                <UserPlus className="w-4 h-4 text-[var(--cheza-accent,#007BFF)]" />
                 <p className={`text-xs font-bold ${t.text}`}>Add people to this room</p>
               </div>
               <form onSubmit={handleAddByUsername} className="flex gap-2">
@@ -672,12 +672,12 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
                   onChange={(e) => setAddUsername(e.target.value)}
                   placeholder="Enter @username"
                   aria-label="Username to add to room"
-                  className={`flex-1 min-w-0 px-3.5 py-2.5 rounded-xl ${t.input} border ${t.border} focus:border-[#007BFF] outline-none text-xs font-medium ${t.text}`}
+                  className={`flex-1 min-w-0 px-3.5 py-2.5 rounded-xl ${t.input} border ${t.border} focus:border-[var(--cheza-accent,#007BFF)] outline-none text-xs font-medium ${t.text}`}
                 />
                 <button
                   type="submit"
                   disabled={addingMember || !addUsername.trim()}
-                  className="min-h-[40px] px-3.5 rounded-xl bg-[#007BFF] hover:bg-blue-600 text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+                  className="min-h-[40px] px-3.5 rounded-xl bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
                 >
                   <UserPlus className="w-3.5 h-3.5" />
                   <span>{addingMember ? 'Adding' : 'Add'}</span>
@@ -701,7 +701,7 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
                           type="button"
                           disabled={addingFriendId === friend.id}
                           onClick={() => handleAddFriend(friend.id, `@${friend.username}`)}
-                          className="min-h-[34px] px-3 rounded-lg bg-[#007BFF]/10 hover:bg-[#007BFF]/20 text-[#007BFF] text-xs font-semibold shrink-0 disabled:opacity-50"
+                          className="min-h-[34px] px-3 rounded-lg bg-[var(--cheza-accent-soft)] hover:bg-[var(--cheza-accent-line)] text-[var(--cheza-accent,#007BFF)] text-xs font-semibold shrink-0 disabled:opacity-50"
                         >
                           {addingFriendId === friend.id ? 'Adding...' : 'Add'}
                         </button>
@@ -780,9 +780,9 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
                       </div>
                     </div>
                     {member.isCreator ? (
-                      <span className="text-xs font-semibold text-[#007BFF] shrink-0">Creator</span>
+                      <span className="text-xs font-semibold text-[var(--cheza-accent,#007BFF)] shrink-0">Creator</span>
                     ) : member.isAdmin ? (
-                      <span className="text-xs font-medium text-[#007BFF] shrink-0">Admin</span>
+                      <span className="text-xs font-medium text-[var(--cheza-accent,#007BFF)] shrink-0">Admin</span>
                     ) : null}
                   </div>
                 );

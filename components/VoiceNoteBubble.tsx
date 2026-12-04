@@ -141,7 +141,7 @@ export const VoiceNoteBubble: React.FC<VoiceNoteBubbleProps> = ({
         className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 transition-transform active:scale-95 ${
           isMe
             ? 'bg-white/20 hover:bg-white/30 text-white'
-            : 'bg-[#007BFF] hover:bg-blue-600 text-white'
+            : 'bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white'
         }`}
       >
         {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
@@ -173,7 +173,7 @@ export const VoiceNoteBubble: React.FC<VoiceNoteBubbleProps> = ({
                   filled
                     ? isMe
                       ? 'bg-white'
-                      : 'bg-[#007BFF]'
+                      : 'bg-[var(--cheza-accent,#007BFF)]'
                     : isMe
                       ? 'bg-white/35'
                       : 'bg-slate-400/45 dark:bg-slate-600'

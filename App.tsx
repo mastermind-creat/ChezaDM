@@ -43,15 +43,15 @@ class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundarySta
 
     if (hasError) {
       return (
-        <div className="flex flex-col items-center justify-center h-screen p-6 bg-slate-50 text-slate-900 text-center">
-          <div className="w-14 h-14 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center mb-4">
+        <div className="flex flex-col items-center justify-center h-screen p-6 bg-slate-50 text-slate-900 dark:bg-[#0B111E] dark:text-slate-100 text-center">
+          <div className="w-14 h-14 rounded-2xl bg-rose-100 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400 flex items-center justify-center mb-4">
             <AlertTriangle className="w-7 h-7" />
           </div>
           <h1 className="text-2xl font-bold mb-2">Something went wrong</h1>
-          <p className="text-sm text-slate-600 mb-4 max-w-sm">
+          <p className="text-sm text-slate-600 dark:text-slate-400 mb-4 max-w-sm">
             An unexpected error interrupted the session.
           </p>
-          <pre className="bg-slate-100 border border-slate-200 p-3 rounded-xl text-xs overflow-auto max-w-md text-left mb-6 text-slate-700">
+          <pre className="bg-slate-100 border border-slate-200 dark:bg-[#131C2E] dark:border-slate-800 dark:text-slate-300 p-3 rounded-xl text-xs overflow-auto max-w-md text-left mb-6 text-slate-700">
             {error?.message}
           </pre>
           <button
@@ -59,7 +59,7 @@ class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundarySta
               localStorage.clear();
               window.location.reload();
             }}
-            className="inline-flex items-center gap-2 px-6 py-3 bg-[#007BFF] text-white rounded-xl font-semibold shadow-sm hover:bg-blue-600 transition-colors"
+            className="inline-flex items-center gap-2 px-6 py-3 bg-[var(--cheza-accent,#007BFF)] text-white rounded-xl font-semibold shadow-sm hover:brightness-110 transition-colors"
           >
             <RotateCcw className="w-4 h-4" />
             <span>Reset App</span>
@@ -174,7 +174,7 @@ const IncomingCallBanner: React.FC = () => {
             width={52}
             height={52}
             alt={incomingCall.caller.name}
-            className="relative w-13 h-13 rounded-2xl object-cover bg-slate-800 border border-white/20"
+            className="relative w-[52px] h-[52px] rounded-2xl object-cover bg-slate-800 border border-white/20"
           />
         </div>
         <div className="flex-1 min-w-0">

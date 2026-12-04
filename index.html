@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
     <title>ChezaDM</title>
     <meta name="description" content="A lightweight, mobile-first Kenyan PWA for private and group chats with AI-powered bots." />
     <meta property="og:title" content="ChezaDM" />
@@ -18,59 +18,97 @@
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 
+    <!--
+      Pre-paint theme. Runs before React and before the Tailwind CDN so the first frame is
+      already the user's theme: no dark-to-light flash, and first-time visitors start from
+      their OS preference instead of always landing on a light app.
+      Kept in sync with THEME_BACKDROP / ACCENT_THEMES in constants.ts and AppContext's effect.
+    -->
+    <script>
+      (function () {
+        var BACKDROP = {
+          light: '#F8FAFC', dark: '#0B111E', amoled: '#000000',
+          kenya: '#F8F6F2', midnight: '#050816', sunset: '#FFF8F5', matrix: '#000000'
+        };
+        var ACCENTS = { blue: '#007BFF', emerald: '#10B981', orange: '#F97316', rose: '#E11D48' };
+        var root = document.documentElement;
+
+        function toRgba(hex, alpha) {
+          var value = String(hex || '').replace('#', '');
+          if (value.length === 3) value = value[0] + value[0] + value[1] + value[1] + value[2] + value[2];
+          var int = parseInt(value, 16);
+          if (isNaN(int) || value.length !== 6) return 'rgba(0, 123, 255, ' + alpha + ')';
+          return 'rgba(' + ((int >> 16) & 255) + ', ' + ((int >> 8) & 255) + ', ' + (int & 255) + ', ' + alpha + ')';
+        }
+
+        var theme = 'light';
+        try {
+          var stored = localStorage.getItem('cheza_theme');
+          if (stored && BACKDROP.hasOwnProperty(stored)) theme = stored;
+          else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) theme = 'dark';
+        } catch (e) { /* storage can be blocked in private modes */ }
+
+        var isDark = theme !== 'light' && theme !== 'kenya' && theme !== 'sunset';
+        root.setAttribute('data-theme', theme);
+        if (isDark) root.classList.add('dark');
+        root.style.colorScheme = isDark ? 'dark' : 'light';
+        root.style.backgroundColor = BACKDROP[theme];
+
+        var accent = '#007BFF';
+        try {
+          var storedAccent = localStorage.getItem('cheza_accent_theme');
+          if (storedAccent) accent = ACCENTS[storedAccent] || storedAccent;
+        } catch (e) { /* ignore */ }
+        root.style.setProperty('--cheza-accent', accent);
+        root.style.setProperty('--cheza-accent-soft', toRgba(accent, 0.14));
+        root.style.setProperty('--cheza-accent-line', toRgba(accent, 0.4));
+        root.style.setProperty('--cheza-accent-glow', toRgba(accent, 0.6));
+
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute('content', BACKDROP[theme]);
+      })();
+    </script>
+
     <!-- Typography: Plus Jakarta Sans & JetBrains Mono -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
 
-    <!-- Tailwind CSS -->
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script>
-      tailwind.config = {
-        darkMode: 'class',
-        theme: {
-          extend: {
-            colors: {
-              cheza: {
-                blue: '#007BFF',
-                green: '#00E676',
-                yellow: '#FFC107',
-                black: '#0B111E',
-                light: '#F8FAFC',
-              }
-            },
-            fontFamily: {
-              sans: ['"Plus Jakarta Sans"', 'system-ui', 'sans-serif'],
-              mono: ['"JetBrains Mono"', 'monospace'],
-            },
-            animation: {
-              'slide-up': 'slideUp 0.2s cubic-bezier(0.16, 1, 0.3, 1)',
-              'pop-in': 'popIn 0.18s cubic-bezier(0.16, 1, 0.3, 1)',
-              'toast-in': 'toastIn 0.22s cubic-bezier(0.16, 1, 0.3, 1)',
-            },
-            keyframes: {
-              slideUp: {
-                '0%': { transform: 'translateY(16px)', opacity: '0' },
-                '100%': { transform: 'translateY(0)', opacity: '1' },
-              },
-              popIn: {
-                '0%': { transform: 'scale(0.95)', opacity: '0' },
-                '100%': { transform: 'scale(1)', opacity: '1' },
-              },
-              toastIn: {
-                '0%': { transform: 'translateY(-12px) scale(0.97)', opacity: '0' },
-                '100%': { transform: 'translateY(0) scale(1)', opacity: '1' },
-              }
-            }
-          }
-        }
-      }
-    </script>
+    <!--
+      Tailwind is compiled at build time (tailwind.config.js / postcss.config.js) and
+      imported from index.tsx, so nothing render-blocking happens here. Only the small
+      always-needed helpers stay inline below.
+    -->
     <style>
       ::-webkit-scrollbar { width: 5px; height: 5px; }
       ::-webkit-scrollbar-track { background: transparent; }
       ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.4); border-radius: 9999px; }
+      /* Horizontal strips (filter chips, pinned row, live carousel) opt out of the 5px scrollbar.
+         The scrollbar-width utility plugin is not installed, so these are defined here. */
+      .no-scrollbar, .scrollbar-hide { -ms-overflow-style: none; scrollbar-width: none; }
+      .no-scrollbar::-webkit-scrollbar, .scrollbar-hide::-webkit-scrollbar { display: none; }
       .pb-safe { padding-bottom: env(safe-area-inset-bottom); }
+      /*
+        Overlay stacking scale (keep new layers inside one of these bands):
+          100  full-screen loading shells
+          140  passive status pills (offline)
+          190  update banners
+          200  primary modals and sheets
+          210-230  nested panels, pickers, profile cards
+          250  toasts
+          260  media viewer
+          265  incoming call banner
+          270  active call
+        Toasts reserve the space an update banner occupies via --cheza-top-banner-h,
+        so a banner never sits underneath a toast on a narrow screen.
+      */
+      .toast-stack {
+        top: calc(max(0.75rem, env(safe-area-inset-top)) + var(--cheza-top-banner-h, 0px));
+      }
+      @media (min-width: 640px) {
+        /* Banners are centred and capped at max-w-md, so they clear a right-aligned stack. */
+        .toast-stack { top: 1rem; }
+      }
       .pt-safe { padding-top: env(safe-area-inset-top); }
       .h-safe-top { height: env(safe-area-inset-top); }
       .h-safe-bottom { height: env(safe-area-inset-bottom); }

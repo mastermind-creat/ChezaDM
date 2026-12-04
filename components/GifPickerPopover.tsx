@@ -139,7 +139,7 @@ export const GifPickerPopover: React.FC<GifPickerPopoverProps> = ({
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search Giphy GIFs..."
             autoFocus
-            className={`w-full pl-8 pr-3 py-1.5 rounded-xl text-xs border outline-none focus:border-[#007BFF] ${t.input} ${t.border} ${t.text}`}
+            className={`w-full pl-8 pr-3 py-1.5 rounded-xl text-xs border outline-none focus:border-[var(--cheza-accent,#007BFF)] ${t.input} ${t.border} ${t.text}`}
           />
         </div>
         <button
@@ -170,7 +170,7 @@ export const GifPickerPopover: React.FC<GifPickerPopoverProps> = ({
             <button
               type="button"
               onClick={() => fetchBatch(debouncedQuery, '', false)}
-              className="mt-2 px-3 py-1.5 rounded-lg bg-[#007BFF] text-white text-xs font-semibold"
+              className="mt-2 px-3 py-1.5 rounded-lg bg-[var(--cheza-accent,#007BFF)] text-white text-xs font-semibold"
             >
               Retry
             </button>
@@ -198,7 +198,7 @@ export const GifPickerPopover: React.FC<GifPickerPopoverProps> = ({
                     onClose();
                   }}
                   aria-label={gif.title || 'Send GIF'}
-                  className={`relative rounded-xl overflow-hidden border ${t.border} ${t.surface} hover:ring-2 hover:ring-[#007BFF] transition-all aspect-[4/3]`}
+                  className={`relative rounded-xl overflow-hidden border ${t.border} ${t.surface} hover:ring-2 hover:ring-[var(--cheza-accent,#007BFF)] transition-all aspect-[4/3]`}
                 >
                   <img
                     src={gif.previewUrl}

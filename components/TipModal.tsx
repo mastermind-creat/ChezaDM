@@ -88,7 +88,7 @@ export const TipModal: React.FC<TipModalProps> = ({
         exit={{ y: 40, opacity: 0, scale: 0.96 }}
         transition={{ type: 'spring', stiffness: 360, damping: 28 }}
         onClick={(e) => e.stopPropagation()}
-        className={`w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl border shadow-2xl p-5 ${t.panel} ${t.border} ${t.text}`}
+        className={`w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl border shadow-2xl p-5 ${t.card} ${t.border} ${t.text}`}
       >
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-3">

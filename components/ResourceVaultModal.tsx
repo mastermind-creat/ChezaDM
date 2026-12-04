@@ -372,7 +372,7 @@ export const ResourceVaultModal: React.FC<ResourceVaultModalProps> = ({
   const renderKindIcon = (kind: UnifiedResourceItem['kind']) => {
     switch (kind) {
       case 'link':
-        return <Link2 className="w-4 h-4 text-[#007BFF]" />;
+        return <Link2 className="w-4 h-4 text-[var(--cheza-accent,#007BFF)]" />;
       case 'file':
         return <FileText className="w-4 h-4 text-amber-500" />;
       case 'image':
@@ -401,7 +401,7 @@ export const ResourceVaultModal: React.FC<ResourceVaultModalProps> = ({
 
         <div className={`px-5 py-4 border-b ${t.border} flex items-center justify-between gap-2`}>
           <div className="flex items-center gap-2.5 min-w-0">
-            <FolderOpen className="w-5 h-5 text-[#007BFF] shrink-0" />
+            <FolderOpen className="w-5 h-5 text-[var(--cheza-accent,#007BFF)] shrink-0" />
             <div className="min-w-0">
               <h2 className={`text-base font-bold truncate ${t.text}`}>Shared Resources</h2>
               <p className={`text-xs ${t.muted} truncate`}>
@@ -414,12 +414,12 @@ export const ResourceVaultModal: React.FC<ResourceVaultModalProps> = ({
               type="button"
               disabled={Boolean(uploadingFile)}
               onClick={() => fileInputRef.current?.click()}
-              className={`min-h-[40px] px-3 rounded-xl border ${t.border} ${t.surface} hover:border-[#007BFF] ${t.text} text-xs font-semibold flex items-center gap-1.5 transition-colors disabled:opacity-50 whitespace-nowrap`}
+              className={`min-h-[40px] px-3 rounded-xl border ${t.border} ${t.surface} hover:border-[var(--cheza-accent,#007BFF)] ${t.text} text-xs font-semibold flex items-center gap-1.5 transition-colors disabled:opacity-50 whitespace-nowrap`}
             >
               {uploadingFile ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#007BFF]" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--cheza-accent,#007BFF)]" />
               ) : (
-                <Upload className="w-3.5 h-3.5 text-[#007BFF]" />
+                <Upload className="w-3.5 h-3.5 text-[var(--cheza-accent,#007BFF)]" />
               )}
               <span>{uploadingFile ? `${uploadingFile.percent}%` : 'Upload'}</span>
             </button>
@@ -434,7 +434,7 @@ export const ResourceVaultModal: React.FC<ResourceVaultModalProps> = ({
             <button
               type="button"
               onClick={() => setShowAddForm(!showAddForm)}
-              className="min-h-[40px] px-3 rounded-xl bg-[#007BFF] hover:bg-blue-600 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              className="min-h-[40px] px-3 rounded-xl bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
               <Plus className="w-4 h-4" />
               <span className="hidden sm:inline">Add link</span>
@@ -453,15 +453,15 @@ export const ResourceVaultModal: React.FC<ResourceVaultModalProps> = ({
 
         {uploadingFile && (
           <div className={`px-5 py-2.5 border-b ${t.border} ${t.surface} flex items-center gap-3`}>
-            <Loader2 className="w-4 h-4 animate-spin text-[#007BFF] shrink-0" />
+            <Loader2 className="w-4 h-4 animate-spin text-[var(--cheza-accent,#007BFF)] shrink-0" />
             <div className="flex-1 min-w-0">
               <div className="flex items-center justify-between text-xs mb-1">
                 <span className={`font-semibold truncate ${t.text}`}>Uploading {uploadingFile.name}</span>
-                <span className="font-mono tabular-nums text-[#007BFF]">{uploadingFile.percent}%</span>
+                <span className="font-mono tabular-nums text-[var(--cheza-accent,#007BFF)]">{uploadingFile.percent}%</span>
               </div>
               <div className={`h-1.5 rounded-full overflow-hidden ${t.isDark ? 'bg-slate-800' : 'bg-slate-200'}`}>
                 <div
-                  className="h-full bg-[#007BFF] transition-all duration-150"
+                  className="h-full bg-[var(--cheza-accent,#007BFF)] transition-all duration-150"
                   style={{ width: `${uploadingFile.percent}%` }}
                 />
               </div>
@@ -486,14 +486,14 @@ export const ResourceVaultModal: React.FC<ResourceVaultModalProps> = ({
                 placeholder="Resource title (e.g. Project Brief)"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                className={`px-3.5 py-2.5 rounded-xl text-xs font-medium ${t.card} border ${t.border} ${t.text} outline-none focus:border-[#007BFF]`}
+                className={`px-3.5 py-2.5 rounded-xl text-xs font-medium ${t.card} border ${t.border} ${t.text} outline-none focus:border-[var(--cheza-accent,#007BFF)]`}
               />
               <input
                 type="url"
                 placeholder="https://..."
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
-                className={`px-3.5 py-2.5 rounded-xl text-xs font-medium ${t.card} border ${t.border} ${t.text} outline-none focus:border-[#007BFF]`}
+                className={`px-3.5 py-2.5 rounded-xl text-xs font-medium ${t.card} border ${t.border} ${t.text} outline-none focus:border-[var(--cheza-accent,#007BFF)]`}
               />
             </div>
             <input
@@ -501,7 +501,7 @@ export const ResourceVaultModal: React.FC<ResourceVaultModalProps> = ({
               placeholder="Optional description or context"
               value={note}
               onChange={(e) => setNote(e.target.value)}
-              className={`w-full px-3.5 py-2.5 rounded-xl text-xs font-medium ${t.card} border ${t.border} ${t.text} outline-none focus:border-[#007BFF]`}
+              className={`w-full px-3.5 py-2.5 rounded-xl text-xs font-medium ${t.card} border ${t.border} ${t.text} outline-none focus:border-[var(--cheza-accent,#007BFF)]`}
             />
             {error && <p className="text-xs text-rose-500 font-medium">{error}</p>}
             <div className="flex items-center justify-between gap-3">
@@ -510,7 +510,7 @@ export const ResourceVaultModal: React.FC<ResourceVaultModalProps> = ({
                   type="checkbox"
                   checked={announce}
                   onChange={(e) => setAnnounce(e.target.checked)}
-                  className="rounded border-slate-300 text-[#007BFF]"
+                  className="rounded border-slate-300 text-[var(--cheza-accent,#007BFF)]"
                 />
                 <span>Also post to chat feed</span>
               </label>
@@ -525,7 +525,7 @@ export const ResourceVaultModal: React.FC<ResourceVaultModalProps> = ({
                 <button
                   type="submit"
                   disabled={saving}
-                  className="px-4 py-2 rounded-xl bg-[#007BFF] hover:bg-blue-600 text-white text-xs font-semibold disabled:opacity-50"
+                  className="px-4 py-2 rounded-xl bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white text-xs font-semibold disabled:opacity-50"
                 >
                   {saving ? 'Saving...' : 'Save link'}
                 </button>
@@ -582,7 +582,7 @@ export const ResourceVaultModal: React.FC<ResourceVaultModalProps> = ({
                     key={item.id}
                     type="button"
                     onClick={() => openVisualItem(item)}
-                    className="relative aspect-square rounded-xl overflow-hidden bg-black group focus:outline-none focus:ring-2 focus:ring-[#007BFF]"
+                    className="relative aspect-square rounded-xl overflow-hidden bg-black group focus:outline-none focus:ring-2 focus:ring-[var(--cheza-accent,#007BFF)]"
                   >
                     {item.kind === 'video' ? (
                       <>
@@ -635,7 +635,7 @@ export const ResourceVaultModal: React.FC<ResourceVaultModalProps> = ({
                           type="button"
                           onClick={() => handleDownloadItem(item)}
                           aria-label={`Download ${item.title}`}
-                          className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-black/5 text-[#007BFF]"
+                          className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-black/5 text-[var(--cheza-accent,#007BFF)]"
                         >
                           <Download className="w-4 h-4" />
                         </button>
@@ -735,7 +735,7 @@ export const ResourceVaultModal: React.FC<ResourceVaultModalProps> = ({
                           target="_blank"
                           rel="noopener noreferrer"
                           aria-label={`Open ${item.title}`}
-                          className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-xl hover:bg-black/5 text-[#007BFF]"
+                          className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-xl hover:bg-black/5 text-[var(--cheza-accent,#007BFF)]"
                         >
                           <ExternalLink className="w-4 h-4" />
                         </a>
@@ -744,7 +744,7 @@ export const ResourceVaultModal: React.FC<ResourceVaultModalProps> = ({
                           type="button"
                           onClick={() => handleDownloadItem(item)}
                           aria-label={`Download ${item.title}`}
-                          className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-xl hover:bg-black/5 text-[#007BFF]"
+                          className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-xl hover:bg-black/5 text-[var(--cheza-accent,#007BFF)]"
                         >
                           <Download className="w-4 h-4" />
                         </button>

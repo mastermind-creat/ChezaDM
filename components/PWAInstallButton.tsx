@@ -36,7 +36,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'c
       >
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-[#007BFF]/10 text-[#007BFF] flex items-center justify-center">
+            <div className="w-9 h-9 rounded-xl bg-[var(--cheza-accent-soft)] text-[var(--cheza-accent,#007BFF)] flex items-center justify-center">
               <Smartphone className="w-5 h-5" />
             </div>
             <h3 className="text-base font-bold">Install ChezaDM</h3>
@@ -54,23 +54,23 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'c
         {isIOS ? (
           <ol className="space-y-3 text-sm text-slate-600 dark:text-slate-300">
             <li className="flex items-start gap-3">
-              <span className="w-6 h-6 rounded-lg bg-[#007BFF] text-white text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
+              <span className="w-6 h-6 rounded-lg bg-[var(--cheza-accent,#007BFF)] text-white text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
                 1
               </span>
               <span>
-                Tap the <Share className="w-4 h-4 inline mx-1 text-[#007BFF]" /> <strong>Share</strong> button in Safari&apos;s toolbar.
+                Tap the <Share className="w-4 h-4 inline mx-1 text-[var(--cheza-accent,#007BFF)]" /> <strong>Share</strong> button in Safari&apos;s toolbar.
               </span>
             </li>
             <li className="flex items-start gap-3">
-              <span className="w-6 h-6 rounded-lg bg-[#007BFF] text-white text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
+              <span className="w-6 h-6 rounded-lg bg-[var(--cheza-accent,#007BFF)] text-white text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
                 2
               </span>
               <span>
-                Scroll down and select <PlusSquare className="w-4 h-4 inline mx-1 text-[#007BFF]" /> <strong>Add to Home Screen</strong>.
+                Scroll down and select <PlusSquare className="w-4 h-4 inline mx-1 text-[var(--cheza-accent,#007BFF)]" /> <strong>Add to Home Screen</strong>.
               </span>
             </li>
             <li className="flex items-start gap-3">
-              <span className="w-6 h-6 rounded-lg bg-[#007BFF] text-white text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
+              <span className="w-6 h-6 rounded-lg bg-[var(--cheza-accent,#007BFF)] text-white text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
                 3
               </span>
               <span>
@@ -87,7 +87,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'c
         <button
           type="button"
           onClick={() => setShowGuideModal(false)}
-          className="mt-5 w-full min-h-[44px] rounded-2xl bg-[#007BFF] hover:bg-blue-600 text-white text-sm font-semibold transition-colors"
+          className="mt-5 w-full min-h-[44px] rounded-2xl bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white text-sm font-semibold transition-colors"
         >
           Got it
         </button>
@@ -101,7 +101,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'c
         <button
           type="button"
           onClick={install}
-          className="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-[#007BFF] hover:bg-blue-600 text-white font-semibold text-sm transition-colors flex items-center justify-center gap-2 shadow-sm"
+          className="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white font-semibold text-sm transition-colors flex items-center justify-center gap-2 shadow-sm"
         >
           <Download className="w-4 h-4" />
           <span>Install ChezaDM App</span>
@@ -114,7 +114,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'c
         <button
           type="button"
           onClick={() => setShowGuideModal(true)}
-          className="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-[#007BFF]/10 hover:bg-[#007BFF]/15 text-[#007BFF] border border-[#007BFF]/25 font-semibold text-sm transition-colors flex items-center justify-center gap-2"
+          className="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-[var(--cheza-accent-soft)] hover:bg-[var(--cheza-accent-line)] text-[var(--cheza-accent,#007BFF)] border border-[var(--cheza-accent-line)] font-semibold text-sm transition-colors flex items-center justify-center gap-2"
         >
           <Smartphone className="w-4 h-4" />
           <span>{isIOS ? 'Install on iPhone / iPad' : 'How to Install App'}</span>
@@ -130,7 +130,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'c
         type="button"
         onClick={install}
         aria-label="Install ChezaDM app"
-        className="min-h-[44px] px-3.5 py-2 flex items-center gap-2 rounded-xl bg-[#007BFF] text-white hover:bg-blue-600 text-xs font-semibold shadow-sm transition-colors"
+        className="min-h-[44px] px-3.5 py-2 flex items-center gap-2 rounded-xl bg-[var(--cheza-accent,#007BFF)] text-white hover:brightness-110 text-xs font-semibold shadow-sm transition-colors"
       >
         <Download className="w-4 h-4 shrink-0" />
         <span>Install App</span>

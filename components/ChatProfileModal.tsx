@@ -143,7 +143,7 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({ roomId, user
               </div>
               <p className={`mt-4 text-lg font-bold ${t.text}`}>{profile.name}</p>
               {profile.username && (
-                <p className="text-sm font-semibold text-[#007BFF]">@{profile.username}</p>
+                <p className="text-sm font-semibold text-[var(--cheza-accent,#007BFF)]">@{profile.username}</p>
               )}
               {!isSelf && (
                 <p className={`mt-1 text-xs tabular-nums ${liveIsOnline ? 'text-emerald-500 font-medium' : t.muted}`}>
@@ -176,7 +176,7 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({ roomId, user
                       type="button"
                       onClick={handleFriendAction}
                       disabled={working}
-                      className="w-full min-h-[46px] rounded-xl bg-[#007BFF] hover:bg-blue-600 disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
+                      className="w-full min-h-[46px] rounded-xl bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
                     >
                       {working ? (
                         <Loader2 className="w-4 h-4 animate-spin" />
@@ -199,7 +199,7 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({ roomId, user
                 </div>
               )}
               {error && <p role="alert" className="mt-3 text-xs text-rose-500">{error}</p>}
-              {loading && <Loader2 className="w-4 h-4 mx-auto mt-4 animate-spin text-[#007BFF]" />}
+              {loading && <Loader2 className="w-4 h-4 mx-auto mt-4 animate-spin text-[var(--cheza-accent,#007BFF)]" />}
             </>
           ) : (
             <p className="py-6 text-sm text-rose-500">{error || 'Profile unavailable'}</p>

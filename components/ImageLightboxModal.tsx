@@ -322,7 +322,7 @@ export const ImageLightboxModal: React.FC<ImageLightboxModalProps> = ({
                 onClose();
                 onEditWithAi?.(active);
               }}
-              className="min-h-[40px] px-3 rounded-xl bg-[#007BFF] hover:bg-blue-600 text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              className="min-h-[40px] px-3 rounded-xl bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
               <Wand2 className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Edit image</span>

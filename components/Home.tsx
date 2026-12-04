@@ -179,6 +179,20 @@ export const Home: React.FC = () => {
 
   const [showMobileDrawer, setShowMobileDrawer] = useState(false);
   const [isRailCollapsed, setIsRailCollapsed] = useState(false);
+
+  // In the desktop split view the rail sits beside a 300-350px list column, so the expanded
+  // 224px rail left the chat pane under 500px wide at 1024-1279px. Collapse it once when the
+  // viewport is that narrow; it can still be expanded from the list header.
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(min-width: 1280px)');
+    const collapseIfNarrow = () => {
+      if (!mq.matches) setIsRailCollapsed(true);
+    };
+    collapseIfNarrow();
+    mq.addEventListener('change', collapseIfNarrow);
+    return () => mq.removeEventListener('change', collapseIfNarrow);
+  }, []);
   const [showQuickActionsSheet, setShowQuickActionsSheet] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [createRoomType, setCreateRoomType] = useState<RoomType>(RoomType.PRIVATE);
@@ -308,12 +322,13 @@ export const Home: React.FC = () => {
   const t = THEMES[theme];
 
   if (isRestoringSession && !currentUser) {
-    return <LoadingScreen message="Restoring your profile..." />;
+    return <LoadingScreen tone="dark" message="Restoring your profile..." />;
   }
 
   if (isConnecting && !currentUser) {
     return (
       <LoadingScreen
+        tone="dark"
         message={
           authMode === 'register'
             ? 'Creating your profile...'
@@ -856,7 +871,7 @@ export const Home: React.FC = () => {
       label: 'New Private Session',
       shortHint: 'Invite-only 1:1 or small room',
       icon: Lock,
-      accent: 'bg-blue-500/15 text-[#007BFF]',
+      accent: 'bg-blue-500/15 text-[var(--cheza-accent,#007BFF)]',
     },
     {
       id: 'group' as const,
@@ -1028,7 +1043,7 @@ export const Home: React.FC = () => {
             <span className="flex-1 min-w-0 flex items-center justify-between gap-2">
               <span className="text-xs font-semibold truncate whitespace-nowrap">Quiet hours</span>
               <span
-                className={`w-8 h-4.5 rounded-full transition-colors relative shrink-0 ${
+                className={`w-8 h-[18px] rounded-full transition-colors relative shrink-0 ${
                   prefs.quietHoursEnabled
                     ? 'bg-amber-500'
                     : t.isDark
@@ -1152,9 +1167,12 @@ export const Home: React.FC = () => {
       {/* Persistent Collapsible Sidebar Rail on Desktop (md+) */}
       <aside
         aria-label="Primary sidebar"
-        className={`hidden md:flex flex-col shrink-0 h-full border-r ${t.border} transition-[width] duration-200 overflow-hidden ${
-          isRailCollapsed ? 'w-[68px]' : 'w-[224px]'
-        }`}
+        className={`hidden md:flex flex-col shrink-0 h-full border-r ${t.border} transition-[width] duration-200 overflow-hidden`}
+        // Width lives inline rather than in w-[68px]/w-[224px] classes: one source of truth for
+        // the two states, and readable without inspecting the generated stylesheet. Note that a
+        // computed width sampled while this transition runs can look stuck — automated browsers
+        // suspend CSS transitions, so measure with transition disabled.
+        style={{ width: isRailCollapsed ? 68 : 224 }}
       >
         {renderSidebarContent(isRailCollapsed, false)}
       </aside>
@@ -1633,7 +1651,7 @@ export const Home: React.FC = () => {
                 if (visibleCalls.length === 0) {
                   return (
                     <div className={`${t.card} rounded-2xl p-6 border ${t.border} text-center space-y-2`}>
-                      <div className={`w-12 h-12 rounded-2xl ${t.surface} mx-auto flex items-center justify-center text-[#007BFF]`}>
+                      <div className={`w-12 h-12 rounded-2xl ${t.surface} mx-auto flex items-center justify-center text-[var(--cheza-accent,#007BFF)]`}>
                         {callFilter === 'missed' ? (
                           <PhoneMissed className="w-5 h-5 text-rose-500" />
                         ) : (
@@ -1709,7 +1727,7 @@ export const Home: React.FC = () => {
                                 ) : call.direction === 'outgoing' ? (
                                   <PhoneOutgoing className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                                 ) : (
-                                  <PhoneIncoming className="w-3.5 h-3.5 text-[#007BFF] shrink-0" />
+                                  <PhoneIncoming className="w-3.5 h-3.5 text-[var(--cheza-accent,#007BFF)] shrink-0" />
                                 )}
                                 <span className="truncate">
                                   {call.kind === 'video' ? 'Video' : 'Voice'} · {durationLabel}
@@ -1742,7 +1760,7 @@ export const Home: React.FC = () => {
                               }}
                               aria-label={`Voice call ${peerLabel}`}
                               title="Voice call"
-                              className={`w-9 h-9 rounded-xl ${t.surface} hover:bg-[#007BFF]/15 text-[#007BFF] flex items-center justify-center transition-colors disabled:opacity-50`}
+                              className={`w-9 h-9 rounded-xl ${t.surface} hover:bg-[var(--cheza-accent-soft)] text-[var(--cheza-accent,#007BFF)] flex items-center justify-center transition-colors disabled:opacity-50`}
                             >
                               <Phone className="w-4 h-4" />
                             </button>
@@ -1763,7 +1781,7 @@ export const Home: React.FC = () => {
                               }}
                               aria-label={`Video call ${peerLabel}`}
                               title="Video call"
-                              className={`w-9 h-9 rounded-xl ${t.surface} hover:bg-[#007BFF]/15 text-[#007BFF] flex items-center justify-center transition-colors disabled:opacity-50`}
+                              className={`w-9 h-9 rounded-xl ${t.surface} hover:bg-[var(--cheza-accent-soft)] text-[var(--cheza-accent,#007BFF)] flex items-center justify-center transition-colors disabled:opacity-50`}
                             >
                               <Video className="w-4 h-4" />
                             </button>
@@ -1819,7 +1837,7 @@ export const Home: React.FC = () => {
                             type="button"
                             onClick={() => startDirectCall(friend.id, 'audio').catch(() => {})}
                             aria-label={`Voice call @${friend.username}`}
-                            className={`w-9 h-9 rounded-xl ${t.surface} text-[#007BFF] hover:bg-[#007BFF]/15 flex items-center justify-center`}
+                            className={`w-9 h-9 rounded-xl ${t.surface} text-[var(--cheza-accent,#007BFF)] hover:bg-[var(--cheza-accent-soft)] flex items-center justify-center`}
                           >
                             <Phone className="w-4 h-4" />
                           </button>
@@ -1827,7 +1845,7 @@ export const Home: React.FC = () => {
                             type="button"
                             onClick={() => startDirectCall(friend.id, 'video').catch(() => {})}
                             aria-label={`Video call @${friend.username}`}
-                            className={`w-9 h-9 rounded-xl ${t.surface} text-[#007BFF] hover:bg-[#007BFF]/15 flex items-center justify-center`}
+                            className={`w-9 h-9 rounded-xl ${t.surface} text-[var(--cheza-accent,#007BFF)] hover:bg-[var(--cheza-accent-soft)] flex items-center justify-center`}
                           >
                             <Video className="w-4 h-4" />
                           </button>
@@ -1924,13 +1942,13 @@ export const Home: React.FC = () => {
                               value={knockMessage}
                               onChange={(e) => setKnockMessage(e.target.value)}
                               placeholder="Optional note to creator (e.g. Hey, let me back in)"
-                              className={`flex-1 px-3 py-2 rounded-xl ${t.input} border ${t.border} focus:border-[#007BFF] outline-none text-xs ${t.text}`}
+                              className={`flex-1 px-3 py-2 rounded-xl ${t.input} border ${t.border} focus:border-[var(--cheza-accent,#007BFF)] outline-none text-xs ${t.text}`}
                             />
                             <button
                               type="button"
                               disabled={isBusy}
                               onClick={() => handleAskPermission(room.id, knockMessage)}
-                              className="min-h-[40px] px-3.5 rounded-xl bg-[#007BFF] hover:bg-blue-600 text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+                              className="min-h-[40px] px-3.5 rounded-xl bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
                             >
                               <Send className="w-3.5 h-3.5" />
                               <span>{isBusy ? 'Sending' : 'Send'}</span>
@@ -1972,7 +1990,7 @@ export const Home: React.FC = () => {
                                 type="button"
                                 disabled={isBusy}
                                 onClick={() => handleAskPermission(room.id)}
-                                className="flex-1 min-h-[44px] px-4 rounded-xl bg-[#007BFF] hover:bg-blue-600 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+                                className="flex-1 min-h-[44px] px-4 rounded-xl bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
                               >
                                 <KeyRound className="w-4 h-4" />
                                 <span>
@@ -2035,7 +2053,7 @@ export const Home: React.FC = () => {
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && joinId.trim()) joinRoom(joinId);
                   }}
-                  className={`w-full px-4 py-3.5 rounded-xl ${t.input} border ${t.border} focus:border-[#007BFF] transition-colors outline-none font-mono font-semibold text-center text-lg tracking-widest ${t.text}`}
+                  className={`w-full px-4 py-3.5 rounded-xl ${t.input} border ${t.border} focus:border-[var(--cheza-accent,#007BFF)] transition-colors outline-none font-mono font-semibold text-center text-lg tracking-widest ${t.text}`}
                 />
 
                 {connectionError && (
@@ -2046,7 +2064,7 @@ export const Home: React.FC = () => {
                   type="button"
                   onClick={() => joinRoom(joinId)}
                   disabled={!joinId.trim() || Boolean(joiningRoomCode)}
-                  className="w-full min-h-[48px] py-3 px-4 bg-[#007BFF] hover:bg-blue-600 text-white font-semibold text-sm rounded-xl disabled:opacity-40 transition-colors flex items-center justify-center gap-2"
+                  className="w-full min-h-[48px] py-3 px-4 bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white font-semibold text-sm rounded-xl disabled:opacity-40 transition-colors flex items-center justify-center gap-2"
                 >
                   {joiningRoomCode ? (
                     <>
@@ -2063,9 +2081,9 @@ export const Home: React.FC = () => {
               </div>
 
               {pendingPermissionRoom && (
-                <div className={`${t.card} rounded-2xl p-5 border border-[#007BFF]/40 space-y-3`}>
+                <div className={`${t.card} rounded-2xl p-5 border border-[var(--cheza-accent-line)] space-y-3`}>
                   <div className="flex items-start gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-blue-500/10 text-[#007BFF] flex items-center justify-center shrink-0">
+                    <div className="w-10 h-10 rounded-xl bg-blue-500/10 text-[var(--cheza-accent,#007BFF)] flex items-center justify-center shrink-0">
                       <ShieldCheck className="w-5 h-5" />
                     </div>
                     <div className="min-w-0">
@@ -2085,7 +2103,7 @@ export const Home: React.FC = () => {
                     <div
                       className={`px-3.5 py-2.5 rounded-xl ${t.surface} border ${t.border} text-xs font-medium ${t.muted} flex items-center gap-2`}
                     >
-                      <Clock className="w-4 h-4 text-[#007BFF] shrink-0" />
+                      <Clock className="w-4 h-4 text-[var(--cheza-accent,#007BFF)] shrink-0" />
                       <span>Your request is pending. You will be notified once the creator approves.</span>
                     </div>
                   ) : (
@@ -2096,13 +2114,13 @@ export const Home: React.FC = () => {
                         value={knockMessage}
                         onChange={(e) => setKnockMessage(e.target.value)}
                         placeholder="Optional intro note for the room creator..."
-                        className={`w-full px-3.5 py-2.5 rounded-xl ${t.input} border ${t.border} focus:border-[#007BFF] outline-none text-xs ${t.text}`}
+                        className={`w-full px-3.5 py-2.5 rounded-xl ${t.input} border ${t.border} focus:border-[var(--cheza-accent,#007BFF)] outline-none text-xs ${t.text}`}
                       />
                       <button
                         type="button"
                         disabled={sendingRequestId === pendingPermissionRoom.room.id}
                         onClick={() => handleAskPermission(pendingPermissionRoom.room.id, knockMessage)}
-                        className="w-full min-h-[44px] py-2.5 px-4 bg-[#007BFF] hover:bg-blue-600 text-white font-semibold text-xs rounded-xl flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+                        className="w-full min-h-[44px] py-2.5 px-4 bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white font-semibold text-xs rounded-xl flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
                       >
                         <KeyRound className="w-4 h-4" />
                         <span>
@@ -2153,7 +2171,7 @@ export const Home: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setShowSettings(true)}
-                    className="mt-3 min-h-[44px] px-4 rounded-xl bg-[#007BFF] text-white text-xs font-semibold"
+                    className="mt-3 min-h-[44px] px-4 rounded-xl bg-[var(--cheza-accent,#007BFF)] text-white text-xs font-semibold"
                   >
                     Save this guest account
                   </button>
@@ -2183,12 +2201,12 @@ export const Home: React.FC = () => {
                       onChange={(e) => setFriendUsernameInput(e.target.value)}
                       placeholder="Add by username"
                       aria-label="Friend username"
-                      className={`flex-1 min-w-0 min-h-[44px] px-3 rounded-xl ${t.input} border ${t.border} focus:border-[#007BFF] outline-none text-sm ${t.text}`}
+                      className={`flex-1 min-w-0 min-h-[44px] px-3 rounded-xl ${t.input} border ${t.border} focus:border-[var(--cheza-accent,#007BFF)] outline-none text-sm ${t.text}`}
                     />
                     <button
                       type="submit"
                       disabled={!friendUsernameInput.trim() || friendBusyId === 'send'}
-                      className="min-h-[44px] px-4 rounded-xl bg-[#007BFF] hover:bg-blue-600 text-white text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
+                      className="min-h-[44px] px-4 rounded-xl bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
                     >
                       <UserPlus className="w-4 h-4" />
                       <span>Send request</span>
@@ -2618,7 +2636,7 @@ export const Home: React.FC = () => {
                   placeholder="e.g. Nairobi Weekend Hangout"
                   value={roomNameInput}
                   onChange={(e) => setRoomNameInput(e.target.value)}
-                  className={`w-full px-3.5 py-2.5 rounded-xl ${t.input} border ${t.border} focus:border-[#007BFF] outline-none text-sm font-medium ${t.text}`}
+                  className={`w-full px-3.5 py-2.5 rounded-xl ${t.input} border ${t.border} focus:border-[var(--cheza-accent,#007BFF)] outline-none text-sm font-medium ${t.text}`}
                 />
               </div>
 
@@ -2628,7 +2646,7 @@ export const Home: React.FC = () => {
                     type="checkbox"
                     checked={broadcastOnCreate}
                     onChange={(e) => setBroadcastOnCreate(e.target.checked)}
-                    className="mt-0.5 w-4 h-4 accent-[#007BFF] rounded"
+                    className="mt-0.5 w-4 h-4 accent-[var(--cheza-accent,#007BFF)] rounded"
                   />
                   <div className="min-w-0">
                     <span className={`text-xs font-semibold block ${t.text}`}>
@@ -2647,7 +2665,7 @@ export const Home: React.FC = () => {
                         type="checkbox"
                         checked={approvalOnCreate}
                         onChange={(e) => setApprovalOnCreate(e.target.checked)}
-                        className="mt-0.5 w-4 h-4 accent-[#007BFF] rounded"
+                        className="mt-0.5 w-4 h-4 accent-[var(--cheza-accent,#007BFF)] rounded"
                       />
                       <div className="min-w-0">
                         <span className={`text-xs font-semibold block ${t.text}`}>
@@ -2665,7 +2683,7 @@ export const Home: React.FC = () => {
                       placeholder="Short broadcast note or topic (optional)"
                       value={broadcastNoteInput}
                       onChange={(e) => setBroadcastNoteInput(e.target.value)}
-                      className={`w-full px-3.5 py-2 rounded-xl ${t.input} border ${t.border} focus:border-[#007BFF] outline-none text-xs font-medium ${t.text}`}
+                      className={`w-full px-3.5 py-2 rounded-xl ${t.input} border ${t.border} focus:border-[var(--cheza-accent,#007BFF)] outline-none text-xs font-medium ${t.text}`}
                     />
                   </div>
                 )}

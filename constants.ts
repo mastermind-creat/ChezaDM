@@ -60,10 +60,10 @@ export const THEMES: Record<ThemeType, ThemeConfig> = {
     bg: 'bg-slate-50',
     text: 'text-slate-900',
     muted: 'text-slate-500',
-    accent: 'bg-[#007BFF]',
+    accent: 'bg-[var(--cheza-accent,#007BFF)]',
     card: 'bg-white',
     surface: 'bg-slate-100',
-    bubbleMe: 'bg-[#007BFF] text-white',
+    bubbleMe: 'bg-[var(--cheza-accent,#007BFF)] text-white',
     bubbleThem: 'bg-white text-slate-900 border border-slate-200',
     input: 'bg-slate-100',
     border: 'border-slate-200',
@@ -73,10 +73,10 @@ export const THEMES: Record<ThemeType, ThemeConfig> = {
     bg: 'bg-[#0B111E]',
     text: 'text-slate-100',
     muted: 'text-slate-400',
-    accent: 'bg-[#007BFF]',
+    accent: 'bg-[var(--cheza-accent,#007BFF)]',
     card: 'bg-[#131C2E]',
     surface: 'bg-[#1B273E]',
-    bubbleMe: 'bg-[#007BFF] text-white',
+    bubbleMe: 'bg-[var(--cheza-accent,#007BFF)] text-white',
     bubbleThem: 'bg-[#1B273E] text-slate-100 border border-slate-700/70',
     input: 'bg-[#1B273E]',
     border: 'border-slate-800',
@@ -86,10 +86,10 @@ export const THEMES: Record<ThemeType, ThemeConfig> = {
     bg: 'bg-black',
     text: 'text-zinc-100',
     muted: 'text-zinc-400',
-    accent: 'bg-[#007BFF]',
+    accent: 'bg-[var(--cheza-accent,#007BFF)]',
     card: 'bg-[#09090B]',
     surface: 'bg-[#141418]',
-    bubbleMe: 'bg-[#007BFF] text-white',
+    bubbleMe: 'bg-[var(--cheza-accent,#007BFF)] text-white',
     bubbleThem: 'bg-[#141418] text-zinc-100 border border-zinc-800',
     input: 'bg-[#141418]',
     border: 'border-zinc-800/80',
@@ -181,6 +181,29 @@ export function resolveAccentHex(accentIdOrHex?: string, fallbackTheme?: ThemeTy
     default:
       return '#007BFF';
   }
+}
+
+/**
+ * Page backdrop per theme. The pre-paint script in index.html duplicates this map so the
+ * first frame is already correct; keep the two in sync when adding a theme.
+ */
+export const THEME_BACKDROP: Record<ThemeType, string> = {
+  light: '#F8FAFC',
+  dark: '#0B111E',
+  amoled: '#000000',
+  kenya: '#F8F6F2',
+  midnight: '#050816',
+  sunset: '#FFF8F5',
+  matrix: '#000000',
+};
+
+/** `#007BFF` + `0.14` -> `rgba(0, 123, 255, 0.14)`. Used for the soft accent surfaces. */
+export function withAlpha(hexColor: string, alpha: number): string {
+  const hex = String(hexColor || '').trim().replace('#', '');
+  if (!/^([0-9a-f]{3}|[0-9a-f]{6})$/i.test(hex)) return `rgba(0, 123, 255, ${alpha})`;
+  const expanded = hex.length === 3 ? `${hex[0]}${hex[0]}${hex[1]}${hex[1]}${hex[2]}${hex[2]}` : hex;
+  const value = parseInt(expanded, 16);
+  return `rgba(${(value >> 16) & 255}, ${(value >> 8) & 255}, ${value & 255}, ${alpha})`;
 }
 
 export interface ChatBgOption {

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Download, Smartphone, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { THEMES } from '../constants';
@@ -19,6 +19,22 @@ export const AndroidAppUpdateBanner: React.FC = () => {
     updateAvailable,
     dismissApkUpdateBanner,
   } = useAppUpdate();
+  const bannerRef = useRef<HTMLDivElement>(null);
+
+  // Shares --cheza-top-banner-h with the web update banner: only one is ever visible.
+  useEffect(() => {
+    const el = bannerRef.current;
+    if (!el) return;
+    const root = document.documentElement;
+    const sync = () => root.style.setProperty('--cheza-top-banner-h', `${el.offsetHeight + 8}px`);
+    sync();
+    const observer = new ResizeObserver(sync);
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      root.style.removeProperty('--cheza-top-banner-h');
+    };
+  }, [apkUpdateAvailable, apkUpdateDismissed, updateAvailable, androidRelease]);
 
   // A pending web deploy takes priority: reloading first re-runs this check on
   // the fresh bundle, and two stacked toasts would overlap.
@@ -30,9 +46,10 @@ export const AndroidAppUpdateBanner: React.FC = () => {
 
   return (
     <div
+      ref={bannerRef}
       role="status"
       aria-live="polite"
-      className={`fixed top-[max(0.75rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-[194] w-[calc(100%-1.5rem)] max-w-md ${t.card} border border-[#00E676]/45 rounded-2xl px-3.5 py-3 shadow-2xl animate-toast-in flex items-center justify-between gap-3`}
+      className={`fixed top-[max(0.75rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-[191] w-[calc(100%-1.5rem)] max-w-md ${t.card} border border-[#00E676]/45 rounded-2xl px-3.5 py-3 shadow-2xl animate-toast-in flex items-center justify-between gap-3`}
     >
       <div className="flex items-center gap-3 min-w-0">
         <div className="w-9 h-9 rounded-xl bg-[#00E676]/15 text-[#00E676] flex items-center justify-center shrink-0">
@@ -50,7 +67,7 @@ export const AndroidAppUpdateBanner: React.FC = () => {
         <a
           href={androidRelease.apkUrl}
           onClick={dismissApkUpdateBanner}
-          className="min-h-[38px] px-3.5 rounded-xl bg-[#007BFF] hover:bg-blue-600 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
+          className="min-h-[38px] px-3.5 rounded-xl bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
         >
           <Download className="w-3.5 h-3.5" />
           <span>Download</span>

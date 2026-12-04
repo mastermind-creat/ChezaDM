@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import {
   AtSign,
   Bell,
@@ -191,14 +191,25 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
     }
   };
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Settings and preferences"
       className="fixed inset-0 z-[200] bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`w-full sm:max-w-lg ${t.card} rounded-t-3xl sm:rounded-3xl p-6 shadow-2xl animate-slide-up max-h-[90vh] overflow-y-auto border ${t.border}`}
+        className={`w-full sm:max-w-lg ${t.card} rounded-t-3xl sm:rounded-3xl p-6 shadow-2xl animate-slide-up max-h-[90dvh] overflow-y-auto border ${t.border}`}
       >
         <div className="sm:hidden w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-4" />
 
@@ -234,7 +245,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                   className={`w-24 h-24 rounded-2xl border ${t.border} bg-slate-100 object-cover`}
                   alt="Avatar"
                 />
-                <div className="absolute -bottom-2 -right-2 bg-[#007BFF] text-white w-8 h-8 rounded-xl flex items-center justify-center shadow-md">
+                <div className="absolute -bottom-2 -right-2 bg-[var(--cheza-accent,#007BFF)] text-white w-8 h-8 rounded-xl flex items-center justify-center shadow-md">
                   <Camera className="w-4 h-4" />
                 </div>
                 <input
@@ -253,7 +264,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                   value={profileName}
                   onChange={(e) => setProfileName(e.target.value)}
                   onBlur={handleNameBlur}
-                  className={`w-full px-4 py-3 rounded-xl font-semibold text-sm border outline-none focus:border-[#007BFF] transition-colors ${t.border} ${t.input} ${t.text}`}
+                  className={`w-full px-4 py-3 rounded-xl font-semibold text-sm border outline-none focus:border-[var(--cheza-accent,#007BFF)] transition-colors ${t.border} ${t.input} ${t.text}`}
                   placeholder="Nickname"
                 />
                 <div className="flex items-center justify-between pt-1">
@@ -265,7 +276,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                       setCopiedId(true);
                       setTimeout(() => setCopiedId(false), 1500);
                     }}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#007BFF] hover:underline"
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--cheza-accent,#007BFF)] hover:underline"
                   >
                     {copiedId ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                     <span>{copiedId ? 'Copied' : 'Copy ID'}</span>
@@ -285,7 +296,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                       value={profileUsername}
                       onChange={(e) => setProfileUsername(e.target.value)}
                       placeholder="username"
-                      className={`w-full pl-9 pr-4 py-2.5 rounded-xl font-medium text-xs border outline-none focus:border-[#007BFF] transition-colors ${t.border} ${t.input} ${t.text}`}
+                      className={`w-full pl-9 pr-4 py-2.5 rounded-xl font-medium text-xs border outline-none focus:border-[var(--cheza-accent,#007BFF)] transition-colors ${t.border} ${t.input} ${t.text}`}
                     />
                   </div>
                 </div>
@@ -300,7 +311,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                     value={profileEmail}
                     onChange={(e) => setProfileEmail(e.target.value)}
                     placeholder="you@example.com"
-                    className={`w-full pl-9 pr-4 py-2.5 rounded-xl font-medium text-xs border outline-none focus:border-[#007BFF] transition-colors ${t.border} ${t.input} ${t.text}`}
+                    className={`w-full pl-9 pr-4 py-2.5 rounded-xl font-medium text-xs border outline-none focus:border-[var(--cheza-accent,#007BFF)] transition-colors ${t.border} ${t.input} ${t.text}`}
                   />
                 </div>
               </div>
@@ -315,7 +326,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                       value={profilePhone}
                       onChange={(e) => setProfilePhone(e.target.value)}
                       placeholder="+254 7..."
-                      className={`w-full pl-9 pr-3 py-2.5 rounded-xl font-medium text-xs border outline-none focus:border-[#007BFF] transition-colors ${t.border} ${t.input} ${t.text}`}
+                      className={`w-full pl-9 pr-3 py-2.5 rounded-xl font-medium text-xs border outline-none focus:border-[var(--cheza-accent,#007BFF)] transition-colors ${t.border} ${t.input} ${t.text}`}
                     />
                   </div>
                 </div>
@@ -328,7 +339,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                       value={profileLocation}
                       onChange={(e) => setProfileLocation(e.target.value)}
                       placeholder="Nairobi, KE"
-                      className={`w-full pl-9 pr-3 py-2.5 rounded-xl font-medium text-xs border outline-none focus:border-[#007BFF] transition-colors ${t.border} ${t.input} ${t.text}`}
+                      className={`w-full pl-9 pr-3 py-2.5 rounded-xl font-medium text-xs border outline-none focus:border-[var(--cheza-accent,#007BFF)] transition-colors ${t.border} ${t.input} ${t.text}`}
                     />
                   </div>
                 </div>
@@ -342,7 +353,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                   value={profileBio}
                   onChange={(e) => setProfileBio(e.target.value)}
                   placeholder="Tell people a bit about yourself"
-                  className={`w-full px-4 py-2.5 rounded-xl font-medium text-xs border outline-none focus:border-[#007BFF] transition-colors ${t.border} ${t.input} ${t.text}`}
+                  className={`w-full px-4 py-2.5 rounded-xl font-medium text-xs border outline-none focus:border-[var(--cheza-accent,#007BFF)] transition-colors ${t.border} ${t.input} ${t.text}`}
                 />
               </div>
 
@@ -355,7 +366,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                   onChange={(e) => setProfileVibe(e.target.value)}
                   onBlur={handleVibeBlur}
                   placeholder="What are you up to right now?"
-                  className={`w-full px-4 py-2.5 rounded-xl font-medium text-xs border outline-none focus:border-[#007BFF] transition-colors ${t.border} ${t.input} ${t.text}`}
+                  className={`w-full px-4 py-2.5 rounded-xl font-medium text-xs border outline-none focus:border-[var(--cheza-accent,#007BFF)] transition-colors ${t.border} ${t.input} ${t.text}`}
                 />
                 <div className="flex flex-wrap gap-1.5 pt-0.5">
                   {VIBE_PRESETS.map((preset) => (
@@ -368,7 +379,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                       }}
                       className={`px-2.5 py-1.5 rounded-xl text-[11px] font-medium border transition-colors ${
                         profileVibe === preset
-                          ? 'border-[#007BFF] bg-blue-500/10 text-[#007BFF]'
+                          ? 'border-[var(--cheza-accent,#007BFF)] bg-[var(--cheza-accent-soft)] text-[var(--cheza-accent,#007BFF)]'
                           : `${t.border} ${t.surface} ${t.muted} hover:opacity-80`
                       }`}
                     >
@@ -386,10 +397,10 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
             {currentUser?.isAnonymous && (
               <form
                 onSubmit={handleUpgradeSubmit}
-                className={`mt-5 p-4 rounded-2xl ${t.surface} border border-[#007BFF]/35 space-y-3`}
+                className={`mt-5 p-4 rounded-2xl ${t.surface} border border-[var(--cheza-accent-line)] space-y-3`}
               >
                 <div className="flex items-start gap-2.5">
-                  <ShieldCheck className="w-4 h-4 text-[#007BFF] shrink-0 mt-0.5" />
+                  <ShieldCheck className="w-4 h-4 text-[var(--cheza-accent,#007BFF)] shrink-0 mt-0.5" />
                   <div>
                     <h4 className={`text-xs font-bold ${t.text}`}>Save Account Permanently</h4>
                     <p className={`text-[11px] ${t.muted}`}>
@@ -406,7 +417,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                       placeholder="Choose username"
                       value={upgradeUsername}
                       onChange={(e) => setUpgradeUsername(e.target.value)}
-                      className={`w-full pl-8 pr-3 py-2.5 rounded-xl text-xs font-medium border outline-none focus:border-[#007BFF] ${t.border} ${t.card} ${t.text}`}
+                      className={`w-full pl-8 pr-3 py-2.5 rounded-xl text-xs font-medium border outline-none focus:border-[var(--cheza-accent,#007BFF)] ${t.border} ${t.card} ${t.text}`}
                     />
                   </div>
                   <div className="relative">
@@ -417,7 +428,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                       placeholder="Password (6+ chars)"
                       value={upgradePassword}
                       onChange={(e) => setUpgradePassword(e.target.value)}
-                      className={`w-full pl-3 pr-9 py-2.5 rounded-xl text-xs font-medium border outline-none focus:border-[#007BFF] ${t.border} ${t.card} ${t.text}`}
+                      className={`w-full pl-3 pr-9 py-2.5 rounded-xl text-xs font-medium border outline-none focus:border-[var(--cheza-accent,#007BFF)] ${t.border} ${t.card} ${t.text}`}
                     />
                     <button
                       type="button"
@@ -433,7 +444,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                 <button
                   type="submit"
                   disabled={isUpgrading}
-                  className="w-full min-h-[44px] py-2.5 px-4 bg-[#007BFF] hover:bg-blue-600 text-white text-xs font-semibold rounded-xl transition-colors disabled:opacity-50"
+                  className="w-full min-h-[44px] py-2.5 px-4 bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white text-xs font-semibold rounded-xl transition-colors disabled:opacity-50"
                 >
                   {isUpgrading ? 'Saving Account...' : 'Save Username & Password'}
                 </button>
@@ -455,7 +466,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                 onClick={toggleSound}
                 className={`flex-1 min-h-[44px] flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold border transition-colors ${
                   prefs.soundEnabled
-                    ? 'bg-[#007BFF] text-white border-[#007BFF]'
+                    ? 'bg-[var(--cheza-accent,#007BFF)] text-white border-[var(--cheza-accent,#007BFF)]'
                     : `${t.card} ${t.text} ${t.border}`
                 }`}
               >
@@ -505,7 +516,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                     ? 'bg-emerald-600 text-white border-emerald-600'
                     : push.needsIosInstall || !push.serverConfigured
                       ? `${t.card} ${t.muted} ${t.border}`
-                      : 'bg-[#007BFF] text-white border-[#007BFF] hover:bg-blue-600'
+                      : 'bg-[var(--cheza-accent,#007BFF)] text-white border-[var(--cheza-accent,#007BFF)] hover:brightness-110'
                 }`}
               >
                 {push.isSubscribed ? <Bell className="w-4 h-4" /> : <BellOff className="w-4 h-4" />}
@@ -547,7 +558,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                 href={ANDROID_RELEASES_URL}
                 target="_blank"
                 rel="noreferrer"
-                className={`min-h-[44px] px-4 py-2.5 rounded-xl border ${t.border} ${t.text} hover:border-[#007BFF] text-xs font-semibold flex items-center justify-center gap-2 transition-colors`}
+                className={`min-h-[44px] px-4 py-2.5 rounded-xl border ${t.border} ${t.text} hover:border-[var(--cheza-accent,#007BFF)] text-xs font-semibold flex items-center justify-center gap-2 transition-colors`}
               >
                 <Download className="w-4 h-4" />
                 <span>Download the Android app (APK)</span>
@@ -591,7 +602,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
             {statusMessage && (
               <p
                 className={`text-xs font-medium ${
-                  updateAvailable ? 'text-[#007BFF]' : 'text-emerald-500'
+                  updateAvailable ? 'text-[var(--cheza-accent,#007BFF)]' : 'text-emerald-500'
                 }`}
               >
                 {statusMessage}
@@ -606,7 +617,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                   type="button"
                   disabled={isUpdating}
                   onClick={() => applyUpdate()}
-                  className="flex-1 min-h-[44px] px-4 py-2.5 rounded-xl bg-[#007BFF] hover:bg-blue-600 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
+                  className="flex-1 min-h-[44px] px-4 py-2.5 rounded-xl bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
                 >
                   {isUpdating ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
@@ -633,9 +644,9 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                 }}
                 className={`${
                   updateAvailable ? '' : 'w-full'
-                } min-h-[44px] px-4 py-2.5 rounded-xl border ${t.border} ${t.card} ${t.text} hover:border-[#007BFF] text-xs font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-60`}
+                } min-h-[44px] px-4 py-2.5 rounded-xl border ${t.border} ${t.card} ${t.text} hover:border-[var(--cheza-accent,#007BFF)] text-xs font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-60`}
               >
-                <RefreshCw className={`w-4 h-4 ${isChecking ? 'animate-spin text-[#007BFF]' : ''}`} />
+                <RefreshCw className={`w-4 h-4 ${isChecking ? 'animate-spin text-[var(--cheza-accent,#007BFF)]' : ''}`} />
                 <span>{isChecking ? 'Checking...' : 'Check for Updates'}</span>
               </button>
             </div>
@@ -788,7 +799,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
             <button
               onClick={handleSaveAll}
               disabled={isSaving}
-              className="w-full min-h-[48px] py-3 px-4 bg-[#007BFF] hover:bg-blue-600 text-white font-semibold text-sm rounded-2xl transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
+              className="w-full min-h-[48px] py-3 px-4 bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white font-semibold text-sm rounded-2xl transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
             >
               <Check className="w-4 h-4" />
               <span>{isSaving ? 'Saving...' : 'Save Changes'}</span>

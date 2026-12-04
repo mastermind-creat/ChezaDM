@@ -83,12 +83,12 @@ define(['./workbox-3dc3dd85'], (function (workbox) { 'use strict';
    */
   workbox.precacheAndRoute([{
     "url": "index.html",
-    "revision": "0.tb7heeacueg"
+    "revision": "0.5317d4o485k"
   }], {});
   workbox.cleanupOutdatedCaches();
   workbox.registerRoute(new workbox.NavigationRoute(workbox.createHandlerBoundToURL("index.html"), {
     allowlist: [/^\/$/],
-    denylist: [/^\/api\//, /^\/ws/]
+    denylist: [/^\/api\//, /^\/ws/, /^\/\.well-known\//]
   }));
   workbox.registerRoute(/^\/api\/avatars\/.*/i, new workbox.CacheFirst({
     "cacheName": "avatar-proxy-cache",

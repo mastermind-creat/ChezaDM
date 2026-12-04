@@ -1,0 +1,16 @@
+/*
+ * Tailwind entry point. Compiled at build time by postcss (see postcss.config.js)
+ * using the tokens in tailwind.config.js — the Play CDN <script> is gone, so the
+ * stylesheet is a static asset instead of a render-blocking script that generates
+ * CSS in the browser.
+ *
+ * The hand-written helpers (.pb-safe, .toast-stack, scrollbar rules, reduced-motion
+ * fallback) intentionally stay inline in index.html: they are tiny, they must exist
+ * before React mounts, and inlining them avoids a flash of unstyled content.
+ *
+ * Any new utility class must appear as a complete literal string in a scanned file —
+ * building class names by interpolation (`bg-${tone}-500`) will not survive PurgeCSS.
+ */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;

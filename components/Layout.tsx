@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React from 'react';
 import { useApp } from '../context/AppContext';
 import { THEMES } from '../constants';
 
@@ -10,14 +10,8 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
   const { theme } = useApp();
   const t = THEMES[theme];
 
-  useEffect(() => {
-    if (t.isDark) {
-      document.documentElement.classList.add('dark');
-    } else {
-      document.documentElement.classList.remove('dark');
-    }
-  }, [t.isDark]);
-
+  // The `dark` class, color-scheme and accent variables are owned by AppProvider so they are
+  // applied before this subtree mounts (and keep working for portals such as modals and toasts).
   return (
     <div className={`h-full min-h-0 w-full min-w-0 flex flex-col ${t.bg} transition-colors duration-300 lg:p-4`}>
       <div
