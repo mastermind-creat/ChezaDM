@@ -114,6 +114,7 @@ import { ImageLightboxModal, LightboxMediaItem } from './ImageLightboxModal';
 import { VoiceNoteBubble } from './VoiceNoteBubble';
 import { BotIcon, REACTION_ITEMS, ReactionIcon } from './Icons';
 import { useKeyboardInset } from '../hooks/useKeyboardInset';
+import { useBackHandler } from '../utils/backNavigation';
 
 const MAX_VOICE_SECONDS = 120;
 
@@ -473,6 +474,25 @@ export const ChatRoom: React.FC = () => {
   const stageAddInputRef = useRef<HTMLInputElement | null>(null);
   const stagedAttachmentsRef = useRef<StagedAttachment[]>([]);
   stagedAttachmentsRef.current = stagedAttachments;
+
+  useBackHandler(Boolean(currentRoom) && isMobileViewport, leaveRoom);
+  useBackHandler(showSearch, () => {
+    setShowSearch(false);
+    setSearchQuery('');
+  });
+  useBackHandler(showAttachMenu, () => setShowAttachMenu(false));
+  useBackHandler(showSoundboard, () => setShowSoundboard(false));
+  useBackHandler(showEmojiPicker, () => setShowEmojiPicker(false));
+  useBackHandler(showGifPicker, () => setShowGifPicker(false));
+  useBackHandler(showBotControl, () => setShowBotControl(false));
+  useBackHandler(showResources, () => setShowResources(false));
+  useBackHandler(showPollModal, () => setShowPollModal(false));
+  useBackHandler(showFunModal, () => setShowFunModal(false));
+  useBackHandler(showRoomInfo, () => setShowRoomInfo(false));
+  useBackHandler(Boolean(selectedProfileId), () => setSelectedProfileId(null));
+  useBackHandler(Boolean(messageInfoMsg), () => setMessageInfoMsg(null));
+  useBackHandler(Boolean(forwardMsg), () => setForwardMsg(null));
+  useBackHandler(Boolean(lightboxState), () => setLightboxState(null));
 
   const [replyTo, setReplyTo] = useState<Message | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);

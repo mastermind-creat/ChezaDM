@@ -61,6 +61,7 @@ import { getDefaultAvatarUrl, resolveAvatarUrl } from '../utils/avatar';
 import { formatLastSeen } from '../utils/presence';
 import { triggerHaptic } from '../utils/haptics';
 import { useAppUpdate } from '../utils/appUpdater';
+import { useBackHandler } from '../utils/backNavigation';
 
 const fileToBase64 = (file: File): Promise<string> => {
   return new Promise((resolve, reject) => {
@@ -267,6 +268,15 @@ export const Home: React.FC = () => {
     showQuickActionsSheet,
     showMobileDrawer,
   ]);
+
+  useBackHandler(activeTab !== 'main' && !currentRoom, () => setActiveTab('main'));
+  useBackHandler(showMobileDrawer, () => setShowMobileDrawer(false));
+  useBackHandler(showQuickActionsSheet, () => setShowQuickActionsSheet(false));
+  useBackHandler(showCreateModal, () => setShowCreateModal(false));
+  useBackHandler(Boolean(peekRoom), () => setPeekRoom(null));
+  useBackHandler(Boolean(expiryRoom), () => setExpiryRoom(null));
+  useBackHandler(Boolean(confirmActionRoom), () => setConfirmActionRoom(null));
+  useBackHandler(Boolean(tipTarget), () => setTipTarget(null));
 
   const pinnedRooms = useMemo(() => {
     return recentRooms

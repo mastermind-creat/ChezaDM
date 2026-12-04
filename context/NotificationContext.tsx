@@ -50,6 +50,7 @@ interface NotificationContextType {
   toggleQuietHours: () => void;
   requestDesktopPermission: () => Promise<void>;
   toggleDesktopAlerts: () => Promise<void>;
+  sendTestNotification: () => Promise<boolean>;
 }
 
 const PREFS_KEY = 'cheza_notif_prefs';
@@ -119,6 +120,51 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
   );
 
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return;
+    const syncPermission = () => {
+      setDesktopPermission(Notification.permission);
+    };
+    window.addEventListener('focus', syncPermission);
+    document.addEventListener('visibilitychange', syncPermission);
+    return () => {
+      window.removeEventListener('focus', syncPermission);
+      document.removeEventListener('visibilitychange', syncPermission);
+    };
+  }, []);
+
+  const showSystemNotification = useCallback(
+    async (title: string, body: string, tag: string, requireInteraction = false): Promise<boolean> => {
+      if (typeof window === 'undefined' || !('Notification' in window) || Notification.permission !== 'granted') {
+        return false;
+      }
+      const options: NotificationOptions = {
+        body,
+        icon: '/pwa-192x192.png',
+        badge: '/pwa-192x192.png',
+        tag,
+        requireInteraction,
+      };
+      // Android Chrome & TWAs forbid `new Notification(...)` and require ServiceWorkerRegistration.showNotification.
+      if ('serviceWorker' in navigator) {
+        try {
+          const reg = await navigator.serviceWorker.ready;
+          await reg.showNotification(title, options);
+          return true;
+        } catch {
+          // Fallback below for environments without an active SW
+        }
+      }
+      try {
+        new Notification(title, options);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    []
+  );
+
   const prefsRef = useRef(prefs);
   useEffect(() => {
     prefsRef.current = prefs;
@@ -174,19 +220,15 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         document.hidden &&
         (kind === 'message' || kind === 'bot' || kind === 'call' || kind === 'missed_call')
       ) {
-        try {
-          new Notification(title, {
-            body,
-            icon: '/pwa-192x192.png',
-            tag: kind === 'call' ? 'chezadm-incoming-call' : roomId || 'chezadm',
-            requireInteraction: kind === 'call',
-          });
-        } catch {
-          // ignore notification failure
-        }
+        void showSystemNotification(
+          title,
+          body,
+          kind === 'call' ? 'chezadm-incoming-call' : roomId || 'chezadm',
+          kind === 'call'
+        );
       }
     },
-    []
+    [showSystemNotification]
   );
 
   const markAsRead = useCallback((id: string) => {
@@ -233,6 +275,30 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     setPrefs((prev) => ({ ...prev, desktopEnabled: !prev.desktopEnabled }));
   }, [requestDesktopPermission]);
 
+  const sendTestNotification = useCallback(async (): Promise<boolean> => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      setDesktopPermission('unsupported');
+      return false;
+    }
+    let perm = Notification.permission;
+    if (perm === 'default') {
+      perm = await Notification.requestPermission();
+      setDesktopPermission(perm);
+    }
+    if (perm !== 'granted') {
+      return false;
+    }
+    setPrefs((prev) => ({ ...prev, desktopEnabled: true }));
+    if (prefsRef.current.soundEnabled) {
+      playNotificationChime('message');
+    }
+    return showSystemNotification(
+      'ChezaDM Notifications Active',
+      'New messages, mentions, and calls will alert you here.',
+      'chezadm-test-alert'
+    );
+  }, [showSystemNotification]);
+
   const unreadCount = notifications.filter((n) => !n.read).length;
 
   return (
@@ -252,6 +318,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         toggleQuietHours,
         requestDesktopPermission,
         toggleDesktopAlerts,
+        sendTestNotification,
       }}
     >
       {children}

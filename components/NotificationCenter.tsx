@@ -17,6 +17,7 @@ import {
 import { AppNotification, useNotifications } from '../context/NotificationContext';
 import { useApp } from '../context/AppContext';
 import { THEMES } from '../constants';
+import { useBackHandler } from '../utils/backNavigation';
 
 interface NotificationCenterProps {
   onClose: () => void;
@@ -54,6 +55,8 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({ onClose 
   } = useNotifications();
   const { currentRoom, joinRoom, theme, push } = useApp();
   const t = THEMES[theme];
+
+  useBackHandler(true, onClose);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {

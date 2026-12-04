@@ -64,6 +64,17 @@ export function usePushNotifications(
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return;
+    const syncPermission = () => setPermission(Notification.permission);
+    window.addEventListener('focus', syncPermission);
+    document.addEventListener('visibilitychange', syncPermission);
+    return () => {
+      window.removeEventListener('focus', syncPermission);
+      document.removeEventListener('visibilitychange', syncPermission);
+    };
+  }, []);
+
+  useEffect(() => {
     if (!isAuthenticated) {
       setIsSubscribed(false);
       return;
