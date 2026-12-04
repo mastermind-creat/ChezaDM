@@ -64,6 +64,12 @@ Check it any time with `bubblewrap doctor`.
 ```powershell
 cd android-twa
 
+# On Windows PowerShell: ensure Bubblewrap's JDK 17 (for jarsigner) is on PATH
+# and prefer IPv4 if Node hits IPv6 timeouts fetching manifest/icons:
+$env:JAVA_HOME = "$env:USERPROFILE\.bubblewrap\jdk\jdk-17.0.21.1+2"
+$env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
+$env:NODE_OPTIONS = "--dns-result-order=ipv4first"
+
 # 1. Regenerate the Gradle project from twa-manifest.json (skips the version bump)
 bubblewrap update --skipVersionUpgrade
 

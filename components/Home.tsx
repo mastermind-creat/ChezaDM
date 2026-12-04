@@ -166,8 +166,7 @@ export const Home: React.FC = () => {
   const [callBusyId, setCallBusyId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [chatFilter, setChatFilter] = useState<'all' | 'unread' | 'groups' | 'live' | 'expiring'>('all');
-  const [isHeaderCollapsed, setIsHeaderCollapsed] = useState(false);
-  const lastScrollTopRef = useRef(0);
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
   const [isMobileViewport, setIsMobileViewport] = useState(() =>
     typeof window !== 'undefined' ? window.matchMedia('(max-width: 1023px)').matches : true
   );
@@ -239,12 +238,6 @@ export const Home: React.FC = () => {
       markCallsSeen();
     }
   }, [activeTab, unseenMissedCalls, markCallsSeen]);
-
-  useEffect(() => {
-    if (activeTab !== 'main' || searchQuery.trim() || chatFilter !== 'all') {
-      setIsHeaderCollapsed(false);
-    }
-  }, [activeTab, searchQuery, chatFilter]);
 
   useEffect(() => {
     if (!currentUser && !customAvatar) {
@@ -1196,171 +1189,149 @@ export const Home: React.FC = () => {
         </div>
       )}
 
-      {/* Main Column: Header + Search + Scrollable Content + Bottom Tab Bar */}
+      {/* Main Column: Header + Scrollable Content + Bottom Tab Bar */}
       <div className="flex-1 lg:flex-none flex flex-col min-w-0 min-h-0 h-full relative lg:w-[300px] xl:w-[350px]">
-        {/* Hide-on-Scroll Header + Collapsing Search & Filter Strip */}
-        <div
-          className={`shrink-0 z-20 transition-[max-height,opacity,transform] duration-200 ease-out overflow-hidden ${
-            activeTab === 'main' && isHeaderCollapsed && !searchQuery.trim() && chatFilter === 'all'
-              ? 'max-h-0 opacity-0 -translate-y-2 pointer-events-none'
-              : 'max-h-56 opacity-100 translate-y-0'
-          }`}
+        <header
+          className={`px-3 sm:px-4 h-14 border-b ${t.border} ${t.card} flex items-center justify-between gap-3 shrink-0 z-20`}
         >
-          <header
-            className={`px-3 sm:px-4 h-14 border-b ${t.border} ${t.card} flex items-center justify-between gap-3 shrink-0`}
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              if (window.innerWidth < 768) {
+                setShowMobileDrawer(true);
+              } else {
+                setIsRailCollapsed((prev) => !prev);
+              }
+            }}
+            aria-label={updateAvailable ? 'Toggle sidebar menu (update available)' : 'Toggle sidebar menu'}
+            className={`relative min-w-[44px] min-h-[44px] -ml-1.5 flex items-center justify-center rounded-xl ${
+              t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+            } transition-colors ${t.text}`}
           >
-            <button
-              type="button"
-              onClick={() => {
-                triggerHaptic('light');
-                if (window.innerWidth < 768) {
-                  setShowMobileDrawer(true);
-                } else {
-                  setIsRailCollapsed((prev) => !prev);
-                }
-              }}
-              aria-label={updateAvailable ? 'Toggle sidebar menu (update available)' : 'Toggle sidebar menu'}
-              className={`relative min-w-[44px] min-h-[44px] -ml-1.5 flex items-center justify-center rounded-xl ${
-                t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
-              } transition-colors ${t.text}`}
-            >
-              <Menu className="w-5 h-5" />
-              {updateAvailable && (
-                <span
-                  aria-hidden="true"
-                  className={`md:hidden absolute top-2.5 right-2.5 w-2.5 h-2.5 rounded-full ring-2 ${
-                    theme === 'amoled' ? 'ring-black' : t.isDark ? 'ring-[#131C2E]' : 'ring-white'
-                  }`}
-                  style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
-                />
-              )}
-            </button>
+            <Menu className="w-5 h-5" />
+            {updateAvailable && (
+              <span
+                aria-hidden="true"
+                className={`md:hidden absolute top-2.5 right-2.5 w-2.5 h-2.5 rounded-full ring-2 ${
+                  theme === 'amoled' ? 'ring-black' : t.isDark ? 'ring-[#131C2E]' : 'ring-white'
+                }`}
+                style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
+              />
+            )}
+          </button>
 
-            <div className="flex items-center gap-1.5 min-w-0">
-              <h1 className={`text-base font-extrabold tracking-tight whitespace-nowrap ${t.text}`}>
-                ChezaDM
-              </h1>
-              {prefs.quietHoursEnabled && (
-                <Moon size={13} className="text-amber-500 shrink-0" aria-label="Quiet hours active" />
-              )}
-            </div>
+          <div className="flex items-center gap-1.5 min-w-0">
+            <h1 className={`text-base font-extrabold tracking-tight whitespace-nowrap ${t.text}`}>
+              ChezaDM
+            </h1>
+            {prefs.quietHoursEnabled && (
+              <Moon size={13} className="text-amber-500 shrink-0" aria-label="Quiet hours active" />
+            )}
+          </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                triggerHaptic('light');
-                setShowNotifications(true);
-              }}
-              aria-label={unreadCount > 0 ? `Open notifications (${unreadCount} unread)` : 'Open notifications'}
-              className={`relative min-w-[44px] min-h-[44px] -mr-1.5 flex items-center justify-center rounded-xl ${
-                t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
-              } transition-colors ${t.text}`}
-            >
-              <Bell className="w-5 h-5" />
-              {unreadCount > 0 && (
-                <span
-                  aria-hidden="true"
-                  className={`absolute top-2.5 right-2.5 w-2.5 h-2.5 rounded-full ring-2 ${
-                    theme === 'amoled' ? 'ring-black' : t.isDark ? 'ring-[#131C2E]' : 'ring-white'
-                  }`}
-                  style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
-                />
-              )}
-            </button>
-          </header>
-
-          {/* Rounded Search Bar + Filter Chips (on Chats view) */}
-          {activeTab === 'main' && (
-            <div className={`px-3 sm:px-4 pt-2.5 pb-2 border-b ${t.border} ${t.card} space-y-2`}>
-              <div
-                className={`flex items-center gap-2 rounded-full px-3.5 py-2 ${t.input} border ${t.border} transition-colors`}
-              >
-                <Search className={`w-4 h-4 shrink-0 ${t.muted}`} />
-                <input
-                  type="search"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search conversations..."
-                  aria-label="Search conversations"
-                  className={`flex-1 min-w-0 bg-transparent outline-none text-sm ${t.text} placeholder:opacity-60`}
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      triggerHaptic('light');
-                      setSearchQuery('');
-                    }}
-                    aria-label="Clear search"
-                    className={`w-6 h-6 rounded-full flex items-center justify-center hover:bg-black/10 dark:hover:bg-white/10 ${t.muted}`}
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-
-              {/* Interactive Filter Chips */}
-              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5" role="group" aria-label="Filter chats">
-                {(
-                  [
-                    { id: 'all', label: 'All' },
-                    { id: 'unread', label: 'Unread' },
-                    { id: 'groups', label: 'Groups' },
-                    { id: 'live', label: 'Live' },
-                    { id: 'expiring', label: 'Expiring soon' },
-                  ] as const
-                ).map((chip) => {
-                  const selected = chatFilter === chip.id;
-                  return (
-                    <button
-                      key={chip.id}
-                      type="button"
-                      onClick={() => {
-                        triggerHaptic('selection');
-                        setChatFilter(chip.id);
-                      }}
-                      className={`h-8 px-3 rounded-full text-xs font-semibold whitespace-nowrap transition-all shrink-0 border ${
-                        selected
-                          ? 'text-white border-transparent shadow-sm'
-                          : `${t.surface} ${t.border} ${t.muted} hover:opacity-90`
-                      }`}
-                      style={
-                        selected
-                          ? { backgroundColor: 'var(--cheza-accent, #007BFF)' }
-                          : undefined
-                      }
-                    >
-                      {chip.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </div>
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              setShowNotifications(true);
+            }}
+            aria-label={unreadCount > 0 ? `Open notifications (${unreadCount} unread)` : 'Open notifications'}
+            className={`relative min-w-[44px] min-h-[44px] -mr-1.5 flex items-center justify-center rounded-xl ${
+              t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+            } transition-colors ${t.text}`}
+          >
+            <Bell className="w-5 h-5" />
+            {unreadCount > 0 && (
+              <span
+                aria-hidden="true"
+                className={`absolute top-2.5 right-2.5 w-2.5 h-2.5 rounded-full ring-2 ${
+                  theme === 'amoled' ? 'ring-black' : t.isDark ? 'ring-[#131C2E]' : 'ring-white'
+                }`}
+                style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
+              />
+            )}
+          </button>
+        </header>
 
         {/* Scrollable Content */}
         <div
-          className="flex-1 min-h-0 overflow-y-auto pb-24"
-          onScroll={(e) => {
-            if (activeTab !== 'main') return;
-            const st = e.currentTarget.scrollTop;
-            const prev = lastScrollTopRef.current;
-            lastScrollTopRef.current = st;
-            if (st < 24) {
-              if (isHeaderCollapsed) setIsHeaderCollapsed(false);
-            } else if (st - prev > 14 && st > 56) {
-              if (!isHeaderCollapsed && !searchQuery.trim() && chatFilter === 'all') {
-                setIsHeaderCollapsed(true);
-              }
-            } else if (prev - st > 12) {
-              if (isHeaderCollapsed) setIsHeaderCollapsed(false);
-            }
-          }}
+          ref={listScrollRef}
+          className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain pb-24"
         >
           {/* TAB 1: CHATS */}
           {activeTab === 'main' && (
             <div>
+              {/* Rounded Search Bar + Filter Chips (scrolls naturally with the list to avoid scroll-clamp flicker) */}
+              <div
+                className={`px-3 sm:px-4 pt-2.5 pb-2 border-b ${t.border} ${t.card} space-y-2 ${
+                  searchQuery.trim() || chatFilter !== 'all' ? 'sticky top-0 z-20' : ''
+                }`}
+              >
+                <div
+                  className={`flex items-center gap-2 rounded-full px-3.5 py-2 ${t.input} border ${t.border} transition-colors`}
+                >
+                  <Search className={`w-4 h-4 shrink-0 ${t.muted}`} />
+                  <input
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search conversations..."
+                    aria-label="Search conversations"
+                    className={`flex-1 min-w-0 bg-transparent outline-none text-sm ${t.text} placeholder:opacity-60`}
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('light');
+                        setSearchQuery('');
+                      }}
+                      aria-label="Clear search"
+                      className={`w-6 h-6 rounded-full flex items-center justify-center hover:bg-black/10 dark:hover:bg-white/10 ${t.muted}`}
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                {/* Interactive Filter Chips */}
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5" role="group" aria-label="Filter chats">
+                  {(
+                    [
+                      { id: 'all', label: 'All' },
+                      { id: 'unread', label: 'Unread' },
+                      { id: 'groups', label: 'Groups' },
+                      { id: 'live', label: 'Live' },
+                      { id: 'expiring', label: 'Expiring soon' },
+                    ] as const
+                  ).map((chip) => {
+                    const selected = chatFilter === chip.id;
+                    return (
+                      <button
+                        key={chip.id}
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic('selection');
+                          setChatFilter(chip.id);
+                        }}
+                        className={`h-8 px-3 rounded-full text-xs font-semibold whitespace-nowrap transition-all shrink-0 border ${
+                          selected
+                            ? 'text-white border-transparent shadow-sm'
+                            : `${t.surface} ${t.border} ${t.muted} hover:opacity-90`
+                        }`}
+                        style={
+                          selected
+                            ? { backgroundColor: 'var(--cheza-accent, #007BFF)' }
+                            : undefined
+                        }
+                      >
+                        {chip.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
               {/* Live Rooms Carousel Strip */}
               {broadcastRooms.length > 0 &&
                 !searchQuery.trim() &&
@@ -2435,6 +2406,9 @@ export const Home: React.FC = () => {
                   type="button"
                   onClick={() => {
                     triggerHaptic('selection');
+                    if (tab.id === 'main' && activeTab === 'main') {
+                      listScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+                    }
                     setActiveTab(tab.id);
                     if (tab.id === 'calls') {
                       refreshCalls();

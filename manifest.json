@@ -1,20 +1,46 @@
 {
+  "id": "/",
+  "name": "ChezaDM",
   "short_name": "ChezaDM",
-  "name": "ChezaDM Messenger",
-  "description": "Fast, persistent, Kenyan-style private and group messaging with AI assistants.",
-  "icons": [
-    {
-      "src": "/icon.svg",
-      "type": "image/svg+xml",
-      "sizes": "any",
-      "purpose": "any maskable"
-    }
-  ],
+  "description": "A lightweight, mobile-first Kenyan PWA for private and group chats with AI-powered bots.",
+  "lang": "en",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait",
-  "theme_color": "#007BFF",
-  "background_color": "#0F172A",
-  "categories": ["social", "communication"]
+  "theme_color": "#0B111E",
+  "background_color": "#0B111E",
+  "categories": ["social", "communication"],
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/pwa-monochrome-48x48.png",
+      "sizes": "48x48",
+      "type": "image/png",
+      "purpose": "monochrome"
+    },
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
 }
