@@ -449,7 +449,7 @@ app.get('/api/version', (_req, res) => {
 // android-twa/twa-manifest.json, and the web app compares it with the version
 // the running shell reports through its `?shell=` start-URL marker.
 const ANDROID_RELEASES_URL = 'https://github.com/mastermind-creat/ChezaDM/releases';
-const ANDROID_DEFAULT_APK_URL = `${ANDROID_RELEASES_URL}/latest/download/app-release-signed.apk`;
+const ANDROID_DEFAULT_APK_URL = `${ANDROID_RELEASES_URL}/latest/download/ChezaDM.apk`;
 
 interface AndroidShellInfo {
   versionName: string;

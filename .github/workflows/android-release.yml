@@ -1,7 +1,7 @@
 name: Android TWA release
 
 # Builds the Trusted Web Activity wrapper and publishes it to GitHub Releases,
-# which is where the `releases/latest/download/app-release-signed.apk` link used
+# which is where the `releases/latest/download/ChezaDM.apk` link used
 # by the web app resolves.
 #
 # Required repository secrets:
@@ -170,20 +170,21 @@ jobs:
             --signingKeyPath "$PWD/chezadm.keystore" \
             --signingKeyAlias chezadm
 
-      - name: Verify the artifacts
+      - name: Verify and package artifacts
         working-directory: android-twa
         run: |
+          cp app-release-signed.apk ChezaDM.apk
           BT="$ANDROID_HOME/build-tools/36.1.0"
-          "$BT/apksigner" verify --print-certs app-release-signed.apk
-          "$BT/aapt2" dump badging app-release-signed.apk | grep -E "^package:|sdkVersion|targetSdkVersion"
-          sha256sum app-release-signed.apk app-release-bundle.aab | tee SHA256SUMS.txt
+          "$BT/apksigner" verify --print-certs ChezaDM.apk
+          "$BT/aapt2" dump badging ChezaDM.apk | grep -E "^package:|sdkVersion|targetSdkVersion"
+          sha256sum ChezaDM.apk app-release-bundle.aab | tee SHA256SUMS.txt
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: chezdm-android-${{ steps.version.outputs.version }}
           path: |
-            android-twa/app-release-signed.apk
+            android-twa/ChezaDM.apk
             android-twa/app-release-bundle.aab
             android-twa/SHA256SUMS.txt
           if-no-files-found: error
@@ -194,7 +195,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create "$GITHUB_REF_NAME" \
-            android-twa/app-release-signed.apk \
+            android-twa/ChezaDM.apk \
             android-twa/app-release-bundle.aab \
             android-twa/SHA256SUMS.txt \
             --title "ChezaDM Android ${{ steps.version.outputs.version }}" \

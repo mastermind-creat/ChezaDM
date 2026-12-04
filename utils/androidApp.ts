@@ -15,7 +15,7 @@ const SHELL_STORAGE_KEY = 'chezadm:android-shell';
 const SHELL_REFERRER_PREFIX = 'android-app://';
 
 export const ANDROID_RELEASES_URL = 'https://github.com/mastermind-creat/ChezaDM/releases';
-export const ANDROID_APK_URL = `${ANDROID_RELEASES_URL}/latest/download/app-release-signed.apk`;
+export const ANDROID_APK_URL = `${ANDROID_RELEASES_URL}/latest/download/ChezaDM.apk`;
 
 const VERSION_PATTERN = /^\d+(\.\d+)*$/;
 
