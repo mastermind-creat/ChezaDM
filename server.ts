@@ -12,6 +12,7 @@ import {
   attemptJoinRoom,
   authenticateUser,
   countUnseenMissedCalls,
+  checkDbConnection,
   createCallLog,
   createJoinRequest,
   createMessage,
@@ -264,6 +265,20 @@ app.use((req, res, next) => {
 // Health check
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, timestamp: Date.now() });
+});
+
+app.get('/api/health/db', async (_req, res) => {
+  try {
+    await checkDbConnection();
+    res.json({ ok: true });
+  } catch (error) {
+    const code =
+      typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
+        ? error.code
+        : 'unknown error';
+    console.error(`Database health check failed (${code}).`);
+    res.status(503).json({ ok: false });
+  }
 });
 
 // --- Android TWA: Digital Asset Links ---

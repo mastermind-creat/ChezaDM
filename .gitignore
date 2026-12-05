@@ -56,3 +56,5 @@ android-twa/settings.gradle
 android-twa/gradlew
 android-twa/gradlew.bat
 android-twa/gradle.properties
+.neon
+backups/

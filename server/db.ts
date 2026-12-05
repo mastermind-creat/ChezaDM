@@ -108,6 +108,24 @@ function getDatabaseHost(connectionString: string): string {
   }
 }
 
+function safePostgresErrorMessage(error: unknown, connectionString: string): string {
+  let message = error instanceof Error ? error.message : String(error);
+  try {
+    const url = new URL(connectionString);
+    for (const secret of [
+      connectionString,
+      decodeURIComponent(url.username),
+      decodeURIComponent(url.password),
+      decodeURIComponent(url.pathname.slice(1)),
+    ].filter(Boolean)) {
+      message = message.replaceAll(secret, '[redacted]');
+    }
+  } catch {
+    return 'Connection details suppressed.';
+  }
+  return message;
+}
+
 function isRenderInternalDatabaseUrl(connectionString: string): boolean {
   const host = getDatabaseHost(connectionString);
   return Boolean(host && !host.includes('.') && host !== 'localhost');
@@ -115,6 +133,19 @@ function isRenderInternalDatabaseUrl(connectionString: string): boolean {
 
 export function isPostgresMode(): boolean {
   return Boolean(pgPool);
+}
+
+export async function checkDbConnection(): Promise<void> {
+  await initDb();
+  if (pgPool) {
+    await pgPool.query('SELECT 1');
+    return;
+  }
+  if (sqliteDb) {
+    sqliteDb.prepare('SELECT 1').get();
+    return;
+  }
+  throw new Error('Database not initialized.');
 }
 
 export async function initDb(): Promise<void> {
@@ -133,14 +164,23 @@ export async function initDb(): Promise<void> {
         ssl: getPostgresSslConfig(databaseUrl),
         max: 10,
         idleTimeoutMillis: 30000,
-        connectionTimeoutMillis: 5000,
+        connectionTimeoutMillis: 15000,
       });
       candidatePool.on('error', (err) => {
-        console.error('Unexpected PostgreSQL pool error:', err.message);
+        console.error('Unexpected PostgreSQL pool error:', safePostgresErrorMessage(err, databaseUrl));
       });
 
-      try {
-        await candidatePool.query(`
+      const retryDelaysMs = [1000, 2000, 4000];
+      for (let attempt = 0; ; attempt += 1) {
+        let client: PoolClient | undefined;
+        const attemptStartedAt = Date.now();
+        try {
+          client = await candidatePool.connect();
+          console.info(
+            `PostgreSQL connection established in ${Date.now() - attemptStartedAt}ms (attempt ${attempt + 1}).`
+          );
+          const schemaStartedAt = Date.now();
+          await client.query(`
         CREATE TABLE IF NOT EXISTS users (
           id TEXT PRIMARY KEY,
           name TEXT NOT NULL,
@@ -379,17 +419,36 @@ export async function initDb(): Promise<void> {
         CREATE INDEX IF NOT EXISTS idx_call_logs_room_time ON call_logs(room_id, started_at);
         CREATE INDEX IF NOT EXISTS idx_call_log_participants_user ON call_log_participants(user_id, seen);
       `);
-        pgPool = candidatePool;
-        return;
-      } catch (err: any) {
-        await candidatePool.end().catch(() => {});
-        pgPool = null;
-        if (isHostedOnRender || process.env.NODE_ENV === 'production') {
-          throw err;
+          console.info(
+            `PostgreSQL startup schema initialized in ${Date.now() - schemaStartedAt}ms (attempt ${attempt + 1}).`
+          );
+          client.release();
+          pgPool = candidatePool;
+          return;
+        } catch (err: any) {
+          client?.release(err);
+          const errorCode = err?.code || 'unknown error';
+          const errorMessage = safePostgresErrorMessage(err, databaseUrl);
+          if (attempt >= retryDelaysMs.length) {
+            await candidatePool.end().catch(() => {});
+            pgPool = null;
+            if (isHostedOnRender || process.env.NODE_ENV === 'production') {
+              console.error(
+                `PostgreSQL startup failed after ${Date.now() - attemptStartedAt}ms on final attempt (${errorCode}): ${errorMessage}`
+              );
+              throw err;
+            }
+            console.warn(
+              `PostgreSQL unavailable in preview after ${attempt + 1} attempts (${errorCode}): ${errorMessage}. Falling back to local SQLite.`
+            );
+            break;
+          }
+          const delayMs = retryDelaysMs[attempt];
+          console.warn(
+            `PostgreSQL startup attempt ${attempt + 1} failed after ${Date.now() - attemptStartedAt}ms (${errorCode}): ${errorMessage}. Retrying in ${delayMs}ms.`
+          );
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
         }
-        console.warn(
-          `PostgreSQL unavailable in preview (${err?.code || err?.message || 'connection error'}). Falling back to local SQLite.`
-        );
       }
     }
 
