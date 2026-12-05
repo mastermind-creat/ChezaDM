@@ -62,3 +62,8 @@ backups/
 .env
 
 dev-dist/
+
+# Backup artifacts — never commit plaintext dumps, encrypted archives, or age keys
+*.dump
+*.age
+key.txt
