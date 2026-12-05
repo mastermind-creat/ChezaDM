@@ -10,7 +10,11 @@
     "dev": "tsx server.ts",
     "build": "vite build",
     "start": "node server.ts",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "db:smoke": "node scripts/db-app-smoke.mjs",
+    "db:verify": "node scripts/db-verify-migration.mjs",
+    "db:preflight": "node scripts/db-preflight.mjs",
+    "db:cutover": "echo 'Follow docs/db-cutover.md — this is a manual process. Run db:preflight, db:smoke, then follow the checklist.'"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

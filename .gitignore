@@ -58,3 +58,7 @@ android-twa/gradlew.bat
 android-twa/gradle.properties
 .neon
 backups/
+
+.env
+
+dev-dist/
