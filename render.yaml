@@ -34,9 +34,9 @@ services:
       - key: LIVEKIT_API_SECRET
         sync: false
       - key: DATABASE_URL
-        fromDatabase:
-          name: chezadm-db
-          property: connectionString
+        sync: false
+      - key: PAYSTACK_SECRET_KEY
+        sync: false
       # Android TWA: served at /.well-known/assetlinks.json.
       # Paste the SHA-256 cert fingerprint(s) in the Render dashboard
       # (comma-separated: local upload key + Play App Signing key).

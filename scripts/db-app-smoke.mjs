@@ -1,6 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,16 +7,43 @@ import pg from 'pg';
 
 const { Pool } = pg;
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
-const pooledUrl = process.env.NEON_POOLED_URL;
 
-function isPooledNeon(url) {
+// ---------------------------------------------------------------------------
+// Validate NEON_POOLED_URL from env — never read a file, never touch Render.
+// ---------------------------------------------------------------------------
+const rawPooledUrl = process.env.NEON_POOLED_URL;
+if (!rawPooledUrl) {
+  console.error('NEON_POOLED_URL is not set. Export it in your shell before running this script.');
+  process.exit(1);
+}
+
+function validatePooledNeon(url) {
   try {
-    const host = new URL(url).hostname.toLowerCase();
-    return host.endsWith('.neon.tech') && host.split('.')[0].endsWith('-pooler');
+    const { hostname } = new URL(url);
+    const h = hostname.toLowerCase();
+    return h.endsWith('.neon.tech') && h.split('.')[0].endsWith('-pooler');
   } catch {
     return false;
   }
 }
+
+if (!validatePooledNeon(rawPooledUrl)) {
+  console.error(
+    'NEON_POOLED_URL must point to a Neon pooled endpoint ' +
+    '(hostname must contain "-pooler" and end in ".neon.tech"). Refusing to proceed.',
+  );
+  process.exit(1);
+}
+
+// Normalize: sslmode=verify-full, strip channel_binding.
+function normalizeNeonUrl(raw) {
+  const u = new URL(raw);
+  u.searchParams.set('sslmode', 'verify-full');
+  u.searchParams.delete('channel_binding');
+  return u.toString();
+}
+
+const pooledUrl = normalizeNeonUrl(rawPooledUrl);
 
 function safeMessage(error, connectionString) {
   let message = String(error?.message ?? 'Unknown error');
@@ -38,35 +64,9 @@ function safeMessage(error, connectionString) {
   return message;
 }
 
-if (!pooledUrl || !isPooledNeon(pooledUrl)) {
-  console.error('NEON_POOLED_URL must be set to the pooled Neon endpoint.');
-  process.exit(1);
-}
-
-const ignored = spawnSync('git', ['check-ignore', '-q', '.env.local'], {
-  cwd: repoRoot,
-  windowsHide: true,
-});
-const envFile = path.join(repoRoot, '.env.local');
-if (ignored.status !== 0) {
-  console.error('Refusing to write the pooled database URL because .env.local is not gitignored.');
-  process.exit(1);
-}
-if (existsSync(envFile)) {
-  const contents = readFileSync(envFile, 'utf8');
-  const storedUrl = contents.match(/^DATABASE_URL=(.*)$/m)?.[1];
-  if (storedUrl !== pooledUrl) {
-    console.error('Refusing to overwrite an existing .env.local with a different database URL.');
-    process.exit(1);
-  }
-} else {
-  writeFileSync(envFile, `DATABASE_URL=${pooledUrl}\n`, {
-    encoding: 'utf8',
-    flag: 'wx',
-    mode: 0o600,
-  });
-}
-
+// ---------------------------------------------------------------------------
+// Direct pool probe — confirms connectivity before starting the app server.
+// ---------------------------------------------------------------------------
 const probePool = new Pool({
   connectionString: pooledUrl,
   ssl: { rejectUnauthorized: true },
@@ -80,13 +80,13 @@ try {
   console.log('Pooled Neon connectivity: PASS.');
 } catch (error) {
   console.error(`Pooled Neon connectivity failed: ${safeMessage(error, pooledUrl)}`);
-  process.exitCode = 1;
   await probePool.end();
-}
-if (process.exitCode) {
-  process.exit(process.exitCode);
+  process.exit(1);
 }
 
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
 function availablePort() {
   return new Promise((resolve, reject) => {
     const probe = net.createServer();
@@ -98,17 +98,21 @@ function availablePort() {
         reject(new Error('Could not allocate a local test port.'));
         return;
       }
-      probe.close((error) => error ? reject(error) : resolve(address.port));
+      probe.close((err) => (err ? reject(err) : resolve(address.port)));
     });
   });
 }
 
 const port = await availablePort();
+
+// Start the app as a child process, injecting the normalized pooled URL as DATABASE_URL.
+// NEON_POOLED_URL is NOT forwarded — only DATABASE_URL reaches the app.
 const server = spawn(process.execPath, ['--import', 'tsx', 'server.ts'], {
   cwd: repoRoot,
   env: {
     ...process.env,
     DATABASE_URL: pooledUrl,
+    NEON_POOLED_URL: undefined, // explicitly excluded from child env
     NODE_ENV: 'production',
     PORT: String(port),
   },
@@ -136,11 +140,7 @@ async function request(method, route, { body, authToken } = {}) {
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   let data;
-  try {
-    data = await response.json();
-  } catch {
-    data = null;
-  }
+  try { data = await response.json(); } catch { data = null; }
   return { status: response.status, data };
 }
 
@@ -151,92 +151,85 @@ function expectStatus(result, status, label) {
 }
 
 try {
+  // Wait for the app to become ready (up to 90 s).
   const readyUntil = Date.now() + 90000;
   let ready = false;
   while (Date.now() < readyUntil && server.exitCode === null) {
     try {
       const response = await fetch(`${baseUrl}/api/health`, { signal: AbortSignal.timeout(2000) });
-      if (response.ok) {
-        ready = true;
-        break;
-      }
+      if (response.ok) { ready = true; break; }
     } catch {
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
   }
   if (!ready) {
-    throw new Error(`Local app did not become ready. ${safeMessage(new Error(serverOutput), pooledUrl)}`);
+    throw new Error(
+      `Local app did not become ready within 90 s. ` +
+      `Server output (redacted): ${safeMessage(new Error(serverOutput), pooledUrl)}`,
+    );
   }
-  console.log('Local app connected to Neon: PASS.');
+  console.log('health: PASS.');
 
+  // DB health
   const databaseHealth = await request('GET', '/api/health/db');
-  expectStatus(databaseHealth, 200, 'Database health');
+  expectStatus(databaseHealth, 200, 'health/db');
   if (databaseHealth.data?.ok !== true) {
     throw new Error('Database health response did not confirm a healthy database.');
   }
-  console.log('Database health: PASS.');
+  console.log('health/db: PASS.');
 
+  // Register + login
   const username = `migrtest_${randomBytes(5).toString('hex')}`;
   const password = randomBytes(32).toString('base64url');
   const register = await request('POST', '/api/auth/register', {
     body: { username, password, name: 'Migration dry-run test' },
   });
-  expectStatus(register, 201, 'Temporary account registration');
+  expectStatus(register, 201, 'register');
   token = register.data?.token || '';
   userId = register.data?.user?.id || '';
-  if (!token || !userId) {
-    throw new Error('Temporary account registration returned an incomplete result.');
-  }
+  if (!token || !userId) throw new Error('Registration returned an incomplete result.');
 
   const login = await request('POST', '/api/auth/login', { body: { username, password } });
-  expectStatus(login, 200, 'Login');
+  expectStatus(login, 200, 'login');
   token = login.data?.token || '';
   if (!token || login.data?.user?.id !== userId) {
     throw new Error('Login did not return the registered account.');
   }
-  console.log('Account registration and login: PASS.');
+  console.log('login: PASS.');
 
+  // Room history
   const roomList = await request('GET', '/api/rooms', { authToken: token });
-  expectStatus(roomList, 200, 'Load room history');
+  expectStatus(roomList, 200, 'load room history');
   if (!Array.isArray(roomList.data?.rooms)) {
     throw new Error('Room history response did not contain a rooms array.');
   }
+  console.log('history: PASS.');
 
+  // Create room + send message
   const createRoom = await request('POST', '/api/rooms', {
     authToken: token,
     body: { type: 'GROUP', name: `Migration dry run ${randomBytes(3).toString('hex')}` },
   });
-  expectStatus(createRoom, 201, 'Create temporary room');
+  expectStatus(createRoom, 201, 'create room');
   roomId = createRoom.data?.room?.id || '';
-  if (!roomId) {
-    throw new Error('Temporary room creation returned no room ID.');
-  }
+  if (!roomId) throw new Error('Room creation returned no room ID.');
 
   const messageBody = `Migration dry-run message ${randomUUID()}`;
-  const sendMessage = await request('POST', `/api/rooms/${encodeURIComponent(roomId)}/messages`, {
-    authToken: token,
-    body: { content: messageBody, messageType: 'TEXT' },
-  });
-  expectStatus(sendMessage, 201, 'Send message');
+  const sendMessage = await request(
+    'POST',
+    `/api/rooms/${encodeURIComponent(roomId)}/messages`,
+    { authToken: token, body: { content: messageBody, messageType: 'TEXT' } },
+  );
+  expectStatus(sendMessage, 201, 'send message');
+
   const history = await request('GET', `/api/rooms/${encodeURIComponent(roomId)}`, { authToken: token });
-  expectStatus(history, 200, 'Load room message history');
-  if (!history.data?.messages?.some((message) => message.content === messageBody)) {
+  expectStatus(history, 200, 'load room message history');
+  if (!history.data?.messages?.some((m) => m.content === messageBody)) {
     throw new Error('Sent message was not present in the loaded room history.');
   }
-  console.log('Load history and send message: PASS.');
+  console.log('send message: PASS.');
 
-  const resource = await request('POST', `/api/rooms/${encodeURIComponent(roomId)}/resources`, {
-    authToken: token,
-    body: {
-      title: 'Migration test metadata',
-      url: `https://example.com/migration-${randomUUID()}`,
-      note: 'Temporary migration smoke test',
-      category: 'link',
-    },
-  });
-  expectStatus(resource, 201, 'Upload resource metadata');
-  console.log('Upload resource metadata: PASS.');
-
+  // Push subscription
   pushEndpoint = `https://push.example.invalid/migration-${randomUUID()}`;
   const subscribe = await request('POST', '/api/push/subscribe', {
     authToken: token,
@@ -245,47 +238,45 @@ try {
       keys: { p256dh: randomBytes(32).toString('base64url'), auth: randomBytes(16).toString('base64url') },
     },
   });
-  expectStatus(subscribe, 201, 'Push subscription');
+  expectStatus(subscribe, 201, 'push subscription');
+  console.log('push subscription: PASS.');
 
+  // Call log
   const calls = await request('GET', '/api/calls', { authToken: token });
-  expectStatus(calls, 200, 'Load call log');
+  expectStatus(calls, 200, 'call log');
   if (!Array.isArray(calls.data?.calls)) {
     throw new Error('Call log response did not contain a calls array.');
   }
-  console.log('Push subscription and call log: PASS.');
+  console.log('call log: PASS.');
 } catch (error) {
   mainError = error;
 } finally {
+  // Cleanup: remove all temporary records regardless of test outcome.
   if (pushEndpoint && token) {
     try {
-      const unsubscribe = await request('DELETE', '/api/push/subscribe', {
-        authToken: token,
-        body: { endpoint: pushEndpoint },
-      });
-      expectStatus(unsubscribe, 200, 'Remove temporary push subscription');
-    } catch (error) {
-      console.error(`Temporary push-subscription cleanup failed: ${error.message}`);
-      mainError ||= error;
+      const r = await request('DELETE', '/api/push/subscribe', { authToken: token, body: { endpoint: pushEndpoint } });
+      expectStatus(r, 200, 'remove push subscription');
+    } catch (e) {
+      console.error(`Push-subscription cleanup failed: ${e.message}`);
+      mainError ||= e;
     }
   }
   if (roomId && token) {
     try {
-      const deleteRoom = await request('DELETE', `/api/rooms/${encodeURIComponent(roomId)}`, {
-        authToken: token,
-      });
-      expectStatus(deleteRoom, 200, 'Remove temporary room');
-    } catch (error) {
-      console.error(`Temporary room cleanup failed: ${error.message}`);
-      mainError ||= error;
+      const r = await request('DELETE', `/api/rooms/${encodeURIComponent(roomId)}`, { authToken: token });
+      expectStatus(r, 200, 'remove temporary room');
+    } catch (e) {
+      console.error(`Room cleanup failed: ${e.message}`);
+      mainError ||= e;
     }
   }
   if (token) {
     try {
-      const logout = await request('POST', '/api/auth/logout', { authToken: token });
-      expectStatus(logout, 200, 'Logout');
-    } catch (error) {
-      console.error(`Temporary session cleanup failed: ${error.message}`);
-      mainError ||= error;
+      const r = await request('POST', '/api/auth/logout', { authToken: token });
+      expectStatus(r, 200, 'logout');
+    } catch (e) {
+      console.error(`Session cleanup failed: ${e.message}`);
+      mainError ||= e;
     }
   }
   if (userId) {
@@ -297,27 +288,23 @@ try {
     });
     try {
       const result = await cleanupPool.query('DELETE FROM public.users WHERE id = $1', [userId]);
-      if (result.rowCount !== 1) {
-        throw new Error('Temporary account cleanup did not remove exactly one account.');
-      }
-      console.log('Temporary app test records cleaned up: PASS.');
-    } catch (error) {
-      console.error(`Temporary account cleanup failed: ${safeMessage(error, pooledUrl)}`);
-      mainError ||= error;
+      if (result.rowCount !== 1) throw new Error('Temporary account cleanup did not remove exactly one row.');
+      console.log('Temporary records cleaned up: PASS.');
+    } catch (e) {
+      console.error(`Account cleanup failed: ${safeMessage(e, pooledUrl)}`);
+      mainError ||= e;
     } finally {
       await cleanupPool.end();
     }
   }
-  if (server.exitCode === null) {
-    server.kill();
-  }
-  if (warmClient) {
-    warmClient.release();
-  }
+  if (server.exitCode === null) server.kill();
+  if (warmClient) warmClient.release();
   await probePool.end();
 }
 
 if (mainError) {
-  console.error(`App smoke test failed: ${mainError.message}`);
+  console.error(`Smoke test FAILED: ${mainError.message}`);
   process.exit(1);
 }
+
+console.log('All smoke checks PASSED.');

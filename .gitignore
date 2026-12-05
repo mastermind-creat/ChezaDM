@@ -58,3 +58,12 @@ android-twa/gradlew.bat
 android-twa/gradle.properties
 .neon
 backups/
+
+.env
+
+dev-dist/
+
+# Backup artifacts — never commit plaintext dumps, encrypted archives, or age keys
+*.dump
+*.age
+key.txt

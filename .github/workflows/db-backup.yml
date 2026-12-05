@@ -1,0 +1,157 @@
+name: Nightly database backup
+
+# Encrypted nightly backup of the Neon Postgres database.
+# The repo is public. Only the age-encrypted .age file is uploaded;
+# the plaintext dump is never stored, logged, or uploaded.
+#
+# Required secrets (Settings → Secrets and variables → Actions):
+#   NEON_DIRECT_URL   – direct Neon connection string, no "-pooler" in host,
+#                       sslmode=verify-full (no channel_binding).
+#   BACKUP_AGE_PUBLIC_KEY – age public key, e.g. age1xxxxxxxx...
+#
+# To decrypt locally:
+#   age -d -i ~/.config/age/key.txt chezadm-YYYYMMDD.dump.age > chezadm.dump
+
+on:
+  schedule:
+    - cron: '0 2 * * *'   # 02:00 UTC every day
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: db-backup
+  cancel-in-progress: false   # never cancel a running backup mid-dump
+
+jobs:
+  backup:
+    name: Dump → encrypt → upload
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      # -----------------------------------------------------------------------
+      # 1. Check out repo (needed only for workflow file; no source code used)
+      # -----------------------------------------------------------------------
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+
+      # -----------------------------------------------------------------------
+      # 2. Install postgresql-client-18 from the official PGDG apt repository.
+      #    The ubuntu-latest runner ships an older client; Neon runs PG 18.
+      # -----------------------------------------------------------------------
+      - name: Install postgresql-client-18
+        run: |
+          curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+            | gpg --dearmor \
+            | sudo tee /usr/share/keyrings/pgdg.gpg > /dev/null
+          echo "deb [signed-by=/usr/share/keyrings/pgdg.gpg] \
+            https://apt.postgresql.org/pub/repos/apt \
+            $(lsb_release -cs)-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql-client-18
+          pg_dump --version | grep -E '^pg_dump \(PostgreSQL\) 18\.'
+
+      # -----------------------------------------------------------------------
+      # 3. Install age v1.4.0 from the official release, verify SHA-256.
+      #    SHA-256 is taken from the GitHub release API (asset digest field).
+      # -----------------------------------------------------------------------
+      - name: Install age
+        run: |
+          AGE_VERSION="v1.4.0"
+          AGE_TARBALL="age-${AGE_VERSION}-linux-amd64.tar.gz"
+          EXPECTED_SHA256="63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd"
+
+          curl -fsSL \
+            "https://github.com/FiloSottile/age/releases/download/${AGE_VERSION}/${AGE_TARBALL}" \
+            -o "/tmp/${AGE_TARBALL}"
+
+          echo "${EXPECTED_SHA256}  /tmp/${AGE_TARBALL}" | sha256sum --check --strict
+
+          tar -xzf "/tmp/${AGE_TARBALL}" -C /tmp
+          sudo install -m 0755 /tmp/age/age /usr/local/bin/age
+          sudo install -m 0755 /tmp/age/age-keygen /usr/local/bin/age-keygen
+          rm -rf "/tmp/${AGE_TARBALL}" /tmp/age
+          age --version
+
+      # -----------------------------------------------------------------------
+      # 4. Validate the connection string host before touching the database.
+      #    Fail loudly if the host contains "-pooler" (direct endpoint required).
+      #    Shell tracing (+x) is never enabled in this step.
+      # -----------------------------------------------------------------------
+      - name: Validate NEON_DIRECT_URL host
+        env:
+          NEON_DIRECT_URL: ${{ secrets.NEON_DIRECT_URL }}
+        run: |
+          set +x
+          HOST=$(node -e "process.stdout.write(new URL(process.env.NEON_DIRECT_URL).hostname)")
+          case "$HOST" in
+            *-pooler*) echo "ERROR: NEON_DIRECT_URL must not use the pooler endpoint." >&2; exit 1 ;;
+            *.neon.tech) ;;
+            *) echo "ERROR: NEON_DIRECT_URL host does not end in .neon.tech." >&2; exit 1 ;;
+          esac
+          echo "Host check passed."
+
+      # -----------------------------------------------------------------------
+      # 5. Dump, validate, encrypt. Plaintext dump is written to a tmpfs-backed
+      #    temp file and deleted immediately after encryption regardless of
+      #    success or failure (see step 6).
+      # -----------------------------------------------------------------------
+      - name: Dump and encrypt
+        id: dump
+        env:
+          NEON_DIRECT_URL: ${{ secrets.NEON_DIRECT_URL }}
+          BACKUP_AGE_PUBLIC_KEY: ${{ secrets.BACKUP_AGE_PUBLIC_KEY }}
+        run: |
+          set +x
+          DATE=$(date -u +%Y%m%d)
+          DUMP_FILE="/tmp/chezadm-${DATE}.dump"
+          AGE_FILE="/tmp/chezadm-${DATE}.dump.age"
+
+          echo "DUMP_FILE=${DUMP_FILE}" >> "$GITHUB_ENV"
+          echo "AGE_FILE=${AGE_FILE}"   >> "$GITHUB_ENV"
+          echo "DATE=${DATE}"           >> "$GITHUB_ENV"
+
+          # Dump — custom format, no owner/acl, no shell trace
+          pg_dump \
+            --no-owner \
+            --no-acl \
+            --format=custom \
+            --file="$DUMP_FILE" \
+            "$NEON_DIRECT_URL"
+
+          # Validate the dump is structurally sound (pg_restore -l reads the TOC)
+          pg_restore -l "$DUMP_FILE" > /dev/null
+
+          # Encrypt — write only the .age file; stdout of age goes straight to file
+          age --recipient "$BACKUP_AGE_PUBLIC_KEY" \
+              --output "$AGE_FILE" \
+              "$DUMP_FILE"
+
+          echo "age_file=${AGE_FILE}"   >> "$GITHUB_OUTPUT"
+          echo "artifact_name=chezadm-${DATE}.dump.age" >> "$GITHUB_OUTPUT"
+
+      # -----------------------------------------------------------------------
+      # 6. Delete the plaintext dump — runs even if step 5 failed.
+      # -----------------------------------------------------------------------
+      - name: Delete plaintext dump
+        if: always()
+        run: |
+          if [ -n "${DUMP_FILE:-}" ] && [ -f "$DUMP_FILE" ]; then
+            rm -f -- "$DUMP_FILE"
+            echo "Plaintext dump deleted."
+          fi
+
+      # -----------------------------------------------------------------------
+      # 7. Upload only the encrypted .age file. Retention: 14 days.
+      # -----------------------------------------------------------------------
+      - name: Upload encrypted backup
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: ${{ steps.dump.outputs.artifact_name }}
+          path: ${{ steps.dump.outputs.age_file }}
+          retention-days: 14
+          if-no-files-found: error
