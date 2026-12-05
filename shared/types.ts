@@ -1,0 +1,365 @@
+export interface User {
+  id: string;
+  name: string;
+  username?: string;
+  email?: string;
+  phone?: string;
+  location?: string;
+  bio?: string;
+  isAnonymous: boolean;
+  avatarUrl?: string;
+  vibe?: string;
+  whatsappBot?: {
+    apiKey: string;
+    webhookUrl: string;
+    enabled: boolean;
+  };
+}
+
+export interface FriendSummary {
+  id: string;
+  name: string;
+  username: string;
+  avatarUrl?: string;
+  vibe?: string;
+  isOnline?: boolean;
+  lastSeen?: number;
+}
+
+export interface FriendRequestSummary extends FriendSummary {
+  createdAt: number;
+}
+
+export interface ChatUserProfile {
+  id: string;
+  name: string;
+  username?: string;
+  avatarUrl?: string;
+  bio?: string;
+  location?: string;
+  vibe?: string;
+  isAnonymous: boolean;
+  isOnline?: boolean;
+  lastSeen?: number;
+}
+
+export interface RoomReadReceipt {
+  userId: string;
+  userName?: string;
+  userUsername?: string;
+  lastDeliveredAt: number;
+  lastReadAt: number;
+}
+
+export interface RoomMemberSummary {
+  id: string;
+  name: string;
+  username?: string;
+  avatarUrl?: string;
+  vibe?: string;
+  isCreator: boolean;
+  isAdmin: boolean;
+  isOnline?: boolean;
+  lastSeen?: number;
+}
+
+export enum MessageType {
+  TEXT = 'TEXT',
+  IMAGE = 'IMAGE',
+  VIDEO = 'VIDEO',
+  AUDIO = 'AUDIO',
+  FILE = 'FILE',
+  GIF = 'GIF',
+  POLL = 'POLL',
+  TRIVIA = 'TRIVIA',
+  SPLIT = 'SPLIT',
+  ICEBREAKER = 'ICEBREAKER',
+  SOUNDBOARD = 'SOUNDBOARD',
+  DUEL = 'DUEL',
+  TIMER = 'TIMER',
+  SYSTEM = 'SYSTEM',
+  STICKER = 'STICKER',
+  CALL = 'CALL',
+}
+
+export interface CallData {
+  callId: string;
+  kind: 'audio' | 'video';
+  outcome: 'missed' | 'declined' | 'ended' | 'busy';
+  callerId: string;
+  callerName: string;
+  durationSec?: number;
+}
+
+export type CallDirection = 'incoming' | 'outgoing' | 'missed' | 'declined';
+
+export interface CallLogEntry {
+  id: string;
+  roomId: string;
+  roomName: string;
+  isDirect: boolean;
+  kind: 'audio' | 'video';
+  direction: CallDirection;
+  status: 'RINGING' | 'ANSWERED' | 'MISSED' | 'DECLINED' | 'ENDED';
+  durationSec: number;
+  startedAt: number;
+  answeredAt?: number;
+  endedAt?: number;
+  seen: boolean;
+  peer: {
+    id: string;
+    name: string;
+    username?: string;
+    avatarUrl?: string;
+  };
+}
+
+export enum MessageStatus {
+  SENT = 'SENT',
+  PENDING = 'PENDING',
+  ERROR = 'ERROR',
+}
+
+export interface PollOption {
+  id: string;
+  text: string;
+  votes: string[];
+}
+
+export interface PollData {
+  question: string;
+  options: PollOption[];
+}
+
+export interface TriviaData {
+  category: string;
+  question: string;
+  options: string[];
+  correctIndex: number;
+  points: number;
+  answers: Record<string, { optionIndex: number; userName: string; isCorrect: boolean }>;
+}
+
+export interface SplitParticipant {
+  userId: string;
+  userName: string;
+  paid: boolean;
+  updatedAt: number;
+}
+
+export interface SplitData {
+  title: string;
+  totalAmount: number;
+  currency: string;
+  targetPeople: number;
+  participants: SplitParticipant[];
+}
+
+export interface IcebreakerData {
+  prompt: string;
+  optionA: string;
+  optionB: string;
+  votesA: string[];
+  votesB: string[];
+}
+
+export interface SoundboardData {
+  effectId: string;
+  label: string;
+}
+
+export interface DuelData {
+  challengerId: string;
+  challengerName: string;
+  opponentId?: string;
+  opponentName?: string;
+  board: Array<'X' | 'O' | null>;
+  turn: 'X' | 'O';
+  winner: 'X' | 'O' | 'DRAW' | null;
+  winLine?: number[];
+}
+
+export interface TimerData {
+  label: string;
+  durationSec: number;
+  startedAt: number;
+  endAt: number;
+  pausedRemainingSec?: number | null;
+  createdBy: string;
+  createdByName: string;
+}
+
+export interface LinkPreviewData {
+  url: string;
+  domain: string;
+  title?: string;
+  description?: string;
+  image?: string;
+}
+
+export interface GifData {
+  id?: string;
+  url: string;
+  previewUrl?: string;
+  width?: number;
+  height?: number;
+  title?: string;
+}
+
+export interface MediaFileData {
+  name: string;
+  size: number;
+  mimeType: string;
+  url: string;
+  publicId?: string;
+  resourceType?: string;
+  durationSec?: number;
+  waveform?: number[];
+}
+
+export interface MessageMeta {
+  gif?: GifData;
+  linkPreview?: LinkPreviewData;
+  file?: MediaFileData;
+  caption?: string;
+}
+
+export interface Message {
+  id: string;
+  roomId: string;
+  senderId: string;
+  senderName: string;
+  senderUsername?: string;
+  content: string;
+  timestamp: number;
+  expiresAt?: number;
+  type: MessageType;
+  status?: MessageStatus;
+  isBot?: boolean;
+  botType?: BotType;
+  reactions?: Record<string, string[]>;
+  replyTo?: string;
+  isEdited?: boolean;
+  isDeleted?: boolean;
+  isPinned?: boolean;
+  isSpoiler?: boolean;
+  meta?: MessageMeta | null;
+}
+
+export interface RoomResource {
+  id: string;
+  roomId: string;
+  title: string;
+  url: string;
+  note?: string;
+  category: 'link' | 'file' | 'media';
+  addedBy: string;
+  addedByName: string;
+  createdAt: number;
+}
+
+export enum RoomType {
+  PRIVATE = 'PRIVATE',
+  GROUP = 'GROUP',
+}
+
+export type ThemeType = 'light' | 'dark' | 'amoled' | 'kenya' | 'midnight' | 'sunset' | 'matrix';
+
+export type AccentColorId = 'blue' | 'emerald' | 'orange' | 'rose';
+
+export interface RoomUserPrefs {
+  roomId: string;
+  isPinned: boolean;
+  isMuted: boolean;
+  accentColor?: string;
+  wallpaper?: string;
+}
+
+export interface RoomLastMessageSummary {
+  id: string;
+  senderId: string;
+  senderName: string;
+  senderUsername?: string;
+  content: string;
+  type: MessageType;
+  timestamp: number;
+  isSpoiler?: boolean;
+  isBot?: boolean;
+  meta?: MessageMeta | null;
+}
+
+export interface Room {
+  id: string;
+  name: string;
+  type: RoomType;
+  createdBy: string;
+  createdAt: number;
+  expiresAt?: number;
+  activeBots: BotType[];
+  adminIds: string[];
+  theme?: ThemeType;
+  isBroadcast?: boolean;
+  requiresApproval?: boolean;
+  allowMemberApproval?: boolean;
+  broadcastNote?: string;
+  onlineCount?: number;
+  memberCount?: number;
+  creatorName?: string;
+  isMember?: boolean;
+  requestStatus?: 'NONE' | 'PENDING' | 'APPROVED' | 'REJECTED';
+  isDirect?: boolean;
+  directParticipant?: FriendSummary;
+  lastMessage?: RoomLastMessageSummary | null;
+  unreadCount?: number;
+  isPinned?: boolean;
+  isMuted?: boolean;
+  accentColor?: string;
+  wallpaper?: string;
+}
+
+export interface RoomJoinRequest {
+  id: string;
+  roomId: string;
+  userId: string;
+  userName: string;
+  userAvatar: string;
+  message?: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  createdAt: number;
+  updatedAt: number;
+}
+
+export enum BotType {
+  MODERATOR = 'MODERATOR',
+  MEME = 'MEME',
+  TRANSLATOR = 'TRANSLATOR',
+  SUMMARY = 'SUMMARY',
+  HELPER = 'HELPER',
+}
+
+export interface BotConfig {
+  type: BotType;
+  name: string;
+  description: string;
+  icon: string;
+  systemInstruction: string;
+  triggers?: string[];
+}
+
+export type SignalType =
+  | 'CHAT_MESSAGE'
+  | 'TYPING_INDICATOR'
+  | 'REACTION'
+  | 'PEER_JOIN'
+  | 'PEER_LEAVE'
+  | 'JOIN_REQUEST'
+  | 'JOIN_ACCEPTED'
+  | 'MESSAGE_EDIT'
+  | 'MESSAGE_DELETE';
+
+export interface P2PSignal {
+  type: SignalType;
+  payload: any;
+  senderId: string;
+  senderName: string;
+}
