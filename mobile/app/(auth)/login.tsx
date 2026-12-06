@@ -99,6 +99,7 @@ export default function LoginScreen() {
             borderRadius: 10,
             paddingVertical: 15,
             alignItems: 'center',
+            marginBottom: 20,
           }}
         >
           {loading ? (
@@ -107,6 +108,34 @@ export default function LoginScreen() {
             <Text style={{ color: '#fff', fontWeight: '600', fontSize: 16 }}>Sign In</Text>
           )}
         </TouchableOpacity>
+
+        {/* Divider */}
+        <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 20 }}>
+          <View style={{ flex: 1, height: 1, backgroundColor: '#1B273E' }} />
+          <Text style={{ color: '#64748B', fontSize: 12, marginHorizontal: 12 }}>or</Text>
+          <View style={{ flex: 1, height: 1, backgroundColor: '#1B273E' }} />
+        </View>
+
+        {/* Switch to register */}
+        <TouchableOpacity
+          onPress={() => router.push('/(auth)/register')}
+          style={{
+            borderWidth: 1,
+            borderColor: '#1B273E',
+            borderRadius: 10,
+            paddingVertical: 14,
+            alignItems: 'center',
+          }}
+          activeOpacity={0.8}
+        >
+          <Text style={{ color: '#ffffff', fontWeight: '600', fontSize: 16 }}>
+            Create Account
+          </Text>
+        </TouchableOpacity>
+
+        <Text style={{ color: '#64748B', fontSize: 12, textAlign: 'center', marginTop: 20 }}>
+          New to ChezaDM? Tap Create Account above.
+        </Text>
       </View>
     </KeyboardAvoidingView>
   );
