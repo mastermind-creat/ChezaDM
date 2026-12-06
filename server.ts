@@ -85,7 +85,7 @@ import {
   votePoll,
 } from './server/db.ts';
 import type { UserRecord } from './server/db.ts';
-import type { MessageMeta, Room, RoomMemberSummary } from './types.ts';
+import type { MessageMeta, Room, RoomMemberSummary, RoomReadReceipt } from './types.ts';
 import {
   checkModeration,
   editChatImage,
@@ -857,11 +857,7 @@ app.post(
       }
       const deliveredReceipt = await markRoomAsDelivered(result.room.id, req.auth!.user.id);
       if (deliveredReceipt) {
-        broadcastToRoom(result.room.id, {
-          type: 'READ_RECEIPT_UPDATED',
-          roomId: result.room.id,
-          receipt: deliveredReceipt,
-        });
+        broadcastReadReceipt(result.room.id, deliveredReceipt);
       }
       const [readReceipts, members] = await Promise.all([
         getRoomReadReceipts(result.room.id),
@@ -967,11 +963,7 @@ app.get('/api/rooms', requireAuth, async (req: AuthenticatedRequest, res, next) 
     const rooms = await listUserRooms(req.auth!.user.id);
     const updatedDeliveries = await markAllUserRoomsDelivered(req.auth!.user.id);
     for (const item of updatedDeliveries) {
-      broadcastToRoom(item.roomId, {
-        type: 'READ_RECEIPT_UPDATED',
-        roomId: item.roomId,
-        receipt: item.receipt,
-      });
+      broadcastReadReceipt(item.roomId, item.receipt);
     }
     res.json({ rooms: attachOnlineCounts(rooms) });
   } catch (err) {
@@ -1045,11 +1037,7 @@ app.post('/api/rooms/:roomId/join', requireAuth, async (req: AuthenticatedReques
 
     const delivered = await markRoomAsDelivered(roomId, req.auth!.user.id);
     if (delivered) {
-      broadcastToRoom(roomId, {
-        type: 'READ_RECEIPT_UPDATED',
-        roomId,
-        receipt: delivered,
-      });
+      broadcastReadReceipt(roomId, delivered);
     }
     const [readReceipts, members] = await Promise.all([
       getRoomReadReceipts(roomId),
@@ -1493,7 +1481,7 @@ app.post('/api/rooms/:roomId/mark-read', requireAuth, async (req: AuthenticatedR
       res.status(403).json({ error: 'Only room members can mark as read' });
       return;
     }
-    broadcastToRoom(roomId, { type: 'READ_RECEIPT_UPDATED', roomId, receipt });
+    broadcastReadReceipt(roomId, receipt);
     res.json({ ok: true, receipt });
   } catch (err) {
     next(err);
@@ -2249,6 +2237,47 @@ function broadcastToRoom(roomId: string, payload: unknown, excludeWs?: WebSocket
   }
 }
 
+function broadcastReadReceipt(
+  roomId: string,
+  receipt: RoomReadReceipt,
+  excludeWs?: WebSocket
+) {
+  const serialized = JSON.stringify({
+    type: 'READ_RECEIPT_UPDATED',
+    roomId,
+    receipt,
+  });
+  const deliveredSockets = new Set<WebSocket>();
+  const socketsInRoom = roomSockets.get(roomId);
+  if (socketsInRoom) {
+    for (const client of socketsInRoom) {
+      if (client !== excludeWs && client.readyState === WebSocket.OPEN) {
+        client.send(serialized);
+        deliveredSockets.add(client);
+      }
+    }
+  }
+
+  getRoomMemberIds(roomId)
+    .then((memberIds) => {
+      for (const memberId of memberIds) {
+        const memberSockets = userSockets.get(memberId);
+        if (!memberSockets) continue;
+        for (const client of memberSockets) {
+          if (
+            client !== excludeWs &&
+            !deliveredSockets.has(client) &&
+            client.readyState === WebSocket.OPEN
+          ) {
+            client.send(serialized);
+            deliveredSockets.add(client);
+          }
+        }
+      }
+    })
+    .catch(() => {});
+}
+
 function updateRoomTypingState(
   roomId: string,
   userId: string,
@@ -2321,11 +2350,7 @@ async function markConnectedMembersDelivered(roomId: string, senderId: string, t
     if (!hasOpenSocket) continue;
     const receipt = await markRoomAsDelivered(roomId, memberId, timestamp);
     if (receipt) {
-      broadcastToRoom(roomId, {
-        type: 'READ_RECEIPT_UPDATED',
-        roomId,
-        receipt,
-      });
+      broadcastReadReceipt(roomId, receipt);
     }
   }
 }
@@ -2615,11 +2640,7 @@ wss.on('connection', (ws, req) => {
         markAllUserRoomsDelivered(record.user.id)
           .then((deliveries) => {
             for (const item of deliveries) {
-              broadcastToRoom(item.roomId, {
-                type: 'READ_RECEIPT_UPDATED',
-                roomId: item.roomId,
-                receipt: item.receipt,
-              });
+              broadcastReadReceipt(item.roomId, item.receipt);
             }
           })
           .catch(() => {});
@@ -2691,11 +2712,7 @@ wss.on('connection', (ws, req) => {
             members: attachOnlinePresenceToMembers(members || []),
           });
           if (readReceipt) {
-            broadcastToRoom(
-              roomId,
-              { type: 'READ_RECEIPT_UPDATED', roomId, receipt: readReceipt },
-              ws
-            );
+            broadcastReadReceipt(roomId, readReceipt, ws);
           }
           broadcastToRoom(roomId, { type: 'PRESENCE_UPDATE', roomId, onlineUsers }, ws);
           broadcastToAllAuthenticated({ type: 'DISCOVER_ROOMS_UPDATED' });
@@ -2712,7 +2729,7 @@ wss.on('connection', (ws, req) => {
           if (!roomId) return;
           const receipt = await markRoomAsRead(roomId, session.userId);
           if (receipt) {
-            broadcastToRoom(roomId, { type: 'READ_RECEIPT_UPDATED', roomId, receipt });
+            broadcastReadReceipt(roomId, receipt);
           }
           break;
         }

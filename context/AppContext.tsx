@@ -282,11 +282,28 @@ function toRoomLastMessage(msg: Message): RoomLastMessageSummary {
     senderUsername: msg.senderUsername,
     content: msg.content,
     type: msg.type,
+    status: msg.status,
     timestamp: msg.timestamp,
     isSpoiler: msg.isSpoiler,
     isBot: msg.isBot,
     meta: msg.meta || null,
   };
+}
+
+function computePeerReceiptBounds(
+  receipts: RoomReadReceipt[],
+  currentUserId: string | null | undefined
+): { peerLastDeliveredAt: number; peerLastReadAt: number } {
+  let peerLastDeliveredAt = 0;
+  let peerLastReadAt = 0;
+  for (const r of receipts) {
+    if (currentUserId && r.userId === currentUserId) continue;
+    const delivered = Math.max(Number(r.lastDeliveredAt || 0), Number(r.lastReadAt || 0));
+    const read = Number(r.lastReadAt || 0);
+    if (delivered > peerLastDeliveredAt) peerLastDeliveredAt = delivered;
+    if (read > peerLastReadAt) peerLastReadAt = read;
+  }
+  return { peerLastDeliveredAt, peerLastReadAt };
 }
 
 function getLatestActiveMessage(msgs: Message[]): RoomLastMessageSummary | null {
@@ -952,10 +969,22 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
               const incomingMembers = reconcileMembersPresence(incomingMembersRaw);
 
               const stateLatest = getLatestActiveMessage(incomingMessages);
+              const receiptBounds = computePeerReceiptBounds(
+                incomingReceipts,
+                currentUserIdRef.current
+              );
               const enrichedStateRoom: Room = {
                 ...stateRoom,
                 lastMessage: stateLatest ?? rawStateRoom.lastMessage ?? null,
                 unreadCount: 0,
+                peerLastDeliveredAt: Math.max(
+                  receiptBounds.peerLastDeliveredAt,
+                  rawStateRoom.peerLastDeliveredAt || 0
+                ),
+                peerLastReadAt: Math.max(
+                  receiptBounds.peerLastReadAt,
+                  rawStateRoom.peerLastReadAt || 0
+                ),
               };
 
               roomCacheRef.current.set(enrichedStateRoom.id, {
@@ -1002,6 +1031,14 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                             ...enrichedStateRoom,
                             lastMessage: enrichedStateRoom.lastMessage ?? r.lastMessage ?? null,
                             unreadCount: 0,
+                            peerLastDeliveredAt: Math.max(
+                              enrichedStateRoom.peerLastDeliveredAt || 0,
+                              r.peerLastDeliveredAt || 0
+                            ),
+                            peerLastReadAt: Math.max(
+                              enrichedStateRoom.peerLastReadAt || 0,
+                              r.peerLastReadAt || 0
+                            ),
                           }
                         : r
                     )
@@ -1024,6 +1061,14 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                         isMuted: prev.isMuted,
                         accentColor: prev.accentColor,
                         wallpaper: prev.wallpaper,
+                        peerLastDeliveredAt: Math.max(
+                          incomingRoom.peerLastDeliveredAt || 0,
+                          prev.peerLastDeliveredAt || 0
+                        ),
+                        peerLastReadAt: Math.max(
+                          incomingRoom.peerLastReadAt || 0,
+                          prev.peerLastReadAt || 0
+                        ),
                         unreadCount: 0,
                       }
                     : incomingRoom
@@ -1065,6 +1110,14 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                           accentColor: r.accentColor,
                           wallpaper: r.wallpaper,
                           lastMessage: incomingRoom.lastMessage ?? r.lastMessage ?? null,
+                          peerLastDeliveredAt: Math.max(
+                            incomingRoom.peerLastDeliveredAt || 0,
+                            r.peerLastDeliveredAt || 0
+                          ),
+                          peerLastReadAt: Math.max(
+                            incomingRoom.peerLastReadAt || 0,
+                            r.peerLastReadAt || 0
+                          ),
                           unreadCount:
                             typeof incomingRoom.unreadCount === 'number'
                               ? incomingRoom.unreadCount
@@ -1345,18 +1398,67 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             break;
           }
           case 'READ_RECEIPT_UPDATED': {
-            if (
-              data.roomId !== currentRoomIdRef.current ||
-              !data.receipt ||
-              typeof data.receipt.userId !== 'string'
-            ) {
+            if (!data.roomId || !data.receipt || typeof data.receipt.userId !== 'string') {
               return;
             }
+            const targetRoomId = String(data.roomId);
             const receipt = data.receipt as RoomReadReceipt;
-            setReadReceipts((prev) => [
-              ...prev.filter((item) => item.userId !== receipt.userId),
-              receipt,
-            ]);
+            const isPeerReceipt =
+              !currentUserIdRef.current || receipt.userId !== currentUserIdRef.current;
+            const receiptDeliveredAt = Math.max(
+              Number(receipt.lastDeliveredAt || 0),
+              Number(receipt.lastReadAt || 0)
+            );
+            const receiptReadAt = Number(receipt.lastReadAt || 0);
+
+            if (targetRoomId === currentRoomIdRef.current) {
+              setReadReceipts((prev) => [
+                ...prev.filter((item) => item.userId !== receipt.userId),
+                receipt,
+              ]);
+            }
+
+            const cached = roomCacheRef.current.get(targetRoomId);
+            if (cached) {
+              const nextReceipts = [
+                ...cached.readReceipts.filter((item) => item.userId !== receipt.userId),
+                receipt,
+              ];
+              roomCacheRef.current.set(targetRoomId, {
+                ...cached,
+                readReceipts: nextReceipts,
+                room: isPeerReceipt
+                  ? {
+                      ...cached.room,
+                      peerLastDeliveredAt: Math.max(
+                        cached.room.peerLastDeliveredAt || 0,
+                        receiptDeliveredAt
+                      ),
+                      peerLastReadAt: Math.max(
+                        cached.room.peerLastReadAt || 0,
+                        receiptReadAt
+                      ),
+                    }
+                  : cached.room,
+              });
+            }
+
+            if (isPeerReceipt) {
+              setRecentRooms((prev) =>
+                prev.map((r) =>
+                  r.id === targetRoomId
+                    ? {
+                        ...r,
+                        peerLastDeliveredAt: Math.max(
+                          r.peerLastDeliveredAt || 0,
+                          receiptDeliveredAt
+                        ),
+                        peerLastReadAt: Math.max(r.peerLastReadAt || 0, receiptReadAt),
+                      }
+                    : r
+                )
+              );
+            }
             break;
           }
           case 'ROOM_NOTIFICATION': {
@@ -1853,6 +1955,14 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             ((data.rooms || []) as Room[]).map((r) => {
               const reconciled = reconcileRoomPresence(r, requestStartedAt);
               const existing = prevById.get(reconciled.id);
+              const peerLastDeliveredAt = Math.max(
+                reconciled.peerLastDeliveredAt || 0,
+                existing?.peerLastDeliveredAt || 0
+              );
+              const peerLastReadAt = Math.max(
+                reconciled.peerLastReadAt || 0,
+                existing?.peerLastReadAt || 0
+              );
               if (
                 existing?.lastMessage &&
                 existing.lastMessage.timestamp > (reconciled.lastMessage?.timestamp || 0)
@@ -1860,9 +1970,15 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                 return {
                   ...reconciled,
                   lastMessage: existing.lastMessage,
+                  peerLastDeliveredAt,
+                  peerLastReadAt,
                 };
               }
-              return reconciled;
+              return {
+                ...reconciled,
+                peerLastDeliveredAt,
+                peerLastReadAt,
+              };
             })
           );
           setRecentRooms(roomsList);
@@ -1990,12 +2106,23 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     if (!res.ok) throw new Error(data.error || 'Could not open friend chat');
     const rawNextRoom = reconcileRoomPresence(data.room as Room, requestStartedAt);
     const nextMessages = Array.isArray(data.messages) ? (data.messages as Message[]) : [];
+    const nextReceipts = Array.isArray(data.readReceipts)
+      ? (data.readReceipts as RoomReadReceipt[])
+      : [];
+    const nextReceiptBounds = computePeerReceiptBounds(nextReceipts, currentUserIdRef.current);
     const nextRoom: Room = {
       ...rawNextRoom,
       lastMessage: getLatestActiveMessage(nextMessages) ?? rawNextRoom.lastMessage ?? null,
       unreadCount: 0,
+      peerLastDeliveredAt: Math.max(
+        nextReceiptBounds.peerLastDeliveredAt,
+        rawNextRoom.peerLastDeliveredAt || 0
+      ),
+      peerLastReadAt: Math.max(
+        nextReceiptBounds.peerLastReadAt,
+        rawNextRoom.peerLastReadAt || 0
+      ),
     };
-    const nextReceipts = Array.isArray(data.readReceipts) ? data.readReceipts : [];
     const nextMembers = reconcileMembersPresence(
       Array.isArray(data.members) ? (data.members as RoomMemberSummary[]) : [],
       requestStartedAt
@@ -2669,14 +2796,26 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
       const rawJoinedRoom = reconcileRoomPresence(data.room as Room, requestStartedAt);
       const joinedMessages = Array.isArray(data.messages) ? (data.messages as Message[]) : [];
+      const joinedReceipts = Array.isArray(data.readReceipts)
+        ? (data.readReceipts as RoomReadReceipt[])
+        : [];
+      const joinedReceiptBounds = computePeerReceiptBounds(
+        joinedReceipts,
+        currentUserIdRef.current
+      );
       const joinedRoom: Room = {
         ...rawJoinedRoom,
         lastMessage: getLatestActiveMessage(joinedMessages) ?? rawJoinedRoom.lastMessage ?? null,
         unreadCount: 0,
+        peerLastDeliveredAt: Math.max(
+          joinedReceiptBounds.peerLastDeliveredAt,
+          rawJoinedRoom.peerLastDeliveredAt || 0
+        ),
+        peerLastReadAt: Math.max(
+          joinedReceiptBounds.peerLastReadAt,
+          rawJoinedRoom.peerLastReadAt || 0
+        ),
       };
-      const joinedReceipts = Array.isArray(data.readReceipts)
-        ? (data.readReceipts as RoomReadReceipt[])
-        : [];
       const joinedMembers = reconcileMembersPresence(
         Array.isArray(data.members) ? (data.members as RoomMemberSummary[]) : [],
         requestStartedAt

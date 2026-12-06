@@ -282,6 +282,7 @@ export interface RoomLastMessageSummary {
   senderUsername?: string;
   content: string;
   type: MessageType;
+  status?: MessageStatus;
   timestamp: number;
   isSpoiler?: boolean;
   isBot?: boolean;
@@ -311,6 +312,8 @@ export interface Room {
   directParticipant?: FriendSummary;
   lastMessage?: RoomLastMessageSummary | null;
   unreadCount?: number;
+  peerLastDeliveredAt?: number;
+  peerLastReadAt?: number;
   isPinned?: boolean;
   isMuted?: boolean;
   accentColor?: string;

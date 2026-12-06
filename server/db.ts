@@ -2272,14 +2272,14 @@ export async function listUserRooms(userId: string): Promise<Room[]> {
   const roomIds = rows.map((row) => String(row.id));
   const placeholders = roomIds.map(() => '?').join(', ');
 
-  const [lastMsgRows, unreadRows] = await Promise.all([
+  const [lastMsgRows, unreadRows, peerReceiptRows] = await Promise.all([
     exec.all(
       `SELECT t.id, t.room_id, t.sender_id, t.sender_name, t.resolved_sender_username,
-              t.content, t.type, t.timestamp, t.expires_at, t.is_spoiler, t.is_bot, t.meta
+              t.content, t.type, t.status, t.timestamp, t.expires_at, t.is_spoiler, t.is_bot, t.meta
        FROM (
          SELECT m.id, m.room_id, m.sender_id, m.sender_name,
                 COALESCE(NULLIF(m.sender_username, ''), u.username, '') AS resolved_sender_username,
-                m.content, m.type, m.timestamp, m.expires_at, m.is_spoiler, m.is_bot, m.meta,
+                m.content, m.type, m.status, m.timestamp, m.expires_at, m.is_spoiler, m.is_bot, m.meta,
                 ROW_NUMBER() OVER (PARTITION BY m.room_id ORDER BY m.timestamp DESC) AS rn
          FROM messages m
          LEFT JOIN users u ON u.id = m.sender_id
@@ -2309,6 +2309,26 @@ export async function listUserRooms(userId: string): Promise<Room[]> {
        GROUP BY m.room_id`,
       [userId, userId, ...roomIds, now, userId]
     ),
+    exec.all<{
+      room_id: string;
+      max_delivered_at: number | string;
+      max_read_at: number | string;
+    }>(
+      `SELECT rr.room_id,
+              MAX(
+                CASE
+                  WHEN COALESCE(rr.last_delivered_at, 0) >= COALESCE(rr.last_read_at, 0) THEN COALESCE(rr.last_delivered_at, 0)
+                  ELSE COALESCE(rr.last_read_at, 0)
+                END
+              ) AS max_delivered_at,
+              MAX(COALESCE(rr.last_read_at, 0)) AS max_read_at
+       FROM room_read_receipts rr
+       INNER JOIN room_members rm ON rm.room_id = rr.room_id AND rm.user_id = rr.user_id
+       WHERE rr.room_id IN (${placeholders})
+         AND rr.user_id <> ?
+       GROUP BY rr.room_id`,
+      [...roomIds, userId]
+    ),
   ]);
 
   const lastMsgMap = new Map<string, RoomLastMessageSummary>();
@@ -2334,6 +2354,7 @@ export async function listUserRooms(userId: string): Promise<Room[]> {
       senderUsername: row.resolved_sender_username ? String(row.resolved_sender_username) : undefined,
       content: String(row.content || ''),
       type: (VALID_MSG_TYPES.has(row.type) ? row.type : 'TEXT') as MessageType,
+      status: (row.status || 'SENT') as MessageStatus,
       timestamp: Number(row.timestamp),
       isSpoiler: Boolean(row.is_spoiler),
       isBot: Boolean(row.is_bot),
@@ -2346,11 +2367,20 @@ export async function listUserRooms(userId: string): Promise<Room[]> {
     unreadMap.set(String(row.room_id), Number(row.unread_count || 0));
   }
 
+  const peerReceiptMap = new Map<string, { deliveredAt: number; readAt: number }>();
+  for (const row of peerReceiptRows) {
+    peerReceiptMap.set(String(row.room_id), {
+      deliveredAt: Number(row.max_delivered_at || 0),
+      readAt: Number(row.max_read_at || 0),
+    });
+  }
+
   const windowMs = 48 * 60 * 60 * 1000;
   return rows
     .map((row) => {
       const room = mapRoomRow(row);
       const lastMsg = lastMsgMap.get(room.id) || null;
+      const peerReceipts = peerReceiptMap.get(room.id);
       const computedExpires = Math.max(
         Number(row.expires_at || 0),
         lastMsgExpiresMap.get(room.id) || 0,
@@ -2362,6 +2392,8 @@ export async function listUserRooms(userId: string): Promise<Room[]> {
         isMember: true,
         lastMessage: lastMsg,
         unreadCount: unreadMap.get(room.id) || 0,
+        peerLastDeliveredAt: peerReceipts?.deliveredAt || 0,
+        peerLastReadAt: peerReceipts?.readAt || 0,
       };
     })
     .sort((a, b) => {

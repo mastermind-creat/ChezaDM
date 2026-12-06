@@ -3,6 +3,8 @@ import {
   Bell,
   BellOff,
   Camera,
+  Check,
+  CheckCheck,
   Clock,
   Coins,
   FileText,
@@ -25,7 +27,7 @@ import {
   Volume2,
 } from 'lucide-react';
 import { THEMES } from '../constants';
-import { CallData, MessageType, Room, RoomType, ThemeType } from '../types';
+import { CallData, MessageStatus, MessageType, Room, RoomType, ThemeType } from '../types';
 import { formatLastSeen } from '../utils/presence';
 import { triggerHaptic } from '../utils/haptics';
 import { AvatarWithRings, getExpiryStatus } from './AvatarWithRings';
@@ -376,7 +378,20 @@ export const ChatListRow: React.FC<ChatListRowProps> = ({
         }`;
 
   const preview = buildSmartPreview(room, currentUserId, t.muted);
-  const timestamp = room.lastMessage?.timestamp || room.createdAt;
+  const lastMsg = room.lastMessage;
+  const isOwnLastMsg = Boolean(
+    lastMsg &&
+      lastMsg.senderId === currentUserId &&
+      !lastMsg.isBot &&
+      lastMsg.type !== MessageType.SYSTEM &&
+      lastMsg.type !== MessageType.CALL
+  );
+  const isPendingTick = lastMsg?.status === MessageStatus.PENDING;
+  const hasReadTick = Boolean(lastMsg && (room.peerLastReadAt || 0) >= lastMsg.timestamp);
+  const hasDeliveredTick = Boolean(
+    lastMsg && (room.peerLastDeliveredAt || 0) >= lastMsg.timestamp
+  );
+  const timestamp = lastMsg?.timestamp || room.createdAt;
   const expiry = getExpiryStatus(room.expiresAt);
   const displayCount = unreadCount > 99 ? '99+' : String(unreadCount);
 
@@ -597,6 +612,43 @@ export const ChatListRow: React.FC<ChatListRowProps> = ({
                 </span>
               ) : (
                 <>
+                  {isOwnLastMsg && (
+                    <span
+                      className="inline-flex items-center shrink-0"
+                      title={
+                        isPendingTick
+                          ? 'Sending…'
+                          : hasReadTick
+                            ? 'Read'
+                            : hasDeliveredTick
+                              ? 'Delivered'
+                              : 'Sent'
+                      }
+                      aria-label={
+                        isPendingTick
+                          ? 'Sending'
+                          : hasReadTick
+                            ? 'Read'
+                            : hasDeliveredTick
+                              ? 'Delivered'
+                              : 'Sent'
+                      }
+                    >
+                      {isPendingTick ? (
+                        <Clock size={13} className={t.muted} />
+                      ) : hasReadTick ? (
+                        <CheckCheck
+                          size={14}
+                          strokeWidth={2.5}
+                          className={t.isDark ? 'text-emerald-400' : 'text-emerald-600'}
+                        />
+                      ) : hasDeliveredTick ? (
+                        <CheckCheck size={14} className={t.muted} />
+                      ) : (
+                        <Check size={14} className={t.muted} />
+                      )}
+                    </span>
+                  )}
                   {preview.icon}
                   <span
                     className={`text-[13px] truncate ${
