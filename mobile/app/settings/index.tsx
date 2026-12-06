@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   Alert,
+  Dimensions,
   Linking,
   ScrollView,
   StyleSheet,
@@ -18,16 +19,25 @@ import {
   AtSign,
   Bell,
   Camera,
+  Check,
   ChevronLeft,
   Eye,
   EyeOff,
   MapPin,
   Mic,
+  RefreshCw,
   Sparkles,
   User,
 } from 'lucide-react-native';
 import { useAuth } from '../../context/AuthContext';
 import { getApiBase } from '@shared/services/apiClient';
+import {
+  useTheme,
+  THEME_OPTIONS,
+  ACCENT_OPTIONS,
+  BACKDROP_OPTIONS,
+  type AppTheme,
+} from '../../context/ThemeContext';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -46,22 +56,14 @@ const API_BASE = getApiBase() || (process.env.EXPO_PUBLIC_API_URL ?? '');
 const TABS = ['Account', 'Alerts', 'Permissions', 'Style'] as const;
 type Tab = (typeof TABS)[number];
 
-const ACCENT_OPTIONS: { hex: string; label: string }[] = [
-  { hex: '#007BFF', label: 'Blue' },
-  { hex: '#10B981', label: 'Emerald' },
-  { hex: '#F97316', label: 'Orange' },
-  { hex: '#E11D48', label: 'Rose' },
-  { hex: '#8B5CF6', label: 'Purple' },
-];
-
-const THEME_OPTIONS = ['Dark', 'AMOLED', 'Light'] as const;
-
 // ---------------------------------------------------------------------------
 // Main component
 // ---------------------------------------------------------------------------
 export default function SettingsScreen() {
   const router = useRouter();
   const { user, token } = useAuth();
+  const { accent, theme, setAccent, setTheme, backdrop, setBackdrop } = useTheme();
+  const { width: screenWidth } = Dimensions.get('window');
 
   // ── Profile fields ──────────────────────────────────────────────────────
   const [name, setName] = useState(user?.name ?? '');
@@ -84,10 +86,6 @@ export default function SettingsScreen() {
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [quietHours, setQuietHours] = useState(false);
   const [messagePreviews, setMessagePreviews] = useState(true);
-
-  // ── Style (local only) ──────────────────────────────────────────────────
-  const [themeName, setThemeName] = useState<string>('Dark');
-  const [accentHex, setAccentHex] = useState<string>('#007BFF');
 
   // ── Unsaved-changes detection ───────────────────────────────────────────
   const hasUnsavedChanges =
@@ -147,7 +145,6 @@ export default function SettingsScreen() {
         Alert.alert('Error', data.error ?? 'Failed to save account.');
         return;
       }
-      // Re-fetch /api/auth/me and update SecureStore
       const meRes = await fetch(`${API_BASE}/api/auth/me`, {
         headers: { Authorization: `Bearer ${token ?? ''}` },
       });
@@ -216,7 +213,6 @@ export default function SettingsScreen() {
           )}
         </View>
 
-        {/* User ID chip */}
         <View style={styles.userIdChip}>
           <Text style={styles.userIdText}>{(user?.id ?? '').slice(0, 8)}</Text>
         </View>
@@ -252,7 +248,6 @@ export default function SettingsScreen() {
   function renderAccount() {
     return (
       <View style={styles.section}>
-        {/* Guest upgrade card */}
         {user?.isAnonymous && (
           <View style={styles.card}>
             <Text style={styles.cardTitle}>Save Account</Text>
@@ -300,7 +295,6 @@ export default function SettingsScreen() {
           </View>
         )}
 
-        {/* Identity & Contact */}
         <View style={styles.card}>
           <Text style={styles.sectionLabel}>Identity &amp; Contact</Text>
 
@@ -486,45 +480,101 @@ export default function SettingsScreen() {
   function renderStyle() {
     return (
       <View style={styles.section}>
-        {/* Theme */}
-        <View style={styles.card}>
-          <Text style={styles.fieldLabel}>App theme</Text>
-          <View style={styles.pillRow}>
-            {THEME_OPTIONS.map((t) => (
+        {/* Live Preview */}
+        <View style={stylesStyle.previewCard}>
+          <View style={stylesStyle.previewBubbles}>
+            <View style={stylesStyle.previewBubbleLeft}>
+              <Text style={stylesStyle.previewBubbleText}>Hey! 👋</Text>
+            </View>
+            <View style={[stylesStyle.previewBubbleRight, { backgroundColor: accent.hex }]}>
+              <Text style={stylesStyle.previewBubbleText}>Looks great 🔥</Text>
+            </View>
+          </View>
+          <Text style={stylesStyle.previewCaption}>
+            Accent: {accent.label} · Theme: {theme.label}
+          </Text>
+        </View>
+
+        {/* Theme section */}
+        <Text style={stylesStyle.sectionHeader}>THEME</Text>
+        <View style={stylesStyle.themeGrid}>
+          {THEME_OPTIONS.map((t) => {
+            const isSelected = theme.id === t.id;
+            return (
               <TouchableOpacity
-                key={t}
-                style={[styles.themePill, themeName === t && styles.themePillActive]}
-                onPress={() => setThemeName(t)}
+                key={t.id}
                 activeOpacity={0.8}
-              >
-                <Text style={[styles.themePillText, themeName === t && styles.themePillTextActive]}>
-                  {t}
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-        </View>
-
-        {/* Accent color */}
-        <View style={styles.card}>
-          <Text style={styles.fieldLabel}>Accent color</Text>
-          <View style={styles.accentRow}>
-            {ACCENT_OPTIONS.map((opt) => (
-              <TouchableOpacity
-                key={opt.hex}
-                onPress={() => setAccentHex(opt.hex)}
-                activeOpacity={0.85}
+                onPress={() => setTheme(t.id)}
                 style={[
-                  styles.accentCircle,
-                  { backgroundColor: opt.hex },
-                  accentHex === opt.hex && styles.accentCircleSelected,
+                  stylesStyle.themeCard,
+                  { backgroundColor: t.bg, width: (screenWidth - 48) / 2 },
+                  isSelected ? stylesStyle.themeCardSelected : stylesStyle.themeCardUnselected,
                 ]}
-              />
-            ))}
-          </View>
+              >
+                {isSelected && (
+                  <View style={stylesStyle.themeCardCheck}>
+                    <Check size={10} color="#ffffff" />
+                  </View>
+                )}
+                <Text style={stylesStyle.themeCardIcon}>{t.icon}</Text>
+                <View style={[stylesStyle.themeCardStripe, { backgroundColor: t.card }]} />
+                <Text style={[stylesStyle.themeCardLabel, { color: t.text }]}>{t.label}</Text>
+              </TouchableOpacity>
+            );
+          })}
         </View>
 
-        {/* App version */}
+        {/* Accent Color section */}
+        <Text style={stylesStyle.sectionHeader}>ACCENT COLOR</Text>
+        <View style={stylesStyle.accentRow}>
+          {ACCENT_OPTIONS.map((opt) => {
+            const isSelected = accent.id === opt.id;
+            return (
+              <View key={opt.id} style={stylesStyle.accentItem}>
+                <TouchableOpacity
+                  activeOpacity={0.85}
+                  onPress={() => setAccent(opt.id)}
+                  style={[
+                    stylesStyle.accentCircle,
+                    { backgroundColor: opt.hex },
+                    isSelected && stylesStyle.accentCircleSelected,
+                  ]}
+                >
+                  {isSelected && <Check size={14} color="#ffffff" />}
+                </TouchableOpacity>
+                <Text style={stylesStyle.accentLabel}>{opt.label}</Text>
+              </View>
+            );
+          })}
+        </View>
+
+        {/* Chat Backdrop section */}
+        <Text style={stylesStyle.sectionHeader}>CHAT BACKDROP</Text>
+        <View style={stylesStyle.backdropGrid}>
+          {BACKDROP_OPTIONS.map((opt) => {
+            const isSelected = backdrop.id === opt.id;
+            const swatchWidth = (screenWidth - 56) / 3;
+            return (
+              <View key={opt.id} style={{ width: swatchWidth }}>
+                <TouchableOpacity
+                  activeOpacity={0.8}
+                  onPress={() => setBackdrop(opt.id)}
+                  style={[
+                    stylesStyle.backdropSwatch,
+                    { width: swatchWidth },
+                    isSelected ? stylesStyle.backdropSwatchSelected : stylesStyle.backdropSwatchUnselected,
+                  ]}
+                >
+                  <View style={[stylesStyle.backdropHalf, { backgroundColor: opt.color1 }]} />
+                  <View style={[stylesStyle.backdropHalf, { backgroundColor: opt.color2 ?? opt.color1 }]} />
+                </TouchableOpacity>
+                <Text style={stylesStyle.backdropLabel}>{opt.label}</Text>
+              </View>
+            );
+          })}
+        </View>
+
+        {/* App info */}
         <View style={styles.card}>
           <View style={styles.switchRow}>
             <Text style={styles.switchLabel}>Version</Text>
@@ -533,11 +583,11 @@ export default function SettingsScreen() {
           <View style={styles.divider} />
           <TouchableOpacity
             style={styles.switchRow}
-            onPress={() => Alert.alert('Updates', 'You are on the latest version.')}
+            onPress={() => Alert.alert('Up to date', 'You are on the latest version.')}
             activeOpacity={0.75}
           >
             <Text style={styles.switchLabel}>Check for updates</Text>
-            <Text style={styles.accentLink}>Check</Text>
+            <RefreshCw size={16} color="#64748B" />
           </TouchableOpacity>
         </View>
       </View>
@@ -712,6 +762,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 10,
     gap: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
   },
   tabPill: {
     paddingHorizontal: 16,
@@ -719,6 +771,7 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     backgroundColor: '#131C2E',
     marginRight: 6,
+    alignSelf: 'flex-start',
   },
   tabPillActive: {
     backgroundColor: '#007BFF',
@@ -914,57 +967,10 @@ const styles = StyleSheet.create({
     lineHeight: 18,
   },
 
-  // Style tab
-  pillRow: {
-    flexDirection: 'row',
-    gap: 8,
-    marginTop: 4,
-  },
-  themePill: {
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    borderRadius: 20,
-    backgroundColor: '#131C2E',
-    borderWidth: 1,
-    borderColor: '#1B273E',
-  },
-  themePillActive: {
-    backgroundColor: '#007BFF',
-    borderColor: '#007BFF',
-  },
-  themePillText: {
-    color: '#64748B',
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  themePillTextActive: {
-    color: '#ffffff',
-  },
-  accentRow: {
-    flexDirection: 'row',
-    gap: 14,
-    marginTop: 4,
-    alignItems: 'center',
-  },
-  accentCircle: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-  },
-  accentCircleSelected: {
-    borderWidth: 3,
-    borderColor: '#ffffff',
-  },
-
   // Misc
   mutedText: {
     color: '#64748B',
     fontSize: 13,
-  },
-  accentLink: {
-    color: '#007BFF',
-    fontSize: 13,
-    fontWeight: '600',
   },
   emptyState: {
     flex: 1,
@@ -975,5 +981,161 @@ const styles = StyleSheet.create({
   emptyText: {
     color: '#64748B',
     fontSize: 15,
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Style-tab-specific styles
+// ---------------------------------------------------------------------------
+const stylesStyle = StyleSheet.create({
+  // Live preview card
+  previewCard: {
+    backgroundColor: '#0B111E',
+    borderRadius: 14,
+    padding: 14,
+    marginBottom: 20,
+    borderWidth: 1,
+    borderColor: '#1B273E',
+  },
+  previewBubbles: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 8,
+  },
+  previewBubbleLeft: {
+    backgroundColor: '#131C2E',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  previewBubbleRight: {
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  previewBubbleText: {
+    color: '#ffffff',
+    fontSize: 13,
+    fontWeight: '500',
+  },
+  previewCaption: {
+    color: '#64748B',
+    fontSize: 12,
+  },
+
+  // Section header
+  sectionHeader: {
+    color: '#64748B',
+    fontSize: 11,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 0.8,
+    marginBottom: 10,
+    marginTop: 4,
+  },
+
+  // Theme grid
+  themeGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    marginBottom: 20,
+  },
+  themeCard: {
+    height: 88,
+    borderRadius: 14,
+    padding: 10,
+    justifyContent: 'space-between',
+    overflow: 'hidden',
+  },
+  themeCardSelected: {
+    borderWidth: 2,
+    borderColor: '#007BFF',
+  },
+  themeCardUnselected: {
+    borderWidth: 1,
+    borderColor: '#1B273E',
+  },
+  themeCardCheck: {
+    position: 'absolute',
+    top: 8,
+    right: 8,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: '#007BFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  themeCardIcon: {
+    fontSize: 20,
+  },
+  themeCardStripe: {
+    borderRadius: 8,
+    height: 24,
+    marginTop: 6,
+  },
+  themeCardLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+
+  // Accent row
+  accentRow: {
+    flexDirection: 'row',
+    gap: 12,
+    marginBottom: 20,
+    flexWrap: 'wrap',
+  },
+  accentItem: {
+    alignItems: 'center',
+    gap: 6,
+  },
+  accentCircle: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  accentCircleSelected: {
+    borderWidth: 3,
+    borderColor: '#ffffff',
+  },
+  accentLabel: {
+    color: '#64748B',
+    fontSize: 11,
+    textAlign: 'center',
+  },
+
+  // Backdrop grid
+  backdropGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    marginBottom: 20,
+  },
+  backdropSwatch: {
+    height: 70,
+    borderRadius: 12,
+    overflow: 'hidden',
+    flexDirection: 'column',
+  },
+  backdropSwatchSelected: {
+    borderWidth: 2,
+    borderColor: '#007BFF',
+  },
+  backdropSwatchUnselected: {
+    borderWidth: 1,
+    borderColor: '#1B273E',
+  },
+  backdropHalf: {
+    flex: 1,
+  },
+  backdropLabel: {
+    color: '#64748B',
+    fontSize: 11,
+    textAlign: 'center',
+    marginTop: 4,
   },
 });
