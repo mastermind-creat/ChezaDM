@@ -1,0 +1,388 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Alert,
+  Animated,
+  Modal,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { Image } from 'expo-image';
+import {
+  Bell,
+  Clock,
+  LogOut,
+  MapPin,
+  MessageCircle,
+  MailOpen,
+  Moon,
+  Phone,
+  Radio,
+  RefreshCw,
+  Settings,
+  Users,
+  X,
+} from 'lucide-react-native';
+import type { Room, User } from '@shared/types';
+
+interface DrawerProps {
+  visible: boolean;
+  onClose: () => void;
+  user: User;
+  rooms: Room[];
+  incomingRequestCount: number;
+  onNavigate: (dest: string) => void;
+  onLogout: () => void;
+}
+
+const DRAWER_WIDTH = 280;
+const FORTY_EIGHT_H = 48 * 3600 * 1000;
+
+function getInitials(name: string): string {
+  return name
+    .split(' ')
+    .slice(0, 2)
+    .map((w) => w[0] ?? '')
+    .join('')
+    .toUpperCase();
+}
+
+export default function Drawer({
+  visible,
+  onClose,
+  user,
+  rooms,
+  incomingRequestCount,
+  onNavigate,
+  onLogout,
+}: DrawerProps) {
+  const slideAnim = useRef(new Animated.Value(-DRAWER_WIDTH)).current;
+  const [quietHours, setQuietHours] = useState(false);
+
+  useEffect(() => {
+    Animated.timing(slideAnim, {
+      toValue: visible ? 0 : -DRAWER_WIDTH,
+      duration: 260,
+      useNativeDriver: true,
+    }).start();
+  }, [visible, slideAnim]);
+
+  const expiringCount = rooms.filter(
+    (r) => r.expiresAt !== undefined && r.expiresAt < Date.now() + FORTY_EIGHT_H
+  ).length;
+
+  function NavRow({
+    iconEl,
+    label,
+    badge,
+    dest,
+  }: {
+    iconEl: React.ReactNode;
+    label: string;
+    badge?: number;
+    dest: string;
+  }) {
+    return (
+      <TouchableOpacity
+        style={styles.navRow}
+        onPress={() => onNavigate(dest)}
+        activeOpacity={0.7}
+      >
+        <View style={styles.navIconWrap}>{iconEl}</View>
+        <Text style={styles.navLabel}>{label}</Text>
+        {badge !== undefined && badge > 0 && (
+          <View style={styles.badgePill}>
+            <Text style={styles.badgeText}>{badge > 99 ? '99+' : badge}</Text>
+          </View>
+        )}
+      </TouchableOpacity>
+    );
+  }
+
+  return (
+    <Modal visible={visible} transparent animationType="none" onRequestClose={onClose}>
+      {/* Backdrop */}
+      <TouchableOpacity
+        style={styles.backdrop}
+        activeOpacity={1}
+        onPress={onClose}
+      />
+
+      {/* Sliding panel */}
+      <Animated.View
+        style={[styles.panel, { transform: [{ translateX: slideAnim }] }]}
+      >
+        <ScrollView
+          style={styles.scrollView}
+          contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator={false}
+        >
+          {/* Close button */}
+          <TouchableOpacity style={styles.closeBtn} onPress={onClose} hitSlop={8}>
+            <X size={20} color="#ffffff" />
+          </TouchableOpacity>
+
+          {/* User section */}
+          <View style={styles.userSection}>
+            {user.avatarUrl ? (
+              <Image
+                source={{ uri: user.avatarUrl }}
+                style={styles.userAvatar}
+                contentFit="cover"
+              />
+            ) : (
+              <View style={[styles.userAvatar, styles.userAvatarFallback]}>
+                <Text style={styles.userAvatarInitials}>{getInitials(user.name)}</Text>
+              </View>
+            )}
+            <Text style={styles.userName}>{user.name}</Text>
+            {user.username ? (
+              <Text style={styles.userUsername}>@{user.username}</Text>
+            ) : null}
+            {user.location ? (
+              <View style={styles.locationRow}>
+                <MapPin size={12} color="#64748B" />
+                <Text style={styles.locationText}>{user.location}</Text>
+              </View>
+            ) : null}
+          </View>
+
+          {/* Workspace section */}
+          <Text style={styles.sectionLabel}>WORKSPACE</Text>
+
+          <NavRow
+            iconEl={<MessageCircle size={16} color="#ffffff" />}
+            label="All Conversations"
+            dest="chats"
+          />
+          <NavRow
+            iconEl={<MailOpen size={16} color="#ffffff" />}
+            label="Unread Chats"
+            dest="unread"
+          />
+          <NavRow
+            iconEl={<Clock size={16} color="#ffffff" />}
+            label="Expiring Soon"
+            badge={expiringCount}
+            dest="expiring"
+          />
+          <NavRow
+            iconEl={<Radio size={16} color="#ffffff" />}
+            label="Live Directory"
+            dest="live"
+          />
+          <NavRow
+            iconEl={<Phone size={16} color="#ffffff" />}
+            label="Call History"
+            dest="calls"
+          />
+          <NavRow
+            iconEl={<Users size={16} color="#ffffff" />}
+            label="Friends & Requests"
+            badge={incomingRequestCount}
+            dest="friends"
+          />
+          <NavRow
+            iconEl={<Bell size={16} color="#ffffff" />}
+            label="Notifications Inbox"
+            dest="notifications"
+          />
+
+          {/* Divider */}
+          <View style={styles.divider} />
+
+          {/* Settings rows */}
+          <View style={styles.settingsRow}>
+            <View style={styles.settingsRowLeft}>
+              <View style={[styles.navIconWrap, { backgroundColor: '#1e293b' }]}>
+                <Moon size={16} color="#ffffff" />
+              </View>
+              <Text style={styles.navLabel}>Quiet Hours</Text>
+            </View>
+            <Switch
+              value={quietHours}
+              onValueChange={setQuietHours}
+              trackColor={{ false: '#1B273E', true: '#007BFF' }}
+              thumbColor="#ffffff"
+            />
+          </View>
+
+          <TouchableOpacity
+            style={styles.navRow}
+            onPress={() => Alert.alert('Updates', 'You are on the latest version.')}
+            activeOpacity={0.7}
+          >
+            <View style={[styles.navIconWrap, { backgroundColor: '#1e293b' }]}>
+              <RefreshCw size={16} color="#ffffff" />
+            </View>
+            <Text style={styles.navLabel}>Check for updates</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.navRow}
+            onPress={() => onNavigate('preferences')}
+            activeOpacity={0.7}
+          >
+            <View style={[styles.navIconWrap, { backgroundColor: '#1e293b' }]}>
+              <Settings size={16} color="#ffffff" />
+            </View>
+            <Text style={styles.navLabel}>Preferences</Text>
+          </TouchableOpacity>
+
+          {/* Divider */}
+          <View style={styles.divider} />
+
+          {/* Logout */}
+          <TouchableOpacity
+            style={styles.navRow}
+            onPress={onLogout}
+            activeOpacity={0.7}
+          >
+            <View style={[styles.navIconWrap, { backgroundColor: 'rgba(225,29,72,0.15)' }]}>
+              <LogOut size={16} color="#E11D48" />
+            </View>
+            <Text style={[styles.navLabel, { color: '#E11D48' }]}>Sign out</Text>
+          </TouchableOpacity>
+        </ScrollView>
+      </Animated.View>
+    </Modal>
+  );
+}
+
+const styles = StyleSheet.create({
+  backdrop: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(0,0,0,0.6)',
+  },
+  panel: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    bottom: 0,
+    width: DRAWER_WIDTH,
+    backgroundColor: '#0B111E',
+    shadowColor: '#000',
+    shadowOffset: { width: 4, height: 0 },
+    shadowOpacity: 0.5,
+    shadowRadius: 12,
+    elevation: 16,
+  },
+  scrollView: {
+    flex: 1,
+  },
+  scrollContent: {
+    paddingBottom: 32,
+  },
+  closeBtn: {
+    alignSelf: 'flex-end',
+    margin: 16,
+    padding: 4,
+  },
+  userSection: {
+    alignItems: 'center',
+    paddingHorizontal: 20,
+    paddingBottom: 20,
+  },
+  userAvatar: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    marginBottom: 10,
+  },
+  userAvatarFallback: {
+    backgroundColor: '#007BFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  userAvatarInitials: {
+    color: '#ffffff',
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  userName: {
+    color: '#ffffff',
+    fontSize: 16,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  userUsername: {
+    color: '#64748B',
+    fontSize: 13,
+    marginTop: 2,
+    textAlign: 'center',
+  },
+  locationRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginTop: 4,
+  },
+  locationText: {
+    color: '#64748B',
+    fontSize: 12,
+    marginLeft: 4,
+  },
+  sectionLabel: {
+    color: '#64748B',
+    fontSize: 11,
+    fontWeight: '600',
+    letterSpacing: 1,
+    marginHorizontal: 20,
+    marginBottom: 6,
+    marginTop: 4,
+  },
+  navRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+  },
+  navIconWrap: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 12,
+    backgroundColor: '#1e293b',
+  },
+  navLabel: {
+    flex: 1,
+    color: '#ffffff',
+    fontSize: 14,
+    fontWeight: '500',
+  },
+  badgePill: {
+    backgroundColor: '#007BFF',
+    borderRadius: 10,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    minWidth: 20,
+    alignItems: 'center',
+  },
+  badgeText: {
+    color: '#ffffff',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  divider: {
+    height: 1,
+    backgroundColor: '#1B273E',
+    marginVertical: 8,
+    marginHorizontal: 16,
+  },
+  settingsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 6,
+  },
+  settingsRowLeft: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+});

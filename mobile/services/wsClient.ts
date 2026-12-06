@@ -53,11 +53,18 @@ export function connect(authToken: string): void {
   _token = authToken;
   clearReconnect();
 
+  const wsUrl = getWsUrl();
+  // Guard: if the base URL isn't set yet the WS URL will be malformed — skip and let the
+  // AppState listener or the next token-change effect retry once the env var is loaded.
+  if (!wsUrl || wsUrl === '/ws' || wsUrl === 'wss:///ws' || wsUrl === 'ws:///ws') {
+    return;
+  }
+
   if (ws && ws.readyState <= WebSocket.OPEN) {
     ws.close();
   }
 
-  ws = new WebSocket(getWsUrl());
+  ws = new WebSocket(wsUrl);
 
   ws.onopen = () => {
     ws!.send(JSON.stringify({ type: 'AUTH', token: _token }));

@@ -6,7 +6,12 @@ import { Stack, useRouter, useSegments } from 'expo-router';
 import { setApiBase } from '@shared/services/apiClient';
 import { AuthProvider } from '../context/AuthContext';
 import { useAuth } from '../context/AuthContext';
+import { ThemeProvider } from '../context/ThemeContext';
 import { connect, disconnect } from '../services/wsClient';
+
+// Set API base synchronously at module load time so it is available
+// before any hook runs (avoids race with SecureStore token restore).
+setApiBase(process.env.EXPO_PUBLIC_API_URL ?? '');
 
 function AppShell() {
   const { user, token, isLoading } = useAuth();
@@ -16,7 +21,10 @@ function AppShell() {
   // Connect/disconnect WS when token changes
   useEffect(() => {
     if (token) {
-      connect(token);
+      // Small defer so setApiBase (module-level) is guaranteed to have run
+      // before the first connect attempt on slow JS engines.
+      const t = setTimeout(() => connect(token), 0);
+      return () => clearTimeout(t);
     } else {
       disconnect();
     }
@@ -40,16 +48,14 @@ function AppShell() {
 }
 
 export default function RootLayout() {
-  useEffect(() => {
-    setApiBase(process.env.EXPO_PUBLIC_API_URL ?? '');
-  }, []);
-
   return (
     <GestureHandlerRootView style={{ flex: 1, backgroundColor: '#0a0f1e' }}>
       <SafeAreaProvider>
-        <AuthProvider>
-          <AppShell />
-        </AuthProvider>
+        <ThemeProvider>
+          <AuthProvider>
+            <AppShell />
+          </AuthProvider>
+        </ThemeProvider>
       </SafeAreaProvider>
     </GestureHandlerRootView>
   );

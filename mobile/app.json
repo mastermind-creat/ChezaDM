@@ -5,7 +5,7 @@
     "version": "1.0.2",
     "orientation": "portrait",
     "scheme": "chezadm",
-    "newArchEnabled": true,
+    "newArchEnabled": false,
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
     "splash": {
@@ -29,10 +29,7 @@
     "plugins": [
       "expo-router",
       "expo-secure-store",
-      [
-        "react-native-reanimated",
-        {}
-      ]
+      "./plugins/withAndroidNdkAndSdk"
     ],
     "experiments": {
       "typedRoutes": true

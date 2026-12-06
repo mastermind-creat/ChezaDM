@@ -26,8 +26,10 @@ export function useRooms(): {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = (await res.json()) as Room[];
-      setRooms(data);
+      const data = (await res.json()) as { rooms: Room[] } | Room[];
+      // Server returns { rooms: [...] } — handle both shapes defensively
+      const list = Array.isArray(data) ? data : (data as { rooms: Room[] }).rooms ?? [];
+      setRooms(list);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load rooms');
     } finally {
