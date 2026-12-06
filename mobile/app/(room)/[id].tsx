@@ -3,7 +3,9 @@ import {
   Alert,
   FlatList,
   KeyboardAvoidingView,
+  Modal,
   Platform,
+  Share,
   StyleSheet,
   Text,
   TextInput,
@@ -12,45 +14,61 @@ import {
 } from 'react-native';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { ChevronLeft, Send } from 'lucide-react-native';
+import { Image } from 'expo-image';
+import {
+  Bell,
+  BellOff,
+  Check,
+  CheckCheck,
+  ChevronDown,
+  ChevronLeft,
+  Copy,
+  FileText,
+  Film,
+  FolderOpen,
+  Mic,
+  MoreVertical,
+  Paperclip,
+  Pencil,
+  Phone,
+  Reply,
+  Search,
+  Send,
+  Smile,
+  Sparkles,
+  Trash2,
+  Users,
+  Video,
+  X as XIcon,
+} from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import type { Message, Room } from '@shared/types';
+import type { CallData, Message, Room, RoomMemberSummary } from '@shared/types';
+import { MessageStatus, MessageType, RoomType } from '@shared/types';
+import { formatLastSeen } from '@shared/utils/presence';
 import { generateShortID } from '@shared/utils/id';
 import { useAuth } from '../../context/AuthContext';
 import { useWS, useSendWS } from '../../hooks/useWS';
 import { send } from '../../services/wsClient';
 
 // ---------------------------------------------------------------------------
-// WS payload shapes
+// WS payload types
 // ---------------------------------------------------------------------------
 
-interface RoomStatePayload {
-  type: 'ROOM_STATE';
-  room: Room;
-  messages: Message[];
-}
+interface RoomStatePayload { type: 'ROOM_STATE'; room: Room; messages: Message[]; }
+interface ChatMessagePayload { type: 'CHAT_MESSAGE'; message: Message; }
+interface MessagePatchPayload { type: string; message: Message; }
+interface TypingPayload { type: 'TYPING_INDICATOR'; userId: string; userName: string; isTyping: boolean; }
+interface RoomEndedPayload { type: 'ROOM_ENDED'; roomId: string; }
+interface ReactionPayload { type: 'REACTION'; messageId: string; emoji: string; userId: string; reactions: Record<string, string[]>; }
+interface MessagePinPayload { type: 'MESSAGE_PIN'; message: Message; }
 
-interface ChatMessagePayload {
-  type: 'CHAT_MESSAGE';
-  message: Message;
-}
+// ---------------------------------------------------------------------------
+// List item union type (messages + date separators)
+// ---------------------------------------------------------------------------
 
-interface MessageEditPayload {
-  type: 'MESSAGE_EDIT' | 'MESSAGE_DELETE' | 'MESSAGE_UPDATED';
-  message: Message;
-}
-
-interface TypingPayload {
-  type: 'TYPING_INDICATOR';
-  userId: string;
-  userName: string;
-  isTyping: boolean;
-}
-
-interface RoomEndedPayload {
-  type: 'ROOM_ENDED';
-  roomId: string;
-}
+type ListItem =
+  | { kind: 'message'; item: Message; isGroupFirst: boolean; isGroupLast: boolean }
+  | { kind: 'separator'; label: string; key: string };
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -60,79 +78,103 @@ function formatTime(ts: number): string {
   return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
-// ---------------------------------------------------------------------------
-// Message bubble
-// ---------------------------------------------------------------------------
-
-interface BubbleProps {
-  message: Message;
-  isOwn: boolean;
-  isDirect: boolean;
-  replyMessage: Message | undefined;
-  revealedSpoilers: Set<string>;
-  onRevealSpoiler: (id: string) => void;
+function formatRelativeDay(ts: number): string {
+  const now = new Date();
+  const date = new Date(ts);
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfDate = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const diffDays = Math.round((startOfToday - startOfDate) / 86_400_000);
+  if (diffDays === 0) return 'today';
+  if (diffDays === 1) return 'yesterday';
+  return `${diffDays}d`;
 }
 
-function MessageBubble({
-  message,
-  isOwn,
-  isDirect,
-  replyMessage,
-  revealedSpoilers,
-  onRevealSpoiler,
-}: BubbleProps) {
-  if (message.isDeleted) {
-    return (
-      <View style={[styles.bubbleRow, isOwn ? styles.ownRow : styles.otherRow]}>
-        <View style={[styles.bubble, isOwn ? styles.ownBubble : styles.otherBubble]}>
-          <Text style={styles.deletedText}>Message deleted</Text>
-        </View>
-      </View>
-    );
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function getDayLabel(ts: number): string {
+  const now = new Date();
+  const date = new Date(ts);
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfDate = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const diffDays = Math.round((startOfToday - startOfDate) / 86_400_000);
+  if (diffDays === 0) return 'Today';
+  if (diffDays === 1) return 'Yesterday';
+  return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
+
+function getInitials(name: string): string {
+  return name
+    .split(' ')
+    .map((w) => w[0] ?? '')
+    .slice(0, 2)
+    .join('')
+    .toUpperCase();
+}
+
+const AVATAR_COLORS = [
+  '#6366F1', '#8B5CF6', '#EC4899', '#F59E0B', '#10B981',
+  '#3B82F6', '#EF4444', '#14B8A6', '#F97316', '#06B6D4',
+];
+
+function avatarColor(name: string): string {
+  let hash = 0;
+  for (let i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) | 0;
+  return AVATAR_COLORS[Math.abs(hash) % AVATAR_COLORS.length];
+}
+
+/** Build the ListItem array from messages (newest first, since list is inverted). */
+function buildListItems(msgs: Message[]): ListItem[] {
+  if (msgs.length === 0) return [];
+
+  // msgs are sorted oldest→newest; we process them to build groups, then reverse for inverted FlatList
+  const GROUP_BREAK_MS = 5 * 60 * 1000;
+  const items: ListItem[] = [];
+  let dayKey = '';
+
+  for (let i = 0; i < msgs.length; i++) {
+    const msg = msgs[i];
+    const prevMsg = i > 0 ? msgs[i - 1] : null;
+    const nextMsg = i < msgs.length - 1 ? msgs[i + 1] : null;
+
+    const prevSameSender = prevMsg && prevMsg.senderId === msg.senderId &&
+      Math.abs(msg.timestamp - prevMsg.timestamp) < GROUP_BREAK_MS;
+    const nextSameSender = nextMsg && nextMsg.senderId === msg.senderId &&
+      Math.abs(nextMsg.timestamp - msg.timestamp) < GROUP_BREAK_MS;
+
+    const isGroupFirst = !prevSameSender;
+    const isGroupLast = !nextSameSender;
+
+    const thisDayKey = getDayLabel(msg.timestamp);
+    if (thisDayKey !== dayKey) {
+      items.push({ kind: 'separator', label: thisDayKey, key: `separator_${thisDayKey}_${i}` });
+      dayKey = thisDayKey;
+    }
+
+    items.push({ kind: 'message', item: msg, isGroupFirst, isGroupLast });
   }
 
-  const isSpoiler = message.isSpoiler && !revealedSpoilers.has(message.id);
-
-  return (
-    <View style={[styles.bubbleRow, isOwn ? styles.ownRow : styles.otherRow]}>
-      <View style={styles.bubbleWrapper}>
-        {/* Sender name for group rooms */}
-        {!isDirect && !isOwn && (
-          <Text style={styles.senderName}>{message.senderName}</Text>
-        )}
-
-        {/* Reply context */}
-        {replyMessage && (
-          <View style={[styles.replyBox, isOwn ? styles.ownReplyBox : styles.otherReplyBox]}>
-            <Text style={styles.replyText} numberOfLines={1}>
-              {replyMessage.senderName}: {replyMessage.content}
-            </Text>
-          </View>
-        )}
-
-        {/* Bubble */}
-        <View style={[styles.bubble, isOwn ? styles.ownBubble : styles.otherBubble]}>
-          {isSpoiler ? (
-            <TouchableOpacity onPress={() => onRevealSpoiler(message.id)} activeOpacity={0.7}>
-              <Text style={styles.spoilerHidden}>{message.content}</Text>
-              <Text style={styles.spoilerLabel}>Tap to reveal</Text>
-            </TouchableOpacity>
-          ) : (
-            <Text style={[styles.messageText, isOwn ? styles.ownText : styles.otherText]}>
-              {message.content}
-            </Text>
-          )}
-        </View>
-
-        {/* Timestamp */}
-        <Text style={[styles.msgTimestamp, isOwn ? styles.ownTimestamp : styles.otherTimestamp]}>
-          {formatTime(message.timestamp)}
-          {message.isEdited ? '  edited' : ''}
-        </Text>
-      </View>
-    </View>
-  );
+  // Reverse so newest is at index 0 for inverted FlatList.
+  // Separators should appear above the first message of their day in UI,
+  // which means below in the reversed array — so after reversing they end up correctly positioned.
+  return items.reverse();
 }
+
+// ---------------------------------------------------------------------------
+// Emoji data
+// ---------------------------------------------------------------------------
+
+const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥'];
+const EMOJI_GRID = [
+  '😀','😂','😍','🥰','😎','🤔','😢','😡',
+  '👍','👎','❤️','🔥','🎉','✨','😊','🙏',
+  '💪','🤝','😅','🤣','😇','🥳','😭','😤',
+  '🤯','🥺','😴','🤑','😈','💀','👀','🫡',
+  '🫠','🫶','💯','🎯','🚀','💎','🌟','⚡',
+];
 
 // ---------------------------------------------------------------------------
 // Main screen
@@ -142,18 +184,58 @@ export default function RoomScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { user } = useAuth();
+  const { user, token } = useAuth();
   const sendWS = useSendWS();
 
+  // Core state
   const [room, setRoom] = useState<Room | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [inputText, setInputText] = useState('');
   const [typingLabel, setTypingLabel] = useState<string | null>(null);
+  const [dotCount, setDotCount] = useState(1);
   const [revealedSpoilers, setRevealedSpoilers] = useState<Set<string>>(new Set());
 
-  const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Header UI state
+  const [showKebabMenu, setShowKebabMenu] = useState(false);
+  const [showRoomInfoSheet, setShowRoomInfoSheet] = useState(false);
+  const [isMuted, setIsMuted] = useState(false);
 
-  // Join room on mount, leave on unmount
+  // Search
+  const [searchMode, setSearchMode] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+
+  // Members sheet
+  const [showMembersSheet, setShowMembersSheet] = useState(false);
+  const [members, setMembers] = useState<RoomMemberSummary[]>([]);
+  const [membersLoading, setMembersLoading] = useState(false);
+
+  // Scroll-to-bottom FAB
+  const [isScrolledUp, setIsScrolledUp] = useState(false);
+  const flatListRef = useRef<FlatList<ListItem>>(null);
+
+  // Compose state
+  const [replyingTo, setReplyingTo] = useState<Message | null>(null);
+  const [editingMessage, setEditingMessage] = useState<Message | null>(null);
+  const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+
+  // Reaction picker
+  const [reactionPickerMessageId, setReactionPickerMessageId] = useState<string | null>(null);
+
+  // Refs
+  const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const typingDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const messageMapRef = useRef<Map<string, Message>>(new Map());
+
+  // ---------------------------------------------------------------------------
+  // Keep messageMap in sync
+  // ---------------------------------------------------------------------------
+  useEffect(() => {
+    messageMapRef.current = new Map(messages.map((m) => [m.id, m]));
+  }, [messages]);
+
+  // ---------------------------------------------------------------------------
+  // Join / leave room
+  // ---------------------------------------------------------------------------
   useEffect(() => {
     send({ type: 'JOIN_ROOM', roomId: id });
     return () => {
@@ -161,31 +243,58 @@ export default function RoomScreen() {
     };
   }, [id]);
 
-  // ROOM_STATE — hydrate room + messages
+  // ---------------------------------------------------------------------------
+  // WS: ROOM_STATE
+  // ---------------------------------------------------------------------------
   useWS<RoomStatePayload>('ROOM_STATE', useCallback((data) => {
     setRoom(data.room);
     const sorted = [...data.messages].sort((a, b) => a.timestamp - b.timestamp);
     setMessages(sorted);
   }, []));
 
-  // CHAT_MESSAGE — append
+  // ---------------------------------------------------------------------------
+  // WS: CHAT_MESSAGE
+  // ---------------------------------------------------------------------------
   useWS<ChatMessagePayload>('CHAT_MESSAGE', useCallback((data) => {
     if (data.message.roomId !== id) return;
     setMessages((prev) => [...prev, data.message]);
   }, [id]));
 
-  // MESSAGE_EDIT / MESSAGE_DELETE / MESSAGE_UPDATED — patch
-  const patchMessage = useCallback((data: MessageEditPayload) => {
+  // ---------------------------------------------------------------------------
+  // WS: MESSAGE patches
+  // ---------------------------------------------------------------------------
+  const patchMessage = useCallback((data: MessagePatchPayload) => {
     setMessages((prev) =>
       prev.map((m) => (m.id === data.message.id ? data.message : m))
     );
   }, []);
-  useWS<MessageEditPayload>('MESSAGE_EDIT', patchMessage);
-  useWS<MessageEditPayload>('MESSAGE_DELETE', patchMessage);
-  useWS<MessageEditPayload>('MESSAGE_UPDATED', patchMessage);
+  useWS<MessagePatchPayload>('MESSAGE_EDIT', patchMessage);
+  useWS<MessagePatchPayload>('MESSAGE_DELETE', patchMessage);
+  useWS<MessagePatchPayload>('MESSAGE_UPDATED', patchMessage);
 
-  // TYPING_INDICATOR
+  // ---------------------------------------------------------------------------
+  // WS: REACTION
+  // ---------------------------------------------------------------------------
+  useWS<ReactionPayload>('REACTION', useCallback((data) => {
+    setMessages((prev) =>
+      prev.map((m) => m.id === data.messageId ? { ...m, reactions: data.reactions } : m)
+    );
+  }, []));
+
+  // ---------------------------------------------------------------------------
+  // WS: MESSAGE_PIN
+  // ---------------------------------------------------------------------------
+  useWS<MessagePinPayload>('MESSAGE_PIN', useCallback((data) => {
+    setMessages((prev) =>
+      prev.map((m) => (m.id === data.message.id ? data.message : m))
+    );
+  }, []));
+
+  // ---------------------------------------------------------------------------
+  // WS: TYPING_INDICATOR
+  // ---------------------------------------------------------------------------
   useWS<TypingPayload>('TYPING_INDICATOR', useCallback((data) => {
+    if (data.userId === user?.id) return;
     if (data.isTyping) {
       setTypingLabel(`${data.userName} is typing…`);
       if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
@@ -194,9 +303,11 @@ export default function RoomScreen() {
       setTypingLabel(null);
       if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
     }
-  }, []));
+  }, [user?.id]));
 
-  // ROOM_ENDED
+  // ---------------------------------------------------------------------------
+  // WS: ROOM_ENDED
+  // ---------------------------------------------------------------------------
   useWS<RoomEndedPayload>('ROOM_ENDED', useCallback((data) => {
     if (data.roomId !== id) return;
     Alert.alert('Room ended', 'This room has been ended.', [
@@ -204,25 +315,92 @@ export default function RoomScreen() {
     ]);
   }, [id, router]));
 
-  // Clean up typing timer
+  // ---------------------------------------------------------------------------
+  // Cleanup refs on unmount
+  // ---------------------------------------------------------------------------
   useEffect(() => {
     return () => {
       if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+      if (typingDebounceRef.current) clearTimeout(typingDebounceRef.current);
     };
   }, []);
 
+  // ---------------------------------------------------------------------------
+  // Typing indicator dots animation
+  // ---------------------------------------------------------------------------
+  useEffect(() => {
+    if (!typingLabel) return;
+    const interval = setInterval(() => {
+      setDotCount((c) => (c % 3) + 1);
+    }, 400);
+    return () => clearInterval(interval);
+  }, [typingLabel]);
+
+  // ---------------------------------------------------------------------------
+  // Pre-fill input when editing
+  // ---------------------------------------------------------------------------
+  useEffect(() => {
+    if (editingMessage) {
+      setInputText(editingMessage.content);
+    }
+  }, [editingMessage]);
+
+  // ---------------------------------------------------------------------------
+  // Members sheet: fetch on open
+  // ---------------------------------------------------------------------------
+  useEffect(() => {
+    if (!showMembersSheet || !token) return;
+    setMembersLoading(true);
+    const url = `${process.env.EXPO_PUBLIC_API_URL ?? ''}/api/rooms/${id}/members`;
+    fetch(url, { headers: { Authorization: `Bearer ${token}` } })
+      .then((r) => r.json())
+      .then((data: RoomMemberSummary[]) => setMembers(data))
+      .catch(() => setMembers([]))
+      .finally(() => setMembersLoading(false));
+  }, [showMembersSheet, id, token]);
+
+  // ---------------------------------------------------------------------------
+  // Outgoing typing indicator (debounced)
+  // ---------------------------------------------------------------------------
+  const handleInputChange = useCallback((text: string) => {
+    setInputText(text);
+    if (!text) return;
+    if (!typingDebounceRef.current) {
+      send({ type: 'TYPING_INDICATOR', isTyping: true });
+    }
+    if (typingDebounceRef.current) clearTimeout(typingDebounceRef.current);
+    typingDebounceRef.current = setTimeout(() => {
+      send({ type: 'TYPING_INDICATOR', isTyping: false });
+      typingDebounceRef.current = null;
+    }, 2000);
+  }, []);
+
+  // ---------------------------------------------------------------------------
+  // Send handler
+  // ---------------------------------------------------------------------------
   const handleSend = useCallback(() => {
     const content = inputText.trim();
     if (!content) return;
-    sendWS({
-      type: 'CHAT_MESSAGE',
-      content,
-      messageType: 'TEXT',
-      id: generateShortID(),
-    });
+    if (editingMessage) {
+      send({ type: 'MESSAGE_EDIT', messageId: editingMessage.id, content });
+      setEditingMessage(null);
+    } else {
+      sendWS({
+        type: 'CHAT_MESSAGE',
+        content,
+        messageType: 'TEXT',
+        id: generateShortID(),
+        replyTo: replyingTo?.id,
+      });
+      setReplyingTo(null);
+    }
     setInputText('');
-  }, [inputText, sendWS]);
+    setShowEmojiPicker(false);
+  }, [inputText, editingMessage, replyingTo, sendWS]);
 
+  // ---------------------------------------------------------------------------
+  // Helpers
+  // ---------------------------------------------------------------------------
   const handleRevealSpoiler = useCallback((msgId: string) => {
     setRevealedSpoilers((prev) => {
       const next = new Set(prev);
@@ -231,39 +409,236 @@ export default function RoomScreen() {
     });
   }, []);
 
-  // Build a lookup map for reply-to references
-  const messageMap = useRef<Map<string, Message>>(new Map());
-  useEffect(() => {
-    messageMap.current = new Map(messages.map((m) => [m.id, m]));
-  }, [messages]);
+  // ---------------------------------------------------------------------------
+  // Derived data
+  // ---------------------------------------------------------------------------
+  const isDirect = room?.type === RoomType.PRIVATE || (room?.isDirect ?? false);
 
-  const isDirect = room?.isDirect ?? false;
+  const filteredMessages = searchMode && searchQuery.trim()
+    ? messages.filter((m) => m.content.toLowerCase().includes(searchQuery.toLowerCase()))
+    : messages;
 
-  const renderMessage = useCallback(
-    ({ item }: { item: Message }) => {
-      const isOwn = item.senderId === user?.id;
-      const replyMessage = item.replyTo ? messageMap.current.get(item.replyTo) : undefined;
+  const listItems = buildListItems(filteredMessages);
+
+  // ---------------------------------------------------------------------------
+  // Render helpers
+  // ---------------------------------------------------------------------------
+
+  function renderBubbleBody(message: Message, isOwn: boolean) {
+    if (message.isDeleted) {
+      return <Text style={styles.deletedText}>This message was deleted.</Text>;
+    }
+
+    switch (message.type) {
+      case MessageType.IMAGE:
+      case MessageType.GIF: {
+        const uri = message.meta?.file?.url ?? message.meta?.gif?.url ?? '';
+        return (
+          <TouchableOpacity onPress={() => Alert.alert('Image', 'Full-screen viewer coming in Phase 4')} activeOpacity={0.8}>
+            <Image
+              source={{ uri }}
+              style={styles.imageThumbnail}
+              contentFit="cover"
+            />
+          </TouchableOpacity>
+        );
+      }
+      case MessageType.AUDIO:
+        return (
+          <View style={styles.fileRow}>
+            <Mic color="#94a3b8" size={18} />
+            <Text style={[styles.messageText, isOwn ? styles.ownText : styles.otherText, { marginLeft: 6 }]}>
+              Voice message{message.meta?.file?.size ? `  ${formatBytes(message.meta.file.size)}` : ''}
+            </Text>
+          </View>
+        );
+      case MessageType.FILE:
+        return (
+          <View style={styles.fileRow}>
+            <FileText color="#94a3b8" size={18} />
+            <Text style={[styles.messageText, isOwn ? styles.ownText : styles.otherText, { marginLeft: 6 }]} numberOfLines={1}>
+              {message.meta?.file?.name ?? 'File'}
+              {message.meta?.file?.size ? `  ${formatBytes(message.meta.file.size)}` : ''}
+            </Text>
+          </View>
+        );
+      case MessageType.CALL: {
+        let callData: CallData | null = null;
+        try {
+          callData = JSON.parse(message.content) as CallData;
+        } catch {
+          // fallback below
+        }
+        const isVideo = callData?.kind === 'video';
+        const summary = callData
+          ? `${isVideo ? 'Video' : 'Voice'} call · ${callData.outcome.charAt(0).toUpperCase() + callData.outcome.slice(1)}`
+          : message.content;
+        return (
+          <View style={styles.fileRow}>
+            {isVideo
+              ? <Video color="#94a3b8" size={18} />
+              : <Phone color="#94a3b8" size={18} />
+            }
+            <Text style={[styles.messageText, isOwn ? styles.ownText : styles.otherText, { marginLeft: 6 }]}>
+              {summary}
+            </Text>
+          </View>
+        );
+      }
+      case MessageType.TEXT: {
+        const isSpoilerHidden = message.isSpoiler && !revealedSpoilers.has(message.id);
+        if (isSpoilerHidden) {
+          return (
+            <TouchableOpacity onPress={() => handleRevealSpoiler(message.id)} activeOpacity={0.7}>
+              <Text style={[styles.messageText, isOwn ? styles.ownText : styles.otherText, { opacity: 0.05 }]}>
+                {message.content}
+              </Text>
+              <Text style={styles.spoilerLabel}>🔒 Tap to reveal</Text>
+            </TouchableOpacity>
+          );
+        }
+        return (
+          <Text style={[styles.messageText, isOwn ? styles.ownText : styles.otherText]}>
+            {message.content}
+            {message.isEdited ? <Text style={styles.editedSuffix}> (edited)</Text> : null}
+          </Text>
+        );
+      }
+      // Interactive widget types — TODO: implement interactive widgets
+      case MessageType.POLL:
+      case MessageType.TRIVIA:
+      case MessageType.SPLIT:
+      case MessageType.ICEBREAKER:
+      case MessageType.DUEL:
+      case MessageType.TIMER:
+      case MessageType.SOUNDBOARD:
+      case MessageType.STICKER:
+      case MessageType.SYSTEM: {
+        // TODO: implement interactive widget for each type
+        const label = message.type as string;
+        return (
+          <View style={styles.widgetCard}>
+            <Text style={styles.widgetType}>{label}</Text>
+            <Text style={[styles.messageText, isOwn ? styles.ownText : styles.otherText]} numberOfLines={3}>
+              {message.content.slice(0, 80)}
+            </Text>
+          </View>
+        );
+      }
+      default:
+        return (
+          <Text style={[styles.messageText, isOwn ? styles.ownText : styles.otherText]}>
+            {message.content}
+          </Text>
+        );
+    }
+  }
+
+  function renderMessageItem(listItem: ListItem) {
+    if (listItem.kind === 'separator') {
       return (
-        <MessageBubble
-          message={item}
-          isOwn={isOwn}
-          isDirect={isDirect}
-          replyMessage={replyMessage}
-          revealedSpoilers={revealedSpoilers}
-          onRevealSpoiler={handleRevealSpoiler}
-        />
+        <View style={styles.separatorRow} key={listItem.key}>
+          <View style={styles.separatorLine} />
+          <Text style={styles.separatorLabel}>{listItem.label}</Text>
+          <View style={styles.separatorLine} />
+        </View>
       );
-    },
-    [user?.id, isDirect, revealedSpoilers, handleRevealSpoiler]
-  );
+    }
 
-  const memberInfo = room
-    ? room.onlineCount != null
-      ? `${room.onlineCount} online`
-      : room.memberCount != null
-      ? `${room.memberCount} members`
-      : ''
-    : '';
+    const { item: message, isGroupFirst, isGroupLast } = listItem;
+    const isOwn = message.senderId === user?.id;
+    const replyMessage = message.replyTo ? messageMapRef.current.get(message.replyTo) : undefined;
+    const reactions = message.reactions ?? {};
+    const hasReactions = Object.keys(reactions).length > 0;
+
+    return (
+      <TouchableOpacity
+        key={message.id}
+        activeOpacity={0.85}
+        onLongPress={() => setReactionPickerMessageId(message.id)}
+        style={[styles.bubbleRow, isOwn ? styles.ownRow : styles.otherRow]}
+      >
+        <View style={styles.bubbleWrapper}>
+          {/* Sender avatar + name: only for group rooms, others' messages, group-first */}
+          {!isDirect && !isOwn && isGroupFirst && (
+            <View style={styles.senderHeaderRow}>
+              <View style={[styles.miniAvatar, { backgroundColor: avatarColor(message.senderName) }]}>
+                <Text style={styles.miniAvatarText}>{getInitials(message.senderName)}</Text>
+              </View>
+              <Text style={styles.senderName}>
+                @{message.senderUsername ?? message.senderName}
+              </Text>
+            </View>
+          )}
+
+          {/* Reply context */}
+          {replyMessage && (
+            <View style={[styles.replyBox, isOwn ? styles.ownReplyBox : styles.otherReplyBox]}>
+              <Text style={styles.replyBoxSender}>{replyMessage.senderName}</Text>
+              <Text style={styles.replyText} numberOfLines={1}>
+                {replyMessage.content.slice(0, 60)}
+              </Text>
+            </View>
+          )}
+
+          {/* Bubble */}
+          <View style={[
+            styles.bubble,
+            isOwn ? styles.ownBubble : styles.otherBubble,
+            isGroupFirst && !isOwn ? styles.groupFirstOther : null,
+            isGroupFirst && isOwn ? styles.groupFirstOwn : null,
+            isGroupLast && !isOwn ? styles.groupLastOther : null,
+            isGroupLast && isOwn ? styles.groupLastOwn : null,
+          ]}>
+            {renderBubbleBody(message, isOwn)}
+          </View>
+
+          {/* Timestamp row */}
+          <View style={[styles.timestampRow, isOwn ? styles.ownTimestampRow : styles.otherTimestampRow]}>
+            <Text style={styles.msgTimestamp}>
+              {formatRelativeDay(message.timestamp) !== 'today'
+                ? `${formatRelativeDay(message.timestamp)} · `
+                : ''}
+              {formatTime(message.timestamp)}
+            </Text>
+            {isOwn && !message.isDeleted && (
+              message.status === MessageStatus.PENDING || message.status === MessageStatus.ERROR
+                ? <Check color="#64748B" size={12} style={{ marginLeft: 3 }} />
+                : <CheckCheck color="#3B82F6" size={12} style={{ marginLeft: 3 }} />
+            )}
+          </View>
+
+          {/* Reactions */}
+          {hasReactions && (
+            <View style={[styles.reactionsRow, isOwn ? styles.ownReactionsRow : styles.otherReactionsRow]}>
+              {Object.entries(reactions).map(([emoji, users]) =>
+                users.length > 0 ? (
+                  <TouchableOpacity
+                    key={emoji}
+                    style={styles.reactionPill}
+                    onPress={() => send({ type: 'REACTION', messageId: message.id, emoji })}
+                    onLongPress={() => send({ type: 'REACTION', messageId: message.id, emoji })}
+                    activeOpacity={0.7}
+                  >
+                    <Text style={styles.reactionEmoji}>{emoji}</Text>
+                    <Text style={styles.reactionCount}>{users.length}</Text>
+                  </TouchableOpacity>
+                ) : null
+              )}
+            </View>
+          )}
+        </View>
+      </TouchableOpacity>
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Render
+  // ---------------------------------------------------------------------------
+
+  const reactionTargetMessage = reactionPickerMessageId
+    ? messageMapRef.current.get(reactionPickerMessageId) ?? null
+    : null;
 
   return (
     <KeyboardAvoidingView
@@ -271,64 +646,533 @@ export default function RoomScreen() {
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       keyboardVerticalOffset={insets.top}
     >
+      {/* ------------------------------------------------------------------ */}
       {/* Header */}
-      <View style={[styles.header, { paddingTop: insets.top }]}>
+      {/* ------------------------------------------------------------------ */}
+      <View style={[styles.header, { paddingTop: insets.top + 4 }]}>
         <TouchableOpacity onPress={() => router.back()} hitSlop={8} style={styles.backBtn}>
           <ChevronLeft color="#ffffff" size={24} />
         </TouchableOpacity>
-        <View style={styles.headerCenter}>
-          <Text style={styles.headerName} numberOfLines={1}>
-            {room?.name ?? '…'}
-          </Text>
+
+        {searchMode ? (
+          <View style={styles.searchInputWrapper}>
+            <TextInput
+              style={styles.searchInput}
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              placeholder="Search messages…"
+              placeholderTextColor="#64748B"
+              autoFocus
+            />
+            <TouchableOpacity onPress={() => { setSearchMode(false); setSearchQuery(''); }} hitSlop={8}>
+              <XIcon color="#94a3b8" size={18} />
+            </TouchableOpacity>
+          </View>
+        ) : (
+          <TouchableOpacity style={styles.headerCenter} onPress={() => setShowRoomInfoSheet(true)} activeOpacity={0.7}>
+            {isDirect ? (
+              <>
+                {room?.directParticipant?.avatarUrl ? (
+                  <Image
+                    source={{ uri: room.directParticipant.avatarUrl }}
+                    style={styles.headerAvatar}
+                    contentFit="cover"
+                  />
+                ) : (
+                  <View style={[styles.headerAvatar, { backgroundColor: avatarColor(room?.directParticipant?.name ?? 'U'), alignItems: 'center', justifyContent: 'center' }]}>
+                    <Text style={styles.headerAvatarInitials}>
+                      {getInitials(room?.directParticipant?.name ?? 'U')}
+                    </Text>
+                  </View>
+                )}
+                <View style={styles.headerTextBlock}>
+                  <Text style={styles.headerName} numberOfLines={1}>
+                    @{room?.directParticipant?.username ?? room?.directParticipant?.name ?? room?.name ?? '…'}
+                  </Text>
+                  {room?.directParticipant?.isOnline ? (
+                    <View style={styles.onlineRow}>
+                      <View style={styles.onlineDot} />
+                      <Text style={styles.onlineText}>Online</Text>
+                    </View>
+                  ) : (
+                    <Text style={styles.subtitleText} numberOfLines={1}>
+                      {formatLastSeen(room?.directParticipant?.lastSeen)}
+                    </Text>
+                  )}
+                </View>
+              </>
+            ) : (
+              <>
+                <View style={[styles.headerAvatar, { backgroundColor: avatarColor(room?.name ?? 'G'), alignItems: 'center', justifyContent: 'center' }]}>
+                  <Text style={styles.headerAvatarInitials}>
+                    {getInitials(room?.name ?? 'G')}
+                  </Text>
+                </View>
+                <View style={styles.headerTextBlock}>
+                  <Text style={styles.headerName} numberOfLines={1}>{room?.name ?? '…'}</Text>
+                  <Text style={styles.subtitleText} numberOfLines={1}>
+                    {room ? `${room.memberCount ?? 0} members · ${room.onlineCount ?? 0} online` : ''}
+                  </Text>
+                </View>
+              </>
+            )}
+          </TouchableOpacity>
+        )}
+
+        <View style={styles.headerActions}>
+          <TouchableOpacity
+            onPress={() => Alert.alert('Video call', 'Coming in Phase 4')}
+            hitSlop={8}
+            style={styles.headerIconBtn}
+          >
+            <Video color="#94a3b8" size={20} />
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => Alert.alert('Phone call', 'Coming in Phase 4')}
+            hitSlop={8}
+            style={styles.headerIconBtn}
+          >
+            <Phone color="#94a3b8" size={20} />
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => setShowKebabMenu(true)}
+            hitSlop={8}
+            style={styles.headerIconBtn}
+          >
+            <MoreVertical color="#94a3b8" size={20} />
+          </TouchableOpacity>
         </View>
-        <Text style={styles.memberInfo}>{memberInfo}</Text>
       </View>
 
-      {/* Messages */}
-      {room === null ? (
-        <View style={styles.loadingContainer}>
-          <ActivityIndicator color="#007BFF" size="large" />
-        </View>
-      ) : (
-        <FlatList
-          // inverted FlatList: pass messages in reverse order so newest is at bottom
-          data={[...messages].reverse()}
-          keyExtractor={(item) => item.id}
-          renderItem={renderMessage}
-          inverted
-          contentContainerStyle={styles.messageList}
-        />
-      )}
+      {/* ------------------------------------------------------------------ */}
+      {/* Messages list */}
+      {/* ------------------------------------------------------------------ */}
+      <View style={{ flex: 1 }}>
+        {room === null ? (
+          <View style={styles.loadingContainer}>
+            <ActivityIndicator color="#10B981" size="large" />
+          </View>
+        ) : (
+          <FlatList<ListItem>
+            ref={flatListRef}
+            data={listItems}
+            keyExtractor={(item) => item.kind === 'message' ? item.item.id : item.key}
+            renderItem={({ item }) => renderMessageItem(item)}
+            inverted
+            contentContainerStyle={styles.messageList}
+            onScroll={(e) => {
+              setIsScrolledUp(e.nativeEvent.contentOffset.y > 200);
+            }}
+            scrollEventThrottle={100}
+            keyboardShouldPersistTaps="handled"
+          />
+        )}
 
+        {/* Scroll to bottom FAB */}
+        {isScrolledUp && (
+          <TouchableOpacity
+            style={styles.scrollToBottomFab}
+            onPress={() => flatListRef.current?.scrollToOffset({ offset: 0, animated: true })}
+            activeOpacity={0.8}
+          >
+            <ChevronDown color="#ffffff" size={22} />
+          </TouchableOpacity>
+        )}
+      </View>
+
+      {/* ------------------------------------------------------------------ */}
       {/* Typing indicator */}
+      {/* ------------------------------------------------------------------ */}
       {typingLabel ? (
         <View style={styles.typingRow}>
-          <Text style={styles.typingText}>{typingLabel}</Text>
+          <Text style={styles.typingText}>
+            {'·'.repeat(dotCount)} {typingLabel}
+          </Text>
         </View>
       ) : null}
 
+      {/* ------------------------------------------------------------------ */}
+      {/* Edit bar */}
+      {/* ------------------------------------------------------------------ */}
+      {editingMessage && (
+        <View style={styles.contextBar}>
+          <View style={styles.contextBarAccent} />
+          <View style={styles.contextBarContent}>
+            <Pencil color="#10B981" size={14} />
+            <Text style={styles.contextBarTitle}>  Editing message</Text>
+            <Text style={styles.contextBarText} numberOfLines={1}>
+              {editingMessage.content.slice(0, 60)}
+            </Text>
+          </View>
+          <TouchableOpacity
+            onPress={() => { setEditingMessage(null); setInputText(''); }}
+            hitSlop={8}
+          >
+            <XIcon color="#94a3b8" size={18} />
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {/* ------------------------------------------------------------------ */}
+      {/* Reply bar */}
+      {/* ------------------------------------------------------------------ */}
+      {replyingTo && !editingMessage && (
+        <View style={styles.contextBar}>
+          <View style={styles.contextBarAccent} />
+          <View style={styles.contextBarContent}>
+            <Reply color="#10B981" size={14} />
+            <Text style={styles.contextBarTitle}>  {replyingTo.senderName}</Text>
+            <Text style={styles.contextBarText} numberOfLines={1}>
+              {replyingTo.content.slice(0, 60)}
+            </Text>
+          </View>
+          <TouchableOpacity onPress={() => setReplyingTo(null)} hitSlop={8}>
+            <XIcon color="#94a3b8" size={18} />
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {/* ------------------------------------------------------------------ */}
+      {/* Emoji picker */}
+      {/* ------------------------------------------------------------------ */}
+      {showEmojiPicker && (
+        <View style={styles.emojiPickerContainer}>
+          <FlatList
+            data={EMOJI_GRID}
+            numColumns={8}
+            keyExtractor={(e) => e}
+            renderItem={({ item: emoji }) => (
+              <TouchableOpacity
+                style={styles.emojiCell}
+                onPress={() => {
+                  setInputText((t) => t + emoji);
+                  setShowEmojiPicker(false);
+                }}
+              >
+                <Text style={styles.emojiCellText}>{emoji}</Text>
+              </TouchableOpacity>
+            )}
+            scrollEnabled={false}
+          />
+        </View>
+      )}
+
+      {/* ------------------------------------------------------------------ */}
       {/* Input bar */}
+      {/* ------------------------------------------------------------------ */}
       <View style={styles.inputBar}>
+        <View style={styles.inputLeftIcons}>
+          <TouchableOpacity
+            onPress={() => Alert.alert('Attachments', 'Media upload coming in Phase 4')}
+            hitSlop={6}
+            style={styles.inputIconBtn}
+          >
+            <Paperclip color="#94a3b8" size={20} />
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => setShowEmojiPicker((v) => !v)}
+            hitSlop={6}
+            style={styles.inputIconBtn}
+          >
+            <Smile color={showEmojiPicker ? '#10B981' : '#94a3b8'} size={20} />
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => Alert.alert('GIF', 'GIF picker coming in Phase 4')}
+            hitSlop={6}
+            style={styles.inputIconBtn}
+          >
+            <Film color="#94a3b8" size={20} />
+          </TouchableOpacity>
+        </View>
         <TextInput
           style={styles.input}
           value={inputText}
-          onChangeText={setInputText}
-          placeholder="Message…"
+          onChangeText={handleInputChange}
+          placeholder="Write a message or /command…"
           placeholderTextColor="#64748B"
           multiline
-          numberOfLines={4}
           maxLength={2000}
-          returnKeyType="default"
         />
-        <TouchableOpacity
-          onPress={handleSend}
-          disabled={inputText.trim().length === 0}
-          style={[styles.sendBtn, inputText.trim().length === 0 && styles.sendBtnDisabled]}
-          activeOpacity={0.7}
-        >
-          <Send color={inputText.trim().length === 0 ? '#1B273E' : '#007BFF'} size={22} />
-        </TouchableOpacity>
+        {inputText.trim().length === 0 ? (
+          <TouchableOpacity
+            onPress={() => Alert.alert('Voice note', 'Voice recording coming in Phase 4')}
+            hitSlop={6}
+            style={styles.sendBtn}
+          >
+            <Mic color="#94a3b8" size={22} />
+          </TouchableOpacity>
+        ) : (
+          <TouchableOpacity
+            onPress={handleSend}
+            style={styles.sendBtn}
+            activeOpacity={0.7}
+          >
+            <Send color="#10B981" size={22} />
+          </TouchableOpacity>
+        )}
       </View>
+
+      {/* ================================================================== */}
+      {/* Kebab menu modal */}
+      {/* ================================================================== */}
+      <Modal
+        visible={showKebabMenu}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowKebabMenu(false)}
+      >
+        <TouchableOpacity
+          style={styles.modalBackdrop}
+          activeOpacity={1}
+          onPress={() => setShowKebabMenu(false)}
+        />
+        <View style={[styles.kebabPanel, { paddingBottom: insets.bottom + 8 }]}>
+          {/* Search messages */}
+          <TouchableOpacity
+            style={styles.kebabRow}
+            onPress={() => { setSearchMode(true); setShowKebabMenu(false); }}
+          >
+            <Search color="#94a3b8" size={18} />
+            <Text style={styles.kebabLabel}>Search messages</Text>
+          </TouchableOpacity>
+          {/* Shared files */}
+          <TouchableOpacity
+            style={styles.kebabRow}
+            onPress={() => { Alert.alert('Shared files', 'Coming in Phase 4'); setShowKebabMenu(false); }}
+          >
+            <FolderOpen color="#94a3b8" size={18} />
+            <Text style={styles.kebabLabel}>Shared files</Text>
+          </TouchableOpacity>
+          {/* Room members */}
+          <TouchableOpacity
+            style={styles.kebabRow}
+            onPress={() => { setShowMembersSheet(true); setShowKebabMenu(false); }}
+          >
+            <Users color="#94a3b8" size={18} />
+            <Text style={styles.kebabLabel}>Room members</Text>
+          </TouchableOpacity>
+          {/* AI assistants */}
+          <TouchableOpacity
+            style={styles.kebabRow}
+            onPress={() => { Alert.alert('AI assistants', 'Coming in Phase 4'); setShowKebabMenu(false); }}
+          >
+            <Sparkles color="#94a3b8" size={18} />
+            <Text style={styles.kebabLabel}>AI assistants</Text>
+          </TouchableOpacity>
+          {/* Mute toggle */}
+          <TouchableOpacity
+            style={styles.kebabRow}
+            onPress={() => { setIsMuted((v) => !v); setShowKebabMenu(false); }}
+          >
+            {isMuted ? <Bell color="#94a3b8" size={18} /> : <BellOff color="#94a3b8" size={18} />}
+            <Text style={styles.kebabLabel}>{isMuted ? 'Unmute' : 'Mute notifications'}</Text>
+          </TouchableOpacity>
+          {/* Notifications */}
+          <TouchableOpacity
+            style={styles.kebabRow}
+            onPress={() => { Alert.alert('Notifications', 'Manage in Settings'); setShowKebabMenu(false); }}
+          >
+            <Bell color="#94a3b8" size={18} />
+            <Text style={styles.kebabLabel}>Notifications</Text>
+          </TouchableOpacity>
+          {/* Dismiss */}
+          <TouchableOpacity
+            style={[styles.kebabRow, styles.kebabDismissRow]}
+            onPress={() => setShowKebabMenu(false)}
+          >
+            <Text style={styles.kebabDismissLabel}>Dismiss</Text>
+          </TouchableOpacity>
+        </View>
+      </Modal>
+
+      {/* ================================================================== */}
+      {/* Members sheet modal */}
+      {/* ================================================================== */}
+      <Modal
+        visible={showMembersSheet}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setShowMembersSheet(false)}
+      >
+        <TouchableOpacity
+          style={styles.modalBackdrop}
+          activeOpacity={1}
+          onPress={() => setShowMembersSheet(false)}
+        />
+        <View style={[styles.membersPanel, { paddingBottom: insets.bottom + 8 }]}>
+          <View style={styles.membersPanelHeader}>
+            <Text style={styles.membersPanelTitle}>Room members</Text>
+            <TouchableOpacity onPress={() => setShowMembersSheet(false)} hitSlop={8}>
+              <XIcon color="#94a3b8" size={22} />
+            </TouchableOpacity>
+          </View>
+          {membersLoading ? (
+            <ActivityIndicator color="#10B981" style={{ marginTop: 20 }} />
+          ) : (
+            <FlatList
+              data={members}
+              keyExtractor={(m) => m.id}
+              renderItem={({ item: m }) => (
+                <View style={styles.memberRow}>
+                  <View style={styles.memberAvatarWrapper}>
+                    {m.avatarUrl ? (
+                      <Image source={{ uri: m.avatarUrl }} style={styles.memberAvatar} contentFit="cover" />
+                    ) : (
+                      <View style={[styles.memberAvatar, { backgroundColor: avatarColor(m.name), alignItems: 'center', justifyContent: 'center' }]}>
+                        <Text style={styles.memberAvatarInitials}>{getInitials(m.name)}</Text>
+                      </View>
+                    )}
+                    {m.isOnline && <View style={styles.memberOnlineDot} />}
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.memberName}>{m.name}</Text>
+                    <Text style={styles.memberUsername}>@{m.username ?? m.name}</Text>
+                  </View>
+                </View>
+              )}
+            />
+          )}
+        </View>
+      </Modal>
+
+      {/* ================================================================== */}
+      {/* Reaction picker + message actions modal */}
+      {/* ================================================================== */}
+      <Modal
+        visible={reactionPickerMessageId !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setReactionPickerMessageId(null)}
+      >
+        <TouchableOpacity
+          style={styles.modalBackdrop}
+          activeOpacity={1}
+          onPress={() => setReactionPickerMessageId(null)}
+        />
+        {reactionTargetMessage && (
+          <View style={styles.reactionPickerContainer}>
+            {/* Quick reactions */}
+            <View style={styles.quickReactionsRow}>
+              {QUICK_REACTIONS.map((emoji) => (
+                <TouchableOpacity
+                  key={emoji}
+                  style={styles.quickReactionBtn}
+                  onPress={() => {
+                    send({ type: 'REACTION', messageId: reactionPickerMessageId, emoji });
+                    setReactionPickerMessageId(null);
+                  }}
+                >
+                  <Text style={styles.quickReactionEmoji}>{emoji}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            {/* Message actions */}
+            <View style={styles.msgActionsRow}>
+              {/* Reply */}
+              <TouchableOpacity
+                style={styles.msgActionBtn}
+                onPress={() => {
+                  setReplyingTo(reactionTargetMessage);
+                  setReactionPickerMessageId(null);
+                }}
+              >
+                <Reply color="#94a3b8" size={18} />
+                <Text style={styles.msgActionLabel}>Reply</Text>
+              </TouchableOpacity>
+              {/* Copy */}
+              <TouchableOpacity
+                style={styles.msgActionBtn}
+                onPress={() => {
+                  Share.share({ message: reactionTargetMessage.content });
+                  setReactionPickerMessageId(null);
+                }}
+              >
+                <Copy color="#94a3b8" size={18} />
+                <Text style={styles.msgActionLabel}>Copy</Text>
+              </TouchableOpacity>
+              {/* Edit — own non-deleted only */}
+              {reactionTargetMessage.senderId === user?.id && !reactionTargetMessage.isDeleted && (
+                <TouchableOpacity
+                  style={styles.msgActionBtn}
+                  onPress={() => {
+                    setEditingMessage(reactionTargetMessage);
+                    setReactionPickerMessageId(null);
+                  }}
+                >
+                  <Pencil color="#94a3b8" size={18} />
+                  <Text style={styles.msgActionLabel}>Edit</Text>
+                </TouchableOpacity>
+              )}
+              {/* Delete — own only */}
+              {reactionTargetMessage.senderId === user?.id && (
+                <TouchableOpacity
+                  style={styles.msgActionBtn}
+                  onPress={() => {
+                    Alert.alert('Delete', 'Delete this message?', [
+                      { text: 'Cancel' },
+                      {
+                        text: 'Delete',
+                        style: 'destructive',
+                        onPress: () => {
+                          send({ type: 'MESSAGE_DELETE', messageId: reactionTargetMessage.id });
+                          setReactionPickerMessageId(null);
+                        },
+                      },
+                    ]);
+                  }}
+                >
+                  <Trash2 color="#EF4444" size={18} />
+                  <Text style={[styles.msgActionLabel, { color: '#EF4444' }]}>Delete</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          </View>
+        )}
+      </Modal>
+
+      {/* Room info sheet — placeholder */}
+      <Modal
+        visible={showRoomInfoSheet}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setShowRoomInfoSheet(false)}
+      >
+        <TouchableOpacity
+          style={styles.modalBackdrop}
+          activeOpacity={1}
+          onPress={() => setShowRoomInfoSheet(false)}
+        />
+        <View style={[styles.membersPanel, { paddingBottom: insets.bottom + 8 }]}>
+          <View style={styles.membersPanelHeader}>
+            <Text style={styles.membersPanelTitle}>
+              {isDirect ? (room?.directParticipant?.name ?? 'Profile') : (room?.name ?? 'Room info')}
+            </Text>
+            <TouchableOpacity onPress={() => setShowRoomInfoSheet(false)} hitSlop={8}>
+              <XIcon color="#94a3b8" size={22} />
+            </TouchableOpacity>
+          </View>
+          <View style={{ padding: 20, alignItems: 'center' }}>
+            {isDirect && room?.directParticipant?.avatarUrl ? (
+              <Image source={{ uri: room.directParticipant.avatarUrl }} style={styles.roomInfoAvatar} contentFit="cover" />
+            ) : (
+              <View style={[styles.roomInfoAvatar, { backgroundColor: avatarColor(room?.name ?? 'R'), alignItems: 'center', justifyContent: 'center' }]}>
+                <Text style={{ color: '#fff', fontSize: 32, fontWeight: '700' }}>
+                  {getInitials(room?.name ?? 'R')}
+                </Text>
+              </View>
+            )}
+            <Text style={[styles.memberName, { marginTop: 12, fontSize: 18 }]}>
+              {isDirect ? room?.directParticipant?.name : room?.name}
+            </Text>
+            {!isDirect && (
+              <Text style={styles.memberUsername}>
+                {room?.memberCount ?? 0} members · {room?.onlineCount ?? 0} online
+              </Text>
+            )}
+          </View>
+        </View>
+      </Modal>
     </KeyboardAvoidingView>
   );
 }
@@ -342,6 +1186,7 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#0a0f1e',
   },
+  // ---- Header ----
   header: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -350,37 +1195,98 @@ const styles = StyleSheet.create({
     borderBottomColor: '#1B273E',
     paddingHorizontal: 8,
     paddingBottom: 10,
+    minHeight: 56,
   },
   backBtn: {
     padding: 6,
+    marginRight: 2,
   },
   headerCenter: {
     flex: 1,
+    flexDirection: 'row',
     alignItems: 'center',
+    overflow: 'hidden',
+  },
+  headerAvatar: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    marginRight: 8,
+  },
+  headerAvatarInitials: {
+    color: '#fff',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  headerTextBlock: {
+    flex: 1,
+    justifyContent: 'center',
   },
   headerName: {
     color: '#ffffff',
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: '700',
   },
-  memberInfo: {
+  subtitleText: {
     color: '#64748B',
-    fontSize: 12,
-    minWidth: 70,
-    textAlign: 'right',
-    paddingRight: 8,
+    fontSize: 11,
+    marginTop: 1,
   },
+  onlineRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 1,
+  },
+  onlineDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: '#10B981',
+    marginRight: 4,
+  },
+  onlineText: {
+    color: '#10B981',
+    fontSize: 11,
+  },
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginLeft: 4,
+  },
+  headerIconBtn: {
+    padding: 6,
+    marginLeft: 2,
+  },
+  // ---- Search ----
+  searchInputWrapper: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#131C2E',
+    borderRadius: 20,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    marginHorizontal: 4,
+  },
+  searchInput: {
+    flex: 1,
+    color: '#ffffff',
+    fontSize: 14,
+  },
+  // ---- Loading ----
   loadingContainer: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
+  // ---- Message list ----
   messageList: {
-    paddingHorizontal: 12,
+    paddingHorizontal: 10,
     paddingVertical: 8,
   },
   bubbleRow: {
-    marginVertical: 3,
+    marginVertical: 1,
+    paddingHorizontal: 4,
   },
   ownRow: {
     alignItems: 'flex-end',
@@ -389,14 +1295,33 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
   },
   bubbleWrapper: {
-    maxWidth: '75%',
+    maxWidth: '78%',
+  },
+  // ---- Sender header ----
+  senderHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 3,
+    marginLeft: 2,
+  },
+  miniAvatar: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 5,
+  },
+  miniAvatarText: {
+    color: '#fff',
+    fontSize: 9,
+    fontWeight: '700',
   },
   senderName: {
-    color: '#64748B',
+    color: '#94a3b8',
     fontSize: 11,
-    marginBottom: 2,
-    marginLeft: 4,
   },
+  // ---- Reply box ----
   replyBox: {
     borderRadius: 6,
     padding: 6,
@@ -405,28 +1330,47 @@ const styles = StyleSheet.create({
   },
   ownReplyBox: {
     backgroundColor: '#1a3a6e',
-    borderLeftColor: '#3b82f6',
+    borderLeftColor: '#10B981',
   },
   otherReplyBox: {
     backgroundColor: '#1a2a3e',
-    borderLeftColor: '#64748B',
+    borderLeftColor: '#10B981',
+  },
+  replyBoxSender: {
+    color: '#10B981',
+    fontSize: 11,
+    fontWeight: '600',
+    marginBottom: 1,
   },
   replyText: {
     color: '#94a3b8',
     fontSize: 12,
   },
+  // ---- Bubble ----
   bubble: {
     borderRadius: 16,
     paddingHorizontal: 12,
     paddingVertical: 8,
   },
   ownBubble: {
-    backgroundColor: '#007BFF',
+    backgroundColor: '#10B981',
     borderBottomRightRadius: 4,
   },
   otherBubble: {
     backgroundColor: '#131C2E',
     borderBottomLeftRadius: 4,
+  },
+  groupFirstOther: {
+    borderTopLeftRadius: 16,
+  },
+  groupFirstOwn: {
+    borderTopRightRadius: 16,
+  },
+  groupLastOther: {
+    borderBottomLeftRadius: 4,
+  },
+  groupLastOwn: {
+    borderBottomRightRadius: 4,
   },
   messageText: {
     fontSize: 14,
@@ -443,10 +1387,9 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontStyle: 'italic',
   },
-  spoilerHidden: {
-    color: '#1a3a6e',
-    fontSize: 14,
-    opacity: 0.1,
+  editedSuffix: {
+    color: 'rgba(255,255,255,0.5)',
+    fontSize: 11,
   },
   spoilerLabel: {
     color: '#94a3b8',
@@ -454,17 +1397,94 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginTop: 2,
   },
+  // ---- Image / file ----
+  imageThumbnail: {
+    width: 200,
+    height: 150,
+    borderRadius: 8,
+  },
+  fileRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  // ---- Widget card ----
+  widgetCard: {
+    borderWidth: 1,
+    borderColor: '#1B273E',
+    borderRadius: 8,
+    padding: 8,
+  },
+  widgetType: {
+    color: '#94a3b8',
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 1,
+    marginBottom: 4,
+    textTransform: 'uppercase',
+  },
+  // ---- Timestamp ----
+  timestampRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 2,
+  },
+  ownTimestampRow: {
+    justifyContent: 'flex-end',
+  },
+  otherTimestampRow: {
+    justifyContent: 'flex-start',
+  },
   msgTimestamp: {
     color: '#64748B',
     fontSize: 10,
-    marginTop: 2,
   },
-  ownTimestamp: {
-    textAlign: 'right',
+  // ---- Reactions ----
+  reactionsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    marginTop: 3,
+    gap: 4,
   },
-  otherTimestamp: {
-    textAlign: 'left',
+  ownReactionsRow: {
+    justifyContent: 'flex-end',
   },
+  otherReactionsRow: {
+    justifyContent: 'flex-start',
+  },
+  reactionPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#1B273E',
+    borderRadius: 10,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+  },
+  reactionEmoji: {
+    fontSize: 14,
+  },
+  reactionCount: {
+    color: '#94a3b8',
+    fontSize: 11,
+    marginLeft: 3,
+  },
+  // ---- Date separator ----
+  separatorRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginVertical: 10,
+    paddingHorizontal: 8,
+  },
+  separatorLine: {
+    flex: 1,
+    height: 1,
+    backgroundColor: '#1B273E',
+  },
+  separatorLabel: {
+    color: '#64748B',
+    fontSize: 11,
+    marginHorizontal: 10,
+  },
+  // ---- Typing indicator ----
   typingRow: {
     paddingHorizontal: 16,
     paddingVertical: 4,
@@ -474,14 +1494,74 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontStyle: 'italic',
   },
+  // ---- Context bars (reply / edit) ----
+  contextBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#0B111E',
+    borderTopWidth: 1,
+    borderTopColor: '#1B273E',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  contextBarAccent: {
+    width: 3,
+    height: '100%',
+    backgroundColor: '#10B981',
+    borderRadius: 2,
+    marginRight: 10,
+    minHeight: 36,
+  },
+  contextBarContent: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+  },
+  contextBarTitle: {
+    color: '#10B981',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  contextBarText: {
+    color: '#94a3b8',
+    fontSize: 12,
+    marginLeft: 4,
+    flex: 1,
+  },
+  // ---- Emoji picker ----
+  emojiPickerContainer: {
+    backgroundColor: '#0B111E',
+    borderTopWidth: 1,
+    borderTopColor: '#1B273E',
+    paddingVertical: 8,
+    paddingHorizontal: 4,
+  },
+  emojiCell: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 6,
+  },
+  emojiCellText: {
+    fontSize: 22,
+  },
+  // ---- Input bar ----
   inputBar: {
     flexDirection: 'row',
     alignItems: 'flex-end',
     backgroundColor: '#0B111E',
     borderTopWidth: 1,
     borderTopColor: '#1B273E',
-    paddingHorizontal: 12,
+    paddingHorizontal: 8,
     paddingVertical: 8,
+  },
+  inputLeftIcons: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginRight: 4,
+  },
+  inputIconBtn: {
+    padding: 6,
   },
   input: {
     flex: 1,
@@ -492,14 +1572,180 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     backgroundColor: '#131C2E',
     borderRadius: 20,
-    borderWidth: 1,
-    borderColor: '#1B273E',
-    marginRight: 8,
+    marginRight: 6,
   },
   sendBtn: {
     padding: 8,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
-  sendBtnDisabled: {
-    opacity: 0.4,
+  // ---- Scroll to bottom FAB ----
+  scrollToBottomFab: {
+    position: 'absolute',
+    bottom: 16,
+    right: 16,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: '#10B981',
+    alignItems: 'center',
+    justifyContent: 'center',
+    elevation: 4,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.3,
+    shadowRadius: 4,
+  },
+  // ---- Modal backdrop ----
+  modalBackdrop: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+  },
+  // ---- Kebab menu ----
+  kebabPanel: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    backgroundColor: '#0B111E',
+    borderTopLeftRadius: 16,
+    borderTopRightRadius: 16,
+    paddingTop: 12,
+  },
+  kebabRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 20,
+    paddingVertical: 14,
+  },
+  kebabLabel: {
+    color: '#e2e8f0',
+    fontSize: 15,
+    marginLeft: 14,
+  },
+  kebabDismissRow: {
+    justifyContent: 'center',
+    borderTopWidth: 1,
+    borderTopColor: '#1B273E',
+    marginTop: 4,
+  },
+  kebabDismissLabel: {
+    color: '#64748B',
+    fontSize: 15,
+  },
+  // ---- Members sheet ----
+  membersPanel: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    backgroundColor: '#0B111E',
+    borderTopLeftRadius: 16,
+    borderTopRightRadius: 16,
+    maxHeight: '75%',
+    paddingTop: 12,
+  },
+  membersPanelHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 20,
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#1B273E',
+  },
+  membersPanelTitle: {
+    color: '#ffffff',
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  memberRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+  },
+  memberAvatarWrapper: {
+    marginRight: 12,
+    position: 'relative',
+  },
+  memberAvatar: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+  },
+  memberAvatarInitials: {
+    color: '#fff',
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  memberOnlineDot: {
+    position: 'absolute',
+    bottom: 1,
+    right: 1,
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: '#10B981',
+    borderWidth: 1.5,
+    borderColor: '#0B111E',
+  },
+  memberName: {
+    color: '#e2e8f0',
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  memberUsername: {
+    color: '#64748B',
+    fontSize: 12,
+    marginTop: 1,
+  },
+  // ---- Reaction picker modal ----
+  reactionPickerContainer: {
+    position: 'absolute',
+    left: 20,
+    right: 20,
+    top: '35%',
+    backgroundColor: '#0B111E',
+    borderRadius: 16,
+    padding: 16,
+    elevation: 8,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.4,
+    shadowRadius: 8,
+  },
+  quickReactionsRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-around',
+    marginBottom: 16,
+  },
+  quickReactionBtn: {
+    padding: 6,
+  },
+  quickReactionEmoji: {
+    fontSize: 28,
+  },
+  msgActionsRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-around',
+    borderTopWidth: 1,
+    borderTopColor: '#1B273E',
+    paddingTop: 12,
+  },
+  msgActionBtn: {
+    alignItems: 'center',
+    padding: 8,
+  },
+  msgActionLabel: {
+    color: '#94a3b8',
+    fontSize: 11,
+    marginTop: 4,
+  },
+  // ---- Room info avatar ----
+  roomInfoAvatar: {
+    width: 80,
+    height: 80,
+    borderRadius: 40,
   },
 });
