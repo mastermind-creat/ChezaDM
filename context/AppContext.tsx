@@ -29,6 +29,7 @@ import {
   MessageMeta,
   CallData,
   CallLogEntry,
+  ScheduledMessage,
 } from '../types';
 import { generateUUID } from '../utils';
 import { resolveAccentHex, THEMES, THEME_BACKDROP, withAlpha } from '../constants';
@@ -200,8 +201,20 @@ interface AppContextType {
     replyTo?: string,
     expiresInSec?: number,
     isSpoiler?: boolean,
-    meta?: MessageMeta | null
+    meta?: MessageMeta | null,
+    notificationMode?: 'SILENT' | 'URGENT'
   ) => void;
+  scheduleMessage: (input: {
+    content: string;
+    mode: 'SCHEDULED' | 'WHEN_ONLINE';
+    sendAt?: number;
+    sendWhenOnlineUserId?: string;
+    replyTo?: string;
+    expiresInSec?: number;
+    isSpoiler?: boolean;
+  }) => Promise<ScheduledMessage>;
+  listScheduledMessages: (roomId: string) => Promise<ScheduledMessage[]>;
+  cancelScheduledMessage: (roomId: string, scheduledId: string) => Promise<void>;
   forwardMessage: (messageId: string, targetRoomId: string) => Promise<void>;
   editMessage: (messageId: string, newContent: string) => void;
   deleteMessage: (messageId: string) => void;
@@ -1543,6 +1556,10 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             });
             break;
           }
+          case 'MOMENTS_UPDATED': {
+            window.dispatchEvent(new Event('chezadm:moments-updated'));
+            break;
+          }
           case 'JOIN_REQUEST_RECEIVED': {
             const reqItem = data.request as RoomJoinRequest | undefined;
             if (!reqItem) break;
@@ -1638,6 +1655,18 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             const isUserOnline = Boolean(data.isOnline);
             const lastSeen = typeof data.lastSeen === 'number' ? data.lastSeen : undefined;
             applyUserPresenceUpdate(targetUserId, isUserOnline, lastSeen);
+            break;
+          }
+          case 'SCHEDULED_MESSAGE_SENT': {
+            const roomId = typeof data.roomId === 'string' ? data.roomId : '';
+            const roomName = recentRoomsRef.current.find((room) => room.id === roomId)?.name || 'your chat';
+            notify({
+              kind: 'success',
+              title: 'Scheduled message sent',
+              body: `Your message to ${roomName} was delivered.`,
+              roomId: roomId || undefined,
+              skipInbox: true,
+            });
             break;
           }
           case 'BOTS_UPDATED': {
@@ -1770,6 +1799,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                   const isRoomMuted = Boolean(
                     recentRoomsRef.current.find((r) => r.id === msg.roomId)?.isMuted
                   );
+                  const isUrgent = msg.notificationMode === 'URGENT';
                   if (isHidden) {
                     setUnreadByRoom((prev) => ({
                       ...prev,
@@ -1796,8 +1826,13 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                             })()
                           : `Sent ${msg.type.toLowerCase()}`,
                     roomId: msg.roomId,
-                    silent: !isHidden || msg.type === MessageType.CALL || isRoomMuted,
+                    silent:
+                      msg.notificationMode === 'SILENT' ||
+                      msg.type === MessageType.CALL ||
+                      isRoomMuted ||
+                      (!isHidden && !isUrgent),
                     skipInbox: !isHidden || msg.type === MessageType.CALL || isRoomMuted,
+                    urgent: isUrgent,
                   });
                 }
               })
@@ -1939,6 +1974,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                 const isRoomMuted = Boolean(
                   recentRoomsRef.current.find((r) => r.id === roomId)?.isMuted
                 );
+                const isUrgent = incomingMsg.notificationMode === 'URGENT';
                 notify({
                   kind: incomingMsg.isBot
                     ? 'bot'
@@ -1948,8 +1984,12 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                   title: `${incomingMsg.senderUsername ? `@${incomingMsg.senderUsername}` : incomingMsg.senderName} · ${roomName || roomId}`,
                   body: preview,
                   roomId,
-                  silent: isRoomMuted,
+                  silent:
+                    incomingMsg.notificationMode === 'SILENT' ||
+                    isRoomMuted ||
+                    (!document.hidden && !isUrgent),
                   skipInbox: isRoomMuted,
+                  urgent: isUrgent,
                 });
               })
               .catch(() => {});
@@ -3826,7 +3866,8 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     replyTo?: string,
     expiresInSec?: number,
     isSpoiler?: boolean,
-    meta?: MessageMeta | null
+    meta?: MessageMeta | null,
+    notificationMode?: 'SILENT' | 'URGENT'
   ) => {
     if (!currentUser || !currentRoom || (!content.trim() && !meta?.gif && !meta?.file)) return;
     const id = generateUUID();
@@ -3877,6 +3918,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       reactions: {},
       replyTo,
       isSpoiler: safeSpoiler,
+      notificationMode,
       meta: meta || null,
       e2eeEncrypted: shouldEncrypt || undefined,
     };
@@ -3891,7 +3933,6 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         )
       )
     );
-
     if (!shouldEncrypt || !peerPublicKey || !bundle) {
       sendWs({
         type: 'CHAT_MESSAGE',
@@ -3902,6 +3943,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         expiresInSec,
         isSpoiler: safeSpoiler,
         meta: meta || undefined,
+        notificationMode,
       });
       return;
     }
@@ -3947,6 +3989,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
               url: meta.file.url,
               publicId: meta.file.publicId,
               resourceType: meta.file.resourceType,
+              viewOnceId: meta.file.viewOnceId,
             },
             e2ee: e2eeMeta,
           };
@@ -3961,6 +4004,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           expiresInSec,
           isSpoiler: safeSpoiler,
           meta: wireMeta,
+          notificationMode,
         });
       } catch {
         notify({
@@ -3971,6 +4015,62 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         });
       }
     })();
+  };
+
+  const scheduleMessage = async (input: {
+    content: string;
+    mode: 'SCHEDULED' | 'WHEN_ONLINE';
+    sendAt?: number;
+    sendWhenOnlineUserId?: string;
+    replyTo?: string;
+    expiresInSec?: number;
+    isSpoiler?: boolean;
+  }): Promise<ScheduledMessage> => {
+    if (!currentRoom) throw new Error('Open a chat before scheduling a message.');
+    const res = await fetch(
+      `/api/rooms/${encodeURIComponent(currentRoom.id)}/scheduled-messages`,
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildAuthHeaders(authTokenRef.current, true),
+        body: JSON.stringify(input),
+      }
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.item) {
+      throw new Error(data.error || 'Unable to schedule this message.');
+    }
+    return data.item as ScheduledMessage;
+  };
+
+  const listScheduledMessages = async (roomId: string): Promise<ScheduledMessage[]> => {
+    const res = await fetch(
+      `/api/rooms/${encodeURIComponent(roomId)}/scheduled-messages`,
+      {
+        credentials: 'include',
+        headers: buildAuthHeaders(authTokenRef.current),
+      }
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !Array.isArray(data.items)) {
+      throw new Error(data.error || 'Unable to load scheduled messages.');
+    }
+    return data.items as ScheduledMessage[];
+  };
+
+  const cancelScheduledMessage = async (roomId: string, scheduledId: string): Promise<void> => {
+    const res = await fetch(
+      `/api/rooms/${encodeURIComponent(roomId)}/scheduled-messages/${encodeURIComponent(scheduledId)}`,
+      {
+        method: 'DELETE',
+        credentials: 'include',
+        headers: buildAuthHeaders(authTokenRef.current),
+      }
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Unable to cancel this scheduled message.');
+    }
   };
 
   const forwardMessage = async (messageId: string, targetRoomId: string) => {
@@ -4853,6 +4953,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         leaveRoom,
         renameCurrentRoom,
         sendMessage,
+        scheduleMessage,
+        listScheduledMessages,
+        cancelScheduledMessage,
         forwardMessage,
         editMessage,
         deleteMessage,

@@ -338,3 +338,86 @@ export async function uploadMediaFile(options: UploadMediaOptions): Promise<Medi
     resourceType: kind,
   };
 }
+
+export async function uploadViewOnceMediaFile(
+  options: UploadMediaOptions & { roomId: string }
+): Promise<MediaFileData> {
+  const { authToken, onProgress, signal, roomId } = options;
+  let candidate = options.file;
+  const initialMime = normalizeMediaMime(candidate.type || 'application/octet-stream');
+  if (initialMime.startsWith('image/') && initialMime !== 'image/gif') {
+    candidate = await compressImageFile(candidate);
+  }
+
+  const mimeType = normalizeMediaMime(candidate.type || initialMime || 'application/octet-stream');
+  if (
+    !ALLOWED_CLIENT_MEDIA_MIMES.has(mimeType) ||
+    (!mimeType.startsWith('image/') && !mimeType.startsWith('video/') && !mimeType.startsWith('audio/'))
+  ) {
+    throw new Error('View-once messages support photos, videos, and voice notes only.');
+  }
+  if (candidate.size <= 0 || candidate.size > MAX_MEDIA_UPLOAD_BYTES) {
+    throw new Error('File exceeds the 10 MB upload limit.');
+  }
+  if (signal?.aborted) {
+    throw new DOMException('Upload cancelled', 'AbortError');
+  }
+
+  onProgress?.(4);
+  const uploaded = await new Promise<any>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/view-once-media');
+    xhr.withCredentials = true;
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.setRequestHeader('X-Requested-With', 'ChezaDM');
+    xhr.setRequestHeader('X-File-Mime', mimeType);
+    xhr.setRequestHeader('X-File-Name', encodeURIComponent(candidate.name || 'attachment'));
+    xhr.setRequestHeader('X-Room-Id', roomId);
+    if (authToken) xhr.setRequestHeader('Authorization', `Bearer ${authToken}`);
+
+    const onAbort = () => {
+      xhr.abort();
+      reject(new DOMException('Upload cancelled', 'AbortError'));
+    };
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total > 0) {
+        onProgress?.(Math.min(99, Math.max(5, Math.round((event.loaded / event.total) * 100))));
+      }
+    };
+    xhr.onload = () => {
+      signal?.removeEventListener('abort', onAbort);
+      try {
+        const parsed = JSON.parse(xhr.responseText || '{}');
+        if (xhr.status >= 200 && xhr.status < 300 && parsed.file?.viewOnceId && parsed.file?.url) {
+          onProgress?.(100);
+          resolve(parsed.file);
+        } else {
+          reject(new Error(parsed?.error || `Upload failed (${xhr.status})`));
+        }
+      } catch {
+        reject(new Error('Invalid upload response'));
+      }
+    };
+    xhr.onerror = () => {
+      signal?.removeEventListener('abort', onAbort);
+      reject(new Error('Network error during upload'));
+    };
+    xhr.send(candidate);
+  });
+
+  return {
+    name: String(uploaded.name || candidate.name),
+    size: Number(uploaded.size || candidate.size),
+    mimeType: String(uploaded.mimeType || mimeType),
+    url: String(uploaded.url),
+    viewOnceId: String(uploaded.viewOnceId),
+  };
+}

@@ -39,6 +39,7 @@ interface NotifyInput {
   body: string;
   roomId?: string;
   silent?: boolean;
+  urgent?: boolean;
   skipInbox?: boolean;
 }
 
@@ -152,7 +153,13 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
   }, []);
 
   const showSystemNotification = useCallback(
-    async (title: string, body: string, tag: string, requireInteraction = false): Promise<boolean> => {
+    async (
+      title: string,
+      body: string,
+      tag: string,
+      requireInteraction = false,
+      silent = false
+    ): Promise<boolean> => {
       if (typeof window === 'undefined' || !('Notification' in window) || Notification.permission !== 'granted') {
         return false;
       }
@@ -162,6 +169,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         badge: '/pwa-192x192.png',
         tag,
         requireInteraction,
+        silent,
       };
       // Android Chrome & TWAs forbid `new Notification(...)` and require ServiceWorkerRegistration.showNotification.
       if ('serviceWorker' in navigator) {
@@ -198,7 +206,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
   }, []);
 
   const notify = useCallback(
-    ({ kind, title, body, roomId, silent = false, skipInbox = false }: NotifyInput) => {
+    ({ kind, title, body, roomId, silent = false, urgent = false, skipInbox = false }: NotifyInput) => {
       const item: AppNotification = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         kind,
@@ -218,7 +226,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         setNotifications((prev) => [item, ...prev].slice(0, 50));
       }
 
-      const isQuiet = prefsRef.current.quietHoursEnabled;
+      const isQuiet = prefsRef.current.quietHoursEnabled && !urgent;
 
       if (
         !silent &&
@@ -242,7 +250,8 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
           title,
           body,
           kind === 'call' ? 'chezadm-incoming-call' : roomId || 'chezadm',
-          kind === 'call'
+          kind === 'call' || urgent,
+          silent
         );
       }
     },

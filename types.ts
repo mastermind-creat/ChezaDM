@@ -32,6 +32,25 @@ export interface FriendSummary {
   e2eeKeyFingerprint?: string;
 }
 
+export type MomentAudience = 'FRIENDS' | 'CLOSE_FRIENDS';
+
+export interface Moment {
+  id: string;
+  userId: string;
+  userName: string;
+  username?: string;
+  avatarUrl?: string;
+  text: string;
+  mediaUrl?: string;
+  mediaType?: string;
+  mediaName?: string;
+  audience: MomentAudience;
+  createdAt: number;
+  expiresAt: number;
+  reactions: Record<string, number>;
+  myReaction?: string;
+}
+
 export interface FriendRequestSummary extends FriendSummary {
   createdAt: number;
 }
@@ -262,6 +281,7 @@ export interface MediaFileData {
   waveform?: number[];
   e2eeKey?: string;
   e2eeIv?: string;
+  viewOnceId?: string;
 }
 
 export interface E2eeMeta {
@@ -299,9 +319,21 @@ export interface Message {
   isDeleted?: boolean;
   isPinned?: boolean;
   isSpoiler?: boolean;
+  notificationMode?: 'SILENT' | 'URGENT';
   meta?: MessageMeta | null;
   e2eeEncrypted?: boolean;
   e2eeError?: boolean;
+}
+
+export interface ScheduledMessage {
+  id: string;
+  roomId: string;
+  messageId: string;
+  content: string;
+  createdAt: number;
+  sendAt?: number;
+  sendWhenOnlineUserId?: string;
+  status: 'PENDING' | 'SENDING';
 }
 
 export interface RoomResource {

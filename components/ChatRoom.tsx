@@ -49,6 +49,7 @@ import {
   RotateCcw,
   Search,
   Send,
+  Siren,
   Share2,
   ShieldCheck,
   Smile,
@@ -65,6 +66,7 @@ import {
   Users,
   Video,
   Volume2,
+  VolumeX,
   Wand2,
   Wifi,
   WifiOff,
@@ -103,6 +105,7 @@ import {
   formatFileSize,
   normalizeMediaMime,
   uploadMediaFile,
+  uploadViewOnceMediaFile,
 } from '../utils/mediaUpload';
 import { downloadMaybeEncryptedFile, useDecryptedMediaUrl } from '../hooks/useDecryptedMediaUrl';
 import { MatrixBackground } from './MatrixBackground';
@@ -120,6 +123,8 @@ import { GifPickerPopover } from './GifPickerPopover';
 import { LinkPreviewCard } from './LinkPreviewCard';
 import { ImageLightboxModal, LightboxMediaItem } from './ImageLightboxModal';
 import { VoiceNoteBubble } from './VoiceNoteBubble';
+import { ViewOnceMediaBubble } from './ViewOnceMediaBubble';
+import { ScheduledMessageModal } from './ScheduledMessageModal';
 import { BotIcon, REACTION_ITEMS, ReactionIcon } from './Icons';
 import { useKeyboardInset } from '../hooks/useKeyboardInset';
 import { useBackHandler } from '../utils/backNavigation';
@@ -662,6 +667,8 @@ export const ChatRoom: React.FC = () => {
   const [showSafetyModal, setShowSafetyModal] = useState(false);
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
   const [showSearch, setShowSearch] = useState(false);
+  const [showScheduleModal, setShowScheduleModal] = useState(false);
+  const [showSendOptions, setShowSendOptions] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeSearchMatchIdx, setActiveSearchMatchIdx] = useState(0);
   const [ghostSeconds, setGhostSeconds] = useState<0 | 60 | 600 | 3600>(0);
@@ -686,12 +693,17 @@ export const ChatRoom: React.FC = () => {
   const [activeStagedIdx, setActiveStagedIdx] = useState(0);
   const [stageAsSpoiler, setStageAsSpoiler] = useState(false);
   const [stageSaveToVault, setStageSaveToVault] = useState(false);
+  const [isViewOnceMode, setIsViewOnceMode] = useState(false);
   const [isSendingStaged, setIsSendingStaged] = useState(false);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const dragDepthRef = useRef(0);
   const stageAddInputRef = useRef<HTMLInputElement | null>(null);
   const stagedAttachmentsRef = useRef<StagedAttachment[]>([]);
   stagedAttachmentsRef.current = stagedAttachments;
+
+  useEffect(() => {
+    setIsViewOnceMode(false);
+  }, [currentRoom?.id]);
 
   useBackHandler(Boolean(currentRoom) && isMobileViewport, leaveRoom);
   useBackHandler(showSearch, () => {
@@ -703,6 +715,22 @@ export const ChatRoom: React.FC = () => {
   useBackHandler(showEmojiPicker, () => setShowEmojiPicker(false));
   useBackHandler(showGifPicker, () => setShowGifPicker(false));
   useBackHandler(showBotControl, () => setShowBotControl(false));
+  useEffect(() => {
+    if (!showSendOptions) return;
+    const closeOnOutsideClick = (event: PointerEvent) => {
+      if (!sendOptionsMenuRef.current?.contains(event.target as Node)) {
+        setShowSendOptions(false);
+      }
+    };
+    document.addEventListener('pointerdown', closeOnOutsideClick);
+    return () => document.removeEventListener('pointerdown', closeOnOutsideClick);
+  }, [showSendOptions]);
+  useEffect(
+    () => () => {
+      if (sendHoldTimerRef.current !== null) window.clearTimeout(sendHoldTimerRef.current);
+    },
+    []
+  );
   useBackHandler(showResources, () => setShowResources(false));
   useBackHandler(showPollModal, () => setShowPollModal(false));
   useBackHandler(showFunModal, () => setShowFunModal(false));
@@ -737,6 +765,9 @@ export const ChatRoom: React.FC = () => {
   const headerAvatarRef = useRef<HTMLSpanElement | null>(null);
   const headerLiveRef = useRef<HTMLSpanElement | null>(null);
   const headerMenuRef = useRef<HTMLDivElement | null>(null);
+  const sendOptionsMenuRef = useRef<HTMLDivElement | null>(null);
+  const sendHoldTimerRef = useRef<number | null>(null);
+  const suppressSendClickRef = useRef(false);
   const [headerContentWidth, setHeaderContentWidth] = useState(0);
   const [headerIdentityWidth, setHeaderIdentityWidth] = useState(0);
   const [isHeaderMenuOpen, setHeaderMenuOpen] = useState(false);
@@ -1325,7 +1356,23 @@ export const ChatRoom: React.FC = () => {
     setInputText((prev) => prev.replace(/(^|\s)@([a-zA-Z0-9._-]*)$/, `$1@${username} `));
   };
 
-  const handleSend = (e?: React.FormEvent) => {
+  const clearSendHoldTimer = () => {
+    if (sendHoldTimerRef.current !== null) {
+      window.clearTimeout(sendHoldTimerRef.current);
+      sendHoldTimerRef.current = null;
+    }
+  };
+
+  const showSendOptionsFromHold = (suppressClick = true) => {
+    clearSendHoldTimer();
+    if (suppressClick) suppressSendClickRef.current = true;
+    setShowSendOptions(true);
+  };
+
+  const handleSend = (
+    e?: React.FormEvent,
+    notificationMode?: 'SILENT' | 'URGENT'
+  ) => {
     e?.preventDefault();
     const trimmed = inputText.trim();
     if (!trimmed) return;
@@ -1379,8 +1426,11 @@ export const ChatRoom: React.FC = () => {
             MessageType.TEXT,
             replyTo?.id,
             ghostSeconds > 0 ? ghostSeconds : undefined,
-            true
+            true,
+            undefined,
+            notificationMode
           );
+          setShowSendOptions(false);
           setInputText('');
           setReplyTo(null);
           setIsSpoilerMode(false);
@@ -1406,8 +1456,11 @@ export const ChatRoom: React.FC = () => {
       MessageType.TEXT,
       replyTo?.id,
       ghostSeconds > 0 ? ghostSeconds : undefined,
-      isSpoilerMode
+      isSpoilerMode,
+      undefined,
+      notificationMode
     );
+    setShowSendOptions(false);
     setIsSpoilerMode(false);
     setInputText('');
     if (currentRoom?.id) setRoomDraft(currentRoom.id, '');
@@ -1605,16 +1658,19 @@ export const ChatRoom: React.FC = () => {
         setUploadProgress({ name: 'Voice note', percent: 5 });
 
         try {
-          const uploaded = await uploadMediaFile({
+          const uploadOptions = {
             file: voiceFile,
             authToken,
-            kind: 'audio',
+            kind: 'audio' as const,
             encryptForE2ee: Boolean(
               currentRoom?.isDirect && currentRoom.directParticipant?.e2eePublicKey
             ),
             signal: abortController.signal,
-            onProgress: (percent) => setUploadProgress({ name: 'Voice note', percent }),
-          });
+            onProgress: (percent: number) => setUploadProgress({ name: 'Voice note', percent }),
+          };
+          const uploaded = isViewOnceMode && currentRoom
+            ? await uploadViewOnceMediaFile({ ...uploadOptions, roomId: currentRoom.id })
+            : await uploadMediaFile(uploadOptions);
           uploaded.durationSec = durationSec;
           uploaded.waveform = waveformBars;
           sendMessage(
@@ -1626,6 +1682,7 @@ export const ChatRoom: React.FC = () => {
             { file: uploaded }
           );
           setReplyTo(null);
+          if (isViewOnceMode) setIsViewOnceMode(false);
           isNearBottomRef.current = true;
         } catch (err: any) {
           if (err?.name !== 'AbortError') {
@@ -1822,6 +1879,15 @@ export const ChatRoom: React.FC = () => {
   const handleSaveMessageToVault = useCallback(
     async (msg: Message) => {
       if (msg.isDeleted) return;
+      if (msg.meta?.file?.viewOnceId) {
+        notify({
+          kind: 'error',
+          title: 'Cannot save view-once media',
+          body: 'View-once media cannot be saved to room resources.',
+          skipInbox: true,
+        });
+        return;
+      }
       let url = '';
       let title = '';
       let note = msg.meta?.caption || '';
@@ -1896,7 +1962,7 @@ export const ChatRoom: React.FC = () => {
       for (let i = 0; i < items.length; i++) {
         if (abortController.signal.aborted) break;
         const item = items[i];
-        const kind =
+        const kind: 'image' | 'video' | 'audio' | 'file' =
           item.messageType === MessageType.IMAGE
             ? 'image'
             : item.messageType === MessageType.VIDEO
@@ -1908,7 +1974,12 @@ export const ChatRoom: React.FC = () => {
         const label = total > 1 ? `(${i + 1}/${total}) ${item.file.name}` : item.file.name;
         setUploadProgress({ name: label, percent: 5 });
 
-        const uploaded = await uploadMediaFile({
+        const isViewOnce =
+          isViewOnceMode &&
+          (item.messageType === MessageType.IMAGE ||
+            item.messageType === MessageType.VIDEO ||
+            item.messageType === MessageType.AUDIO);
+        const uploadOptions = {
           file: item.file,
           authToken,
           kind,
@@ -1916,11 +1987,14 @@ export const ChatRoom: React.FC = () => {
             currentRoom?.isDirect && currentRoom.directParticipant?.e2eePublicKey
           ),
           signal: abortController.signal,
-          onProgress: (percent) => setUploadProgress({ name: label, percent }),
-        });
+          onProgress: (percent: number) => setUploadProgress({ name: label, percent }),
+        };
+        const uploaded = isViewOnce && currentRoom
+          ? await uploadViewOnceMediaFile({ ...uploadOptions, roomId: currentRoom.id })
+          : await uploadMediaFile(uploadOptions);
 
         const captionText = item.caption.trim();
-        const isSpoiler = item.messageType === MessageType.IMAGE ? stageAsSpoiler : false;
+        const isSpoiler = !isViewOnce && item.messageType === MessageType.IMAGE ? stageAsSpoiler : false;
 
         sendMessage(
           item.messageType === MessageType.FILE
@@ -1938,7 +2012,7 @@ export const ChatRoom: React.FC = () => {
           captionText ? { file: uploaded, caption: captionText } : { file: uploaded }
         );
 
-        if (stageSaveToVault && !uploaded.e2eeKey) {
+        if (stageSaveToVault && !uploaded.e2eeKey && !isViewOnce) {
           const vaultCategory: 'file' | 'media' =
             item.messageType === MessageType.IMAGE || item.messageType === MessageType.VIDEO
               ? 'media'
@@ -1961,6 +2035,7 @@ export const ChatRoom: React.FC = () => {
 
       if (sentCount > 0) {
         if (stageAsSpoiler) setIsSpoilerMode(false);
+        if (isViewOnceMode) setIsViewOnceMode(false);
         setReplyTo(null);
         isNearBottomRef.current = true;
         clearStagedAttachments();
@@ -2063,6 +2138,18 @@ export const ChatRoom: React.FC = () => {
     const innerContent = (() => {
       switch (msg.type) {
         case MessageType.IMAGE: {
+          if (msg.meta?.file?.viewOnceId) {
+            return (
+              <ViewOnceMediaBubble
+                mediaId={msg.meta.file.viewOnceId}
+                name={msg.meta.file.name}
+                mediaType="image"
+                authToken={authToken}
+                isMe={isMe}
+                theme={theme}
+              />
+            );
+          }
           const mediaUrl = msg.meta?.file?.url || msg.content;
           if (!mediaUrl) return null;
           return (
@@ -2130,6 +2217,18 @@ export const ChatRoom: React.FC = () => {
           );
         }
         case MessageType.VIDEO: {
+          if (msg.meta?.file?.viewOnceId) {
+            return (
+              <ViewOnceMediaBubble
+                mediaId={msg.meta.file.viewOnceId}
+                name={msg.meta.file.name}
+                mediaType="video"
+                authToken={authToken}
+                isMe={isMe}
+                theme={theme}
+              />
+            );
+          }
           const videoUrl = msg.meta?.file?.url || msg.content;
           if (!videoUrl) return null;
           return (
@@ -2160,17 +2259,30 @@ export const ChatRoom: React.FC = () => {
         }
         case MessageType.AUDIO:
           return msg.content ? (
-            <VoiceNoteBubble
-              src={msg.meta?.file?.url || msg.content}
-              durationSec={msg.meta?.file?.durationSec}
-              waveform={msg.meta?.file?.waveform}
-              isMe={isMe}
-              theme={theme}
-              e2eeKey={msg.meta?.file?.e2eeKey}
-              e2eeIv={msg.meta?.file?.e2eeIv}
-              mimeType={msg.meta?.file?.mimeType}
-              authToken={authToken}
-            />
+            msg.meta?.file?.viewOnceId ? (
+              <ViewOnceMediaBubble
+                mediaId={msg.meta.file.viewOnceId}
+                name={msg.meta.file.name}
+                mediaType="audio"
+                authToken={authToken}
+                isMe={isMe}
+                theme={theme}
+                durationSec={msg.meta.file.durationSec}
+                waveform={msg.meta.file.waveform}
+              />
+            ) : (
+              <VoiceNoteBubble
+                src={msg.meta?.file?.url || msg.content}
+                durationSec={msg.meta?.file?.durationSec}
+                waveform={msg.meta?.file?.waveform}
+                isMe={isMe}
+                theme={theme}
+                e2eeKey={msg.meta?.file?.e2eeKey}
+                e2eeIv={msg.meta?.file?.e2eeIv}
+                mimeType={msg.meta?.file?.mimeType}
+                authToken={authToken}
+              />
+            )
           ) : null;
         case MessageType.POLL: {
           try {
@@ -3569,7 +3681,10 @@ export const ChatRoom: React.FC = () => {
           const reactionEntries = Object.entries(msg.reactions || {}) as [string, string[]][];
           const expiryRemaining = msg.expiresAt ? msg.expiresAt - nowTick : 0;
           const canForward =
-            !msg.isDeleted && msg.type !== MessageType.DUEL && msg.type !== MessageType.TIMER;
+            !msg.isDeleted &&
+            !msg.meta?.file?.viewOnceId &&
+            msg.type !== MessageType.DUEL &&
+            msg.type !== MessageType.TIMER;
 
           const bubbleCornerClass = isMe
             ? `${isSamePrev ? 'rounded-tr-md' : 'rounded-tr-sm'} ${isSameNext ? 'rounded-br-md' : ''}`
@@ -3592,6 +3707,7 @@ export const ChatRoom: React.FC = () => {
             !mediaCaption;
           const canSaveVault =
             !msg.isDeleted &&
+            !msg.meta?.file?.viewOnceId &&
             (msg.type === MessageType.IMAGE ||
               msg.type === MessageType.VIDEO ||
               msg.type === MessageType.GIF ||
@@ -4272,6 +4388,7 @@ export const ChatRoom: React.FC = () => {
             </button>
           )}
           {!contextMenu.msg.isDeleted &&
+            !contextMenu.msg.meta?.file?.viewOnceId &&
             contextMenu.msg.type !== MessageType.DUEL &&
             contextMenu.msg.type !== MessageType.TIMER && (
               <button
@@ -4296,6 +4413,7 @@ export const ChatRoom: React.FC = () => {
           )}
           {!contextMenu.msg.isDeleted &&
             !contextMenu.msg.e2eeEncrypted &&
+            !contextMenu.msg.meta?.file?.viewOnceId &&
             contextMenu.msg.type === MessageType.IMAGE &&
             (contextMenu.msg.meta?.file?.url || contextMenu.msg.content) && (
               <button
@@ -4314,6 +4432,7 @@ export const ChatRoom: React.FC = () => {
               </button>
             )}
           {!contextMenu.msg.isDeleted &&
+            !contextMenu.msg.meta?.file?.viewOnceId &&
             (contextMenu.msg.type === MessageType.IMAGE ||
               contextMenu.msg.type === MessageType.VIDEO ||
               contextMenu.msg.type === MessageType.GIF ||
@@ -4605,6 +4724,30 @@ export const ChatRoom: React.FC = () => {
                 className={`min-w-[40px] min-h-[44px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/5 transition-colors ${t.text}`}
               >
                 <Paperclip className="w-5 h-5" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const enabled = !isViewOnceMode;
+                  setIsViewOnceMode(enabled);
+                  if (enabled) {
+                    setStageSaveToVault(false);
+                    setStageAsSpoiler(false);
+                    setIsSpoilerMode(false);
+                  }
+                }}
+                aria-label={isViewOnceMode ? 'Turn off view-once mode' : 'Turn on view-once mode'}
+                aria-pressed={isViewOnceMode}
+                title="View once: photos, videos, and voice notes"
+                className={`min-w-[40px] min-h-[44px] flex items-center justify-center rounded-xl transition-colors ${
+                  isViewOnceMode
+                    ? 'bg-violet-500/15 text-violet-500 border border-violet-500/30'
+                    : `hover:bg-black/5 dark:hover:bg-white/5 ${t.text}`
+                }`}
+              >
+                <Eye className="w-4 h-4" />
+                <span className="ml-0.5 text-[9px] font-bold">1x</span>
               </button>
 
               <button
@@ -4906,21 +5049,93 @@ export const ChatRoom: React.FC = () => {
             </div>
 
             {inputText.trim() ? (
-              <motion.button
-                type="button"
-                onClick={() => {
-                  triggerHaptic('light');
-                  handleSend();
-                }}
-                whileTap={{ scale: 0.91 }}
-                whileHover={{ scale: 1.04 }}
-                transition={{ type: 'spring', stiffness: 520, damping: 24 }}
-                aria-label="Send message"
-                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-2xl text-white transition-opacity hover:opacity-95"
-                style={{ backgroundColor: effectiveAccentHex || 'var(--cheza-accent, #007BFF)' }}
-              >
-                <Send className="w-4 h-4" />
-              </motion.button>
+              <div ref={sendOptionsMenuRef} className="relative flex items-center gap-1">
+                {!editingId && showSendOptions && (
+                  <div
+                    role="menu"
+                    aria-label="Message delivery options"
+                    className="absolute right-0 bottom-full z-50 mb-2 w-60 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1.5 shadow-xl"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => handleSend(undefined, 'SILENT')}
+                      className="w-full min-h-[48px] px-3 rounded-xl flex items-center gap-3 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+                    >
+                      <VolumeX className="w-4 h-4 text-slate-500 shrink-0" />
+                      <span>
+                        <span className="block text-xs font-semibold text-slate-900 dark:text-slate-100">Send silently</span>
+                        <span className="block text-[10px] text-slate-500 dark:text-slate-400">Deliver without an alert sound</span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => handleSend(undefined, 'URGENT')}
+                      className="w-full min-h-[48px] px-3 rounded-xl flex items-center gap-3 text-left hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                    >
+                      <Siren className="w-4 h-4 text-rose-500 shrink-0" />
+                      <span>
+                        <span className="block text-xs font-semibold text-slate-900 dark:text-slate-100">Urgent ping</span>
+                        <span className="block text-[10px] text-slate-500 dark:text-slate-400">Bypass Quiet Hours for this message</span>
+                      </span>
+                    </button>
+                  </div>
+                )}
+                {!editingId && (
+                  <button
+                    type="button"
+                    onClick={() => setShowScheduleModal(true)}
+                    aria-label="Schedule message"
+                    title="Schedule message"
+                    className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl ${t.text} opacity-70 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/5`}
+                  >
+                    <Clock className="w-4 h-4" />
+                  </button>
+                )}
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.91 }}
+                  whileHover={{ scale: 1.04 }}
+                  transition={{ type: 'spring', stiffness: 520, damping: 24 }}
+                  aria-label="Send message; hold for delivery options"
+                  title="Send message (hold for options)"
+                  aria-haspopup="menu"
+                  aria-expanded={showSendOptions}
+                  onPointerDown={(event) => {
+                    if (editingId) return;
+                    if (event.pointerType === 'mouse' && event.button !== 0) return;
+                    suppressSendClickRef.current = false;
+                    clearSendHoldTimer();
+                    sendHoldTimerRef.current = window.setTimeout(showSendOptionsFromHold, 500);
+                  }}
+                  onPointerUp={clearSendHoldTimer}
+                  onPointerLeave={clearSendHoldTimer}
+                  onPointerCancel={clearSendHoldTimer}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    if (!editingId) showSendOptionsFromHold(false);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+                      event.preventDefault();
+                      if (!editingId) showSendOptionsFromHold(false);
+                    }
+                  }}
+                  className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-2xl text-white transition-opacity hover:opacity-95"
+                  style={{ backgroundColor: effectiveAccentHex || 'var(--cheza-accent, #007BFF)' }}
+                  onClick={() => {
+                    if (suppressSendClickRef.current) {
+                      suppressSendClickRef.current = false;
+                      return;
+                    }
+                    triggerHaptic('light');
+                    handleSend();
+                  }}
+                >
+                  <Send className="w-4 h-4" />
+                </motion.button>
+              </div>
             ) : (
               <button
                 type="button"
@@ -4986,6 +5201,12 @@ export const ChatRoom: React.FC = () => {
       {stagedAttachments.length > 0 && (() => {
         const currentStaged = stagedAttachments[activeStagedIdx] || stagedAttachments[0];
         const hasAnyImage = stagedAttachments.some((s) => s.messageType === MessageType.IMAGE);
+        const hasViewOnceMedia = stagedAttachments.some(
+          (s) =>
+            s.messageType === MessageType.IMAGE ||
+            s.messageType === MessageType.VIDEO ||
+            s.messageType === MessageType.AUDIO
+        );
         return (
           <div
             role="dialog"
@@ -5146,7 +5367,7 @@ export const ChatRoom: React.FC = () => {
 
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-3">
-                    {hasAnyImage && (
+                    {hasAnyImage && !isViewOnceMode && (
                       <label className={`inline-flex items-center gap-1.5 text-xs ${t.text} cursor-pointer`}>
                         <input
                           type="checkbox"
@@ -5158,11 +5379,30 @@ export const ChatRoom: React.FC = () => {
                         <span>Spoiler blur</span>
                       </label>
                     )}
+                    {hasViewOnceMedia && (
+                      <label className={`inline-flex items-center gap-1.5 text-xs ${t.text} cursor-pointer`}>
+                        <input
+                          type="checkbox"
+                          checked={isViewOnceMode}
+                          disabled={isSendingStaged}
+                          onChange={(e) => {
+                            setIsViewOnceMode(e.target.checked);
+                            if (e.target.checked) {
+                              setStageAsSpoiler(false);
+                              setStageSaveToVault(false);
+                              setIsSpoilerMode(false);
+                            }
+                          }}
+                          className="rounded border-slate-300 text-[var(--cheza-accent,#007BFF)]"
+                        />
+                        <span>View once</span>
+                      </label>
+                    )}
                     <label className={`inline-flex items-center gap-1.5 text-xs ${t.text} cursor-pointer`}>
                       <input
                         type="checkbox"
                         checked={stageSaveToVault}
-                        disabled={isSendingStaged}
+                        disabled={isSendingStaged || (isViewOnceMode && hasViewOnceMedia)}
                         onChange={(e) => setStageSaveToVault(e.target.checked)}
                         className="rounded border-slate-300 text-[var(--cheza-accent,#007BFF)]"
                       />
@@ -5215,6 +5455,32 @@ export const ChatRoom: React.FC = () => {
         />
       )}
       {showRoomInfo && <RoomInfoModal onClose={() => setShowRoomInfo(false)} />}
+      {showScheduleModal && currentRoom && (
+        <ScheduledMessageModal
+          roomId={currentRoom.id}
+          roomName={currentRoom.name}
+          isDirect={Boolean(currentRoom.isDirect)}
+          recipient={
+            currentRoom.directParticipant
+              ? { id: currentRoom.directParticipant.id, name: currentRoom.directParticipant.name }
+              : undefined
+          }
+          content={inputText.trim()}
+          replyTo={replyTo?.id}
+          expiresInSec={ghostSeconds > 0 ? ghostSeconds : undefined}
+          isSpoiler={isSpoilerMode}
+          onClose={() => setShowScheduleModal(false)}
+          onScheduled={() => {
+            setShowScheduleModal(false);
+            setInputText('');
+            if (currentRoom.id) setRoomDraft(currentRoom.id, '');
+            setReplyTo(null);
+            setIsSpoilerMode(false);
+            sendTypingSignal(false);
+            notify({ kind: 'success', title: 'Message scheduled', body: 'It will be delivered automatically.', skipInbox: true });
+          }}
+        />
+      )}
       {selectedProfileId && currentRoom && (
         <ChatProfileModal
           roomId={currentRoom.id}

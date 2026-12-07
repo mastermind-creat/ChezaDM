@@ -17,6 +17,40 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    id: '2026.12.07-messaging-moments',
+    version: '2.5.0',
+    date: 'Dec 7, 2026',
+    title: 'Scheduled Messages, View-Once Media & Social Moments',
+    summary:
+      'Take control of when messages arrive, share media privately, and post short-lived updates with friends.',
+    highlights: [
+      {
+        category: 'New',
+        title: 'Scheduled Messages & Send When Online',
+        description:
+          'Schedule direct messages for a specific time or queue them to send when a friend comes online. Review or cancel pending messages.',
+      },
+      {
+        category: 'New',
+        title: 'Send Silently & Urgent Ping',
+        description:
+          'Choose quiet delivery or send a one-time urgent ping that can bypass Quiet Hours.',
+      },
+      {
+        category: 'New',
+        title: 'View-Once Photos, Videos & Voice Notes',
+        description:
+          'Share media through private storage with one-time access for each recipient; viewed media is removed when no longer needed or when it expires.',
+      },
+      {
+        category: 'New',
+        title: '24-Hour Social Moments',
+        description:
+          'Post photo or text Moments for all friends or Close Friends, react with emoji, and reply in a private DM. Moments expire after 24 hours.',
+      },
+    ],
+  },
+  {
     id: '2026.12.06-community',
     version: '2.4.0',
     date: 'Dec 6, 2026',

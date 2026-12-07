@@ -13,14 +13,20 @@ import {
   attemptJoinRoom,
   authenticateUser,
   cancelFriendRequest,
+  cancelScheduledMessage,
+  countActiveMoments,
   countUnseenMissedCalls,
   checkDbConnection,
+  consumeViewOnceMedia,
+  createMoment,
   createCallLog,
   createJoinRequest,
   createMessage,
+  createScheduledMessage,
   createRoom,
   createUserSession,
   deleteMessage,
+  deleteMoment,
   deletePushSubscriptionByEndpoint,
   deleteRoomResource,
   deleteSessionByToken,
@@ -31,12 +37,15 @@ import {
   extendRoomExpiry,
   finalizeCallLog,
   forwardMessageToRoom,
+  completeScheduledMessage,
+  claimScheduledMessages,
   getCachedLinkPreview,
   getPushSubscriptionsForUsers,
   getRoomMemberProfile,
   getOrCreateFriendRoom,
   getRoomById,
   getRoomMemberIds,
+  getMomentMedia,
   getRoomReadReceipts,
   getRoomWithMessages,
   getUserByToken,
@@ -45,6 +54,8 @@ import {
   initDb,
   isPostgresMode,
   isRoomMember,
+  failScheduledMessage,
+  listScheduledMessages,
   listActiveBroadcastTracking,
   listBroadcastRooms,
   listCommunityUsers,
@@ -53,6 +64,9 @@ import {
   listRoomResources,
   listStarredMessages,
   listFriends,
+  listCloseFriends,
+  listMoments,
+  MAX_ACTIVE_MOMENTS,
   listUserCallLogs,
   listUserPresencePeerIds,
   listUserRooms,
@@ -66,15 +80,22 @@ import {
   playDuelMove,
   purgeExpiredMessages,
   purgeExpiredSessions,
+  purgeExpiredViewOnceMedia,
+  purgeExpiredMoments,
   registerUserAccount,
   removeFriend,
   removePushSubscription,
+  retryScheduledMessage,
   renameRoom,
   respondToJoinRequest,
   respondToFriendRequest,
   saveCachedLinkPreview,
   sendFriendRequest,
   setBroadcastEmptySince,
+  storeViewOnceMedia,
+  toggleMomentReaction,
+  updateCloseFriends,
+  MOMENT_REACTION_EMOJIS,
   togglePinMessage,
   toggleReaction,
   toggleSharedTimer,
@@ -94,7 +115,7 @@ import {
   votePoll,
 } from './server/db.ts';
 import type { UserRecord } from './server/db.ts';
-import type { MessageMeta, Room, RoomMemberSummary, RoomReadReceipt } from './types.ts';
+import type { MessageMeta, MomentAudience, Room, RoomMemberSummary, RoomReadReceipt } from './types.ts';
 import {
   checkModeration,
   editChatImage,
@@ -109,6 +130,9 @@ import {
   fetchGiphyGifs,
   fetchSafeLinkPreview,
   getVapidPublicKey,
+  ALLOWED_MEDIA_MIME_TYPES,
+  MAX_UPLOAD_BYTES,
+  normalizeAllowedMime,
   readLocalMediaUpload,
   resolveImageInputToDataUrl,
   saveLocalMediaUpload,
@@ -364,7 +388,7 @@ const uploadRateLimit = createRateLimiter({ windowMs: 60 * 1000, max: 30, keyPre
 
 const jsonMiddleware = express.json({ limit: '15mb' });
 app.use((req, res, next) => {
-  if (req.path === '/api/uploads/local') {
+  if (req.path === '/api/uploads/local' || req.path === '/api/view-once-media') {
     next();
     return;
   }
@@ -1015,6 +1039,219 @@ app.get('/api/friends', requireAuth, async (req: AuthenticatedRequest, res, next
         };
       }),
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/close-friends', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    if (req.auth!.user.isAnonymous) {
+      res.status(403).json({ error: 'Register or sign in to manage Close Friends.' });
+      return;
+    }
+    res.json({ friendIds: await listCloseFriends(req.auth!.user.id) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.put('/api/close-friends', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    if (req.auth!.user.isAnonymous) {
+      res.status(403).json({ error: 'Register or sign in to manage Close Friends.' });
+      return;
+    }
+    const rawFriendIds = req.body?.friendIds;
+    if (
+      !Array.isArray(rawFriendIds) ||
+      rawFriendIds.length > 100 ||
+      rawFriendIds.some((id: unknown) => typeof id !== 'string')
+    ) {
+      res.status(400).json({ error: 'Choose up to 100 friends.' });
+      return;
+    }
+    const previousIds = await listCloseFriends(req.auth!.user.id);
+    const saved = await updateCloseFriends(req.auth!.user.id, rawFriendIds);
+    if (!saved) {
+      res.status(400).json({ error: 'Close Friends can only include people you are friends with.' });
+      return;
+    }
+    const friendIds = await listCloseFriends(req.auth!.user.id);
+    for (const friendId of new Set([...previousIds, ...friendIds])) {
+      sendToUser(friendId, { type: 'MOMENTS_UPDATED' });
+    }
+    sendToUser(req.auth!.user.id, { type: 'MOMENTS_UPDATED' });
+    res.json({ friendIds });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/moments', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    if (req.auth!.user.isAnonymous) {
+      res.status(403).json({ error: 'Register or sign in to use Moments.' });
+      return;
+    }
+    const moments = await listMoments(req.auth!.user.id);
+    res.json({ moments });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/moments', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    if (req.auth!.user.isAnonymous) {
+      res.status(403).json({ error: 'Register or sign in to post Moments.' });
+      return;
+    }
+    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    if (text.length > 500) {
+      res.status(400).json({ error: 'Moment text must be 500 characters or less.' });
+      return;
+    }
+    const activeOwnedMoments = await countActiveMoments(req.auth!.user.id);
+    if (activeOwnedMoments >= MAX_ACTIVE_MOMENTS) {
+      res.status(429).json({ error: `You can have up to ${MAX_ACTIVE_MOMENTS} active Moments.` });
+      return;
+    }
+    const rawAudience = req.body?.audience;
+    if (
+      rawAudience !== undefined &&
+      rawAudience !== 'FRIENDS' &&
+      rawAudience !== 'CLOSE_FRIENDS'
+    ) {
+      res.status(400).json({ error: 'Choose Friends or Close Friends as the audience.' });
+      return;
+    }
+    const audience: MomentAudience =
+      rawAudience === 'CLOSE_FRIENDS' ? 'CLOSE_FRIENDS' : 'FRIENDS';
+    if (req.body?.mediaDataUrl !== undefined && typeof req.body.mediaDataUrl !== 'string') {
+      res.status(400).json({ error: 'Moment photo data is invalid.' });
+      return;
+    }
+    const rawDataUrl = typeof req.body?.mediaDataUrl === 'string' ? req.body.mediaDataUrl : '';
+    let media: { content: Buffer; mimeType: string; name: string } | undefined;
+    if (rawDataUrl) {
+      const match = /^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/]+={0,2})$/i.exec(rawDataUrl);
+      if (!match) {
+        res.status(400).json({ error: 'Choose a JPEG, PNG, WebP, or GIF image.' });
+        return;
+      }
+      const mimeType = normalizeAllowedMime(match[1]);
+      if (!ALLOWED_MEDIA_MIME_TYPES.has(mimeType)) {
+        res.status(400).json({ error: 'This image type is not supported.' });
+        return;
+      }
+      const content = Buffer.from(match[2], 'base64');
+      if (content.length === 0 || content.length > MAX_UPLOAD_BYTES) {
+        res.status(400).json({ error: 'Moment photos must be 10 MB or smaller.' });
+        return;
+      }
+      media = {
+        content,
+        mimeType,
+        name: typeof req.body?.mediaName === 'string' ? req.body.mediaName.slice(0, 120) : 'Moment photo',
+      };
+    }
+    if (!text && !media) {
+      res.status(400).json({ error: 'Add text or a photo to your Moment.' });
+      return;
+    }
+    const moment = await createMoment({ userId: req.auth!.user.id, text, audience, media });
+    if (!moment) {
+      if ((await countActiveMoments(req.auth!.user.id)) >= MAX_ACTIVE_MOMENTS) {
+        res.status(429).json({ error: `You can have up to ${MAX_ACTIVE_MOMENTS} active Moments.` });
+        return;
+      }
+      res.status(400).json({
+        error: audience === 'CLOSE_FRIENDS'
+          ? 'Add someone to Close Friends before posting to that audience.'
+          : 'Could not create this Moment.',
+      });
+      return;
+    }
+    const friendIds = audience === 'CLOSE_FRIENDS'
+      ? await listCloseFriends(req.auth!.user.id)
+      : (await listFriends(req.auth!.user.id)).friends.map((friend) => friend.id);
+    for (const friendId of friendIds) {
+      sendToUser(friendId, { type: 'MOMENTS_UPDATED' });
+    }
+    sendToUser(req.auth!.user.id, { type: 'MOMENTS_UPDATED' });
+    res.status(201).json({ moment });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/moments/:momentId/media', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    if (req.auth!.user.isAnonymous) {
+      res.status(403).json({ error: 'Register or sign in to view Moments.' });
+      return;
+    }
+    const media = await getMomentMedia(String(req.params.momentId || ''), req.auth!.user.id);
+    if (!media) {
+      res.status(404).json({ error: 'Moment media is unavailable.' });
+      return;
+    }
+    res.setHeader('Content-Type', media.mimeType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.send(media.content);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/moments/:momentId/reactions', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    if (req.auth!.user.isAnonymous) {
+      res.status(403).json({ error: 'Register or sign in to react to Moments.' });
+      return;
+    }
+    const emoji = typeof req.body?.emoji === 'string' ? req.body.emoji : '';
+    if (!(MOMENT_REACTION_EMOJIS as readonly string[]).includes(emoji)) {
+      res.status(400).json({ error: 'Choose a supported reaction.' });
+      return;
+    }
+    const momentId = String(req.params.momentId || '');
+    const moment = (await listMoments(req.auth!.user.id)).find((item) => item.id === momentId);
+    if (!moment || !(await toggleMomentReaction(momentId, req.auth!.user.id, emoji))) {
+      res.status(404).json({ error: 'Moment is unavailable.' });
+      return;
+    }
+    if (moment.userId !== req.auth!.user.id) {
+      sendToUser(moment.userId, { type: 'MOMENTS_UPDATED' });
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/moments/:momentId', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    if (req.auth!.user.isAnonymous) {
+      res.status(403).json({ error: 'Register or sign in to delete Moments.' });
+      return;
+    }
+    const ownerId = req.auth!.user.id;
+    const recipients = (await listFriends(ownerId)).friends.map((friend) => friend.id);
+    const deleted = await deleteMoment(String(req.params.momentId || ''), ownerId);
+    if (!deleted) {
+      res.status(404).json({ error: 'Moment is unavailable.' });
+      return;
+    }
+    for (const friendId of recipients) {
+      sendToUser(friendId, { type: 'MOMENTS_UPDATED' });
+    }
+    sendToUser(ownerId, { type: 'MOMENTS_UPDATED' });
+    res.json({ ok: true });
   } catch (err) {
     next(err);
   }
@@ -1833,6 +2070,98 @@ app.post(
   }
 );
 
+app.get('/api/rooms/:roomId/scheduled-messages', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const roomId = String(req.params.roomId || '').trim().toUpperCase();
+    const items = await listScheduledMessages(roomId, req.auth!.user.id);
+    if (!items) {
+      res.status(403).json({ error: 'Access denied to room' });
+      return;
+    }
+    res.json({ items });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/rooms/:roomId/scheduled-messages', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const roomId = String(req.params.roomId || '').trim().toUpperCase();
+    const content = typeof req.body?.content === 'string' ? req.body.content.trim() : '';
+    const mode = req.body?.mode === 'WHEN_ONLINE' ? 'WHEN_ONLINE' : req.body?.mode === 'SCHEDULED' ? 'SCHEDULED' : null;
+    const sendAt = Number(req.body?.sendAt);
+    const now = Date.now();
+    if (!mode || !content || content.length > 10_000) {
+      res.status(400).json({ error: 'Choose a delivery option and enter a message of up to 10,000 characters.' });
+      return;
+    }
+    if (
+      mode === 'SCHEDULED' &&
+      (!Number.isFinite(sendAt) || sendAt < now + 60_000 || sendAt > now + 30 * 24 * 60 * 60 * 1000)
+    ) {
+      res.status(400).json({ error: 'Choose a send time between 1 minute and 30 days from now.' });
+      return;
+    }
+    if (!(await isRoomMember(roomId, req.auth!.user.id))) {
+      res.status(403).json({ error: 'You are not a member of this chat.' });
+      return;
+    }
+
+    const expiresInSec = Number(req.body?.expiresInSec);
+    const sendWhenOnlineUserId =
+      mode === 'WHEN_ONLINE' && typeof req.body?.sendWhenOnlineUserId === 'string'
+        ? req.body.sendWhenOnlineUserId
+        : undefined;
+    if (mode === 'WHEN_ONLINE' && !sendWhenOnlineUserId) {
+      res.status(400).json({ error: 'Send-when-online is only available in a direct chat.' });
+      return;
+    }
+    const item = await createScheduledMessage({
+      roomId,
+      senderId: req.auth!.user.id,
+      senderName: req.auth!.user.name,
+      senderUsername: req.auth!.user.username,
+      content,
+      replyTo: typeof req.body?.replyTo === 'string' ? req.body.replyTo : undefined,
+      expiresInSec:
+        Number.isInteger(expiresInSec) && expiresInSec >= 10 && expiresInSec <= 86_400
+          ? expiresInSec
+          : undefined,
+      isSpoiler: Boolean(req.body?.isSpoiler),
+      sendAt: mode === 'SCHEDULED' ? sendAt : undefined,
+      sendWhenOnlineUserId,
+    });
+    if (!item) {
+      res.status(400).json({
+        error: 'Could not schedule this message. Check the recipient and make sure the chat will still be active at send time.',
+      });
+      return;
+    }
+    res.status(201).json({ item });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete(
+  '/api/rooms/:roomId/scheduled-messages/:scheduledId',
+  requireAuth,
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const roomId = String(req.params.roomId || '').trim().toUpperCase();
+      const scheduledId = String(req.params.scheduledId || '').trim();
+      const cancelled = await cancelScheduledMessage(roomId, scheduledId, req.auth!.user.id);
+      if (!cancelled) {
+        res.status(404).json({ error: 'Scheduled message not found or is already being sent.' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 app.post('/api/rooms/:roomId/messages', requireAuth, async (req: AuthenticatedRequest, res, next) => {
   try {
     const roomId = String(req.params.roomId || '').trim().toUpperCase();
@@ -1857,6 +2186,10 @@ app.post('/api/rooms/:roomId/messages', requireAuth, async (req: AuthenticatedRe
       type: messageType,
       replyTo,
       isSpoiler,
+      notificationMode:
+        req.body?.notificationMode === 'SILENT' || req.body?.notificationMode === 'URGENT'
+          ? req.body.notificationMode
+          : undefined,
       meta,
     });
 
@@ -2157,6 +2490,76 @@ app.post('/api/uploads/cloudinary-sign', requireAuth, uploadRateLimit, (req, res
     return;
   }
   res.json(signed);
+});
+
+app.post(
+  '/api/view-once-media',
+  requireAuth,
+  express.raw({ type: () => true, limit: '10mb' }),
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const mimeType = normalizeAllowedMime(String(req.headers['x-file-mime'] || ''));
+      if (
+        !ALLOWED_MEDIA_MIME_TYPES.has(mimeType) ||
+        (!mimeType.startsWith('image/') && !mimeType.startsWith('video/') && !mimeType.startsWith('audio/'))
+      ) {
+        res.status(400).json({ error: 'View-once messages support photos, videos, and voice notes only.' });
+        return;
+      }
+      if (buffer.length === 0 || buffer.length > MAX_UPLOAD_BYTES) {
+        res.status(400).json({ error: 'File must be between 1 byte and 10 MB.' });
+        return;
+      }
+
+      const rawName = String(req.headers['x-file-name'] || 'attachment');
+      let fileName = rawName;
+      try {
+        fileName = decodeURIComponent(rawName);
+      } catch {
+        fileName = rawName;
+      }
+      const roomId = String(req.headers['x-room-id'] || '');
+      const stored = await storeViewOnceMedia({
+        roomId,
+        senderId: req.auth!.user.id,
+        name: fileName,
+        mimeType,
+        content: buffer,
+      });
+      if (!stored) {
+        res.status(403).json({ error: 'Could not store view-once media for this chat.' });
+        return;
+      }
+      res.status(201).json({
+        file: {
+          ...stored,
+          url: `/api/view-once-media/${encodeURIComponent(stored.id)}`,
+          viewOnceId: stored.id,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+app.get('/api/view-once-media/:id', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const asset = await consumeViewOnceMedia(String(req.params.id || ''), req.auth!.user.id);
+    if (!asset) {
+      res.status(404).json({ error: 'View-once media is unavailable.' });
+      return;
+    }
+    res.setHeader('Content-Type', asset.mimeType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.send(asset.content);
+  } catch (err) {
+    next(err);
+  }
 });
 
 app.post(
@@ -2728,6 +3131,7 @@ function isSafeMetaUrl(raw: unknown): raw is string {
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > 2048) return false;
   if (trimmed.startsWith('/api/uploads/files/')) return true;
+  if (/^\/api\/view-once-media\/[0-9a-f-]{36}$/i.test(trimmed)) return true;
   try {
     const parsed = new URL(trimmed);
     return parsed.protocol === 'https:' || parsed.protocol === 'http:';
@@ -2758,7 +3162,21 @@ function sanitizeMessageMeta(raw: any): MessageMeta | null {
     };
   }
 
-  if (raw.file && typeof raw.file === 'object' && isSafeMetaUrl(raw.file.url)) {
+  const rawViewOnceId =
+    typeof raw.file?.viewOnceId === 'string' &&
+    /^[0-9a-f-]{36}$/i.test(raw.file.viewOnceId)
+      ? raw.file.viewOnceId.toLowerCase()
+      : undefined;
+  const rawFileUrl = typeof raw.file?.url === 'string' ? raw.file.url.trim() : '';
+  const expectedViewOnceUrl = rawViewOnceId
+    ? `/api/view-once-media/${encodeURIComponent(rawViewOnceId)}`
+    : '';
+  if (
+    raw.file &&
+    typeof raw.file === 'object' &&
+    isSafeMetaUrl(raw.file.url) &&
+    (!rawFileUrl.startsWith('/api/view-once-media/') || rawFileUrl === expectedViewOnceUrl)
+  ) {
     const waveform = Array.isArray(raw.file.waveform)
       ? raw.file.waveform
           .slice(0, 64)
@@ -2776,6 +3194,7 @@ function sanitizeMessageMeta(raw: any): MessageMeta | null {
         typeof raw.file.publicId === 'string' ? raw.file.publicId.slice(0, 180) : undefined,
       resourceType:
         typeof raw.file.resourceType === 'string' ? raw.file.resourceType.slice(0, 24) : undefined,
+      viewOnceId: rawFileUrl === expectedViewOnceUrl ? rawViewOnceId : undefined,
       durationSec: Number.isFinite(Number(raw.file.durationSec))
         ? Math.max(0, Math.min(180, Number(raw.file.durationSec)))
         : undefined,
@@ -2848,7 +3267,7 @@ async function dispatchOfflinePushNotifications(room: Room, message: any, sender
 
   let offlineTargets: string[] = [];
 
-  if (room.isDirect) {
+  if (room.isDirect || message.notificationMode === 'URGENT') {
     const memberIds = await getRoomMemberIds(room.id);
     offlineTargets = memberIds.filter((id) => id !== senderId && !hasOpenUserSocket(id));
   } else {
@@ -2897,6 +3316,8 @@ async function dispatchOfflinePushNotifications(room: Room, message: any, sender
       roomId: room.id,
       messageId: message.id,
       url: `/?room=${encodeURIComponent(room.id)}`,
+      silent: message.notificationMode === 'SILENT',
+      urgent: message.notificationMode === 'URGENT',
     },
     async (expiredEndpoint) => {
       await deletePushSubscriptionByEndpoint(expiredEndpoint);
@@ -2923,6 +3344,59 @@ async function notifyOffscreenRoomMembers(roomId: string, roomName: string, mess
         client.send(serialized);
       }
     }
+  }
+}
+
+let scheduledMessageSweepRunning = false;
+
+async function deliverScheduledMessages() {
+  if (scheduledMessageSweepRunning) return;
+  scheduledMessageSweepRunning = true;
+  try {
+    const onlineUserIds = Array.from(userSockets.keys()).filter(hasOpenUserSocket);
+    const dueMessages = await claimScheduledMessages(Date.now(), onlineUserIds);
+    for (const scheduled of dueMessages) {
+      try {
+        const now = Date.now();
+        const saved = await createMessage({
+          id: scheduled.messageId,
+          roomId: scheduled.roomId,
+          senderId: scheduled.senderId,
+          senderName: scheduled.senderName,
+          senderUsername: scheduled.senderUsername,
+          content: scheduled.content,
+          type: 'TEXT',
+          replyTo: scheduled.replyTo,
+          expiresAt: scheduled.expiresInSec ? now + scheduled.expiresInSec * 1000 : undefined,
+          isSpoiler: scheduled.isSpoiler,
+        });
+        if (!saved) {
+          await failScheduledMessage(scheduled.id);
+          continue;
+        }
+
+        broadcastToRoom(scheduled.roomId, { type: 'CHAT_MESSAGE', message: saved });
+        await markConnectedMembersDelivered(scheduled.roomId, scheduled.senderId, saved.timestamp);
+        resolveAndAttachLinkPreview(scheduled.roomId, saved).catch(() => {});
+        const room = await getRoomById(scheduled.roomId);
+        if (room) {
+          await notifyOffscreenRoomMembers(scheduled.roomId, room.isDirect ? 'Friend chat' : room.name, saved, scheduled.senderId);
+          await dispatchOfflinePushNotifications(room, saved, scheduled.senderId);
+        }
+        await completeScheduledMessage(scheduled.id);
+        sendToUser(scheduled.senderId, {
+          type: 'SCHEDULED_MESSAGE_SENT',
+          roomId: scheduled.roomId,
+          scheduledId: scheduled.id,
+          message: saved,
+        });
+      } catch (error) {
+        await retryScheduledMessage(scheduled.id);
+        console.error(`Scheduled message ${scheduled.id} delivery failed:`, error);
+      }
+    }
+  } finally {
+    scheduledMessageSweepRunning = false;
   }
 }
 
@@ -3126,6 +3600,10 @@ wss.on('connection', (ws, req) => {
           const replyTo = typeof data.replyTo === 'string' ? data.replyTo : undefined;
           const clientMessageId = typeof data.id === 'string' ? data.id : undefined;
           const isSpoiler = Boolean(data.isSpoiler);
+          const notificationMode =
+            data.notificationMode === 'SILENT' || data.notificationMode === 'URGENT'
+              ? data.notificationMode
+              : undefined;
           const meta = sanitizeMessageMeta(data.meta);
           const rawExpires = typeof data.expiresInSec === 'number' ? data.expiresInSec : 0;
           const expiresAt =
@@ -3162,6 +3640,7 @@ wss.on('connection', (ws, req) => {
             replyTo,
             expiresAt,
             isSpoiler,
+            notificationMode,
             meta,
           });
 
@@ -3785,6 +4264,13 @@ async function startServer() {
 
   const expirySweep = setInterval(() => {
     purgeExpiredSessions().catch(() => {});
+    purgeExpiredMoments().catch((err) => {
+      console.error('Moment expiry sweep failed:', err);
+    });
+    purgeExpiredViewOnceMedia().catch((err) => {
+      console.error('View-once media expiry sweep failed:', err);
+    });
+
     purgeExpiredMessages()
       .then((removed) => {
         if (removed.length === 0) return;
@@ -3836,6 +4322,16 @@ async function startServer() {
       .catch(() => {});
   }, 15000);
   expirySweep.unref();
+
+  const scheduledMessageSweep = setInterval(() => {
+    deliverScheduledMessages().catch((err) => {
+      console.error('Scheduled message delivery sweep failed:', err);
+    });
+  }, 5000);
+  scheduledMessageSweep.unref();
+  deliverScheduledMessages().catch((err) => {
+    console.error('Initial scheduled message delivery sweep failed:', err);
+  });
 
   const storageLabel = isPostgresMode() ? 'PostgreSQL' : 'SQLite';
   server.listen(PORT, '0.0.0.0', () => {

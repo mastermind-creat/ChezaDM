@@ -14,6 +14,8 @@ interface VoiceNoteBubbleProps {
   e2eeIv?: string;
   mimeType?: string;
   authToken?: string | null;
+  isViewOnce?: boolean;
+  onViewOnceComplete?: () => void;
 }
 
 function formatTimeSec(sec: number): string {
@@ -40,6 +42,8 @@ export const VoiceNoteBubble: React.FC<VoiceNoteBubbleProps> = ({
   e2eeIv,
   mimeType,
   authToken,
+  isViewOnce = false,
+  onViewOnceComplete,
 }) => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -47,6 +51,7 @@ export const VoiceNoteBubble: React.FC<VoiceNoteBubbleProps> = ({
   const [duration, setDuration] = useState<number>(durationSec || 0);
   const [speedIdx, setSpeedIdx] = useState(0);
   const [loadFailed, setLoadFailed] = useState(false);
+  const [hasPlayedOnce, setHasPlayedOnce] = useState(false);
 
   const { resolvedUrl, isDecrypting, error: decryptError } = useDecryptedMediaUrl({
     url: src,
@@ -84,7 +89,12 @@ export const VoiceNoteBubble: React.FC<VoiceNoteBubbleProps> = ({
     };
     const onEnded = () => {
       setIsPlaying(false);
-      setCurrentTime(0);
+      if (isViewOnce) {
+        setHasPlayedOnce(true);
+        onViewOnceComplete?.();
+      } else {
+        setCurrentTime(0);
+      }
     };
     const onError = () => {
       setIsPlaying(false);
@@ -103,11 +113,18 @@ export const VoiceNoteBubble: React.FC<VoiceNoteBubbleProps> = ({
       audio.removeEventListener('ended', onEnded);
       audio.removeEventListener('error', onError);
     };
-  }, [resolvedUrl]);
+  }, [resolvedUrl, isViewOnce, onViewOnceComplete]);
 
   const togglePlay = async () => {
     const audio = audioRef.current;
-    if (!audio || loadFailed || isDecrypting || decryptError || !resolvedUrl) return;
+    if (
+      !audio ||
+      loadFailed ||
+      isDecrypting ||
+      decryptError ||
+      !resolvedUrl ||
+      (isViewOnce && hasPlayedOnce)
+    ) return;
     if (isPlaying) {
       audio.pause();
       setIsPlaying(false);
@@ -155,22 +172,26 @@ export const VoiceNoteBubble: React.FC<VoiceNoteBubbleProps> = ({
     return (
       <div className="flex items-center gap-2 text-xs py-1">
         <Volume2 className="w-4 h-4 shrink-0" />
-        <button
-          type="button"
-          onClick={() =>
-            void downloadMaybeEncryptedFile({
-              url: src,
-              fileName: 'voice-note.webm',
-              e2eeKey,
-              e2eeIv,
-              mimeType,
-              authToken,
-            })
-          }
-          className="underline"
-        >
-          Download voice note
-        </button>
+        {isViewOnce ? (
+          <span>Voice note unavailable</span>
+        ) : (
+          <button
+            type="button"
+            onClick={() =>
+              void downloadMaybeEncryptedFile({
+                url: src,
+                fileName: 'voice-note.webm',
+                e2eeKey,
+                e2eeIv,
+                mimeType,
+                authToken,
+              })
+            }
+            className="underline"
+          >
+            Download voice note
+          </button>
+        )}
       </div>
     );
   }

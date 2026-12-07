@@ -760,6 +760,8 @@ export async function sendWebPushBatch(
     roomId: string;
     messageId: string;
     url: string;
+    silent?: boolean;
+    urgent?: boolean;
   },
   onExpiredEndpoint: (endpoint: string) => Promise<void>
 ): Promise<void> {
@@ -775,7 +777,10 @@ export async function sendWebPushBatch(
             keys: { p256dh: sub.p256dh, auth: sub.auth },
           },
           serialized,
-          { TTL: 60 * 60 * 12 }
+          {
+            TTL: 60 * 60 * 12,
+            urgency: payload.urgent ? 'high' : 'normal',
+          }
         );
       } catch (err: any) {
         const statusCode = Number(err?.statusCode || 0);

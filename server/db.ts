@@ -18,6 +18,8 @@ import type {
   MessageMeta,
   MessageStatus,
   MessageType,
+  Moment,
+  MomentAudience,
   FriendRequestSummary,
   FriendSummary,
   PollData,
@@ -27,6 +29,7 @@ import type {
   RoomMemberSummary,
   RoomReadReceipt,
   RoomResource,
+  ScheduledMessage,
   RoomType,
   SplitData,
   StarredMessageItem,
@@ -234,6 +237,38 @@ export async function initDb(): Promise<void> {
           FOREIGN KEY (requested_by) REFERENCES users(id) ON DELETE CASCADE
         );
 
+        CREATE TABLE IF NOT EXISTS close_friends (
+          user_id TEXT NOT NULL,
+          friend_id TEXT NOT NULL,
+          created_at BIGINT NOT NULL,
+          PRIMARY KEY (user_id, friend_id),
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+          FOREIGN KEY (friend_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS moments (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          text TEXT NOT NULL DEFAULT '',
+          media_content BYTEA,
+          media_mime TEXT,
+          media_name TEXT,
+          audience TEXT NOT NULL DEFAULT 'FRIENDS',
+          created_at BIGINT NOT NULL,
+          expires_at BIGINT NOT NULL,
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS moment_reactions (
+          moment_id TEXT NOT NULL,
+          user_id TEXT NOT NULL,
+          emoji TEXT NOT NULL,
+          created_at BIGINT NOT NULL,
+          PRIMARY KEY (moment_id, user_id),
+          FOREIGN KEY (moment_id) REFERENCES moments(id) ON DELETE CASCADE,
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
         CREATE TABLE IF NOT EXISTS rooms (
           id TEXT PRIMARY KEY,
           name TEXT NOT NULL,
@@ -320,8 +355,52 @@ export async function initDb(): Promise<void> {
           is_deleted INTEGER NOT NULL DEFAULT 0,
           is_pinned INTEGER NOT NULL DEFAULT 0,
           is_spoiler INTEGER NOT NULL DEFAULT 0,
+          notification_mode TEXT NOT NULL DEFAULT 'NORMAL',
           meta TEXT,
           FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS view_once_media (
+          id TEXT PRIMARY KEY,
+          room_id TEXT NOT NULL,
+          sender_id TEXT NOT NULL,
+          name TEXT NOT NULL,
+          mime_type TEXT NOT NULL,
+          size INTEGER NOT NULL,
+          content BYTEA NOT NULL,
+          created_at BIGINT NOT NULL,
+          expires_at BIGINT NOT NULL,
+          FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE,
+          FOREIGN KEY (sender_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS view_once_media_recipients (
+          media_id TEXT NOT NULL,
+          user_id TEXT NOT NULL,
+          viewed_at BIGINT,
+          PRIMARY KEY (media_id, user_id),
+          FOREIGN KEY (media_id) REFERENCES view_once_media(id) ON DELETE CASCADE,
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS scheduled_messages (
+          id TEXT PRIMARY KEY,
+          room_id TEXT NOT NULL,
+          sender_id TEXT NOT NULL,
+          sender_name TEXT NOT NULL,
+          sender_username TEXT NOT NULL DEFAULT '',
+          message_id TEXT NOT NULL UNIQUE,
+          content TEXT NOT NULL,
+          reply_to TEXT,
+          expires_in_sec INTEGER,
+          is_spoiler INTEGER NOT NULL DEFAULT 0,
+          send_at BIGINT,
+          send_when_online_user_id TEXT,
+          status TEXT NOT NULL DEFAULT 'PENDING',
+          claim_at BIGINT,
+          created_at BIGINT NOT NULL,
+          FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE,
+          FOREIGN KEY (sender_id) REFERENCES users(id) ON DELETE CASCADE
         );
 
         CREATE TABLE IF NOT EXISTS push_subscriptions (
@@ -423,6 +502,7 @@ export async function initDb(): Promise<void> {
         ALTER TABLE messages ADD COLUMN IF NOT EXISTS meta TEXT;
         ALTER TABLE messages ADD COLUMN IF NOT EXISTS expires_at BIGINT;
         ALTER TABLE messages ADD COLUMN IF NOT EXISTS sender_username TEXT NOT NULL DEFAULT '';
+        ALTER TABLE messages ADD COLUMN IF NOT EXISTS notification_mode TEXT NOT NULL DEFAULT 'NORMAL';
         ALTER TABLE room_read_receipts ADD COLUMN IF NOT EXISTS last_delivered_at BIGINT NOT NULL DEFAULT 0;
 
         CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users(username_lower);
@@ -432,6 +512,13 @@ export async function initDb(): Promise<void> {
           ON rooms(direct_user_a, direct_user_b) WHERE is_direct = 1;
         CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id);
         CREATE INDEX IF NOT EXISTS idx_messages_room_time ON messages(room_id, timestamp);
+        CREATE INDEX IF NOT EXISTS idx_moments_expiry ON moments(expires_at);
+        CREATE INDEX IF NOT EXISTS idx_moments_owner_expiry ON moments(user_id, expires_at);
+        CREATE INDEX IF NOT EXISTS idx_moment_reactions_moment ON moment_reactions(moment_id);
+        CREATE INDEX IF NOT EXISTS idx_view_once_media_expiry ON view_once_media(expires_at);
+        CREATE INDEX IF NOT EXISTS idx_view_once_recipients_user ON view_once_media_recipients(user_id, viewed_at);
+        CREATE INDEX IF NOT EXISTS idx_scheduled_messages_due ON scheduled_messages(status, send_at);
+        CREATE INDEX IF NOT EXISTS idx_scheduled_messages_online ON scheduled_messages(status, send_when_online_user_id);
         CREATE INDEX IF NOT EXISTS idx_messages_expires ON messages(expires_at);
         CREATE INDEX IF NOT EXISTS idx_room_members_user ON room_members(user_id);
         CREATE INDEX IF NOT EXISTS idx_user_room_prefs_user ON user_room_prefs(user_id);
@@ -548,6 +635,38 @@ export async function initDb(): Promise<void> {
         FOREIGN KEY (requested_by) REFERENCES users(id) ON DELETE CASCADE
       );
 
+      CREATE TABLE IF NOT EXISTS close_friends (
+        user_id TEXT NOT NULL,
+        friend_id TEXT NOT NULL,
+        created_at BIGINT NOT NULL,
+        PRIMARY KEY (user_id, friend_id),
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+        FOREIGN KEY (friend_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS moments (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        text TEXT NOT NULL DEFAULT '',
+        media_content BLOB,
+        media_mime TEXT,
+        media_name TEXT,
+        audience TEXT NOT NULL DEFAULT 'FRIENDS',
+        created_at BIGINT NOT NULL,
+        expires_at BIGINT NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS moment_reactions (
+        moment_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        emoji TEXT NOT NULL,
+        created_at BIGINT NOT NULL,
+        PRIMARY KEY (moment_id, user_id),
+        FOREIGN KEY (moment_id) REFERENCES moments(id) ON DELETE CASCADE,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+
       CREATE TABLE IF NOT EXISTS rooms (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -634,8 +753,52 @@ export async function initDb(): Promise<void> {
         is_deleted INTEGER NOT NULL DEFAULT 0,
         is_pinned INTEGER NOT NULL DEFAULT 0,
         is_spoiler INTEGER NOT NULL DEFAULT 0,
+        notification_mode TEXT NOT NULL DEFAULT 'NORMAL',
         meta TEXT,
         FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS view_once_media (
+        id TEXT PRIMARY KEY,
+        room_id TEXT NOT NULL,
+        sender_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        content BLOB NOT NULL,
+        created_at BIGINT NOT NULL,
+        expires_at BIGINT NOT NULL,
+        FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE,
+        FOREIGN KEY (sender_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS view_once_media_recipients (
+        media_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        viewed_at BIGINT,
+        PRIMARY KEY (media_id, user_id),
+        FOREIGN KEY (media_id) REFERENCES view_once_media(id) ON DELETE CASCADE,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS scheduled_messages (
+        id TEXT PRIMARY KEY,
+        room_id TEXT NOT NULL,
+        sender_id TEXT NOT NULL,
+        sender_name TEXT NOT NULL,
+        sender_username TEXT NOT NULL DEFAULT '',
+        message_id TEXT NOT NULL UNIQUE,
+        content TEXT NOT NULL,
+        reply_to TEXT,
+        expires_in_sec INTEGER,
+        is_spoiler INTEGER NOT NULL DEFAULT 0,
+        send_at BIGINT,
+        send_when_online_user_id TEXT,
+        status TEXT NOT NULL DEFAULT 'PENDING',
+        claim_at BIGINT,
+        created_at BIGINT NOT NULL,
+        FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE,
+        FOREIGN KEY (sender_id) REFERENCES users(id) ON DELETE CASCADE
       );
 
       CREATE TABLE IF NOT EXISTS push_subscriptions (
@@ -713,6 +876,13 @@ export async function initDb(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_friendships_user_a ON friendships(user_a_id, status);
       CREATE INDEX IF NOT EXISTS idx_friendships_user_b ON friendships(user_b_id, status);
       CREATE INDEX IF NOT EXISTS idx_messages_room_time ON messages(room_id, timestamp);
+      CREATE INDEX IF NOT EXISTS idx_moments_expiry ON moments(expires_at);
+      CREATE INDEX IF NOT EXISTS idx_moments_owner_expiry ON moments(user_id, expires_at);
+      CREATE INDEX IF NOT EXISTS idx_moment_reactions_moment ON moment_reactions(moment_id);
+      CREATE INDEX IF NOT EXISTS idx_view_once_media_expiry ON view_once_media(expires_at);
+      CREATE INDEX IF NOT EXISTS idx_view_once_recipients_user ON view_once_media_recipients(user_id, viewed_at);
+      CREATE INDEX IF NOT EXISTS idx_scheduled_messages_due ON scheduled_messages(status, send_at);
+      CREATE INDEX IF NOT EXISTS idx_scheduled_messages_online ON scheduled_messages(status, send_when_online_user_id);
       CREATE INDEX IF NOT EXISTS idx_room_members_user ON room_members(user_id);
       CREATE INDEX IF NOT EXISTS idx_user_room_prefs_user ON user_room_prefs(user_id);
       CREATE INDEX IF NOT EXISTS idx_room_read_receipts_room ON room_read_receipts(room_id);
@@ -819,6 +989,9 @@ export async function initDb(): Promise<void> {
     }
     if (!messageCols.some((c) => c.name === 'meta')) {
       sqliteDb.exec('ALTER TABLE messages ADD COLUMN meta TEXT');
+    }
+    if (!messageCols.some((c) => c.name === 'notification_mode')) {
+      sqliteDb.exec("ALTER TABLE messages ADD COLUMN notification_mode TEXT NOT NULL DEFAULT 'NORMAL'");
     }
     sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_messages_expires ON messages(expires_at)');
   })();
@@ -1127,6 +1300,10 @@ function mapMessageRow(row: any): Message {
     isDeleted: Boolean(row.is_deleted),
     isPinned: Boolean(row.is_pinned),
     isSpoiler: Boolean(row.is_spoiler),
+    notificationMode:
+      row.notification_mode === 'SILENT' || row.notification_mode === 'URGENT'
+        ? row.notification_mode
+        : undefined,
     meta,
   };
 }
@@ -1689,6 +1866,321 @@ export async function listFriends(userId: string): Promise<FriendLists> {
     incomingRequests: incomingRows.map(mapFriendRequestSummaryRow),
     outgoingRequests: outgoingRows.map(mapFriendRequestSummaryRow),
   };
+}
+
+const MOMENT_AUDIENCES = new Set<MomentAudience>(['FRIENDS', 'CLOSE_FRIENDS']);
+export const MOMENT_REACTION_EMOJIS = ['❤️', '😂', '😮', '🙌', '🔥'] as const;
+export const MAX_ACTIVE_MOMENTS = 10;
+
+export async function listCloseFriends(userId: string): Promise<string[]> {
+  await initDb();
+  const rows = await getDefaultExecutor().all<{ friend_id: string }>(
+    `SELECT cf.friend_id FROM close_friends cf
+     INNER JOIN friendships f
+       ON f.status = 'ACCEPTED'
+       AND ((f.user_a_id = cf.user_id AND f.user_b_id = cf.friend_id)
+         OR (f.user_a_id = cf.friend_id AND f.user_b_id = cf.user_id))
+     WHERE cf.user_id = ? ORDER BY cf.created_at ASC`,
+    [userId]
+  );
+  return rows.map((row) => row.friend_id);
+}
+
+export async function updateCloseFriends(userId: string, friendIds: string[]): Promise<boolean> {
+  const uniqueIds = [...new Set(friendIds.filter((id) => typeof id === 'string' && id !== userId))];
+  if (uniqueIds.length > 100) return false;
+
+  return withTransaction(async (exec) => {
+    for (const friendId of uniqueIds) {
+      const friendship = await exec.get(
+        `SELECT 1 FROM friendships
+         WHERE status = 'ACCEPTED'
+           AND ((user_a_id = ? AND user_b_id = ?) OR (user_a_id = ? AND user_b_id = ?))`,
+        [userId, friendId, friendId, userId]
+      );
+      if (!friendship) return false;
+    }
+
+    await exec.run('DELETE FROM close_friends WHERE user_id = ?', [userId]);
+    const now = Date.now();
+    for (const friendId of uniqueIds) {
+      await exec.run(
+        'INSERT INTO close_friends (user_id, friend_id, created_at) VALUES (?, ?, ?)',
+        [userId, friendId, now]
+      );
+    }
+    return true;
+  });
+}
+
+export async function createMoment(params: {
+  userId: string;
+  text: string;
+  audience: MomentAudience;
+  media?: { content: Buffer; mimeType: string; name: string };
+}): Promise<Moment | null> {
+  const text = params.text.trim();
+  if (
+    text.length > 500 ||
+    (!text && !params.media) ||
+    !MOMENT_AUDIENCES.has(params.audience) ||
+    (params.media &&
+      (params.media.content.length === 0 ||
+        params.media.content.length > 10 * 1024 * 1024 ||
+        !['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(params.media.mimeType)))
+  ) {
+    return null;
+  }
+
+  const id = crypto.randomUUID();
+  const now = Date.now();
+  const expiresAt = now + 24 * 60 * 60 * 1000;
+  return withTransaction(async (exec) => {
+    const userSql = pgPool
+      ? 'SELECT is_anonymous FROM users WHERE id = ? FOR UPDATE'
+      : 'SELECT is_anonymous FROM users WHERE id = ?';
+    const user = await exec.get<{ is_anonymous: number }>(
+      userSql,
+      [params.userId]
+    );
+    if (!user || user.is_anonymous) return null;
+    const activeCount = await exec.get<{ count: number | string }>(
+      'SELECT COUNT(*) AS count FROM moments WHERE user_id = ? AND expires_at > ?',
+      [params.userId, now]
+    );
+    if (Number(activeCount?.count || 0) >= MAX_ACTIVE_MOMENTS) return null;
+    if (params.audience === 'CLOSE_FRIENDS') {
+      const closeFriend = await exec.get(
+        `SELECT 1 FROM close_friends cf
+         INNER JOIN friendships f
+           ON f.status = 'ACCEPTED'
+           AND ((f.user_a_id = cf.user_id AND f.user_b_id = cf.friend_id)
+             OR (f.user_a_id = cf.friend_id AND f.user_b_id = cf.user_id))
+         WHERE cf.user_id = ? LIMIT 1`,
+        [params.userId]
+      );
+      if (!closeFriend) return null;
+    }
+    await exec.run(
+      `INSERT INTO moments
+       (id, user_id, text, media_content, media_mime, media_name, audience, created_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        params.userId,
+        text,
+        params.media?.content || null,
+        params.media?.mimeType || null,
+        params.media?.name || null,
+        params.audience,
+        now,
+        expiresAt,
+      ]
+    );
+    const userRow = await exec.get(
+      'SELECT name, username, avatar_url FROM users WHERE id = ?',
+      [params.userId]
+    );
+    return {
+      id,
+      userId: params.userId,
+      userName: userRow?.name || '',
+      username: userRow?.username || undefined,
+      avatarUrl: userRow?.avatar_url || undefined,
+      text,
+      mediaUrl: params.media ? `/api/moments/${encodeURIComponent(id)}/media` : undefined,
+      mediaType: params.media?.mimeType || undefined,
+      mediaName: params.media?.name || undefined,
+      audience: params.audience,
+      createdAt: now,
+      expiresAt,
+      reactions: {},
+    };
+  });
+}
+
+export async function listMoments(userId: string, now = Date.now()): Promise<Moment[]> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const rows = await exec.all<any>(
+    `SELECT m.id, m.user_id, u.name AS user_name, u.username, u.avatar_url,
+            m.text, m.media_mime, m.media_name, m.audience, m.created_at, m.expires_at,
+            (SELECT emoji FROM moment_reactions mr
+             WHERE mr.moment_id = m.id AND mr.user_id = ? LIMIT 1) AS my_reaction
+     FROM moments m
+     INNER JOIN users u ON u.id = m.user_id
+     WHERE m.expires_at > ?
+       AND (
+         m.user_id = ?
+         OR EXISTS (
+           SELECT 1 FROM friendships f
+           WHERE f.status = 'ACCEPTED'
+             AND ((f.user_a_id = m.user_id AND f.user_b_id = ?)
+               OR (f.user_a_id = ? AND f.user_b_id = m.user_id))
+             AND (
+               m.audience = 'FRIENDS'
+               OR EXISTS (
+                 SELECT 1 FROM close_friends cf
+                 WHERE cf.user_id = m.user_id AND cf.friend_id = ?
+               )
+             )
+         )
+       )
+     ORDER BY m.created_at DESC
+     LIMIT 200`,
+    [userId, now, userId, userId, userId, userId]
+  );
+  if (rows.length === 0) return [];
+
+  const momentIds = rows.map((row) => row.id);
+  const placeholders = momentIds.map(() => '?').join(', ');
+  const reactionRows = await exec.all<{ moment_id: string; emoji: string }>(
+    `SELECT moment_id, emoji FROM moment_reactions WHERE moment_id IN (${placeholders})`,
+    momentIds
+  );
+  const reactions = new Map<string, Record<string, number>>();
+  for (const row of reactionRows) {
+    const current = reactions.get(row.moment_id) || {};
+    current[row.emoji] = (current[row.emoji] || 0) + 1;
+    reactions.set(row.moment_id, current);
+  }
+  return rows.map((row) => ({
+    id: row.id,
+    userId: row.user_id,
+    userName: row.user_name || '',
+    username: row.username || undefined,
+    avatarUrl: row.avatar_url || undefined,
+    text: row.text || '',
+    mediaUrl: row.media_mime ? `/api/moments/${encodeURIComponent(row.id)}/media` : undefined,
+    mediaType: row.media_mime || undefined,
+    mediaName: row.media_name || undefined,
+    audience: row.audience === 'CLOSE_FRIENDS' ? 'CLOSE_FRIENDS' : 'FRIENDS',
+    createdAt: Number(row.created_at),
+    expiresAt: Number(row.expires_at),
+    reactions: reactions.get(row.id) || {},
+    myReaction: row.my_reaction || undefined,
+  }));
+}
+
+export async function countActiveMoments(userId: string, now = Date.now()): Promise<number> {
+  await initDb();
+  const result = await getDefaultExecutor().get<{ count: number | string }>(
+    'SELECT COUNT(*) AS count FROM moments WHERE user_id = ? AND expires_at > ?',
+    [userId, now]
+  );
+  return Number(result?.count || 0);
+}
+
+async function canViewMoment(exec: SqlExecutor, momentId: string, userId: string, now: number): Promise<boolean> {
+  const row = await exec.get(
+    `SELECT 1 FROM moments m
+     WHERE m.id = ? AND m.expires_at > ?
+       AND (
+         m.user_id = ?
+         OR EXISTS (
+           SELECT 1 FROM friendships f
+           WHERE f.status = 'ACCEPTED'
+             AND ((f.user_a_id = m.user_id AND f.user_b_id = ?)
+               OR (f.user_a_id = ? AND f.user_b_id = m.user_id))
+             AND (
+               m.audience = 'FRIENDS'
+               OR EXISTS (
+                 SELECT 1 FROM close_friends cf
+                 WHERE cf.user_id = m.user_id AND cf.friend_id = ?
+               )
+             )
+         )
+       )`,
+    [momentId, now, userId, userId, userId, userId]
+  );
+  return Boolean(row);
+}
+
+export async function getMomentMedia(
+  momentId: string,
+  userId: string,
+  now = Date.now()
+): Promise<{ content: Buffer; mimeType: string; name: string } | null> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const row = await exec.get<{ media_content: Buffer; media_mime: string; media_name: string }>(
+    `SELECT m.media_content, m.media_mime, m.media_name FROM moments m
+     WHERE m.id = ? AND m.expires_at > ? AND m.media_content IS NOT NULL
+       AND (
+         m.user_id = ?
+         OR EXISTS (
+           SELECT 1 FROM friendships f
+           WHERE f.status = 'ACCEPTED'
+             AND ((f.user_a_id = m.user_id AND f.user_b_id = ?)
+               OR (f.user_a_id = ? AND f.user_b_id = m.user_id))
+             AND (
+               m.audience = 'FRIENDS'
+               OR EXISTS (
+                 SELECT 1 FROM close_friends cf
+                 WHERE cf.user_id = m.user_id AND cf.friend_id = ?
+               )
+             )
+         )
+       )`,
+    [momentId, now, userId, userId, userId, userId]
+  );
+  if (!row) return null;
+  return {
+    content: Buffer.isBuffer(row.media_content)
+      ? row.media_content
+      : Buffer.from(row.media_content),
+    mimeType: row.media_mime,
+    name: row.media_name,
+  };
+}
+
+export async function toggleMomentReaction(
+  momentId: string,
+  userId: string,
+  emoji: string
+): Promise<boolean> {
+  if (!(MOMENT_REACTION_EMOJIS as readonly string[]).includes(emoji)) return false;
+  return withTransaction(async (exec) => {
+    const selectSql = pgPool
+      ? `SELECT id FROM moments WHERE id = ? FOR UPDATE`
+      : 'SELECT id FROM moments WHERE id = ?';
+    const moment = await exec.get(selectSql, [momentId]);
+    if (!moment || !(await canViewMoment(exec, momentId, userId, Date.now()))) return false;
+    const existing = await exec.get<{ emoji: string }>(
+      'SELECT emoji FROM moment_reactions WHERE moment_id = ? AND user_id = ?',
+      [momentId, userId]
+    );
+    if (existing?.emoji === emoji) {
+      await exec.run('DELETE FROM moment_reactions WHERE moment_id = ? AND user_id = ?', [
+        momentId,
+        userId,
+      ]);
+    } else {
+      await exec.run(
+        `INSERT INTO moment_reactions (moment_id, user_id, emoji, created_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT (moment_id, user_id)
+         DO UPDATE SET emoji = excluded.emoji, created_at = excluded.created_at`,
+        [momentId, userId, emoji, Date.now()]
+      );
+    }
+    return true;
+  });
+}
+
+export async function deleteMoment(momentId: string, userId: string): Promise<boolean> {
+  await initDb();
+  const result = await getDefaultExecutor().run(
+    'DELETE FROM moments WHERE id = ? AND user_id = ?',
+    [momentId, userId]
+  );
+  return result.changes === 1;
+}
+
+export async function purgeExpiredMoments(now = Date.now()): Promise<number> {
+  await initDb();
+  const result = await getDefaultExecutor().run('DELETE FROM moments WHERE expires_at <= ?', [now]);
+  return result.changes;
 }
 
 export async function sendFriendRequest(
@@ -3194,6 +3686,7 @@ export async function createMessage(params: {
   isBot?: boolean;
   botType?: string;
   isSpoiler?: boolean;
+  notificationMode?: 'SILENT' | 'URGENT';
   meta?: MessageMeta | null;
 }): Promise<Message | null> {
   await initDb();
@@ -3220,6 +3713,21 @@ export async function createMessage(params: {
   if (!room) return null;
 
   const safeType = params.type && VALID_MSG_TYPES.has(params.type) ? params.type : 'TEXT';
+  const viewOnceId = params.meta?.file?.viewOnceId;
+  if (viewOnceId) {
+    if (
+      !['IMAGE', 'VIDEO', 'AUDIO'].includes(safeType) ||
+      params.meta?.file?.url !== `/api/view-once-media/${encodeURIComponent(viewOnceId)}`
+    ) {
+      return null;
+    }
+    const storedMedia = await exec.get(
+      `SELECT 1 FROM view_once_media
+       WHERE id = ? AND room_id = ? AND sender_id = ? AND expires_at > ?`,
+      [viewOnceId, cleanRoomId, params.senderId, Date.now()]
+    );
+    if (!storedMedia) return null;
+  }
   const now = Date.now();
   const requestedExpiresAt =
     typeof params.expiresAt === 'number' && Number.isFinite(params.expiresAt) && params.expiresAt > now
@@ -3234,8 +3742,10 @@ export async function createMessage(params: {
 
   await exec.run(
     `INSERT INTO messages (
-       id, room_id, sender_id, sender_name, sender_username, content, timestamp, expires_at, type, status, is_bot, bot_type, reactions, reply_to, is_edited, is_deleted, is_pinned, is_spoiler, meta
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'SENT', ?, ?, '{}', ?, 0, 0, 0, ?, ?)`,
+       id, room_id, sender_id, sender_name, sender_username, content, timestamp, expires_at, type,
+       status, is_bot, bot_type, reactions, reply_to, is_edited, is_deleted, is_pinned,
+       is_spoiler, meta, notification_mode
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'SENT', ?, ?, '{}', ?, 0, 0, 0, ?, ?, ?)`,
     [
       msgId,
       cleanRoomId,
@@ -3251,11 +3761,348 @@ export async function createMessage(params: {
       params.replyTo || null,
       safeSpoiler,
       serializedMeta,
+      params.notificationMode === 'SILENT' || params.notificationMode === 'URGENT'
+        ? params.notificationMode
+        : 'NORMAL',
     ]
   );
 
   const row = await exec.get('SELECT * FROM messages WHERE id = ?', [msgId]);
   return mapMessageRow(row);
+}
+
+export async function storeViewOnceMedia(params: {
+  roomId: string;
+  senderId: string;
+  name: string;
+  mimeType: string;
+  content: Buffer;
+}): Promise<{ id: string; name: string; mimeType: string; size: number } | null> {
+  const cleanRoomId = params.roomId.trim().toUpperCase();
+  const mimeType = params.mimeType.split(';')[0].trim().toLowerCase();
+  if (
+    params.content.length === 0 ||
+    params.content.length > 10 * 1024 * 1024 ||
+    !/^(image|video|audio)\//.test(mimeType) ||
+    mimeType === 'image/svg+xml'
+  ) {
+    return null;
+  }
+
+  return withTransaction(async (exec) => {
+    const member = await exec.get(
+      'SELECT 1 FROM room_members WHERE room_id = ? AND user_id = ?',
+      [cleanRoomId, params.senderId]
+    );
+    if (!member) return null;
+    const room = await exec.get<{ expires_at: number | string | null }>(
+      'SELECT expires_at FROM rooms WHERE id = ?',
+      [cleanRoomId]
+    );
+    if (!room) return null;
+
+    const recipients = await exec.all<{ user_id: string }>(
+      'SELECT user_id FROM room_members WHERE room_id = ? AND user_id <> ?',
+      [cleanRoomId, params.senderId]
+    );
+    if (recipients.length === 0) return null;
+
+    const now = Date.now();
+    const roomExpiresAt = Number(room.expires_at || 0);
+    if (roomExpiresAt > 0 && roomExpiresAt <= now) return null;
+    const expiresAt = Math.min(
+      now + 48 * 60 * 60 * 1000,
+      roomExpiresAt > now ? roomExpiresAt : now + 48 * 60 * 60 * 1000
+    );
+    const id = crypto.randomUUID();
+    const name = params.name.replace(/["\\\r\n]/g, '_').slice(0, 120) || 'View-once media';
+    await exec.run(
+      `INSERT INTO view_once_media
+       (id, room_id, sender_id, name, mime_type, size, content, created_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        cleanRoomId,
+        params.senderId,
+        name,
+        mimeType,
+        params.content.length,
+        params.content,
+        now,
+        expiresAt,
+      ]
+    );
+    for (const recipient of recipients) {
+      await exec.run(
+        'INSERT INTO view_once_media_recipients (media_id, user_id, viewed_at) VALUES (?, ?, NULL)',
+        [id, recipient.user_id]
+      );
+    }
+    return { id, name, mimeType, size: params.content.length };
+  });
+}
+
+export async function consumeViewOnceMedia(
+  mediaId: string,
+  userId: string,
+  now = Date.now()
+): Promise<{ content: Buffer; name: string; mimeType: string } | null> {
+  return withTransaction(async (exec) => {
+    const row = await exec.get<{
+      id: string;
+      room_id: string;
+      content: Buffer;
+      name: string;
+      mime_type: string;
+    }>(
+      `SELECT media.id, media.room_id, media.content, media.name, media.mime_type
+       FROM view_once_media media
+       INNER JOIN view_once_media_recipients recipient
+         ON recipient.media_id = media.id AND recipient.user_id = ?
+       INNER JOIN room_members member
+         ON member.room_id = media.room_id AND member.user_id = recipient.user_id
+       WHERE media.id = ? AND media.expires_at > ? AND recipient.viewed_at IS NULL`,
+      [userId, mediaId, now]
+    );
+    if (!row) return null;
+
+    const viewed = await exec.run(
+      `UPDATE view_once_media_recipients SET viewed_at = ?
+       WHERE media_id = ? AND user_id = ? AND viewed_at IS NULL`,
+      [now, mediaId, userId]
+    );
+    if (viewed.changes !== 1) return null;
+
+    const pending = await exec.get<{ remaining: number | string }>(
+      'SELECT COUNT(*) AS remaining FROM view_once_media_recipients WHERE media_id = ? AND viewed_at IS NULL',
+      [mediaId]
+    );
+    if (Number(pending?.remaining || 0) === 0) {
+      await exec.run('DELETE FROM view_once_media WHERE id = ?', [mediaId]);
+    }
+
+    return {
+      content: Buffer.isBuffer(row.content) ? row.content : Buffer.from(row.content),
+      name: row.name,
+      mimeType: row.mime_type,
+    };
+  });
+}
+
+export async function purgeExpiredViewOnceMedia(now = Date.now()): Promise<number> {
+  await initDb();
+  const result = await getDefaultExecutor().run(
+    'DELETE FROM view_once_media WHERE expires_at <= ?',
+    [now]
+  );
+  return result.changes;
+}
+
+function mapScheduledMessageRow(row: any): ScheduledMessage {
+  const sendAt = row.send_at === null || row.send_at === undefined ? undefined : Number(row.send_at);
+  return {
+    id: String(row.id),
+    roomId: String(row.room_id),
+    messageId: String(row.message_id),
+    content: String(row.content),
+    createdAt: Number(row.created_at),
+    sendAt,
+    sendWhenOnlineUserId: row.send_when_online_user_id || undefined,
+    status: row.status === 'SENDING' ? 'SENDING' : 'PENDING',
+  };
+}
+
+export async function createScheduledMessage(params: {
+  roomId: string;
+  senderId: string;
+  senderName: string;
+  senderUsername?: string;
+  content: string;
+  replyTo?: string;
+  expiresInSec?: number;
+  isSpoiler?: boolean;
+  sendAt?: number;
+  sendWhenOnlineUserId?: string;
+}): Promise<ScheduledMessage | null> {
+  const cleanRoomId = params.roomId.trim().toUpperCase();
+  return withTransaction(async (exec) => {
+    const member = await exec.get(
+      'SELECT 1 FROM room_members WHERE room_id = ? AND user_id = ?',
+      [cleanRoomId, params.senderId]
+    );
+    if (!member) return null;
+
+    const room = await exec.get<{
+      is_direct: number;
+      direct_user_a: string | null;
+      direct_user_b: string | null;
+      expires_at: number | string | null;
+    }>('SELECT is_direct, direct_user_a, direct_user_b, expires_at FROM rooms WHERE id = ?', [
+      cleanRoomId,
+    ]);
+    if (!room) return null;
+
+    let targetUserId: string | null = null;
+    if (params.sendWhenOnlineUserId) {
+      if (!room.is_direct) return null;
+      targetUserId =
+        room.direct_user_a === params.senderId ? room.direct_user_b : room.direct_user_a;
+      if (!targetUserId || targetUserId !== params.sendWhenOnlineUserId) return null;
+    }
+
+    if (
+      params.sendAt &&
+      room.expires_at !== null &&
+      room.expires_at !== undefined &&
+      Number(room.expires_at) > 0 &&
+      params.sendAt >= Number(room.expires_at)
+    ) {
+      return null;
+    }
+
+    const now = Date.now();
+    const id = crypto.randomUUID();
+    const messageId = crypto.randomUUID();
+    await exec.run(
+      `INSERT INTO scheduled_messages (
+        id, room_id, sender_id, sender_name, sender_username, message_id, content,
+        reply_to, expires_in_sec, is_spoiler, send_at, send_when_online_user_id,
+        status, claim_at, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', NULL, ?)`,
+      [
+        id,
+        cleanRoomId,
+        params.senderId,
+        params.senderName,
+        params.senderUsername || '',
+        messageId,
+        params.content,
+        params.replyTo || null,
+        params.expiresInSec || null,
+        params.isSpoiler ? 1 : 0,
+        params.sendAt || null,
+        targetUserId,
+        now,
+      ]
+    );
+    const row = await exec.get('SELECT * FROM scheduled_messages WHERE id = ?', [id]);
+    return row ? mapScheduledMessageRow(row) : null;
+  });
+}
+
+export async function listScheduledMessages(
+  roomId: string,
+  senderId: string
+): Promise<ScheduledMessage[] | null> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const cleanRoomId = roomId.trim().toUpperCase();
+  const member = await exec.get(
+    'SELECT 1 FROM room_members WHERE room_id = ? AND user_id = ?',
+    [cleanRoomId, senderId]
+  );
+  if (!member) return null;
+  const rows = await exec.all(
+    `SELECT * FROM scheduled_messages
+     WHERE room_id = ? AND sender_id = ? AND status IN ('PENDING', 'SENDING')
+     ORDER BY COALESCE(send_at, created_at), created_at`,
+    [cleanRoomId, senderId]
+  );
+  return rows.map(mapScheduledMessageRow);
+}
+
+export async function cancelScheduledMessage(
+  roomId: string,
+  scheduledId: string,
+  senderId: string
+): Promise<boolean> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const result = await exec.run(
+    `UPDATE scheduled_messages SET status = 'CANCELLED', claim_at = NULL
+     WHERE id = ? AND room_id = ? AND sender_id = ? AND status = 'PENDING'`,
+    [scheduledId, roomId.trim().toUpperCase(), senderId]
+  );
+  return result.changes > 0;
+}
+
+export async function claimScheduledMessages(
+  now: number,
+  onlineUserIds: string[]
+): Promise<Array<ScheduledMessage & {
+  senderId: string;
+  senderName: string;
+  senderUsername: string;
+  replyTo?: string;
+  expiresInSec?: number;
+  isSpoiler: boolean;
+}>> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  await exec.run(
+    `UPDATE scheduled_messages SET status = 'PENDING', claim_at = NULL
+     WHERE status = 'SENDING' AND claim_at < ?`,
+    [now - 120_000]
+  );
+
+  const onlineClause = onlineUserIds.length
+    ? ` OR send_when_online_user_id IN (${onlineUserIds.map(() => '?').join(', ')})`
+    : '';
+  const criteria = `(send_at IS NOT NULL AND send_at <= ?${onlineClause})`;
+  const params: unknown[] = [now, ...onlineUserIds];
+  const candidates = await exec.all(
+    `SELECT * FROM scheduled_messages
+     WHERE status = 'PENDING' AND ${criteria}
+     ORDER BY COALESCE(send_at, created_at), created_at LIMIT 50`,
+    params
+  );
+  const claimed = [];
+  for (const row of candidates) {
+    const result = await exec.run(
+      `UPDATE scheduled_messages SET status = 'SENDING', claim_at = ?
+       WHERE id = ? AND status = 'PENDING' AND ${criteria}`,
+      [now, row.id, ...params]
+    );
+    if (result.changes > 0) {
+      claimed.push({
+        ...mapScheduledMessageRow({ ...row, status: 'SENDING' }),
+        senderId: String(row.sender_id),
+        senderName: String(row.sender_name),
+        senderUsername: String(row.sender_username || ''),
+        replyTo: row.reply_to || undefined,
+        expiresInSec: row.expires_in_sec ? Number(row.expires_in_sec) : undefined,
+        isSpoiler: Boolean(row.is_spoiler),
+      });
+    }
+  }
+  return claimed;
+}
+
+export async function completeScheduledMessage(scheduledId: string): Promise<void> {
+  await initDb();
+  await getDefaultExecutor().run(
+    `UPDATE scheduled_messages SET status = 'SENT', claim_at = NULL
+     WHERE id = ? AND status = 'SENDING'`,
+    [scheduledId]
+  );
+}
+
+export async function retryScheduledMessage(scheduledId: string): Promise<void> {
+  await initDb();
+  await getDefaultExecutor().run(
+    `UPDATE scheduled_messages SET status = 'PENDING', claim_at = NULL
+     WHERE id = ? AND status = 'SENDING'`,
+    [scheduledId]
+  );
+}
+
+export async function failScheduledMessage(scheduledId: string): Promise<void> {
+  await initDb();
+  await getDefaultExecutor().run(
+    `UPDATE scheduled_messages SET status = 'FAILED', claim_at = NULL
+     WHERE id = ? AND status = 'SENDING'`,
+    [scheduledId]
+  );
 }
 
 export async function updateMessageMeta(
@@ -3322,6 +4169,7 @@ export async function forwardMessageToRoom(
       originalMeta = null;
     }
   }
+  if (originalMeta?.file?.viewOnceId) return null;
 
   // Server cannot re-encrypt E2EE envelopes for another room; client must decrypt and send freshly.
   if (

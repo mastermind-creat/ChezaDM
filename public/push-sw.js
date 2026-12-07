@@ -30,9 +30,14 @@ self.addEventListener('push', (event) => {
       : roomId
         ? `chezadm-room-${roomId}`
         : 'chezadm-message',
-    renotify: true,
-    requireInteraction: isCallAlert,
-    vibrate: isCallAlert ? [300, 150, 300, 150, 300] : undefined,
+    renotify: !payload.silent || payload.urgent === true || isCallAlert,
+    requireInteraction: isCallAlert || payload.urgent === true,
+    silent: payload.silent === true,
+    vibrate: isCallAlert
+      ? [300, 150, 300, 150, 300]
+      : payload.urgent === true
+        ? [180, 90, 180]
+        : undefined,
     data: {
       roomId,
       messageId,

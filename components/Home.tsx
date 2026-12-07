@@ -57,6 +57,7 @@ import { AvatarWithRings, getExpiryStatus } from './AvatarWithRings';
 import { ChatListRow } from './ChatListRow';
 import { ChatPeekOverlay } from './ChatPeekOverlay';
 import { TipModal, TipTarget } from './TipModal';
+import { MomentsBar } from './MomentsBar';
 import { getDefaultAvatarUrl, resolveAvatarUrl } from '../utils/avatar';
 import { formatLastSeen } from '../utils/presence';
 import { triggerHaptic } from '../utils/haptics';
@@ -1462,6 +1463,7 @@ export const Home: React.FC = () => {
           {/* TAB 1: CHATS */}
           {activeTab === 'main' && (
             <div>
+              <MomentsBar />
               {/* Rounded Search Bar + Filter Chips (scrolls naturally with the list to avoid scroll-clamp flicker) */}
               <div
                 className={`px-3 sm:px-4 pt-2.5 pb-2 border-b ${t.border} ${t.card} space-y-2 ${
