@@ -149,6 +149,10 @@ interface AppContextType {
   toggleStarMessage: (roomId: string, messageId: string) => Promise<boolean>;
   draftsByRoom: Record<string, string>;
   setRoomDraft: (roomId: string, text: string) => void;
+  welcomeUser: { name: string; username?: string; avatarUrl?: string } | null;
+  dismissWelcome: () => void;
+  requestedHomeTab: 'main' | 'friends' | null;
+  requestHomeTab: (tab: 'main' | 'friends' | null) => void;
   messages: Message[];
   resources: RoomResource[];
   registerAccount: (input: RegisterAccountInput) => Promise<void>;
@@ -359,6 +363,12 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const [communityLoading, setCommunityLoading] = useState(false);
   const [starredMessages, setStarredMessages] = useState<StarredMessageItem[]>([]);
   const [draftsByRoom, setDraftsByRoom] = useState<Record<string, string>>({});
+  const [welcomeUser, setWelcomeUser] = useState<{
+    name: string;
+    username?: string;
+    avatarUrl?: string;
+  } | null>(null);
+  const [requestedHomeTab, setRequestedHomeTab] = useState<'main' | 'friends' | null>(null);
   const [broadcastRooms, setBroadcastRooms] = useState<Room[]>([]);
   const [joinRequests, setJoinRequests] = useState<RoomJoinRequest[]>([]);
   const [pendingPermissionRoom, setPendingPermissionRoom] = useState<PendingPermissionState | null>(null);
@@ -2405,6 +2415,11 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       setCurrentUser(data.user);
       if (data.theme) setTheme(data.theme);
       if (typeof data.chatBg === 'string') setChatBgState(data.chatBg);
+      setWelcomeUser({
+        name: data.user.name,
+        username: data.user.username,
+        avatarUrl: data.user.avatarUrl,
+      });
       await fetchRecentRooms(data.token || null);
       notify({
         kind: 'success',
@@ -2543,6 +2558,8 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     lastCommunityQueryRef.current = '';
     setStarredMessages([]);
     setDraftsByRoom({});
+    setWelcomeUser(null);
+    setRequestedHomeTab(null);
     setBroadcastRooms([]);
     setJoinRequests([]);
     setPendingPermissionRoom(null);
@@ -3995,6 +4012,14 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     };
   }, []);
 
+  const dismissWelcome = useCallback(() => {
+    setWelcomeUser(null);
+  }, []);
+
+  const requestHomeTab = useCallback((tab: 'main' | 'friends' | null) => {
+    setRequestedHomeTab(tab);
+  }, []);
+
   const starredMessageIds = useMemo(
     () => new Set(starredMessages.map((item) => item.messageId)),
     [starredMessages]
@@ -4047,6 +4072,10 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         toggleStarMessage,
         draftsByRoom,
         setRoomDraft,
+        welcomeUser,
+        dismissWelcome,
+        requestedHomeTab,
+        requestHomeTab,
         readReceipts,
         roomMembers,
         markRoomRead,

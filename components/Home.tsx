@@ -148,6 +148,8 @@ export const Home: React.FC = () => {
     fetchPeekMessages,
     quickReplyToRoom,
     initializeTip,
+    requestedHomeTab,
+    requestHomeTab,
     isConnecting,
     connectionError,
     theme,
@@ -276,6 +278,13 @@ export const Home: React.FC = () => {
   }, [activeTab, friendsSubTab, peopleSearchQuery, currentUser?.id, currentUser?.isAnonymous, fetchCommunityUsers]);
 
   useEffect(() => {
+    if (!requestedHomeTab) return;
+    setActiveTab(requestedHomeTab);
+    if (requestedHomeTab === 'friends') setFriendsSubTab('all');
+    requestHomeTab(null);
+  }, [requestedHomeTab, requestHomeTab]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (tipTarget) setTipTarget(null);
@@ -353,6 +362,25 @@ export const Home: React.FC = () => {
         return bTs - aTs;
       });
   }, [recentRooms, searchQuery, chatFilter, unreadByRoom, nowTick]);
+
+  const unreadChatCount = useMemo(
+    () =>
+      recentRooms.reduce((sum, room) => {
+        const count = unreadByRoom[room.id] ?? room.unreadCount ?? 0;
+        return count > 0 ? sum + 1 : sum;
+      }, 0),
+    [recentRooms, unreadByRoom]
+  );
+
+  const expiringSoonCount = useMemo(
+    () =>
+      recentRooms.filter((room) => {
+        if (room.isBroadcast) return false;
+        const exp = getExpiryStatus(room.expiresAt, nowTick);
+        return exp.remainingMs <= 12 * 60 * 60 * 1000;
+      }).length,
+    [recentRooms, nowTick]
+  );
 
   const t = THEMES[theme];
 
@@ -939,25 +967,6 @@ export const Home: React.FC = () => {
       accent: 'bg-rose-500/15 text-rose-500',
     },
   ];
-
-  const unreadChatCount = useMemo(
-    () =>
-      recentRooms.reduce((sum, room) => {
-        const count = unreadByRoom[room.id] ?? room.unreadCount ?? 0;
-        return count > 0 ? sum + 1 : sum;
-      }, 0),
-    [recentRooms, unreadByRoom]
-  );
-
-  const expiringSoonCount = useMemo(
-    () =>
-      recentRooms.filter((room) => {
-        if (room.isBroadcast) return false;
-        const exp = getExpiryStatus(room.expiresAt, nowTick);
-        return exp.remainingMs <= 12 * 60 * 60 * 1000;
-      }).length,
-    [recentRooms, nowTick]
-  );
 
   const sidebarActions = [
     {

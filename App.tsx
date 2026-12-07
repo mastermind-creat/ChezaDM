@@ -9,6 +9,7 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { AppUpdateBanner } from './components/AppUpdateBanner';
 import { AndroidAppUpdateBanner } from './components/AndroidAppUpdateBanner';
 import { ChangelogModal } from './components/ChangelogModal';
+import { WelcomeOverlay } from './components/WelcomeOverlay';
 import { CallModal } from './components/CallModal';
 import { AppProvider, useApp } from './context/AppContext';
 import { NotificationProvider, useNotifications } from './context/NotificationContext';
@@ -232,6 +233,7 @@ const App = () => {
             <AppUpdateBanner />
             <AndroidAppUpdateBanner />
             <ChangelogModal />
+            <WelcomeOverlay />
             <IncomingCallBanner />
             <CallModal />
             <ToastContainer />

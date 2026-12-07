@@ -28,7 +28,7 @@ function categoryBadge(category: ChangelogCategory, isDark: boolean) {
 }
 
 export const ChangelogModal: React.FC = () => {
-  const { currentUser, isRestoringSession, theme } = useApp();
+  const { currentUser, isRestoringSession, welcomeUser, theme } = useApp();
   const {
     changelogOpen,
     changelogEntries,
@@ -40,11 +40,11 @@ export const ChangelogModal: React.FC = () => {
   const [showEarlier, setShowEarlier] = useState(false);
 
   // Evaluate once session restoration settles so returning/updated users see What's New
-  // right away while first-time onboarding stays unobstructed.
+  // right away while first-time onboarding and the registration welcome stay unobstructed.
   useEffect(() => {
-    if (isRestoringSession) return;
+    if (isRestoringSession || welcomeUser) return;
     evaluatePostUpdateChangelog(Boolean(currentUser));
-  }, [isRestoringSession, currentUser, evaluatePostUpdateChangelog]);
+  }, [isRestoringSession, welcomeUser, currentUser, evaluatePostUpdateChangelog]);
 
   useEffect(() => {
     if (!changelogOpen) {
@@ -60,9 +60,9 @@ export const ChangelogModal: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [changelogOpen, markChangelogSeen]);
 
-  useBackHandler(changelogOpen && Boolean(currentUser), markChangelogSeen);
+  useBackHandler(changelogOpen && Boolean(currentUser) && !welcomeUser, markChangelogSeen);
 
-  if (!currentUser) return null;
+  if (!currentUser || welcomeUser) return null;
 
   const t = THEMES[theme] || THEMES.dark;
   const displayedIds = new Set(changelogEntries.map((entry) => entry.id));
