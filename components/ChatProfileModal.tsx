@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Loader2, MapPin, UserPlus, UserRoundCheck, X } from 'lucide-react';
+import { Loader2, MapPin, UserPlus, UserRoundCheck, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import type { ChatUserProfile } from '../types';
 import { THEMES } from '../constants';
@@ -23,11 +23,14 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({ roomId, user
     outgoingFriendRequests,
     sendFriendRequest,
     respondToFriendRequest,
+    cancelFriendRequest,
+    removeFriend,
     theme,
   } = useApp();
   const [profile, setProfile] = useState<ChatUserProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [working, setWorking] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState(false);
   const [error, setError] = useState('');
   const t = THEMES[theme];
 
@@ -36,6 +39,7 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({ roomId, user
     setProfile(null);
     setLoading(true);
     setError('');
+    setConfirmRemove(false);
 
     getChatProfile(roomId, userId)
       .then((loadedProfile) => {
@@ -72,18 +76,54 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({ roomId, user
   const hasOutgoingRequest = outgoingFriendRequests.some((request) => request.id === profile?.id);
   const canSendRequest = Boolean(currentUser && !currentUser.isAnonymous && profile?.username);
 
-  const handleFriendAction = async () => {
+  const handleSendRequest = async () => {
+    if (!profile?.username || !canSendRequest) return;
+    setWorking(true);
+    setError('');
+    try {
+      await sendFriendRequest(profile.username);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not send friend request');
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const handleRespond = async (action: 'accept' | 'decline') => {
     if (!profile) return;
     setWorking(true);
     setError('');
     try {
-      if (hasIncomingRequest) {
-        await respondToFriendRequest(profile.id, 'accept');
-      } else if (canSendRequest && profile.username) {
-        await sendFriendRequest(profile.username);
-      }
+      await respondToFriendRequest(profile.id, action);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not update friend request');
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const handleCancelOutgoing = async () => {
+    if (!profile) return;
+    setWorking(true);
+    setError('');
+    try {
+      await cancelFriendRequest(profile.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not cancel request');
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const handleRemoveFriend = async () => {
+    if (!profile) return;
+    setWorking(true);
+    setError('');
+    try {
+      await removeFriend(profile.id);
+      setConfirmRemove(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not remove friend');
     } finally {
       setWorking(false);
     }
@@ -160,32 +200,89 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({ roomId, user
               )}
 
               {!isSelf && (
-                <div className="mt-6">
+                <div className="mt-6 space-y-2.5">
                   {isFriend ? (
-                    <div className={`w-full min-h-[46px] rounded-xl border ${t.border} ${t.surface} ${t.text} font-semibold text-sm flex items-center justify-center gap-2`}>
-                      <UserRoundCheck className="w-4 h-4 text-emerald-500" />
-                      Friends
-                    </div>
+                    confirmRemove ? (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={working}
+                          onClick={() => setConfirmRemove(false)}
+                          className={`flex-1 min-h-[44px] rounded-xl border ${t.border} ${t.surface} ${t.text} font-semibold text-xs whitespace-nowrap`}
+                        >
+                          Keep friend
+                        </button>
+                        <button
+                          type="button"
+                          disabled={working}
+                          onClick={handleRemoveFriend}
+                          className="flex-1 min-h-[44px] rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-semibold text-xs flex items-center justify-center gap-1.5 disabled:opacity-60 whitespace-nowrap"
+                        >
+                          {working && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                          <span>Remove friend</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <div className={`flex-1 min-h-[44px] rounded-xl border ${t.border} ${t.surface} ${t.text} font-semibold text-sm flex items-center justify-center gap-2`}>
+                          <UserRoundCheck className="w-4 h-4 text-emerald-500" />
+                          <span>Friends</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmRemove(true)}
+                          className={`min-h-[44px] px-3.5 rounded-xl border ${t.border} ${t.surface} text-rose-500 hover:bg-rose-500/10 font-semibold text-xs whitespace-nowrap transition-colors`}
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    )
                   ) : hasOutgoingRequest ? (
-                    <div className={`w-full min-h-[46px] rounded-xl border ${t.border} ${t.surface} ${t.muted} font-semibold text-sm flex items-center justify-center gap-2`}>
-                      <Check className="w-4 h-4" />
-                      Request sent
+                    <div className="flex items-center gap-2">
+                      <div className={`flex-1 min-h-[44px] rounded-xl border ${t.border} ${t.surface} ${t.muted} font-semibold text-sm flex items-center justify-center`}>
+                        <span>Request sent</span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={working}
+                        onClick={handleCancelOutgoing}
+                        className={`min-h-[44px] px-3.5 rounded-xl border ${t.border} ${t.surface} text-rose-500 hover:bg-rose-500/10 font-semibold text-xs whitespace-nowrap transition-colors disabled:opacity-60`}
+                      >
+                        {working ? 'Cancelling...' : 'Cancel'}
+                      </button>
                     </div>
-                  ) : canSendRequest || hasIncomingRequest ? (
+                  ) : hasIncomingRequest ? (
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={working}
+                        onClick={() => handleRespond('accept')}
+                        className="min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center transition-colors whitespace-nowrap"
+                      >
+                        {working ? 'Saving...' : 'Accept'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={working}
+                        onClick={() => handleRespond('decline')}
+                        className={`min-h-[44px] rounded-xl border ${t.border} ${t.surface} text-rose-500 hover:bg-rose-500/10 disabled:opacity-60 font-semibold text-sm flex items-center justify-center transition-colors whitespace-nowrap`}
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  ) : canSendRequest ? (
                     <button
                       type="button"
-                      onClick={handleFriendAction}
+                      onClick={handleSendRequest}
                       disabled={working}
                       className="w-full min-h-[46px] rounded-xl bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
                     >
                       {working ? (
                         <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : hasIncomingRequest ? (
-                        <UserRoundCheck className="w-4 h-4" />
                       ) : (
                         <UserPlus className="w-4 h-4" />
                       )}
-                      {hasIncomingRequest ? 'Accept friend request' : 'Add friend'}
+                      <span>Add friend</span>
                     </button>
                   ) : null}
                   {!isFriend &&

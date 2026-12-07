@@ -163,6 +163,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
     androidRelease,
     shellVersion,
     apkUpdateAvailable,
+    openChangelog,
   } = useAppUpdate();
 
   const isAndroidBrowser =
@@ -1580,9 +1581,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                         });
                       }
                     }}
-                    className={`${
-                      updateAvailable ? '' : 'w-full'
-                    } min-h-[44px] px-4 py-2.5 rounded-xl border ${t.border} ${t.card} ${t.text} hover:border-[var(--cheza-accent,#007BFF)] text-xs font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-60`}
+                    className={`flex-1 min-h-[44px] px-4 py-2.5 rounded-xl border ${t.border} ${t.card} ${t.text} hover:border-[var(--cheza-accent,#007BFF)] text-xs font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-60 whitespace-nowrap`}
                   >
                     <RefreshCw
                       className={`w-4 h-4 ${
@@ -1590,6 +1589,15 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                       }`}
                     />
                     <span>{isChecking ? 'Checking...' : 'Check for Updates'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openChangelog()}
+                    className={`min-h-[44px] px-4 py-2.5 rounded-xl border ${t.border} ${t.card} ${t.text} hover:border-[var(--cheza-accent,#007BFF)] text-xs font-semibold flex items-center justify-center gap-2 transition-colors whitespace-nowrap`}
+                  >
+                    <Sparkles className="w-4 h-4 text-[var(--cheza-accent,#007BFF)]" />
+                    <span>What&apos;s new</span>
                   </button>
                 </div>
               </section>

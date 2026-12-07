@@ -8,6 +8,7 @@ import { ToastContainer } from './components/ToastContainer';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { AppUpdateBanner } from './components/AppUpdateBanner';
 import { AndroidAppUpdateBanner } from './components/AndroidAppUpdateBanner';
+import { ChangelogModal } from './components/ChangelogModal';
 import { CallModal } from './components/CallModal';
 import { AppProvider, useApp } from './context/AppContext';
 import { NotificationProvider, useNotifications } from './context/NotificationContext';
@@ -230,6 +231,7 @@ const App = () => {
             <AppContent />
             <AppUpdateBanner />
             <AndroidAppUpdateBanner />
+            <ChangelogModal />
             <IncomingCallBanner />
             <CallModal />
             <ToastContainer />

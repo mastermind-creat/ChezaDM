@@ -10,6 +10,7 @@ import {
   Check,
   CheckCheck,
   ChevronDown,
+  ChevronUp,
   Clock,
   Copy,
   Download,
@@ -50,6 +51,7 @@ import {
   Smile,
   Sparkles,
   Square,
+  Star,
   Swords,
   Timer,
   Trash2,
@@ -248,7 +250,60 @@ function formatReplyPreview(msg: Message): string {
   }
 }
 
-function renderTextWithMentions(text: string, isMe: boolean): React.ReactNode {
+function formatMessageDateDivider(ts: number): string {
+  const date = new Date(ts);
+  const now = new Date();
+  if (date.toDateString() === now.toDateString()) return 'Today';
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (date.toDateString() === yesterday.toDateString()) return 'Yesterday';
+  return date.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+function renderPlainTextWithHighlight(
+  segment: string,
+  isMe: boolean,
+  highlightQuery: string | undefined,
+  baseKey: string
+): React.ReactNode {
+  const needle = highlightQuery?.trim().toLowerCase() || '';
+  if (!needle) return segment;
+  const lower = segment.toLowerCase();
+  const nodes: React.ReactNode[] = [];
+  let cursor = 0;
+  let hitIdx = 0;
+
+  while (cursor < segment.length) {
+    const found = lower.indexOf(needle, cursor);
+    if (found === -1) {
+      nodes.push(segment.slice(cursor));
+      break;
+    }
+    if (found > cursor) {
+      nodes.push(segment.slice(cursor, found));
+    }
+    nodes.push(
+      <mark
+        key={`${baseKey}-h-${hitIdx++}`}
+        className={`rounded px-0.5 font-semibold ${
+          isMe
+            ? 'bg-amber-300 text-slate-950'
+            : 'bg-amber-300/80 dark:bg-amber-400/35 text-inherit'
+        }`}
+      >
+        {segment.slice(found, found + needle.length)}
+      </mark>
+    );
+    cursor = found + needle.length;
+  }
+  return nodes;
+}
+
+function renderTextWithMentions(
+  text: string,
+  isMe: boolean,
+  highlightQuery?: string
+): React.ReactNode {
   const tokenRegex = /(https?:\/\/[^\s<>"'`]+|@[a-zA-Z0-9._-]{2,24})/g;
   const parts: React.ReactNode[] = [];
   let lastIndex = 0;
@@ -257,7 +312,12 @@ function renderTextWithMentions(text: string, isMe: boolean): React.ReactNode {
 
   while ((match = tokenRegex.exec(text)) !== null) {
     if (match.index > lastIndex) {
-      parts.push(<React.Fragment key={`t-${keyIdx++}`}>{text.slice(lastIndex, match.index)}</React.Fragment>);
+      const plain = text.slice(lastIndex, match.index);
+      parts.push(
+        <React.Fragment key={`t-${keyIdx++}`}>
+          {renderPlainTextWithHighlight(plain, isMe, highlightQuery, `pt-${keyIdx}`)}
+        </React.Fragment>
+      );
     }
     const token = match[0];
     if (token.startsWith('http://') || token.startsWith('https://')) {
@@ -286,7 +346,7 @@ function renderTextWithMentions(text: string, isMe: boolean): React.ReactNode {
             isMe ? 'underline decoration-white/60' : 'text-[var(--cheza-accent,#007BFF)] dark:text-sky-400'
           }`}
         >
-          {token}
+          {renderPlainTextWithHighlight(token, isMe, highlightQuery, `pm-${keyIdx}`)}
         </span>
       );
     }
@@ -294,7 +354,12 @@ function renderTextWithMentions(text: string, isMe: boolean): React.ReactNode {
   }
 
   if (lastIndex < text.length) {
-    parts.push(<React.Fragment key={`e-${keyIdx++}`}>{text.slice(lastIndex)}</React.Fragment>);
+    const rest = text.slice(lastIndex);
+    parts.push(
+      <React.Fragment key={`e-${keyIdx++}`}>
+        {renderPlainTextWithHighlight(rest, isMe, highlightQuery, `pe-${keyIdx}`)}
+      </React.Fragment>
+    );
   }
   return parts;
 }
@@ -374,6 +439,11 @@ export const ChatRoom: React.FC = () => {
     triggerBot,
     polishMessage,
     editImageWithAI,
+    starredMessages,
+    starredMessageIds,
+    toggleStarMessage,
+    draftsByRoom,
+    setRoomDraft,
   } = useApp();
   const { unreadCount, prefs, notify } = useNotifications();
   const prefersReducedMotion = useReducedMotion();
@@ -444,9 +514,11 @@ export const ChatRoom: React.FC = () => {
   const [showFunModal, setShowFunModal] = useState(false);
   const [funModalTab, setFunModalTab] = useState<FunModalTab>('trivia');
   const [showRoomInfo, setShowRoomInfo] = useState(false);
+  const [showRoomStarred, setShowRoomStarred] = useState(false);
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
   const [showSearch, setShowSearch] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [activeSearchMatchIdx, setActiveSearchMatchIdx] = useState(0);
   const [ghostSeconds, setGhostSeconds] = useState<0 | 60 | 600 | 3600>(0);
   const [isSpoilerMode, setIsSpoilerMode] = useState(false);
   const [revealedSpoilerIds, setRevealedSpoilerIds] = useState<Set<string>>(() => new Set());
@@ -490,6 +562,7 @@ export const ChatRoom: React.FC = () => {
   useBackHandler(showPollModal, () => setShowPollModal(false));
   useBackHandler(showFunModal, () => setShowFunModal(false));
   useBackHandler(showRoomInfo, () => setShowRoomInfo(false));
+  useBackHandler(showRoomStarred, () => setShowRoomStarred(false));
   useBackHandler(Boolean(selectedProfileId), () => setSelectedProfileId(null));
   useBackHandler(Boolean(messageInfoMsg), () => setMessageInfoMsg(null));
   useBackHandler(Boolean(forwardMsg), () => setForwardMsg(null));
@@ -848,32 +921,35 @@ export const ChatRoom: React.FC = () => {
     };
   }, [isHeaderMenuOpen]);
 
-  const isSearchFiltering = Boolean(showSearch && searchQuery.trim());
+  const activeSearchQuery = showSearch ? searchQuery.trim() : '';
 
-  const displayedMessages = useMemo(() => {
-    if (!isSearchFiltering) return messages;
-    const q = searchQuery.trim().toLowerCase();
-    return messages.filter(
-      (m) =>
-        !m.isDeleted &&
-        (
-          m.content.toLowerCase().includes(q) ||
-          m.senderName.toLowerCase().includes(q) ||
-          Boolean(m.senderUsername?.toLowerCase().includes(q))
-        )
-    );
-  }, [messages, isSearchFiltering, searchQuery]);
+  const searchMatchIds = useMemo(() => {
+    if (!activeSearchQuery) return [] as string[];
+    const q = activeSearchQuery.toLowerCase();
+    return messages
+      .filter(
+        (m) =>
+          !m.isDeleted &&
+          (
+            m.content.toLowerCase().includes(q) ||
+            Boolean(m.meta?.caption?.toLowerCase().includes(q)) ||
+            m.senderName.toLowerCase().includes(q) ||
+            Boolean(m.senderUsername?.toLowerCase().includes(q))
+          )
+      )
+      .map((m) => m.id);
+  }, [messages, activeSearchQuery]);
+
+  const activeSearchMatchId =
+    searchMatchIds.length > 0 && activeSearchMatchIdx >= 0 && activeSearchMatchIdx < searchMatchIds.length
+      ? searchMatchIds[activeSearchMatchIdx]
+      : null;
+
+  const displayedMessages = messages;
 
   const { timelineItems, collapsedCallAnchorMap } = useMemo(() => {
     const items: TimelineItem[] = [];
     const anchorMap = new Map<string, string>();
-
-    if (isSearchFiltering) {
-      for (const msg of displayedMessages) {
-        items.push({ msg });
-      }
-      return { timelineItems: items, collapsedCallAnchorMap: anchorMap };
-    }
 
     for (const msg of displayedMessages) {
       const attempt = parseCollapsibleCallAttempt(msg);
@@ -916,7 +992,31 @@ export const ChatRoom: React.FC = () => {
     }
 
     return { timelineItems: items, collapsedCallAnchorMap: anchorMap };
-  }, [displayedMessages, isSearchFiltering]);
+  }, [displayedMessages]);
+
+  const lastHydratedDraftRoomRef = useRef<string | null>(null);
+  const draftsByRoomRef = useRef(draftsByRoom);
+  draftsByRoomRef.current = draftsByRoom;
+
+  useEffect(() => {
+    const roomId = currentRoom?.id || null;
+    lastHydratedDraftRoomRef.current = roomId;
+    setEditingId(null);
+    setReplyTo(null);
+    setShowRoomStarred(false);
+    setInputText(roomId ? draftsByRoomRef.current[roomId] || '' : '');
+  }, [currentRoom?.id]);
+
+  useEffect(() => {
+    const roomId = currentRoom?.id;
+    if (!roomId || lastHydratedDraftRoomRef.current !== roomId || editingId) return;
+    setRoomDraft(roomId, inputText);
+  }, [inputText, currentRoom?.id, editingId, setRoomDraft]);
+
+  const roomStarredMessages = useMemo(
+    () => (currentRoom?.id ? starredMessages.filter((s) => s.roomId === currentRoom.id) : []),
+    [starredMessages, currentRoom?.id]
+  );
 
   const scrollToBottom = (behavior: ScrollBehavior = 'smooth') => {
     messagesEndRef.current?.scrollIntoView({ behavior });
@@ -959,15 +1059,35 @@ export const ChatRoom: React.FC = () => {
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
   }, [markVisibleMessagesRead]);
 
-  const scrollToMessage = (messageId: string) => {
-    const targetId = collapsedCallAnchorMap.get(messageId) || messageId;
-    const el = document.getElementById(`msg-${targetId}`);
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      setHighlightedMsgId(targetId);
-      if (highlightTimeoutRef.current) window.clearTimeout(highlightTimeoutRef.current);
-      highlightTimeoutRef.current = window.setTimeout(() => setHighlightedMsgId(null), 1800);
+  const scrollToMessage = useCallback(
+    (messageId: string) => {
+      const targetId = collapsedCallAnchorMap.get(messageId) || messageId;
+      const el = document.getElementById(`msg-${targetId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        setHighlightedMsgId(targetId);
+        if (highlightTimeoutRef.current) window.clearTimeout(highlightTimeoutRef.current);
+        highlightTimeoutRef.current = window.setTimeout(() => setHighlightedMsgId(null), 1800);
+      }
+    },
+    [collapsedCallAnchorMap]
+  );
+
+  useEffect(() => {
+    if (!activeSearchQuery || searchMatchIds.length === 0) {
+      setActiveSearchMatchIdx(0);
+      return;
     }
+    const latestIdx = searchMatchIds.length - 1;
+    setActiveSearchMatchIdx(latestIdx);
+    scrollToMessage(searchMatchIds[latestIdx]);
+  }, [activeSearchQuery, searchMatchIds.length]);
+
+  const stepSearchMatch = (delta: -1 | 1) => {
+    if (searchMatchIds.length === 0) return;
+    const nextIdx = (activeSearchMatchIdx + delta + searchMatchIds.length) % searchMatchIds.length;
+    setActiveSearchMatchIdx(nextIdx);
+    scrollToMessage(searchMatchIds[nextIdx]);
   };
 
   useEffect(() => {
@@ -1122,17 +1242,23 @@ export const ChatRoom: React.FC = () => {
     if (editingId) {
       editMessage(editingId, inputText);
       setEditingId(null);
-    } else {
-      sendMessage(
-        inputText,
-        MessageType.TEXT,
-        replyTo?.id,
-        ghostSeconds > 0 ? ghostSeconds : undefined,
-        isSpoilerMode
-      );
-      setIsSpoilerMode(false);
+      setReplyTo(null);
+      setInputText(currentRoom?.id ? draftsByRoomRef.current[currentRoom.id] || '' : '');
+      sendTypingSignal(false);
+      isNearBottomRef.current = true;
+      return;
     }
+
+    sendMessage(
+      inputText,
+      MessageType.TEXT,
+      replyTo?.id,
+      ghostSeconds > 0 ? ghostSeconds : undefined,
+      isSpoilerMode
+    );
+    setIsSpoilerMode(false);
     setInputText('');
+    if (currentRoom?.id) setRoomDraft(currentRoom.id, '');
     setReplyTo(null);
     sendTypingSignal(false);
     isNearBottomRef.current = true;
@@ -1405,8 +1531,11 @@ export const ChatRoom: React.FC = () => {
 
   const handleReply = (msg: Message) => {
     if (msg.isDeleted) return;
+    if (editingId) {
+      setEditingId(null);
+      setInputText(currentRoom?.id ? draftsByRoomRef.current[currentRoom.id] || '' : '');
+    }
     setReplyTo(msg);
-    setEditingId(null);
     setContextMenu(null);
     setMobileActionMsgId(null);
   };
@@ -2524,7 +2653,7 @@ export const ChatRoom: React.FC = () => {
           return (
             <div>
               <p className="whitespace-pre-wrap leading-relaxed text-sm font-medium break-words">
-                {renderTextWithMentions(msg.content, isMe)}
+                {renderTextWithMentions(msg.content, isMe, activeSearchQuery)}
                 {msg.isEdited && <span className="ml-1.5 text-[11px] opacity-65">(edited)</span>}
               </p>
               {msg.meta?.linkPreview && (
@@ -2883,6 +3012,26 @@ export const ChatRoom: React.FC = () => {
                       )}
                     </button>
 
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setHeaderMenuOpen(false);
+                        setShowRoomStarred(true);
+                      }}
+                      className={`w-full min-h-[40px] px-2.5 rounded-xl flex items-center gap-2.5 text-left text-xs font-semibold ${t.text} hover:bg-black/5 dark:hover:bg-white/5 transition-colors`}
+                    >
+                      <span className="inline-flex items-center justify-center w-5 h-5 shrink-0">
+                        <Star className="w-4 h-4 text-amber-500" />
+                      </span>
+                      <span className="truncate flex-1">Starred messages</span>
+                      {roomStarredMessages.length > 0 && (
+                        <span className="font-mono tabular-nums text-[11px] text-amber-500">
+                          {roomStarredMessages.length}
+                        </span>
+                      )}
+                    </button>
+
                     {!currentRoom?.isDirect && (
                       <button
                         type="button"
@@ -2916,22 +3065,67 @@ export const ChatRoom: React.FC = () => {
 
       {/* Search Bar */}
       {showSearch && (
-        <div className={`px-4 py-2.5 border-b ${t.border} ${t.card} z-20 flex items-center gap-2`}>
+        <div className={`px-4 py-2 border-b ${t.border} ${t.card} z-20 flex items-center gap-2`}>
           <Search className={`w-4 h-4 ${t.muted} shrink-0`} />
           <input
             type="text"
             autoFocus
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && searchMatchIds.length > 0) {
+                e.preventDefault();
+                stepSearchMatch(e.shiftKey ? 1 : -1);
+              }
+            }}
             placeholder="Search messages or senders in this room..."
-            className={`flex-1 bg-transparent text-xs font-medium outline-none ${t.text}`}
+            className={`flex-1 min-w-0 bg-transparent text-xs font-medium outline-none ${t.text}`}
           />
-          {searchQuery && (
-            <span className={`text-xs font-mono tabular-nums ${t.muted}`}>
-              {displayedMessages.length} matches
-            </span>
+          {activeSearchQuery && (
+            <div className="flex items-center gap-1 shrink-0">
+              <span className={`text-xs font-mono tabular-nums px-1 ${t.muted}`}>
+                {searchMatchIds.length > 0
+                  ? `${activeSearchMatchIdx + 1} / ${searchMatchIds.length}`
+                  : '0 / 0'}
+              </span>
+              <button
+                type="button"
+                disabled={searchMatchIds.length === 0}
+                onClick={() => stepSearchMatch(-1)}
+                aria-label="Older match"
+                title="Older match"
+                className={`min-w-[30px] min-h-[30px] flex items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-35 ${t.text}`}
+              >
+                <ChevronUp className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                disabled={searchMatchIds.length === 0}
+                onClick={() => stepSearchMatch(1)}
+                aria-label="Newer match"
+                title="Newer match"
+                className={`min-w-[30px] min-h-[30px] flex items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-35 ${t.text}`}
+              >
+                <ChevronDown className="w-4 h-4" />
+              </button>
+            </div>
           )}
           <button
+            type="button"
+            onClick={() => setShowRoomStarred(true)}
+            className={`min-h-[30px] px-2.5 rounded-lg border ${t.border} ${t.surface} text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 hover:brightness-95 ${t.text}`}
+            title="View starred messages in this room"
+          >
+            <Star className="w-3 h-3 text-amber-500 fill-amber-400" />
+            <span>Starred</span>
+            {roomStarredMessages.length > 0 && (
+              <span className="font-mono tabular-nums text-amber-500">
+                {roomStarredMessages.length}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
             onClick={() => {
               setShowSearch(false);
               setSearchQuery('');
@@ -3106,18 +3300,41 @@ export const ChatRoom: React.FC = () => {
 
         {timelineItems.map((item, idx) => {
           const msg = item.msg;
-          if (msg.type === MessageType.SYSTEM) {
-            return (
-              <div id={`msg-${msg.id}`} key={msg.id} className="flex justify-center py-2">
-                <span className={`px-3 py-1 rounded-xl ${t.surface} border ${t.border} text-[11px] font-medium ${t.muted}`}>
-                  {msg.content}
-                </span>
-              </div>
-            );
-          }
-
           const prevMsg = idx > 0 ? timelineItems[idx - 1].msg : null;
           const nextMsg = idx < timelineItems.length - 1 ? timelineItems[idx + 1].msg : null;
+          const showDateDivider =
+            idx === 0 ||
+            Boolean(
+              prevMsg &&
+                new Date(prevMsg.timestamp).toDateString() !==
+                  new Date(msg.timestamp).toDateString()
+            );
+          const dateDividerEl = showDateDivider ? (
+            <div className="flex items-center justify-center gap-3 py-3 select-none">
+              <span className={`h-px flex-1 max-w-[84px] ${t.isDark ? 'bg-white/10' : 'bg-slate-200'}`} />
+              <span
+                className={`px-3 py-1 rounded-full border ${t.border} ${t.surface} text-[11px] font-semibold tracking-tight ${t.muted}`}
+              >
+                {formatMessageDateDivider(msg.timestamp)}
+              </span>
+              <span className={`h-px flex-1 max-w-[84px] ${t.isDark ? 'bg-white/10' : 'bg-slate-200'}`} />
+            </div>
+          ) : null;
+
+          const itemKey = item.collapsedCalls?.[0]?.msg.id || msg.id;
+
+          if (msg.type === MessageType.SYSTEM) {
+            return (
+              <React.Fragment key={itemKey}>
+                {dateDividerEl}
+                <div id={`msg-${msg.id}`} className="flex justify-center py-2">
+                  <span className={`px-3 py-1 rounded-xl ${t.surface} border ${t.border} text-[11px] font-medium ${t.muted}`}>
+                    {msg.content}
+                  </span>
+                </div>
+              </React.Fragment>
+            );
+          }
           const isSamePrev = Boolean(
             prevMsg &&
               prevMsg.type !== MessageType.SYSTEM &&
@@ -3187,17 +3404,20 @@ export const ChatRoom: React.FC = () => {
               msg.type === MessageType.FILE ||
               (msg.type === MessageType.TEXT && /https?:\/\/[^\s<>"'`]+/.test(msg.content)));
 
+          const isStarred = starredMessageIds.has(msg.id);
+
           return (
-            <motion.div
-              id={`msg-${msg.id}`}
-              key={item.collapsedCalls?.[0]?.msg.id || msg.id}
-              initial={shouldAnimateEnter ? { opacity: 0, y: 10, scale: 0.98 } : false}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              transition={{ duration: 0.18, ease: 'easeOut' }}
-              className={`relative flex w-full ${isMe ? 'justify-end' : 'justify-start'} ${
-                isSamePrev ? 'mt-1' : idx === 0 ? '' : 'mt-3.5'
-              } group/msg`}
-            >
+            <React.Fragment key={itemKey}>
+              {dateDividerEl}
+              <motion.div
+                id={`msg-${msg.id}`}
+                initial={shouldAnimateEnter ? { opacity: 0, y: 10, scale: 0.98 } : false}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                transition={{ duration: 0.18, ease: 'easeOut' }}
+                className={`relative flex w-full ${isMe ? 'justify-end' : 'justify-start'} ${
+                  isSamePrev ? 'mt-1' : idx === 0 ? '' : 'mt-3.5'
+                } group/msg`}
+              >
               {isSwiping && swipeOffset < -8 && !msg.isDeleted && (
                 <div
                   aria-hidden="true"
@@ -3346,7 +3566,7 @@ export const ChatRoom: React.FC = () => {
                   className={`relative ${isMediaType ? 'p-[3px]' : 'px-4 py-3'} rounded-2xl transition-shadow duration-300 ${
                     isMe ? t.bubbleMe : t.bubbleThem
                   } ${bubbleCornerClass} ${
-                    highlightedMsgId === msg.id
+                    highlightedMsgId === msg.id || activeSearchMatchId === msg.id
                       ? 'ring-2 ring-amber-400 shadow-lg'
                       : isMobileActionsOpen
                         ? 'ring-2 ring-[var(--cheza-accent-glow)] shadow-md sm:ring-0 sm:shadow-none'
@@ -3435,6 +3655,12 @@ export const ChatRoom: React.FC = () => {
                             </span>
                           </span>
                         )}
+                        {isStarred && (
+                          <Star
+                            className="w-2.5 h-2.5 text-amber-400 fill-amber-400"
+                            aria-label="Starred message"
+                          />
+                        )}
                         {msg.isPinned && <Pin className="w-2.5 h-2.5" />}
                         <span className="text-[10px] font-mono tabular-nums">
                           {new Date(msg.timestamp).toLocaleTimeString([], {
@@ -3479,7 +3705,7 @@ export const ChatRoom: React.FC = () => {
 
                   {mediaCaption && (
                     <p className="whitespace-pre-wrap leading-snug text-sm font-medium break-words px-2.5 pt-2">
-                      {renderTextWithMentions(mediaCaption, isMe)}
+                      {renderTextWithMentions(mediaCaption, isMe, activeSearchQuery)}
                     </p>
                   )}
 
@@ -3502,6 +3728,12 @@ export const ChatRoom: React.FC = () => {
                                   : `${Math.ceil(expiryRemaining / 86400000)}d`}
                           </span>
                         </span>
+                      )}
+                      {isStarred && (
+                        <Star
+                          className="w-3 h-3 text-amber-400 fill-amber-400"
+                          aria-label="Starred message"
+                        />
                       )}
                       {msg.isPinned && <Pin className="w-3 h-3 opacity-75" />}
                       <span className="text-[11px] opacity-70 font-mono tabular-nums">
@@ -3647,6 +3879,25 @@ export const ChatRoom: React.FC = () => {
                       <span className="text-[10px] font-medium">Share</span>
                     </button>
                   )}
+                  {!msg.isDeleted && (
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setMobileActionMsgId(null);
+                        if (currentRoom?.id) {
+                          toggleStarMessage(currentRoom.id, msg.id).catch(() => {});
+                        }
+                      }}
+                      aria-label={isStarred ? 'Unstar message' : 'Star message'}
+                      className={`min-w-[36px] min-h-[36px] px-2 rounded-lg flex items-center justify-center gap-1 ${
+                        isStarred ? 'text-amber-500' : t.muted
+                      } hover:bg-black/5 dark:hover:bg-white/5`}
+                    >
+                      <Star className={`w-3.5 h-3.5 ${isStarred ? 'fill-amber-400' : ''}`} />
+                      <span className="text-[10px] font-medium">{isStarred ? 'Starred' : 'Star'}</span>
+                    </button>
+                  )}
                   {canSaveVault && (
                     <button
                       type="button"
@@ -3697,6 +3948,7 @@ export const ChatRoom: React.FC = () => {
                 )}
               </div>
             </motion.div>
+            </React.Fragment>
           );
         })}
 
@@ -3779,6 +4031,28 @@ export const ChatRoom: React.FC = () => {
             >
               {contextMenu.msg.isPinned ? <PinOff className="w-4 h-4" /> : <Pin className="w-4 h-4" />}
               <span>{contextMenu.msg.isPinned ? 'Unpin' : 'Pin message'}</span>
+            </button>
+          )}
+          {!contextMenu.msg.isDeleted && (
+            <button
+              onClick={() => {
+                if (currentRoom?.id) {
+                  toggleStarMessage(currentRoom.id, contextMenu.msg.id).catch(() => {});
+                }
+                setContextMenu(null);
+              }}
+              className={`w-full text-left px-3 py-2.5 text-xs font-medium ${t.text} hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors flex items-center gap-2.5`}
+            >
+              <Star
+                className={`w-4 h-4 ${
+                  starredMessageIds.has(contextMenu.msg.id)
+                    ? 'text-amber-500 fill-amber-400'
+                    : ''
+                }`}
+              />
+              <span>
+                {starredMessageIds.has(contextMenu.msg.id) ? 'Unstar message' : 'Star message'}
+              </span>
             </button>
           )}
           <button
@@ -3970,6 +4244,30 @@ export const ChatRoom: React.FC = () => {
                 <span className={t.muted}>{item.hint}</span>
               </button>
             ))}
+          </div>
+        )}
+
+        {editingId && (
+          <div
+            className={`mb-2.5 p-3 ${t.surface} rounded-xl border ${t.border} flex items-center justify-between gap-3 animate-slide-up`}
+          >
+            <div className="truncate flex-1">
+              <p className="text-xs font-semibold text-amber-500">Editing message</p>
+              <p className={`text-xs truncate ${t.muted}`}>
+                Make changes below or cancel to restore your draft
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingId(null);
+                setInputText(currentRoom?.id ? draftsByRoomRef.current[currentRoom.id] || '' : '');
+              }}
+              aria-label="Cancel edit"
+              className={`min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg hover:bg-black/5 ${t.text}`}
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
         )}
 
@@ -4956,6 +5254,91 @@ export const ChatRoom: React.FC = () => {
                 {isEditingImage ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wand2 className="w-4 h-4" />}
                 <span>{isEditingImage ? 'Editing...' : 'Apply'}</span>
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {showRoomStarred && (
+        <div
+          className="fixed inset-0 z-[210] bg-black/55 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
+          onClick={() => setShowRoomStarred(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full sm:max-w-md ${t.card} rounded-t-3xl sm:rounded-3xl border ${t.border} shadow-2xl animate-slide-up max-h-[82vh] flex flex-col overflow-hidden`}
+          >
+            <div className={`px-5 py-4 border-b ${t.border} flex items-center justify-between gap-3`}>
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-500 flex items-center justify-center shrink-0">
+                  <Star className="w-4 h-4 fill-amber-400" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className={`text-base font-bold truncate ${t.text}`}>Starred in this chat</h3>
+                  <p className={`text-xs ${t.muted} tabular-nums`}>
+                    {roomStarredMessages.length}{' '}
+                    {roomStarredMessages.length === 1 ? 'message' : 'messages'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowRoomStarred(false)}
+                aria-label="Close starred messages"
+                className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/5 ${t.text}`}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
+              {roomStarredMessages.length === 0 ? (
+                <div className="py-10 text-center">
+                  <Star className={`w-8 h-8 mx-auto mb-2.5 opacity-35 ${t.muted}`} />
+                  <p className={`text-sm font-semibold ${t.text}`}>No starred messages here</p>
+                  <p className={`text-xs mt-1 ${t.muted}`}>
+                    Star any message from its menu to bookmark it for quick jump-back.
+                  </p>
+                </div>
+              ) : (
+                roomStarredMessages.map((item) => (
+                  <div
+                    key={item.messageId}
+                    className={`p-3 rounded-2xl border ${t.border} ${t.surface} flex items-start gap-2.5`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowRoomStarred(false);
+                        scrollToMessage(item.messageId);
+                      }}
+                      className="flex-1 min-w-0 text-left"
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <span className={`text-xs font-bold truncate ${t.text}`}>
+                          {item.senderUsername ? `@${item.senderUsername}` : item.senderName}
+                        </span>
+                        <span className={`text-[11px] font-mono tabular-nums shrink-0 ${t.muted}`}>
+                          {new Date(item.timestamp).toLocaleDateString([], {
+                            month: 'short',
+                            day: 'numeric',
+                          })}
+                        </span>
+                      </div>
+                      <p className={`text-xs line-clamp-2 ${t.muted}`}>{item.content}</p>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        toggleStarMessage(item.roomId, item.messageId).catch(() => {})
+                      }
+                      aria-label="Unstar message"
+                      title="Unstar message"
+                      className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-amber-500 hover:bg-black/5 dark:hover:bg-white/5 shrink-0"
+                    >
+                      <Star className="w-4 h-4 fill-amber-400" />
+                    </button>
+                  </div>
+                ))
+              )}
             </div>
           </div>
         </div>

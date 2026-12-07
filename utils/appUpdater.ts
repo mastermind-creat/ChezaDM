@@ -1,6 +1,12 @@
 import { useSyncExternalStore } from 'react';
 import { registerSW } from 'virtual:pwa-register';
 import { getShellVersion, isShellOutdated } from './androidApp';
+import {
+  CHANGELOG_ENTRIES,
+  ChangelogEntry,
+  LATEST_CHANGELOG_ID,
+  getUnseenChangelogEntries,
+} from '../changelog';
 
 export interface AndroidShellRelease {
   versionName: string;
@@ -37,6 +43,10 @@ export interface AppUpdateSnapshot {
   shellVersion: string | null;
   apkUpdateAvailable: boolean;
   apkUpdateDismissed: boolean;
+  /** Post-update changelog sheet state */
+  changelogOpen: boolean;
+  changelogEntries: ChangelogEntry[];
+  changelogAllEntries: ChangelogEntry[];
 }
 
 const CURRENT_BUILD_ID =
@@ -45,6 +55,10 @@ const CURRENT_BUILT_AT =
   typeof __APP_BUILT_AT__ !== 'undefined' ? Number(__APP_BUILT_AT__) : Date.now();
 const CURRENT_VERSION =
   typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.0.0';
+
+const CHANGELOG_SEEN_ID_KEY = 'chezadm:seen-changelog-id';
+const CHANGELOG_PENDING_FROM_KEY = 'chezadm:pending-changelog-from';
+const BOOTED_BEFORE_KEY = 'chezadm:booted-before';
 
 let state: AppUpdateSnapshot = {
   currentBuildId: CURRENT_BUILD_ID,
@@ -62,6 +76,9 @@ let state: AppUpdateSnapshot = {
   shellVersion: getShellVersion(),
   apkUpdateAvailable: false,
   apkUpdateDismissed: false,
+  changelogOpen: false,
+  changelogEntries: [CHANGELOG_ENTRIES[0]],
+  changelogAllEntries: CHANGELOG_ENTRIES,
 };
 
 const listeners = new Set<() => void>();
@@ -72,11 +89,36 @@ let updateSWFn: ((reloadPage?: boolean) => Promise<void>) | null = null;
 let swNeedRefresh = false;
 let activeCheckPromise: Promise<boolean> | null = null;
 let reloadPending = false;
+let changelogEvaluated = false;
 
 function emit(patch: Partial<AppUpdateSnapshot>) {
   state = { ...state, ...patch };
   for (const listener of listeners) {
     listener();
+  }
+}
+
+function safeGetStorage(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeSetStorage(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function safeRemoveStorage(key: string): void {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // ignore storage errors
   }
 }
 
@@ -95,22 +137,76 @@ export function dismissUpdateBanner(): void {
   emit({ bannerDismissed: true });
 }
 
-function readDismissedApkVersion(): string | null {
-  try {
-    return window.localStorage.getItem(APK_DISMISS_STORAGE_KEY);
-  } catch {
-    return null;
+export function evaluatePostUpdateChangelog(hasExistingSession: boolean): void {
+  if (typeof window === 'undefined' || changelogEvaluated) return;
+  changelogEvaluated = true;
+
+  const pendingFrom = safeGetStorage(CHANGELOG_PENDING_FROM_KEY);
+  const seenId = safeGetStorage(CHANGELOG_SEEN_ID_KEY);
+  const bootedBefore = safeGetStorage(BOOTED_BEFORE_KEY) === '1';
+  const hasExistingPrefs = Boolean(
+    safeGetStorage('cheza_theme') ||
+      safeGetStorage('cheza_accent_theme') ||
+      safeGetStorage('cheza_notif_prefs')
+  );
+
+  safeSetStorage(BOOTED_BEFORE_KEY, '1');
+
+  if (pendingFrom) {
+    const entries =
+      pendingFrom === '__updated__'
+        ? [CHANGELOG_ENTRIES[0]]
+        : getUnseenChangelogEntries(pendingFrom);
+    emit({
+      changelogOpen: true,
+      changelogEntries: entries,
+    });
+    return;
   }
+
+  if (seenId && seenId !== LATEST_CHANGELOG_ID) {
+    emit({
+      changelogOpen: true,
+      changelogEntries: getUnseenChangelogEntries(seenId),
+    });
+    return;
+  }
+
+  if (!seenId && (bootedBefore || hasExistingSession || hasExistingPrefs)) {
+    emit({
+      changelogOpen: true,
+      changelogEntries: [CHANGELOG_ENTRIES[0]],
+    });
+    return;
+  }
+
+  if (!seenId) {
+    safeSetStorage(CHANGELOG_SEEN_ID_KEY, LATEST_CHANGELOG_ID);
+  }
+}
+
+export function markChangelogSeen(): void {
+  safeSetStorage(CHANGELOG_SEEN_ID_KEY, LATEST_CHANGELOG_ID);
+  safeRemoveStorage(CHANGELOG_PENDING_FROM_KEY);
+  safeSetStorage(BOOTED_BEFORE_KEY, '1');
+  emit({ changelogOpen: false });
+}
+
+export function openChangelog(): void {
+  emit({
+    changelogOpen: true,
+    changelogEntries: [CHANGELOG_ENTRIES[0]],
+  });
+}
+
+function readDismissedApkVersion(): string | null {
+  return safeGetStorage(APK_DISMISS_STORAGE_KEY);
 }
 
 export function dismissApkUpdateBanner(): void {
   const versionName = state.androidRelease?.versionName;
   if (versionName) {
-    try {
-      window.localStorage.setItem(APK_DISMISS_STORAGE_KEY, versionName);
-    } catch {
-      // Ignore storage errors; the banner just reappears next launch.
-    }
+    safeSetStorage(APK_DISMISS_STORAGE_KEY, versionName);
   }
   emit({ apkUpdateDismissed: true });
 }
@@ -210,6 +306,9 @@ export async function checkForUpdates(options?: { silent?: boolean }): Promise<b
 export async function applyAppUpdate(): Promise<void> {
   if (state.isUpdating) return;
   emit({ isUpdating: true, error: null, statusMessage: 'Installing update...' });
+
+  const prevSeenId = safeGetStorage(CHANGELOG_SEEN_ID_KEY);
+  safeSetStorage(CHANGELOG_PENDING_FROM_KEY, prevSeenId || '__updated__');
 
   try {
     // 1. Refresh Service Worker and ask waiting SW to take over immediately
@@ -367,5 +466,8 @@ export function useAppUpdate() {
     applyUpdate: applyAppUpdate,
     dismissBanner: dismissUpdateBanner,
     dismissApkUpdateBanner,
+    evaluatePostUpdateChangelog,
+    markChangelogSeen,
+    openChangelog,
   };
 }

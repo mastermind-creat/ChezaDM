@@ -30,6 +30,41 @@ export interface FriendRequestSummary extends FriendSummary {
   createdAt: number;
 }
 
+export type FriendRelationshipStatus =
+  | 'NONE'
+  | 'FRIEND'
+  | 'INCOMING_REQUEST'
+  | 'OUTGOING_REQUEST';
+
+export interface CommunityUser {
+  id: string;
+  name: string;
+  username: string;
+  avatarUrl?: string;
+  vibe?: string;
+  bio?: string;
+  location?: string;
+  createdAt: number;
+  isOnline?: boolean;
+  lastSeen?: number;
+  relationship: FriendRelationshipStatus;
+}
+
+export interface StarredMessageItem {
+  messageId: string;
+  roomId: string;
+  roomName: string;
+  isDirect?: boolean;
+  senderId: string;
+  senderName: string;
+  senderUsername?: string;
+  content: string;
+  type: MessageType;
+  timestamp: number;
+  starredAt: number;
+  meta?: MessageMeta | null;
+}
+
 export interface ChatUserProfile {
   id: string;
   name: string;

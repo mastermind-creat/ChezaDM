@@ -8,7 +8,9 @@ import type {
   CallDirection,
   CallLogEntry,
   ChatUserProfile,
+  CommunityUser,
   DuelData,
+  FriendRelationshipStatus,
   IcebreakerData,
   LinkPreviewData,
   Message,
@@ -26,6 +28,7 @@ import type {
   RoomResource,
   RoomType,
   SplitData,
+  StarredMessageItem,
   ThemeType,
   TimerData,
   TriviaData,
@@ -376,6 +379,17 @@ export async function initDb(): Promise<void> {
           FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         );
 
+        CREATE TABLE IF NOT EXISTS starred_messages (
+          user_id TEXT NOT NULL,
+          room_id TEXT NOT NULL,
+          message_id TEXT NOT NULL,
+          starred_at BIGINT NOT NULL,
+          PRIMARY KEY (user_id, message_id),
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+          FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE,
+          FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE
+        );
+
         ALTER TABLE users ADD COLUMN IF NOT EXISTS vibe TEXT NOT NULL DEFAULT '';
         ALTER TABLE users ADD COLUMN IF NOT EXISTS username TEXT;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS username_lower TEXT;
@@ -418,6 +432,7 @@ export async function initDb(): Promise<void> {
         CREATE INDEX IF NOT EXISTS idx_push_subs_user ON push_subscriptions(user_id);
         CREATE INDEX IF NOT EXISTS idx_call_logs_room_time ON call_logs(room_id, started_at);
         CREATE INDEX IF NOT EXISTS idx_call_log_participants_user ON call_log_participants(user_id, seen);
+        CREATE INDEX IF NOT EXISTS idx_starred_messages_user ON starred_messages(user_id, starred_at);
       `);
           console.info(
             `PostgreSQL startup schema initialized in ${Date.now() - schemaStartedAt}ms (attempt ${attempt + 1}).`
@@ -670,6 +685,17 @@ export async function initDb(): Promise<void> {
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
       );
 
+      CREATE TABLE IF NOT EXISTS starred_messages (
+        user_id TEXT NOT NULL,
+        room_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        starred_at BIGINT NOT NULL,
+        PRIMARY KEY (user_id, message_id),
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+        FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE,
+        FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE
+      );
+
       CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id);
       CREATE INDEX IF NOT EXISTS idx_friendships_user_a ON friendships(user_a_id, status);
       CREATE INDEX IF NOT EXISTS idx_friendships_user_b ON friendships(user_b_id, status);
@@ -682,6 +708,7 @@ export async function initDb(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_push_subs_user ON push_subscriptions(user_id);
       CREATE INDEX IF NOT EXISTS idx_call_logs_room_time ON call_logs(room_id, started_at);
       CREATE INDEX IF NOT EXISTS idx_call_log_participants_user ON call_log_participants(user_id, seen);
+      CREATE INDEX IF NOT EXISTS idx_starred_messages_user ON starred_messages(user_id, starred_at);
     `);
 
     const userCols = sqliteDb.prepare("PRAGMA table_info('users')").all() as Array<{ name: string }>;
@@ -4268,6 +4295,269 @@ export async function countUnseenMissedCalls(userId: string): Promise<number> {
     [userId]
   );
   return Number(row?.cnt || 0);
+}
+
+export async function cancelFriendRequest(userId: string, targetId: string): Promise<boolean> {
+  await initDb();
+  const cleanTarget = targetId.trim();
+  if (!cleanTarget || userId === cleanTarget) return false;
+  const [userA, userB] = [userId, cleanTarget].sort();
+  const exec = getDefaultExecutor();
+  const result = await exec.run(
+    `DELETE FROM friendships
+     WHERE user_a_id = ? AND user_b_id = ? AND status = 'PENDING' AND requested_by = ?`,
+    [userA, userB, userId]
+  );
+  return result.changes > 0;
+}
+
+export async function removeFriend(userId: string, friendId: string): Promise<boolean> {
+  await initDb();
+  const cleanFriend = friendId.trim();
+  if (!cleanFriend || userId === cleanFriend) return false;
+  const [userA, userB] = [userId, cleanFriend].sort();
+  const exec = getDefaultExecutor();
+  const result = await exec.run(
+    `DELETE FROM friendships
+     WHERE user_a_id = ? AND user_b_id = ? AND status = 'ACCEPTED'`,
+    [userA, userB]
+  );
+  return result.changes > 0;
+}
+
+export async function listCommunityUsers(
+  viewerId: string,
+  opts?: { query?: string; limit?: number; offset?: number }
+): Promise<{ users: CommunityUser[]; totalCount: number; hasMore: boolean }> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const rawQuery = (opts?.query || '').trim().replace(/^@+/, '').slice(0, 60);
+  const limit = Math.min(100, Math.max(1, Math.floor(Number(opts?.limit) || 60)));
+  const offset = Math.max(0, Math.floor(Number(opts?.offset) || 0));
+
+  const filterClauses = [
+    'u.is_anonymous = 0',
+    'u.username IS NOT NULL',
+    "u.username <> ''",
+    'u.id <> ?',
+  ];
+  const filterParams: unknown[] = [viewerId];
+
+  if (rawQuery) {
+    const escaped = rawQuery
+      .toLowerCase()
+      .replace(/!/g, '!!')
+      .replace(/%/g, '!%')
+      .replace(/_/g, '!_');
+    const pattern = `%${escaped}%`;
+    filterClauses.push("(LOWER(u.username) LIKE ? ESCAPE '!' OR LOWER(u.name) LIKE ? ESCAPE '!')");
+    filterParams.push(pattern, pattern);
+  }
+
+  const whereSql = filterClauses.join(' AND ');
+
+  const [countRow, userRows, relRows] = await Promise.all([
+    exec.get<{ cnt: number | string }>(
+      `SELECT COUNT(*) AS cnt FROM users u WHERE ${whereSql}`,
+      filterParams
+    ),
+    exec.all<{
+      id: string;
+      name: string;
+      username: string;
+      avatar_url: string;
+      vibe: string;
+      bio: string;
+      location: string;
+      created_at: number | string;
+      last_seen: number | string;
+    }>(
+      `SELECT u.id, u.name, u.username, u.avatar_url, u.vibe, u.bio, u.location, u.created_at, u.last_seen
+       FROM users u
+       WHERE ${whereSql}
+       ORDER BY u.created_at DESC, LOWER(u.name) ASC
+       LIMIT ? OFFSET ?`,
+      [...filterParams, limit, offset]
+    ),
+    exec.all<{
+      user_a_id: string;
+      user_b_id: string;
+      requested_by: string;
+      status: string;
+    }>(
+      'SELECT user_a_id, user_b_id, requested_by, status FROM friendships WHERE user_a_id = ? OR user_b_id = ?',
+      [viewerId, viewerId]
+    ),
+  ]);
+
+  const relMap = new Map<string, FriendRelationshipStatus>();
+  for (const row of relRows) {
+    const peerId = row.user_a_id === viewerId ? row.user_b_id : row.user_a_id;
+    if (row.status === 'ACCEPTED') {
+      relMap.set(peerId, 'FRIEND');
+    } else if (row.status === 'PENDING') {
+      relMap.set(
+        peerId,
+        row.requested_by === viewerId ? 'OUTGOING_REQUEST' : 'INCOMING_REQUEST'
+      );
+    }
+  }
+
+  const totalCount = Number(countRow?.cnt || 0);
+  const users: CommunityUser[] = userRows.map((row) => ({
+    id: String(row.id),
+    name: String(row.name),
+    username: String(row.username),
+    avatarUrl: row.avatar_url || undefined,
+    vibe: row.vibe || undefined,
+    bio: row.bio || undefined,
+    location: row.location || undefined,
+    createdAt: Number(row.created_at || 0),
+    lastSeen: row.last_seen ? Number(row.last_seen) : undefined,
+    relationship: relMap.get(String(row.id)) || 'NONE',
+  }));
+
+  return {
+    users,
+    totalCount,
+    hasMore: offset + users.length < totalCount,
+  };
+}
+
+export async function toggleStarMessage(
+  userId: string,
+  roomId: string,
+  messageId: string
+): Promise<{ starred: boolean; item?: StarredMessageItem } | null> {
+  await initDb();
+  const cleanRoomId = roomId.trim().toUpperCase();
+  const cleanMsgId = messageId.trim();
+  if (!cleanRoomId || !cleanMsgId) return null;
+  if (!(await isRoomMember(cleanRoomId, userId))) return null;
+
+  const exec = getDefaultExecutor();
+  const msg = await exec.get<{
+    id: string;
+    room_id: string;
+    sender_id: string;
+    sender_name: string;
+    sender_username: string;
+    content: string;
+    type: string;
+    timestamp: number | string;
+    is_deleted: number;
+    expires_at: number | string | null;
+    meta: string | null;
+  }>(
+    `SELECT id, room_id, sender_id, sender_name, sender_username, content, type, timestamp, is_deleted, expires_at, meta
+     FROM messages WHERE id = ? AND room_id = ?`,
+    [cleanMsgId, cleanRoomId]
+  );
+  if (!msg || Boolean(msg.is_deleted)) return null;
+
+  const existing = await exec.get<{ message_id: string }>(
+    'SELECT message_id FROM starred_messages WHERE user_id = ? AND message_id = ?',
+    [userId, cleanMsgId]
+  );
+
+  if (existing) {
+    await exec.run('DELETE FROM starred_messages WHERE user_id = ? AND message_id = ?', [
+      userId,
+      cleanMsgId,
+    ]);
+    return { starred: false };
+  }
+
+  const now = Date.now();
+  await exec.run(
+    `INSERT INTO starred_messages (user_id, room_id, message_id, starred_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT (user_id, message_id) DO NOTHING`,
+    [userId, cleanRoomId, cleanMsgId, now]
+  );
+
+  const items = await listStarredMessages(userId, cleanRoomId);
+  const item = items.find((entry) => entry.messageId === cleanMsgId);
+  return { starred: true, item };
+}
+
+export async function listStarredMessages(
+  userId: string,
+  roomId?: string
+): Promise<StarredMessageItem[]> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const now = Date.now();
+  const cleanRoomId = roomId ? roomId.trim().toUpperCase() : '';
+  const whereRoom = cleanRoomId ? 'AND sm.room_id = ?' : '';
+  const params: unknown[] = [userId, userId, now];
+  if (cleanRoomId) params.push(cleanRoomId);
+
+  const rows = await exec.all<{
+    message_id: string;
+    room_id: string;
+    room_name: string;
+    is_direct: number;
+    direct_name: string | null;
+    sender_id: string;
+    sender_name: string;
+    resolved_sender_username: string | null;
+    content: string;
+    type: string;
+    timestamp: number | string;
+    starred_at: number | string;
+    meta: string | null;
+  }>(
+    `SELECT sm.message_id, sm.room_id, r.name AS room_name, r.is_direct,
+            CASE WHEN r.is_direct = 1 THEN
+              CASE WHEN r.direct_user_a = ? THEN ub.name ELSE ua.name END
+            ELSE NULL END AS direct_name,
+            m.sender_id, m.sender_name,
+            COALESCE(NULLIF(m.sender_username, ''), su.username, '') AS resolved_sender_username,
+            m.content, m.type, m.timestamp, sm.starred_at, m.meta
+     FROM starred_messages sm
+     INNER JOIN room_members rm ON rm.room_id = sm.room_id AND rm.user_id = sm.user_id
+     INNER JOIN rooms r ON r.id = sm.room_id
+     INNER JOIN messages m ON m.id = sm.message_id
+     LEFT JOIN users ua ON ua.id = r.direct_user_a
+     LEFT JOIN users ub ON ub.id = r.direct_user_b
+     LEFT JOIN users su ON su.id = m.sender_id
+     WHERE sm.user_id = ?
+       AND m.is_deleted = 0
+       AND (m.expires_at IS NULL OR m.expires_at > ?)
+       ${whereRoom}
+     ORDER BY sm.starred_at DESC
+     LIMIT 100`,
+    params
+  );
+
+  return rows.map((row) => {
+    let meta: MessageMeta | null = null;
+    if (row.meta && typeof row.meta === 'string') {
+      try {
+        const parsed = JSON.parse(row.meta);
+        if (parsed && typeof parsed === 'object') meta = parsed as MessageMeta;
+      } catch {
+        meta = null;
+      }
+    }
+    return {
+      messageId: String(row.message_id),
+      roomId: String(row.room_id),
+      roomName: row.direct_name ? String(row.direct_name) : String(row.room_name || 'Chat'),
+      isDirect: Boolean(row.is_direct),
+      senderId: String(row.sender_id),
+      senderName: String(row.sender_name || ''),
+      senderUsername: row.resolved_sender_username
+        ? String(row.resolved_sender_username)
+        : undefined,
+      content: String(row.content || ''),
+      type: (VALID_MSG_TYPES.has(row.type) ? row.type : 'TEXT') as MessageType,
+      timestamp: Number(row.timestamp),
+      starredAt: Number(row.starred_at),
+      meta,
+    };
+  });
 }
 
 

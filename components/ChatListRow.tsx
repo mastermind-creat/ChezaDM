@@ -37,6 +37,7 @@ interface ChatListRowProps {
   currentUserId: string;
   unreadCount: number;
   typingText?: string;
+  draftText?: string;
   isActive: boolean;
   isLoading: boolean;
   theme: ThemeType;
@@ -225,6 +226,7 @@ export const ChatListRow: React.FC<ChatListRowProps> = ({
   currentUserId,
   unreadCount,
   typingText,
+  draftText,
   isActive,
   isLoading,
   theme,
@@ -609,6 +611,15 @@ export const ChatListRow: React.FC<ChatListRowProps> = ({
                   style={{ color: 'var(--cheza-accent, #007BFF)' }}
                 >
                   {room.isDirect ? 'typing…' : `${typingText} is typing…`}
+                </span>
+              ) : draftText?.trim() ? (
+                <span className="text-[13px] truncate flex items-center gap-1 min-w-0">
+                  <span className="font-semibold text-amber-500 dark:text-amber-400 shrink-0">
+                    Draft:
+                  </span>
+                  <span className={`truncate ${t.muted}`}>
+                    {draftText.replace(/\s+/g, ' ').trim()}
+                  </span>
                 </span>
               ) : (
                 <>

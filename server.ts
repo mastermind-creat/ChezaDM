@@ -11,6 +11,7 @@ import {
   areUsersFriends,
   attemptJoinRoom,
   authenticateUser,
+  cancelFriendRequest,
   countUnseenMissedCalls,
   checkDbConnection,
   createCallLog,
@@ -44,9 +45,11 @@ import {
   isRoomMember,
   listActiveBroadcastTracking,
   listBroadcastRooms,
+  listCommunityUsers,
   listRoomJoinRequests,
   listRoomMembers,
   listRoomResources,
+  listStarredMessages,
   listFriends,
   listUserCallLogs,
   listUserPresencePeerIds,
@@ -61,6 +64,7 @@ import {
   playDuelMove,
   purgeExpiredMessages,
   registerUserAccount,
+  removeFriend,
   removePushSubscription,
   renameRoom,
   respondToJoinRequest,
@@ -72,6 +76,7 @@ import {
   toggleReaction,
   toggleSharedTimer,
   toggleSplitPayment,
+  toggleStarMessage,
   updateCallKind,
   updateMessageMeta,
   updateRoomBots,
@@ -536,6 +541,7 @@ app.post('/api/auth/register', async (req, res, next) => {
     }
 
     setSessionCookie(res, result.token);
+    broadcastToAllAuthenticated({ type: 'COMMUNITY_UPDATED' });
     res.status(201).json({
       user: result.record.user,
       theme: result.record.theme,
@@ -626,6 +632,7 @@ app.post('/api/auth/upgrade', requireAuth, async (req: AuthenticatedRequest, res
       }
     }
 
+    broadcastToAllAuthenticated({ type: 'COMMUNITY_UPDATED' });
     res.json({
       user: result.record.user,
       theme: result.record.theme,
@@ -751,6 +758,40 @@ app.get(
   }
 );
 
+app.get('/api/users/directory', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const q = typeof req.query?.q === 'string' ? req.query.q : '';
+    const limit = typeof req.query?.limit === 'string' ? Number(req.query.limit) : 60;
+    const offset = typeof req.query?.offset === 'string' ? Number(req.query.offset) : 0;
+    const result = await listCommunityUsers(req.auth!.user.id, {
+      query: q,
+      limit,
+      offset,
+    });
+    const enriched = result.users
+      .map((u) => {
+        const isOnline = hasOpenUserSocket(u.id);
+        return {
+          ...u,
+          isOnline,
+          lastSeen: isOnline ? undefined : u.lastSeen,
+        };
+      })
+      .sort((a, b) => {
+        const onlineDiff = (b.isOnline ? 1 : 0) - (a.isOnline ? 1 : 0);
+        if (onlineDiff !== 0) return onlineDiff;
+        return b.createdAt - a.createdAt;
+      });
+    res.json({
+      users: enriched,
+      totalCount: result.totalCount,
+      hasMore: result.hasMore,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 app.get('/api/friends', requireAuth, async (req: AuthenticatedRequest, res, next) => {
   try {
     if (req.auth!.user.isAnonymous) {
@@ -829,6 +870,54 @@ app.post(
       const updated = await respondToFriendRequest(req.auth!.user.id, friendId, action);
       if (!updated) {
         res.status(404).json({ error: 'That incoming friend request is no longer available.' });
+        return;
+      }
+      sendToUser(friendId, { type: 'FRIENDS_UPDATED' });
+      sendToUser(req.auth!.user.id, { type: 'FRIENDS_UPDATED' });
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+app.delete(
+  '/api/friends/requests/:friendId',
+  requireAuth,
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      if (req.auth!.user.isAnonymous) {
+        res.status(403).json({ error: 'Register or sign in to manage friend requests.' });
+        return;
+      }
+      const friendId = String(req.params.friendId || '').trim();
+      const canceled = await cancelFriendRequest(req.auth!.user.id, friendId);
+      if (!canceled) {
+        res.status(404).json({ error: 'No matching pending outgoing request found.' });
+        return;
+      }
+      sendToUser(friendId, { type: 'FRIENDS_UPDATED' });
+      sendToUser(req.auth!.user.id, { type: 'FRIENDS_UPDATED' });
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+app.delete(
+  '/api/friends/:friendId',
+  requireAuth,
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      if (req.auth!.user.isAnonymous) {
+        res.status(403).json({ error: 'Register or sign in to manage friends.' });
+        return;
+      }
+      const friendId = String(req.params.friendId || '').trim();
+      const removed = await removeFriend(req.auth!.user.id, friendId);
+      if (!removed) {
+        res.status(404).json({ error: 'Friend relationship not found.' });
         return;
       }
       sendToUser(friendId, { type: 'FRIENDS_UPDATED' });
@@ -1501,6 +1590,35 @@ app.post('/api/rooms/:roomId/mark-unread', requireAuth, async (req: Authenticate
     next(err);
   }
 });
+
+app.get('/api/starred', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const roomId = typeof req.query?.roomId === 'string' ? req.query.roomId : undefined;
+    const items = await listStarredMessages(req.auth!.user.id, roomId);
+    res.json({ items });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post(
+  '/api/rooms/:roomId/messages/:messageId/star',
+  requireAuth,
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const roomId = String(req.params.roomId || '').trim().toUpperCase();
+      const messageId = String(req.params.messageId || '').trim();
+      const result = await toggleStarMessage(req.auth!.user.id, roomId, messageId);
+      if (!result) {
+        res.status(404).json({ error: 'Message not found or unavailable' });
+        return;
+      }
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 app.post('/api/rooms/:roomId/messages', requireAuth, async (req: AuthenticatedRequest, res, next) => {
   try {

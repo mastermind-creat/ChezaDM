@@ -6,7 +6,6 @@ import {
   Bell,
   BellOff,
   Camera,
-  Check,
   Clock,
   Coins,
   Eye,
@@ -37,6 +36,7 @@ import {
   Send,
   Settings as SettingsIcon,
   ShieldCheck,
+  Star,
   Trash2,
   UserCheck,
   UserPlus,
@@ -103,6 +103,11 @@ export const Home: React.FC = () => {
     friends,
     incomingFriendRequests,
     outgoingFriendRequests,
+    communityUsers,
+    communityTotalCount,
+    communityHasMore,
+    communityLoading,
+    fetchCommunityUsers,
     broadcastRooms,
     pendingPermissionRoom,
     clearPendingPermission,
@@ -115,6 +120,10 @@ export const Home: React.FC = () => {
     markCallsSeen,
     startDirectCall,
     unreadByRoom,
+    starredMessages,
+    refreshStarredMessages,
+    toggleStarMessage,
+    draftsByRoom,
     typingByRoom,
     registerAccount,
     signIn,
@@ -125,6 +134,8 @@ export const Home: React.FC = () => {
     joiningRoomCode,
     sendFriendRequest,
     respondToFriendRequest,
+    cancelFriendRequest,
+    removeFriend,
     openFriendChat,
     requestJoinRoom,
     togglePinRoom,
@@ -199,6 +210,11 @@ export const Home: React.FC = () => {
 
   const [showSettings, setShowSettings] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
+  const [showStarredSheet, setShowStarredSheet] = useState(false);
+  const [friendsSubTab, setFriendsSubTab] = useState<'all' | 'friends'>('all');
+  const [peopleSearchQuery, setPeopleSearchQuery] = useState('');
+  const [peopleOnlineOnly, setPeopleOnlineOnly] = useState(false);
+  const [confirmRemoveFriendId, setConfirmRemoveFriendId] = useState<string | null>(null);
   const [friendUsernameInput, setFriendUsernameInput] = useState('');
   const [friendError, setFriendError] = useState<string | null>(null);
   const [friendBusyId, setFriendBusyId] = useState<string | null>(null);
@@ -248,9 +264,22 @@ export const Home: React.FC = () => {
   }, [usernameInput, displayName, currentUser, customAvatar]);
 
   useEffect(() => {
+    if (activeTab !== 'friends' || !currentUser || currentUser.isAnonymous || friendsSubTab !== 'all') {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      fetchCommunityUsers({ query: peopleSearchQuery, offset: 0 }).catch((err: any) => {
+        setFriendError(err?.message || 'Could not load ChezaDM members.');
+      });
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [activeTab, friendsSubTab, peopleSearchQuery, currentUser?.id, currentUser?.isAnonymous, fetchCommunityUsers]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (tipTarget) setTipTarget(null);
+      else if (showStarredSheet) setShowStarredSheet(false);
       else if (confirmActionRoom) setConfirmActionRoom(null);
       else if (expiryRoom) setExpiryRoom(null);
       else if (peekRoom) setPeekRoom(null);
@@ -262,6 +291,7 @@ export const Home: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     tipTarget,
+    showStarredSheet,
     confirmActionRoom,
     expiryRoom,
     peekRoom,
@@ -278,6 +308,7 @@ export const Home: React.FC = () => {
   useBackHandler(Boolean(expiryRoom), () => setExpiryRoom(null));
   useBackHandler(Boolean(confirmActionRoom), () => setConfirmActionRoom(null));
   useBackHandler(Boolean(tipTarget), () => setTipTarget(null));
+  useBackHandler(showStarredSheet, () => setShowStarredSheet(false));
 
   const pinnedRooms = useMemo(() => {
     return recentRooms
@@ -971,11 +1002,19 @@ export const Home: React.FC = () => {
     },
     {
       id: 'friends-list' as const,
-      label: 'Friends & Requests',
+      label: 'People & Friends',
       icon: UserPlus,
       accent: `bg-indigo-500/15 ${t.isDark ? 'text-indigo-400' : 'text-indigo-600'}`,
       active: activeTab === 'friends',
       badge: incomingFriendRequests.length,
+    },
+    {
+      id: 'starred-messages' as const,
+      label: 'Starred Messages',
+      icon: Star,
+      accent: 'bg-amber-500/15 text-amber-500',
+      active: showStarredSheet,
+      badge: starredMessages.length,
     },
     {
       id: 'inbox-alerts' as const,
@@ -1010,6 +1049,9 @@ export const Home: React.FC = () => {
       setActiveTab('friends');
       setFriendError(null);
       refreshFriends().catch((err) => setFriendError(err?.message || 'Could not load friends.'));
+    } else if (actionId === 'starred-messages') {
+      setShowStarredSheet(true);
+      refreshStarredMessages();
     } else if (actionId === 'inbox-alerts') {
       setShowNotifications(true);
     }
@@ -1683,6 +1725,7 @@ export const Home: React.FC = () => {
                         currentUserId={currentUser.id}
                         unreadCount={unread}
                         typingText={typingText}
+                        draftText={draftsByRoom[room.id]}
                         isActive={currentRoom?.id === room.id}
                         isLoading={joiningRoomCode === room.id}
                         theme={theme}
@@ -2264,37 +2307,48 @@ export const Home: React.FC = () => {
             </div>
           )}
 
-          {/* TAB 4: FRIENDS */}
+          {/* TAB 4: PEOPLE & FRIENDS */}
           {activeTab === 'friends' && (
             <div className="p-3 sm:p-4 space-y-4 animate-pop-in">
               <div className="flex items-center justify-between gap-3 px-1">
                 <div>
-                  <h2 className={`text-sm font-bold ${t.text}`}>Your friends</h2>
-                  <p className={`text-xs ${t.muted}`}>Private chats disappear 48 hours after each message.</p>
+                  <h2 className={`text-sm font-bold ${t.text}`}>People &amp; Friends</h2>
+                  <p className={`text-xs ${t.muted}`}>
+                    Find anyone on ChezaDM by @username or manage your friends.
+                  </p>
                 </div>
                 <button
                   type="button"
-                  onClick={() =>
-                    refreshFriends().catch((err) => setFriendError(err?.message || 'Could not load friends.'))
-                  }
-                  aria-label="Refresh friends"
+                  onClick={() => {
+                    triggerHaptic('light');
+                    setFriendError(null);
+                    refreshFriends().catch((err) =>
+                      setFriendError(err?.message || 'Could not load friends.')
+                    );
+                    if (!currentUser.isAnonymous && friendsSubTab === 'all') {
+                      fetchCommunityUsers({ query: peopleSearchQuery, offset: 0 }).catch((err) =>
+                        setFriendError(err?.message || 'Could not refresh people directory.')
+                      );
+                    }
+                  }}
+                  aria-label="Refresh people and friends"
                   className={`min-w-[40px] min-h-[40px] rounded-xl ${t.card} border ${t.border} flex items-center justify-center hover:opacity-80 ${t.text}`}
                 >
-                  <RefreshCw className="w-4 h-4" />
+                  <RefreshCw className={`w-4 h-4 ${communityLoading ? 'animate-spin' : ''}`} />
                 </button>
               </div>
 
               {friendError && (
-                <p role="alert" className="text-rose-500 text-xs font-medium">
+                <p role="alert" className="text-rose-500 text-xs font-medium px-1">
                   {friendError}
                 </p>
               )}
 
               {currentUser.isAnonymous ? (
                 <div className={`${t.card} rounded-2xl p-4 border ${t.border}`}>
-                  <p className={`text-sm font-semibold ${t.text}`}>Create an account to add friends</p>
+                  <p className={`text-sm font-semibold ${t.text}`}>Create an account to connect with people</p>
                   <p className={`text-xs mt-1 ${t.muted}`}>
-                    Friends are linked to your username so your requests and chats stay with your account.
+                    Seeing members and sending friend requests requires a saved @username account.
                   </p>
                   <button
                     type="button"
@@ -2306,51 +2360,19 @@ export const Home: React.FC = () => {
                 </div>
               ) : (
                 <>
-                  <form
-                    onSubmit={async (e) => {
-                      e.preventDefault();
-                      setFriendError(null);
-                      setFriendBusyId('send');
-                      try {
-                        await sendFriendRequest(friendUsernameInput);
-                        setFriendUsernameInput('');
-                      } catch (err: any) {
-                        setFriendError(err?.message || 'Could not send friend request.');
-                      } finally {
-                        setFriendBusyId(null);
-                      }
-                    }}
-                    className={`${t.card} rounded-2xl p-3 sm:p-4 border ${t.border} flex flex-col sm:flex-row gap-2`}
-                  >
-                    <input
-                      type="text"
-                      maxLength={25}
-                      value={friendUsernameInput}
-                      onChange={(e) => setFriendUsernameInput(e.target.value)}
-                      placeholder="Add by username"
-                      aria-label="Friend username"
-                      className={`flex-1 min-w-0 min-h-[44px] px-3 rounded-xl ${t.input} border ${t.border} focus:border-[var(--cheza-accent,#007BFF)] outline-none text-sm ${t.text}`}
-                    />
-                    <button
-                      type="submit"
-                      disabled={!friendUsernameInput.trim() || friendBusyId === 'send'}
-                      className="min-h-[44px] px-4 rounded-xl bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
-                    >
-                      <UserPlus className="w-4 h-4" />
-                      <span>Send request</span>
-                    </button>
-                  </form>
-
+                  {/* Incoming Requests Banner (Always visible whenever pending) */}
                   {incomingFriendRequests.length > 0 && (
                     <section className="space-y-2">
-                      <h3 className={`px-1 text-xs font-semibold ${t.muted}`}>Incoming requests</h3>
+                      <h3 className={`px-1 text-xs font-semibold ${t.muted}`}>
+                        Incoming requests · {incomingFriendRequests.length}
+                      </h3>
                       <div
                         className={`${t.card} rounded-2xl border ${t.border} divide-y divide-slate-200/60 dark:divide-slate-800/60 overflow-hidden`}
                       >
                         {incomingFriendRequests.map((request) => (
                           <div key={request.id} className="p-3 sm:p-4 flex items-center gap-3">
                             <img
-                              src={request.avatarUrl || getDefaultAvatar(request.name)}
+                              src={request.avatarUrl || getDefaultAvatar(request.username || request.name)}
                               width={40}
                               height={40}
                               alt=""
@@ -2360,11 +2382,12 @@ export const Home: React.FC = () => {
                               <p className={`text-sm font-semibold truncate ${t.text}`}>{request.name}</p>
                               <p className={`text-xs truncate ${t.muted}`}>@{request.username}</p>
                             </div>
-                            <div className="flex gap-1.5 shrink-0">
+                            <div className="flex items-center gap-2 shrink-0">
                               <button
                                 type="button"
                                 disabled={friendBusyId === request.id}
                                 onClick={async () => {
+                                  triggerHaptic('success');
                                   setFriendError(null);
                                   setFriendBusyId(request.id);
                                   try {
@@ -2376,28 +2399,29 @@ export const Home: React.FC = () => {
                                   }
                                 }}
                                 aria-label={`Accept ${request.name}'s friend request`}
-                                className="min-w-[40px] min-h-[40px] rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center disabled:opacity-50"
+                                className="min-h-[40px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center transition-colors disabled:opacity-50 whitespace-nowrap"
                               >
-                                <Check className="w-4 h-4" />
+                                Accept
                               </button>
                               <button
                                 type="button"
                                 disabled={friendBusyId === request.id}
                                 onClick={async () => {
+                                  triggerHaptic('light');
                                   setFriendError(null);
                                   setFriendBusyId(request.id);
                                   try {
                                     await respondToFriendRequest(request.id, 'decline');
                                   } catch (err: any) {
-                                    setFriendError(err?.message || 'Could not decline request.');
+                                    setFriendError(err?.message || 'Could not reject request.');
                                   } finally {
                                     setFriendBusyId(null);
                                   }
                                 }}
-                                aria-label={`Decline ${request.name}'s friend request`}
-                                className={`min-w-[40px] min-h-[40px] rounded-xl ${t.surface} ${t.muted} flex items-center justify-center disabled:opacity-50`}
+                                aria-label={`Reject ${request.name}'s friend request`}
+                                className={`min-h-[40px] px-3.5 rounded-xl border ${t.border} ${t.surface} text-rose-500 hover:bg-rose-500/10 text-xs font-semibold flex items-center justify-center transition-colors disabled:opacity-50 whitespace-nowrap`}
                               >
-                                <X className="w-4 h-4" />
+                                Reject
                               </button>
                             </div>
                           </div>
@@ -2406,124 +2430,577 @@ export const Home: React.FC = () => {
                     </section>
                   )}
 
-                  <section className="space-y-2">
-                    <h3 className={`px-1 text-xs font-semibold ${t.muted}`}>Friends · {friends.length}</h3>
-                    {friends.length === 0 ? (
-                      <div className={`${t.card} rounded-2xl p-5 border ${t.border} text-center`}>
-                        <p className={`text-sm font-semibold ${t.text}`}>Your friend list is empty</p>
-                        <p className={`text-xs mt-1 ${t.muted}`}>
-                          Send a request using someone's username to start a private chat.
-                        </p>
+                  {/* Segmented Switch: All People on ChezaDM vs My Friends */}
+                  <div className={`grid grid-cols-2 gap-1.5 p-1 rounded-2xl ${t.surface} border ${t.border}`}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('selection');
+                        setFriendsSubTab('all');
+                      }}
+                      className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+                        friendsSubTab === 'all' ? `${t.card} ${t.text} shadow-sm` : t.muted
+                      }`}
+                    >
+                      <span>All People</span>
+                      {communityTotalCount > 0 && (
+                        <span className="tabular-nums opacity-75">({communityTotalCount})</span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('selection');
+                        setFriendsSubTab('friends');
+                      }}
+                      className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+                        friendsSubTab === 'friends' ? `${t.card} ${t.text} shadow-sm` : t.muted
+                      }`}
+                    >
+                      <span>My Friends</span>
+                      <span className="tabular-nums opacity-75">({friends.length})</span>
+                    </button>
+                  </div>
+
+                  {friendsSubTab === 'all' ? (
+                    <div className="space-y-3">
+                      {/* Live Search + Online Filter */}
+                      <div className="flex items-center gap-2">
+                        <div className={`flex-1 min-w-0 flex items-center gap-2 px-3 rounded-xl ${t.input} border ${t.border} focus-within:border-[var(--cheza-accent,#007BFF)]`}>
+                          <Search className={`w-4 h-4 shrink-0 ${t.muted}`} />
+                          <input
+                            type="text"
+                            maxLength={40}
+                            value={peopleSearchQuery}
+                            onChange={(e) => setPeopleSearchQuery(e.target.value)}
+                            placeholder="Search by @username or name..."
+                            aria-label="Search ChezaDM members by username or name"
+                            className={`flex-1 min-w-0 min-h-[42px] bg-transparent outline-none text-sm ${t.text}`}
+                          />
+                          {peopleSearchQuery && (
+                            <button
+                              type="button"
+                              onClick={() => setPeopleSearchQuery('')}
+                              aria-label="Clear search"
+                              className={`p-1 rounded-lg ${t.muted} hover:opacity-80`}
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            triggerHaptic('selection');
+                            setPeopleOnlineOnly((v) => !v);
+                          }}
+                          aria-pressed={peopleOnlineOnly}
+                          className={`min-h-[42px] px-3.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors shrink-0 whitespace-nowrap ${
+                            peopleOnlineOnly
+                              ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-500'
+                              : `${t.border} ${t.card} ${t.muted}`
+                          }`}
+                        >
+                          <span
+                            className={`w-2 h-2 rounded-full ${
+                              peopleOnlineOnly ? 'bg-emerald-500' : 'bg-slate-400'
+                            }`}
+                          />
+                          <span>Online</span>
+                        </button>
                       </div>
-                    ) : (
-                      <div
-                        className={`${t.card} rounded-2xl border ${t.border} divide-y divide-slate-200/60 dark:divide-slate-800/60 overflow-hidden`}
-                      >
-                        {friends.map((friend) => (
-                          <div key={friend.id} className="p-3 sm:p-4 flex items-center gap-3">
-                            <div className="relative shrink-0">
-                              <img
-                                src={friend.avatarUrl || getDefaultAvatar(friend.username || friend.name)}
-                                width={40}
-                                height={40}
-                                alt=""
-                                className="w-10 h-10 rounded-full object-cover"
-                              />
-                              {friend.isOnline && (
-                                <span
-                                  title="Online"
-                                  className={`absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 ring-2 ${
-                                    theme === 'amoled' ? 'ring-black' : t.isDark ? 'ring-[#0B111E]' : 'ring-white'
-                                  }`}
-                                />
+
+                      {(() => {
+                        const visiblePeople = peopleOnlineOnly
+                          ? communityUsers.filter((u) => u.isOnline)
+                          : communityUsers;
+
+                        if (communityLoading && visiblePeople.length === 0) {
+                          return (
+                            <div className={`${t.card} rounded-2xl p-8 border ${t.border} flex items-center justify-center gap-2`}>
+                              <Loader2 className="w-4 h-4 animate-spin text-[var(--cheza-accent,#007BFF)]" />
+                              <span className={`text-xs font-medium ${t.muted}`}>Loading ChezaDM members...</span>
+                            </div>
+                          );
+                        }
+
+                        if (visiblePeople.length === 0) {
+                          const cleanHandle = peopleSearchQuery.trim().replace(/^@+/, '');
+                          return (
+                            <div className={`${t.card} rounded-2xl p-6 border ${t.border} text-center space-y-2`}>
+                              <p className={`text-sm font-bold ${t.text}`}>
+                                {peopleOnlineOnly
+                                  ? 'No members online right now'
+                                  : peopleSearchQuery.trim()
+                                    ? `No one found matching "${peopleSearchQuery.trim()}"`
+                                    : 'No other registered members yet'}
+                              </p>
+                              <p className={`text-xs ${t.muted}`}>
+                                {peopleOnlineOnly
+                                  ? 'Turn off the Online filter to view everyone who joined ChezaDM.'
+                                  : 'When new people join ChezaDM with a @username, they appear here immediately.'}
+                              </p>
+                              {cleanHandle && /^[a-zA-Z0-9._-]{3,24}$/.test(cleanHandle) && (
+                                <button
+                                  type="button"
+                                  disabled={friendBusyId === `handle:${cleanHandle}`}
+                                  onClick={async () => {
+                                    setFriendError(null);
+                                    setFriendBusyId(`handle:${cleanHandle}`);
+                                    try {
+                                      await sendFriendRequest(cleanHandle);
+                                    } catch (err: any) {
+                                      setFriendError(err?.message || 'Could not send friend request.');
+                                    } finally {
+                                      setFriendBusyId(null);
+                                    }
+                                  }}
+                                  className="mt-2 min-h-[40px] px-4 rounded-xl bg-[var(--cheza-accent,#007BFF)] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                                >
+                                  <UserPlus className="w-3.5 h-3.5" />
+                                  <span>Try adding @{cleanHandle}</span>
+                                </button>
                               )}
                             </div>
-                            <div className="flex-1 min-w-0">
-                              <p className={`text-sm font-semibold truncate ${t.text}`}>{friend.name}</p>
-                              <p className={`text-xs truncate ${t.muted} flex items-center gap-1.5 tabular-nums`}>
-                                <span className={friend.isOnline ? 'text-emerald-500 font-medium' : undefined}>
-                                  {friend.isOnline
-                                    ? 'Online'
-                                    : formatLastSeen(friend.lastSeen, nowTick)}
-                                </span>
-                                <span aria-hidden="true">·</span>
-                                <span className="truncate">
-                                  @{friend.username}
-                                  {friend.vibe ? ` · ${friend.vibe}` : ''}
-                                </span>
-                              </p>
-                            </div>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  triggerHaptic('light');
-                                  setTipTarget({
-                                    id: friend.id,
-                                    name: friend.name,
-                                    username: friend.username,
-                                    avatarUrl: friend.avatarUrl,
-                                  });
-                                }}
-                                aria-label={`Tip ${friend.name}`}
-                                className={`min-h-[40px] px-2.5 rounded-xl text-xs font-semibold flex items-center gap-1 ${
-                                  t.isDark
-                                    ? 'bg-emerald-500/12 text-emerald-300 hover:bg-emerald-500/20'
-                                    : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                                }`}
-                              >
-                                <Coins className="w-3.5 h-3.5" />
-                                <span>Tip</span>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={friendBusyId === friend.id}
-                                onClick={async () => {
-                                  triggerHaptic('light');
-                                  setFriendError(null);
-                                  setFriendBusyId(friend.id);
-                                  try {
-                                    await openFriendChat(friend.id);
-                                  } catch (err: any) {
-                                    setFriendError(err?.message || 'Could not open friend chat.');
-                                  } finally {
-                                    setFriendBusyId(null);
-                                  }
-                                }}
-                                className="min-h-[40px] px-3 rounded-xl text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
-                                style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
-                              >
-                                {friendBusyId === friend.id ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                ) : (
-                                  <MessageCircle className="w-3.5 h-3.5" />
-                                )}
-                                <span>{friendBusyId === friend.id ? 'Opening' : 'Chat'}</span>
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </section>
+                          );
+                        }
 
-                  {outgoingFriendRequests.length > 0 && (
-                    <section className="space-y-2">
-                      <h3 className={`px-1 text-xs font-semibold ${t.muted}`}>Sent requests</h3>
-                      <div
-                        className={`${t.card} rounded-2xl border ${t.border} divide-y divide-slate-200/60 dark:divide-slate-800/60 overflow-hidden`}
-                      >
-                        {outgoingFriendRequests.map((request) => (
-                          <div key={request.id} className="px-4 py-3 flex items-center justify-between gap-3">
-                            <div className="min-w-0">
-                              <p className={`text-sm font-semibold truncate ${t.text}`}>{request.name}</p>
-                              <p className={`text-xs truncate ${t.muted}`}>@{request.username}</p>
+                        return (
+                          <div className="space-y-3">
+                            <div
+                              className={`${t.card} rounded-2xl border ${t.border} divide-y divide-slate-200/60 dark:divide-slate-800/60 overflow-hidden`}
+                            >
+                              {visiblePeople.map((person) => {
+                                const metaParts = [
+                                  person.location,
+                                  person.vibe,
+                                ].filter(Boolean) as string[];
+
+                                return (
+                                  <div key={person.id} className="p-3 sm:p-4 flex items-center gap-3">
+                                    <div className="relative shrink-0">
+                                      <img
+                                        src={
+                                          person.avatarUrl ||
+                                          getDefaultAvatar(person.username || person.name)
+                                        }
+                                        width={44}
+                                        height={44}
+                                        alt=""
+                                        className="w-11 h-11 rounded-full object-cover"
+                                      />
+                                      {person.isOnline && (
+                                        <span
+                                          title="Online"
+                                          className={`absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 ring-2 ${
+                                            theme === 'amoled'
+                                              ? 'ring-black'
+                                              : t.isDark
+                                                ? 'ring-[#0B111E]'
+                                                : 'ring-white'
+                                          }`}
+                                        />
+                                      )}
+                                    </div>
+
+                                    <div className="flex-1 min-w-0">
+                                      <div className="flex items-baseline gap-1.5 min-w-0">
+                                        <p className={`text-sm font-semibold truncate ${t.text}`}>
+                                          {person.name}
+                                        </p>
+                                        <span className="text-xs font-medium text-[var(--cheza-accent,#007BFF)] truncate shrink-0">
+                                          @{person.username}
+                                        </span>
+                                      </div>
+                                      <p className={`text-xs truncate mt-0.5 ${t.muted} tabular-nums`}>
+                                        <span
+                                          className={
+                                            person.isOnline ? 'text-emerald-500 font-medium' : undefined
+                                          }
+                                        >
+                                          {person.isOnline
+                                            ? 'Online'
+                                            : formatLastSeen(person.lastSeen, nowTick)}
+                                        </span>
+                                        {metaParts.length > 0 && ` · ${metaParts.join(' · ')}`}
+                                      </p>
+                                      {person.bio && (
+                                        <p className={`text-xs truncate mt-0.5 ${t.muted} opacity-85`}>
+                                          {person.bio}
+                                        </p>
+                                      )}
+                                    </div>
+
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                      {person.relationship === 'FRIEND' ? (
+                                        <button
+                                          type="button"
+                                          disabled={friendBusyId === person.id}
+                                          onClick={async () => {
+                                            triggerHaptic('light');
+                                            setFriendError(null);
+                                            setFriendBusyId(person.id);
+                                            try {
+                                              await openFriendChat(person.id);
+                                            } catch (err: any) {
+                                              setFriendError(err?.message || 'Could not open chat.');
+                                            } finally {
+                                              setFriendBusyId(null);
+                                            }
+                                          }}
+                                          className="min-h-[40px] px-3 rounded-xl text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50 whitespace-nowrap"
+                                          style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
+                                        >
+                                          {friendBusyId === person.id ? (
+                                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                          ) : (
+                                            <MessageCircle className="w-3.5 h-3.5" />
+                                          )}
+                                          <span>Chat</span>
+                                        </button>
+                                      ) : person.relationship === 'OUTGOING_REQUEST' ? (
+                                        <button
+                                          type="button"
+                                          disabled={friendBusyId === person.id}
+                                          onClick={async () => {
+                                            triggerHaptic('light');
+                                            setFriendError(null);
+                                            setFriendBusyId(person.id);
+                                            try {
+                                              await cancelFriendRequest(person.id);
+                                            } catch (err: any) {
+                                              setFriendError(err?.message || 'Could not cancel request.');
+                                            } finally {
+                                              setFriendBusyId(null);
+                                            }
+                                          }}
+                                          className={`min-h-[40px] px-3 rounded-xl border ${t.border} ${t.surface} text-rose-500 hover:bg-rose-500/10 text-xs font-semibold whitespace-nowrap disabled:opacity-50`}
+                                        >
+                                          {friendBusyId === person.id ? 'Cancelling...' : 'Cancel'}
+                                        </button>
+                                      ) : person.relationship === 'INCOMING_REQUEST' ? (
+                                        <>
+                                          <button
+                                            type="button"
+                                            disabled={friendBusyId === person.id}
+                                            onClick={async () => {
+                                              triggerHaptic('success');
+                                              setFriendError(null);
+                                              setFriendBusyId(person.id);
+                                              try {
+                                                await respondToFriendRequest(person.id, 'accept');
+                                              } catch (err: any) {
+                                                setFriendError(err?.message || 'Could not accept request.');
+                                              } finally {
+                                                setFriendBusyId(null);
+                                              }
+                                            }}
+                                            className="min-h-[40px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap disabled:opacity-50"
+                                          >
+                                            Accept
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={friendBusyId === person.id}
+                                            onClick={async () => {
+                                              triggerHaptic('light');
+                                              setFriendError(null);
+                                              setFriendBusyId(person.id);
+                                              try {
+                                                await respondToFriendRequest(person.id, 'decline');
+                                              } catch (err: any) {
+                                                setFriendError(err?.message || 'Could not reject request.');
+                                              } finally {
+                                                setFriendBusyId(null);
+                                              }
+                                            }}
+                                            className={`min-h-[40px] px-3 rounded-xl border ${t.border} ${t.surface} text-rose-500 hover:bg-rose-500/10 text-xs font-semibold whitespace-nowrap disabled:opacity-50`}
+                                          >
+                                            Reject
+                                          </button>
+                                        </>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          disabled={friendBusyId === person.id}
+                                          onClick={async () => {
+                                            triggerHaptic('light');
+                                            setFriendError(null);
+                                            setFriendBusyId(person.id);
+                                            try {
+                                              await sendFriendRequest(person.username);
+                                            } catch (err: any) {
+                                              setFriendError(err?.message || 'Could not send friend request.');
+                                            } finally {
+                                              setFriendBusyId(null);
+                                            }
+                                          }}
+                                          className="min-h-[40px] px-3 rounded-xl bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50 whitespace-nowrap"
+                                        >
+                                          {friendBusyId === person.id ? (
+                                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                          ) : (
+                                            <UserPlus className="w-3.5 h-3.5" />
+                                          )}
+                                          <span>Add Friend</span>
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })}
                             </div>
-                            <span className={`shrink-0 text-xs ${t.muted}`}>Pending</span>
+
+                            {communityHasMore && (
+                              <button
+                                type="button"
+                                disabled={communityLoading}
+                                onClick={() =>
+                                  fetchCommunityUsers({
+                                    query: peopleSearchQuery,
+                                    offset: communityUsers.length,
+                                    append: true,
+                                  }).catch((err: any) =>
+                                    setFriendError(err?.message || 'Could not load more members.')
+                                  )
+                                }
+                                className={`w-full min-h-[42px] rounded-xl border ${t.border} ${t.card} ${t.text} text-xs font-semibold flex items-center justify-center gap-2 hover:opacity-90 disabled:opacity-50`}
+                              >
+                                {communityLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                                <span>{communityLoading ? 'Loading...' : 'Load more people'}</span>
+                              </button>
+                            )}
                           </div>
-                        ))}
-                      </div>
-                    </section>
+                        );
+                      })()}
+                    </div>
+                  ) : (
+                    <>
+                      <form
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          setFriendError(null);
+                          setFriendBusyId('send');
+                          try {
+                            await sendFriendRequest(friendUsernameInput);
+                            setFriendUsernameInput('');
+                          } catch (err: any) {
+                            setFriendError(err?.message || 'Could not send friend request.');
+                          } finally {
+                            setFriendBusyId(null);
+                          }
+                        }}
+                        className={`${t.card} rounded-2xl p-3 sm:p-4 border ${t.border} flex flex-col sm:flex-row gap-2`}
+                      >
+                        <input
+                          type="text"
+                          maxLength={25}
+                          value={friendUsernameInput}
+                          onChange={(e) => setFriendUsernameInput(e.target.value)}
+                          placeholder="Add directly by @username"
+                          aria-label="Friend username"
+                          className={`flex-1 min-w-0 min-h-[44px] px-3 rounded-xl ${t.input} border ${t.border} focus:border-[var(--cheza-accent,#007BFF)] outline-none text-sm ${t.text}`}
+                        />
+                        <button
+                          type="submit"
+                          disabled={!friendUsernameInput.trim() || friendBusyId === 'send'}
+                          className="min-h-[44px] px-4 rounded-xl bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50 whitespace-nowrap"
+                        >
+                          <UserPlus className="w-4 h-4" />
+                          <span>Send request</span>
+                        </button>
+                      </form>
+
+                      <section className="space-y-2">
+                        <h3 className={`px-1 text-xs font-semibold ${t.muted}`}>Friends · {friends.length}</h3>
+                        {friends.length === 0 ? (
+                          <div className={`${t.card} rounded-2xl p-5 border ${t.border} text-center`}>
+                            <p className={`text-sm font-semibold ${t.text}`}>Your friend list is empty</p>
+                            <p className={`text-xs mt-1 ${t.muted}`}>
+                              Browse All People or send a request using someone&apos;s @username to start a private chat.
+                            </p>
+                          </div>
+                        ) : (
+                          <div
+                            className={`${t.card} rounded-2xl border ${t.border} divide-y divide-slate-200/60 dark:divide-slate-800/60 overflow-hidden`}
+                          >
+                            {friends.map((friend) => (
+                              <div key={friend.id} className="p-3 sm:p-4 flex items-center gap-3">
+                                <div className="relative shrink-0">
+                                  <img
+                                    src={friend.avatarUrl || getDefaultAvatar(friend.username || friend.name)}
+                                    width={40}
+                                    height={40}
+                                    alt=""
+                                    className="w-10 h-10 rounded-full object-cover"
+                                  />
+                                  {friend.isOnline && (
+                                    <span
+                                      title="Online"
+                                      className={`absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 ring-2 ${
+                                        theme === 'amoled' ? 'ring-black' : t.isDark ? 'ring-[#0B111E]' : 'ring-white'
+                                      }`}
+                                    />
+                                  )}
+                                </div>
+                                <div className="flex-1 min-w-0">
+                                  <p className={`text-sm font-semibold truncate ${t.text}`}>{friend.name}</p>
+                                  <p className={`text-xs truncate ${t.muted} flex items-center gap-1.5 tabular-nums`}>
+                                    <span className={friend.isOnline ? 'text-emerald-500 font-medium' : undefined}>
+                                      {friend.isOnline
+                                        ? 'Online'
+                                        : formatLastSeen(friend.lastSeen, nowTick)}
+                                    </span>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="truncate">
+                                      @{friend.username}
+                                      {friend.vibe ? ` · ${friend.vibe}` : ''}
+                                    </span>
+                                  </p>
+                                </div>
+                                {confirmRemoveFriendId === friend.id ? (
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmRemoveFriendId(null)}
+                                      className={`min-h-[38px] px-2.5 rounded-xl border ${t.border} ${t.surface} ${t.text} text-xs font-semibold`}
+                                    >
+                                      Keep
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={friendBusyId === friend.id}
+                                      onClick={async () => {
+                                        triggerHaptic('warning');
+                                        setFriendError(null);
+                                        setFriendBusyId(friend.id);
+                                        try {
+                                          await removeFriend(friend.id);
+                                          setConfirmRemoveFriendId(null);
+                                        } catch (err: any) {
+                                          setFriendError(err?.message || 'Could not remove friend.');
+                                        } finally {
+                                          setFriendBusyId(null);
+                                        }
+                                      }}
+                                      className="min-h-[38px] px-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold disabled:opacity-50"
+                                    >
+                                      Remove
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        triggerHaptic('light');
+                                        setTipTarget({
+                                          id: friend.id,
+                                          name: friend.name,
+                                          username: friend.username,
+                                          avatarUrl: friend.avatarUrl,
+                                        });
+                                      }}
+                                      aria-label={`Tip ${friend.name}`}
+                                      className={`min-h-[40px] px-2.5 rounded-xl text-xs font-semibold flex items-center gap-1 ${
+                                        t.isDark
+                                          ? 'bg-emerald-500/12 text-emerald-300 hover:bg-emerald-500/20'
+                                          : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                      }`}
+                                    >
+                                      <Coins className="w-3.5 h-3.5" />
+                                      <span>Tip</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={friendBusyId === friend.id}
+                                      onClick={async () => {
+                                        triggerHaptic('light');
+                                        setFriendError(null);
+                                        setFriendBusyId(friend.id);
+                                        try {
+                                          await openFriendChat(friend.id);
+                                        } catch (err: any) {
+                                          setFriendError(err?.message || 'Could not open friend chat.');
+                                        } finally {
+                                          setFriendBusyId(null);
+                                        }
+                                      }}
+                                      className="min-h-[40px] px-3 rounded-xl text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+                                      style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
+                                    >
+                                      {friendBusyId === friend.id ? (
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                      ) : (
+                                        <MessageCircle className="w-3.5 h-3.5" />
+                                      )}
+                                      <span>{friendBusyId === friend.id ? 'Opening' : 'Chat'}</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmRemoveFriendId(friend.id)}
+                                      aria-label={`Remove ${friend.name} from friends`}
+                                      title="Remove friend"
+                                      className={`min-h-[40px] px-2.5 rounded-xl border ${t.border} ${t.surface} text-rose-500 hover:bg-rose-500/10 text-xs font-semibold`}
+                                    >
+                                      Remove
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </section>
+
+                      {outgoingFriendRequests.length > 0 && (
+                        <section className="space-y-2">
+                          <h3 className={`px-1 text-xs font-semibold ${t.muted}`}>
+                            Sent requests · {outgoingFriendRequests.length}
+                          </h3>
+                          <div
+                            className={`${t.card} rounded-2xl border ${t.border} divide-y divide-slate-200/60 dark:divide-slate-800/60 overflow-hidden`}
+                          >
+                            {outgoingFriendRequests.map((request) => (
+                              <div key={request.id} className="px-4 py-3 flex items-center justify-between gap-3">
+                                <div className="flex items-center gap-3 min-w-0">
+                                  <img
+                                    src={request.avatarUrl || getDefaultAvatar(request.username || request.name)}
+                                    width={36}
+                                    height={36}
+                                    alt=""
+                                    className="w-9 h-9 rounded-full object-cover shrink-0"
+                                  />
+                                  <div className="min-w-0">
+                                    <p className={`text-sm font-semibold truncate ${t.text}`}>{request.name}</p>
+                                    <p className={`text-xs truncate ${t.muted}`}>@{request.username}</p>
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={friendBusyId === request.id}
+                                  onClick={async () => {
+                                    triggerHaptic('light');
+                                    setFriendError(null);
+                                    setFriendBusyId(request.id);
+                                    try {
+                                      await cancelFriendRequest(request.id);
+                                    } catch (err: any) {
+                                      setFriendError(err?.message || 'Could not cancel request.');
+                                    } finally {
+                                      setFriendBusyId(null);
+                                    }
+                                  }}
+                                  className={`min-h-[38px] px-3 rounded-xl border ${t.border} ${t.surface} text-rose-500 hover:bg-rose-500/10 text-xs font-semibold shrink-0 disabled:opacity-50 whitespace-nowrap`}
+                                >
+                                  {friendBusyId === request.id ? 'Cancelling...' : 'Cancel'}
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </section>
+                      )}
+                    </>
                   )}
                 </>
               )}
@@ -3172,6 +3649,125 @@ export const Home: React.FC = () => {
             onInitializeTip={initializeTip}
             onClose={() => setTipTarget(null)}
           />
+        )}
+      </AnimatePresence>
+
+      {/* Starred Messages Drawer / Modal */}
+      <AnimatePresence>
+        {showStarredSheet && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setShowStarredSheet(false)}
+            className="fixed inset-0 z-[225] bg-black/55 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Starred messages"
+          >
+            <motion.div
+              initial={{ y: 40, opacity: 0, scale: 0.97 }}
+              animate={{ y: 0, opacity: 1, scale: 1 }}
+              exit={{ y: 40, opacity: 0, scale: 0.97 }}
+              transition={{ type: 'spring', stiffness: 360, damping: 28 }}
+              onClick={(e) => e.stopPropagation()}
+              className={`w-full sm:max-w-lg ${t.card} rounded-t-3xl sm:rounded-3xl border ${t.border} shadow-2xl overflow-hidden flex flex-col max-h-[82dvh]`}
+            >
+              <div className={`px-5 py-4 border-b ${t.border} flex items-center justify-between gap-3 shrink-0`}>
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-500 flex items-center justify-center shrink-0">
+                    <Star className="w-4 h-4 fill-amber-400" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className={`text-sm font-bold truncate ${t.text}`}>Starred Messages</h3>
+                    <p className={`text-xs truncate ${t.muted} tabular-nums`}>
+                      {starredMessages.length} saved across your conversations
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowStarredSheet(false)}
+                  aria-label="Close starred messages"
+                  className={`min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center ${t.muted} hover:bg-black/5 dark:hover:bg-white/5`}
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
+                {starredMessages.length === 0 ? (
+                  <div className="py-10 text-center space-y-2">
+                    <Star className={`w-8 h-8 mx-auto ${t.muted} opacity-50`} />
+                    <p className={`text-sm font-semibold ${t.text}`}>No starred messages yet</p>
+                    <p className={`text-xs max-w-xs mx-auto ${t.muted}`}>
+                      Star important replies, links, or notes inside any conversation to keep them handy here.
+                    </p>
+                  </div>
+                ) : (
+                  starredMessages.map((item) => {
+                    const previewLabel =
+                      item.type === 'IMAGE'
+                        ? item.meta?.caption || 'Photo'
+                        : item.type === 'VIDEO'
+                          ? item.meta?.caption || 'Video'
+                          : item.type === 'AUDIO'
+                            ? 'Voice message'
+                            : item.type === 'FILE'
+                              ? item.meta?.file?.name || 'Shared file'
+                              : item.type === 'GIF'
+                                ? 'GIF'
+                                : item.content;
+                    return (
+                      <div
+                        key={item.messageId}
+                        className={`p-3.5 rounded-2xl border ${t.border} ${t.surface} flex items-start gap-3`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            triggerHaptic('light');
+                            setShowStarredSheet(false);
+                            joinRoom(item.roomId);
+                          }}
+                          className="flex-1 min-w-0 text-left space-y-1"
+                        >
+                          <div className={`flex items-center gap-1.5 text-xs ${t.muted} min-w-0`}>
+                            <span className="font-semibold text-[var(--cheza-accent,#007BFF)] truncate">
+                              {item.roomName}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span className="truncate">
+                              {item.senderUsername ? `@${item.senderUsername}` : item.senderName}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span className="tabular-nums shrink-0">
+                              {formatConversationTimestamp(item.timestamp)}
+                            </span>
+                          </div>
+                          <p className={`text-xs font-medium line-clamp-3 break-words ${t.text}`}>
+                            {previewLabel}
+                          </p>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            triggerHaptic('light');
+                            toggleStarMessage(item.roomId, item.messageId).catch(() => {});
+                          }}
+                          aria-label="Remove star"
+                          title="Unstar"
+                          className={`min-w-[36px] min-h-[36px] rounded-xl flex items-center justify-center text-amber-500 hover:bg-amber-500/10 shrink-0`}
+                        >
+                          <Star className="w-4 h-4 fill-amber-400" />
+                        </button>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </motion.div>
+          </motion.div>
         )}
       </AnimatePresence>
 

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode, useRef, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, ReactNode, useRef, useCallback, useMemo } from 'react';
 import {
   User,
   Room,
@@ -15,6 +15,9 @@ import {
   ChatUserProfile,
   FriendRequestSummary,
   FriendSummary,
+  FriendRelationshipStatus,
+  CommunityUser,
+  StarredMessageItem,
   RoomReadReceipt,
   PollData,
   TriviaData,
@@ -122,17 +125,30 @@ interface AppContextType {
   clearConnectionError: () => void;
   refreshRooms: () => Promise<void>;
   refreshFriends: () => Promise<void>;
+  communityUsers: CommunityUser[];
+  communityTotalCount: number;
+  communityHasMore: boolean;
+  communityLoading: boolean;
+  fetchCommunityUsers: (opts?: { query?: string; offset?: number; append?: boolean }) => Promise<void>;
   prefetchRoom: (roomId: string) => void;
   isLoadingRoom: boolean;
   joiningRoomCode: string | null;
   sendFriendRequest: (username: string) => Promise<void>;
   respondToFriendRequest: (friendId: string, action: 'accept' | 'decline') => Promise<void>;
+  cancelFriendRequest: (friendId: string) => Promise<void>;
+  removeFriend: (friendId: string) => Promise<void>;
   openFriendChat: (friendId: string) => Promise<void>;
   getChatProfile: (roomId: string, userId: string) => Promise<ChatUserProfile>;
   readReceipts: RoomReadReceipt[];
   roomMembers: RoomMemberSummary[];
   markRoomRead: () => void;
   unreadByRoom: Record<string, number>;
+  starredMessages: StarredMessageItem[];
+  starredMessageIds: Set<string>;
+  refreshStarredMessages: () => Promise<void>;
+  toggleStarMessage: (roomId: string, messageId: string) => Promise<boolean>;
+  draftsByRoom: Record<string, string>;
+  setRoomDraft: (roomId: string, text: string) => void;
   messages: Message[];
   resources: RoomResource[];
   registerAccount: (input: RegisterAccountInput) => Promise<void>;
@@ -337,6 +353,12 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const [friends, setFriends] = useState<FriendSummary[]>([]);
   const [incomingFriendRequests, setIncomingFriendRequests] = useState<FriendRequestSummary[]>([]);
   const [outgoingFriendRequests, setOutgoingFriendRequests] = useState<FriendRequestSummary[]>([]);
+  const [communityUsers, setCommunityUsers] = useState<CommunityUser[]>([]);
+  const [communityTotalCount, setCommunityTotalCount] = useState(0);
+  const [communityHasMore, setCommunityHasMore] = useState(false);
+  const [communityLoading, setCommunityLoading] = useState(false);
+  const [starredMessages, setStarredMessages] = useState<StarredMessageItem[]>([]);
+  const [draftsByRoom, setDraftsByRoom] = useState<Record<string, string>>({});
   const [broadcastRooms, setBroadcastRooms] = useState<Room[]>([]);
   const [joinRequests, setJoinRequests] = useState<RoomJoinRequest[]>([]);
   const [pendingPermissionRoom, setPendingPermissionRoom] = useState<PendingPermissionState | null>(null);
@@ -389,6 +411,8 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const loadingRoomIdRef = useRef<string | null>(null);
   const currentUserIdRef = useRef<string | null>(null);
   const authTokenRef = useRef<string | null>(null);
+  const communityLoadedRef = useRef(false);
+  const lastCommunityQueryRef = useRef('');
   const onlineUsersRef = useRef<OnlineUser[]>([]);
   const activeCallRef = useRef<CallSessionState | null>(null);
   const recentRoomsRef = useRef<Room[]>([]);
@@ -621,6 +645,17 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             : f
         )
       );
+      setCommunityUsers((prev) =>
+        prev.map((u) =>
+          u.id === targetUserId
+            ? {
+                ...u,
+                isOnline: isUserOnline,
+                lastSeen: isUserOnline ? undefined : (lastSeen ?? u.lastSeen),
+              }
+            : u
+        )
+      );
       setRoomMembers((prev) =>
         prev.map((m) =>
           m.id === targetUserId
@@ -737,6 +772,17 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       })
     );
 
+    setCommunityUsers((prev) =>
+      prev.map((u) => {
+        const peerOnline = onlineSet.has(u.id);
+        return {
+          ...u,
+          isOnline: peerOnline,
+          lastSeen: peerOnline ? undefined : u.lastSeen,
+        };
+      })
+    );
+
     setRoomMembers((prev) =>
       prev.map((m) => {
         if (m.id === currentUserIdRef.current) return { ...m, isOnline: true, lastSeen: undefined };
@@ -803,9 +849,84 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         ? reconcileFriendsPresence(data.friends as FriendSummary[], requestStartedAt)
         : []
     );
-    setIncomingFriendRequests(Array.isArray(data.incomingRequests) ? data.incomingRequests : []);
-    setOutgoingFriendRequests(Array.isArray(data.outgoingRequests) ? data.outgoingRequests : []);
+    const nextIncoming = Array.isArray(data.incomingRequests)
+      ? (data.incomingRequests as FriendRequestSummary[])
+      : [];
+    const nextOutgoing = Array.isArray(data.outgoingRequests)
+      ? (data.outgoingRequests as FriendRequestSummary[])
+      : [];
+    setIncomingFriendRequests(nextIncoming);
+    setOutgoingFriendRequests(nextOutgoing);
+    const friendIds = new Set((Array.isArray(data.friends) ? data.friends : []).map((f: FriendSummary) => f.id));
+    const incomingIds = new Set(nextIncoming.map((r) => r.id));
+    const outgoingIds = new Set(nextOutgoing.map((r) => r.id));
+    setCommunityUsers((prev) =>
+      prev.map((u) => ({
+        ...u,
+        relationship: friendIds.has(u.id)
+          ? 'FRIEND'
+          : incomingIds.has(u.id)
+            ? 'INCOMING_REQUEST'
+            : outgoingIds.has(u.id)
+              ? 'OUTGOING_REQUEST'
+              : 'NONE',
+      }))
+    );
   }, [reconcileFriendsPresence]);
+
+  const fetchCommunityUsers = useCallback(
+    async (opts?: { query?: string; offset?: number; append?: boolean }) => {
+      if (!currentUserIdRef.current) return;
+      const query = typeof opts?.query === 'string' ? opts.query.trim() : lastCommunityQueryRef.current;
+      const offset = typeof opts?.offset === 'number' && opts.offset > 0 ? Math.floor(opts.offset) : 0;
+      const append = Boolean(opts?.append && offset > 0);
+      lastCommunityQueryRef.current = query;
+      communityLoadedRef.current = true;
+      setCommunityLoading(true);
+      try {
+        const params = new URLSearchParams();
+        if (query) params.set('q', query);
+        params.set('limit', '60');
+        params.set('offset', String(offset));
+        const res = await fetch(`/api/users/directory?${params.toString()}`, {
+          credentials: 'include',
+          headers: buildAuthHeaders(authTokenRef.current),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.error || 'Could not load ChezaDM members');
+        }
+        const incomingList = Array.isArray(data.users) ? (data.users as CommunityUser[]) : [];
+        setCommunityUsers((prev) => {
+          if (!append) return incomingList;
+          const seen = new Set(prev.map((u) => u.id));
+          return [...prev, ...incomingList.filter((u) => !seen.has(u.id))];
+        });
+        setCommunityTotalCount(
+          typeof data.totalCount === 'number' ? data.totalCount : incomingList.length
+        );
+        setCommunityHasMore(Boolean(data.hasMore));
+      } finally {
+        setCommunityLoading(false);
+      }
+    },
+    []
+  );
+
+  const refreshStarredMessages = useCallback(async () => {
+    if (!currentUserIdRef.current) return;
+    try {
+      const res = await fetch('/api/starred', {
+        credentials: 'include',
+        headers: buildAuthHeaders(authTokenRef.current),
+      });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => ({}));
+      setStarredMessages(Array.isArray(data.items) ? (data.items as StarredMessageItem[]) : []);
+    } catch {
+      // ignore transient errors
+    }
+  }, []);
 
   const refreshCalls = useCallback(async () => {
     if (!currentUserIdRef.current) return;
@@ -1181,6 +1302,12 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           case 'DISCOVER_ROOMS_UPDATED': {
             if (currentUserIdRef.current) {
               fetchRecentRoomsRef.current?.(authTokenRef.current);
+            }
+            break;
+          }
+          case 'COMMUNITY_UPDATED': {
+            if (currentUserIdRef.current && communityLoadedRef.current) {
+              fetchCommunityUsers({ query: lastCommunityQueryRef.current, offset: 0 }).catch(() => {});
             }
             break;
           }
@@ -1793,6 +1920,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     [
       applyUserPresenceSnapshot,
       applyUserPresenceUpdate,
+      fetchCommunityUsers,
       notify,
       reconcileMembersPresence,
       reconcileRoomPresence,
@@ -1824,8 +1952,20 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
     connectWebSocket(uid, authToken);
     refreshCalls();
+    refreshStarredMessages();
     if (!currentUser.isAnonymous) {
       refreshFriends().catch(() => {});
+    }
+    try {
+      const raw = localStorage.getItem(`chezadm_drafts_${uid}`);
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        setDraftsByRoom(parsed as Record<string, string>);
+      } else {
+        setDraftsByRoom({});
+      }
+    } catch {
+      setDraftsByRoom({});
     }
 
     const syncOrReconnect = () => {
@@ -2086,6 +2226,86 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     });
   };
 
+  const cancelFriendRequest = async (friendId: string) => {
+    const res = await fetch(`/api/friends/requests/${encodeURIComponent(friendId)}`, {
+      method: 'DELETE',
+      credentials: 'include',
+      headers: buildAuthHeaders(authToken),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not cancel friend request');
+    await refreshFriends();
+    notify({
+      kind: 'info',
+      title: 'Request cancelled',
+      body: 'The outgoing friend request has been withdrawn.',
+      skipInbox: true,
+    });
+  };
+
+  const removeFriend = async (friendId: string) => {
+    const res = await fetch(`/api/friends/${encodeURIComponent(friendId)}`, {
+      method: 'DELETE',
+      credentials: 'include',
+      headers: buildAuthHeaders(authToken),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not remove friend');
+    await refreshFriends();
+    notify({
+      kind: 'info',
+      title: 'Friend removed',
+      body: 'Removed from your friends list.',
+      skipInbox: true,
+    });
+  };
+
+  const toggleStarMessage = useCallback(
+    async (roomId: string, messageId: string): Promise<boolean> => {
+      const res = await fetch(
+        `/api/rooms/${encodeURIComponent(roomId)}/messages/${encodeURIComponent(messageId)}/star`,
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers: buildAuthHeaders(authTokenRef.current, true),
+          body: JSON.stringify({}),
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not update starred message');
+      }
+      const isStarred = Boolean(data.starred);
+      await refreshStarredMessages();
+      return isStarred;
+    },
+    [refreshStarredMessages]
+  );
+
+  const setRoomDraft = useCallback((roomId: string, text: string) => {
+    const cleanId = roomId.trim().toUpperCase();
+    if (!cleanId) return;
+    setDraftsByRoom((prev) => {
+      const next = { ...prev };
+      if (!text || !text.trim()) {
+        if (!(cleanId in next)) return prev;
+        delete next[cleanId];
+      } else {
+        if (next[cleanId] === text) return prev;
+        next[cleanId] = text;
+      }
+      const uid = currentUserIdRef.current;
+      if (uid) {
+        try {
+          localStorage.setItem(`chezadm_drafts_${uid}`, JSON.stringify(next));
+        } catch {
+          // ignore storage quota errors
+        }
+      }
+      return next;
+    });
+  }, []);
+
   const openFriendChat = async (friendId: string) => {
     const existingDirect = recentRoomsRef.current.find(
       (room) => room.isDirect && room.directParticipant?.id === friendId
@@ -2316,6 +2536,13 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     setFriends([]);
     setIncomingFriendRequests([]);
     setOutgoingFriendRequests([]);
+    setCommunityUsers([]);
+    setCommunityTotalCount(0);
+    setCommunityHasMore(false);
+    communityLoadedRef.current = false;
+    lastCommunityQueryRef.current = '';
+    setStarredMessages([]);
+    setDraftsByRoom({});
     setBroadcastRooms([]);
     setJoinRequests([]);
     setPendingPermissionRoom(null);
@@ -3768,6 +3995,11 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     };
   }, []);
 
+  const starredMessageIds = useMemo(
+    () => new Set(starredMessages.map((item) => item.messageId)),
+    [starredMessages]
+  );
+
   const isRoomAdmin = !!(currentUser && currentRoom && currentRoom.adminIds.includes(currentUser.id));
   const canApproveRequests = !!(
     currentUser &&
@@ -3787,6 +4019,11 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         friends,
         incomingFriendRequests,
         outgoingFriendRequests,
+        communityUsers,
+        communityTotalCount,
+        communityHasMore,
+        communityLoading,
+        fetchCommunityUsers,
         broadcastRooms,
         joinRequests,
         pendingPermissionRoom,
@@ -3799,9 +4036,17 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         joiningRoomCode,
         sendFriendRequest,
         respondToFriendRequest,
+        cancelFriendRequest,
+        removeFriend,
         openFriendChat,
         getChatProfile,
         unreadByRoom,
+        starredMessages,
+        starredMessageIds,
+        refreshStarredMessages,
+        toggleStarMessage,
+        draftsByRoom,
+        setRoomDraft,
         readReceipts,
         roomMembers,
         markRoomRead,
