@@ -9,6 +9,7 @@ import {
   Image as ImageIcon,
   Link2,
   Loader2,
+  Lock,
   MessageSquare,
   Mic,
   Play,
@@ -24,6 +25,8 @@ import { useApp } from '../context/AppContext';
 import { MessageType } from '../types';
 import { THEMES } from '../constants';
 import { formatFileSize, normalizeMediaMime, uploadMediaFile } from '../utils/mediaUpload';
+import { sanitizeExternalUrl } from '../utils/safeUrl';
+import { downloadMaybeEncryptedFile, useDecryptedMediaUrl } from '../hooks/useDecryptedMediaUrl';
 import type { LightboxMediaItem } from './ImageLightboxModal';
 
 interface ResourceVaultModalProps {
@@ -47,7 +50,45 @@ interface UnifiedResourceItem {
   timestamp: number;
   canDelete?: boolean;
   isPinnedVault?: boolean;
+  e2eeKey?: string;
+  e2eeIv?: string;
+  mimeType?: string;
 }
+
+const VaultMediaThumb: React.FC<{
+  item: UnifiedResourceItem;
+  authToken?: string | null;
+  className: string;
+  asVideo?: boolean;
+}> = ({ item, authToken, className, asVideo }) => {
+  const { resolvedUrl } = useDecryptedMediaUrl({
+    url: item.url,
+    e2eeKey: item.e2eeKey,
+    e2eeIv: item.e2eeIv,
+    mimeType: item.mimeType,
+    authToken,
+  });
+
+  if (!resolvedUrl) {
+    return (
+      <div className={`${className} flex items-center justify-center bg-black/25 text-white/70`}>
+        <Lock className="w-4 h-4" />
+      </div>
+    );
+  }
+  if (asVideo) {
+    return <video src={resolvedUrl} muted playsInline preload="metadata" className={className} />;
+  }
+  return (
+    <img
+      src={resolvedUrl}
+      alt={item.title}
+      referrerPolicy="no-referrer"
+      loading="lazy"
+      className={className}
+    />
+  );
+};
 
 function inferVaultKind(
   category: string,
@@ -117,7 +158,7 @@ export const ResourceVaultModal: React.FC<ResourceVaultModalProps> = ({
     }
 
     for (const m of messages) {
-      if (m.isDeleted || m.isSpoiler) continue;
+      if (m.isDeleted || m.isSpoiler || m.e2eeError) continue;
       if (m.type === MessageType.FILE) {
         let parsed: any = null;
         try {
@@ -142,6 +183,9 @@ export const ResourceVaultModal: React.FC<ResourceVaultModalProps> = ({
           caption: m.meta?.caption,
           senderName: m.senderUsername ? `@${m.senderUsername}` : m.senderName,
           timestamp: m.timestamp,
+          e2eeKey: m.meta?.file?.e2eeKey,
+          e2eeIv: m.meta?.file?.e2eeIv,
+          mimeType: m.meta?.file?.mimeType,
         });
       } else if (m.type === MessageType.IMAGE || m.type === MessageType.GIF) {
         const mediaUrl =
@@ -164,6 +208,9 @@ export const ResourceVaultModal: React.FC<ResourceVaultModalProps> = ({
           caption: m.meta?.caption,
           senderName: m.senderUsername ? `@${m.senderUsername}` : m.senderName,
           timestamp: m.timestamp,
+          e2eeKey: m.meta?.file?.e2eeKey,
+          e2eeIv: m.meta?.file?.e2eeIv,
+          mimeType: m.meta?.file?.mimeType,
         });
       } else if (m.type === MessageType.VIDEO) {
         const videoUrl = m.meta?.file?.url || m.content;
@@ -181,6 +228,9 @@ export const ResourceVaultModal: React.FC<ResourceVaultModalProps> = ({
           caption: m.meta?.caption,
           senderName: m.senderUsername ? `@${m.senderUsername}` : m.senderName,
           timestamp: m.timestamp,
+          e2eeKey: m.meta?.file?.e2eeKey,
+          e2eeIv: m.meta?.file?.e2eeIv,
+          mimeType: m.meta?.file?.mimeType,
         });
       } else if (m.type === MessageType.AUDIO) {
         const audioUrl = m.meta?.file?.url || m.content;
@@ -197,6 +247,9 @@ export const ResourceVaultModal: React.FC<ResourceVaultModalProps> = ({
           fileName: `chezadm-voice-${m.timestamp}.webm`,
           senderName: m.senderUsername ? `@${m.senderUsername}` : m.senderName,
           timestamp: m.timestamp,
+          e2eeKey: m.meta?.file?.e2eeKey,
+          e2eeIv: m.meta?.file?.e2eeIv,
+          mimeType: m.meta?.file?.mimeType,
         });
       }
     }
@@ -267,10 +320,14 @@ export const ResourceVaultModal: React.FC<ResourceVaultModalProps> = ({
               : 'file';
 
         setUploadingFile({ name: file.name, percent: 5 });
+        const encryptForE2ee = Boolean(
+          currentRoom?.isDirect && currentRoom.directParticipant?.e2eePublicKey
+        );
         const uploaded = await uploadMediaFile({
           file,
           authToken,
           kind,
+          encryptForE2ee,
           onProgress: (percent) => setUploadingFile({ name: file.name, percent }),
         });
 
@@ -283,13 +340,15 @@ export const ResourceVaultModal: React.FC<ResourceVaultModalProps> = ({
                 ? MessageType.AUDIO
                 : MessageType.FILE;
 
-        await addResource({
-          title: uploaded.name || file.name,
-          url: uploaded.url,
-          note: formatFileSize(uploaded.size),
-          category: kind === 'image' || kind === 'video' ? 'media' : 'file',
-          announce: false,
-        });
+        if (!uploaded.e2eeKey) {
+          await addResource({
+            title: uploaded.name || file.name,
+            url: uploaded.url,
+            note: formatFileSize(uploaded.size),
+            category: kind === 'image' || kind === 'video' ? 'media' : 'file',
+            announce: false,
+          });
+        }
 
         sendMessage(
           msgType === MessageType.FILE
@@ -316,31 +375,21 @@ export const ResourceVaultModal: React.FC<ResourceVaultModalProps> = ({
 
   const handleDownloadItem = async (item: UnifiedResourceItem) => {
     const fileName = item.fileName || item.title || 'chezadm-resource';
-    try {
-      const response = await fetch(item.url);
-      const blob = await response.blob();
-      const blobUrl = URL.createObjectURL(blob);
-      const anchor = document.createElement('a');
-      anchor.href = blobUrl;
-      anchor.download = fileName;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
-    } catch {
-      const anchor = document.createElement('a');
-      anchor.href = item.url;
-      anchor.download = fileName;
-      anchor.target = '_blank';
-      anchor.rel = 'noopener noreferrer';
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-    }
+    await downloadMaybeEncryptedFile({
+      url: item.url,
+      fileName,
+      e2eeKey: item.e2eeKey,
+      e2eeIv: item.e2eeIv,
+      mimeType: item.mimeType,
+      authToken,
+    });
   };
 
   const handleCopyOrShare = async (item: UnifiedResourceItem) => {
-    const absUrl = item.url.startsWith('/') ? `${window.location.origin}${item.url}` : item.url;
+    if (item.e2eeKey) return;
+    const raw = item.url.startsWith('/') ? `${window.location.origin}${item.url}` : item.url;
+    const absUrl = sanitizeExternalUrl(raw);
+    if (!absUrl) return;
     try {
       if (typeof navigator.share === 'function') {
         await navigator.share({ title: item.title, url: absUrl });
@@ -366,6 +415,9 @@ export const ResourceVaultModal: React.FC<ResourceVaultModalProps> = ({
       senderName: item.senderName,
       timestamp: item.timestamp,
       fileName: item.fileName,
+      e2eeKey: item.e2eeKey,
+      e2eeIv: item.e2eeIv,
+      mimeType: item.mimeType,
     });
   };
 
@@ -586,11 +638,10 @@ export const ResourceVaultModal: React.FC<ResourceVaultModalProps> = ({
                   >
                     {item.kind === 'video' ? (
                       <>
-                        <video
-                          src={item.url}
-                          muted
-                          playsInline
-                          preload="metadata"
+                        <VaultMediaThumb
+                          item={item}
+                          authToken={authToken}
+                          asVideo
                           className="w-full h-full object-cover"
                         />
                         <span className="absolute inset-0 bg-black/25 group-hover:bg-black/35 flex items-center justify-center transition-colors">
@@ -600,11 +651,9 @@ export const ResourceVaultModal: React.FC<ResourceVaultModalProps> = ({
                         </span>
                       </>
                     ) : (
-                      <img
-                        src={item.url}
-                        alt={item.title}
-                        referrerPolicy="no-referrer"
-                        loading="lazy"
+                      <VaultMediaThumb
+                        item={item}
+                        authToken={authToken}
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
                       />
                     )}
@@ -648,6 +697,7 @@ export const ResourceVaultModal: React.FC<ResourceVaultModalProps> = ({
             <div className={`divide-y ${t.isDark ? 'divide-slate-800/60' : 'divide-slate-200/60'}`}>
               {filteredItems.map((item) => {
                 const isVisual = item.kind === 'image' || item.kind === 'video';
+                const safeLinkHref = item.kind === 'link' ? sanitizeExternalUrl(item.url) : null;
                 return (
                   <div
                     key={item.id}
@@ -659,9 +709,9 @@ export const ResourceVaultModal: React.FC<ResourceVaultModalProps> = ({
                       type="button"
                       onClick={() => {
                         if (isVisual) openVisualItem(item);
-                        else if (item.kind === 'link') {
+                        else if (item.kind === 'link' && safeLinkHref) {
                           const anchor = document.createElement('a');
-                          anchor.href = item.url;
+                          anchor.href = safeLinkHref;
                           anchor.target = '_blank';
                           anchor.rel = 'noopener noreferrer';
                           anchor.click();
@@ -672,19 +722,17 @@ export const ResourceVaultModal: React.FC<ResourceVaultModalProps> = ({
                       className="flex items-center gap-3 min-w-0 flex-1 text-left"
                     >
                       {item.kind === 'image' ? (
-                        <img
-                          src={item.url}
-                          alt={item.title}
-                          referrerPolicy="no-referrer"
+                        <VaultMediaThumb
+                          item={item}
+                          authToken={authToken}
                           className="w-11 h-11 rounded-xl object-cover shrink-0 bg-black/20"
                         />
                       ) : item.kind === 'video' ? (
                         <div className="relative w-11 h-11 rounded-xl overflow-hidden bg-black shrink-0 flex items-center justify-center">
-                          <video
-                            src={item.url}
-                            muted
-                            playsInline
-                            preload="metadata"
+                          <VaultMediaThumb
+                            item={item}
+                            authToken={authToken}
+                            asVideo
                             className="w-full h-full object-cover"
                           />
                           <Play className="w-4 h-4 text-white fill-current absolute" />
@@ -714,31 +762,35 @@ export const ResourceVaultModal: React.FC<ResourceVaultModalProps> = ({
                           <MessageSquare className="w-4 h-4" />
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => handleCopyOrShare(item)}
-                        aria-label={`Copy or share ${item.title}`}
-                        title={copiedId === item.id ? 'Copied' : 'Share or copy link'}
-                        className={`min-w-[38px] min-h-[38px] flex items-center justify-center rounded-xl hover:bg-black/5 ${t.muted}`}
-                      >
-                        {copiedId === item.id ? (
-                          <Check className="w-4 h-4 text-emerald-500" />
-                        ) : typeof navigator !== 'undefined' && typeof navigator.share === 'function' ? (
-                          <Share2 className="w-4 h-4" />
-                        ) : (
-                          <Copy className="w-4 h-4" />
-                        )}
-                      </button>
-                      {item.kind === 'link' ? (
-                        <a
-                          href={item.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          aria-label={`Open ${item.title}`}
-                          className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-xl hover:bg-black/5 text-[var(--cheza-accent,#007BFF)]"
+                      {!item.e2eeKey && (
+                        <button
+                          type="button"
+                          onClick={() => handleCopyOrShare(item)}
+                          aria-label={`Copy or share ${item.title}`}
+                          title={copiedId === item.id ? 'Copied' : 'Share or copy link'}
+                          className={`min-w-[38px] min-h-[38px] flex items-center justify-center rounded-xl hover:bg-black/5 ${t.muted}`}
                         >
-                          <ExternalLink className="w-4 h-4" />
-                        </a>
+                          {copiedId === item.id ? (
+                            <Check className="w-4 h-4 text-emerald-500" />
+                          ) : typeof navigator !== 'undefined' && typeof navigator.share === 'function' ? (
+                            <Share2 className="w-4 h-4" />
+                          ) : (
+                            <Copy className="w-4 h-4" />
+                          )}
+                        </button>
+                      )}
+                      {item.kind === 'link' ? (
+                        safeLinkHref ? (
+                          <a
+                            href={safeLinkHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label={`Open ${item.title}`}
+                            className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-xl hover:bg-black/5 text-[var(--cheza-accent,#007BFF)]"
+                          >
+                            <ExternalLink className="w-4 h-4" />
+                          </a>
+                        ) : null
                       ) : (
                         <button
                           type="button"

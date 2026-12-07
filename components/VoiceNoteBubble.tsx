@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Pause, Play, Volume2 } from 'lucide-react';
+import { Lock, Pause, Play, Volume2 } from 'lucide-react';
 import { ThemeType } from '../types';
 import { THEMES } from '../constants';
+import { downloadMaybeEncryptedFile, useDecryptedMediaUrl } from '../hooks/useDecryptedMediaUrl';
 
 interface VoiceNoteBubbleProps {
   src: string;
@@ -9,6 +10,10 @@ interface VoiceNoteBubbleProps {
   waveform?: number[];
   isMe: boolean;
   theme: ThemeType;
+  e2eeKey?: string;
+  e2eeIv?: string;
+  mimeType?: string;
+  authToken?: string | null;
 }
 
 function formatTimeSec(sec: number): string {
@@ -31,6 +36,10 @@ export const VoiceNoteBubble: React.FC<VoiceNoteBubbleProps> = ({
   waveform,
   isMe,
   theme,
+  e2eeKey,
+  e2eeIv,
+  mimeType,
+  authToken,
 }) => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -38,6 +47,14 @@ export const VoiceNoteBubble: React.FC<VoiceNoteBubbleProps> = ({
   const [duration, setDuration] = useState<number>(durationSec || 0);
   const [speedIdx, setSpeedIdx] = useState(0);
   const [loadFailed, setLoadFailed] = useState(false);
+
+  const { resolvedUrl, isDecrypting, error: decryptError } = useDecryptedMediaUrl({
+    url: src,
+    e2eeKey,
+    e2eeIv,
+    mimeType: mimeType || 'audio/webm',
+    authToken,
+  });
 
   const speeds = [1, 1.5, 2];
   const t = THEMES[theme];
@@ -50,7 +67,11 @@ export const VoiceNoteBubble: React.FC<VoiceNoteBubbleProps> = ({
   }, [waveform]);
 
   useEffect(() => {
-    const audio = new Audio(src);
+    setLoadFailed(false);
+    setIsPlaying(false);
+    setCurrentTime(0);
+    if (!resolvedUrl) return;
+    const audio = new Audio(resolvedUrl);
     audioRef.current = audio;
 
     const onLoadedMeta = () => {
@@ -82,11 +103,11 @@ export const VoiceNoteBubble: React.FC<VoiceNoteBubbleProps> = ({
       audio.removeEventListener('ended', onEnded);
       audio.removeEventListener('error', onError);
     };
-  }, [src]);
+  }, [resolvedUrl]);
 
   const togglePlay = async () => {
     const audio = audioRef.current;
-    if (!audio || loadFailed) return;
+    if (!audio || loadFailed || isDecrypting || decryptError || !resolvedUrl) return;
     if (isPlaying) {
       audio.pause();
       setIsPlaying(false);
@@ -121,13 +142,35 @@ export const VoiceNoteBubble: React.FC<VoiceNoteBubbleProps> = ({
 
   const progress = duration > 0 ? Math.min(1, currentTime / duration) : 0;
 
+  if (decryptError) {
+    return (
+      <div className="flex items-center gap-2 text-xs py-1 opacity-80">
+        <Lock className="w-3.5 h-3.5 shrink-0" />
+        <span>Encrypted voice note unavailable on this key</span>
+      </div>
+    );
+  }
+
   if (loadFailed) {
     return (
       <div className="flex items-center gap-2 text-xs py-1">
         <Volume2 className="w-4 h-4 shrink-0" />
-        <a href={src} download="voice-note" className="underline">
+        <button
+          type="button"
+          onClick={() =>
+            void downloadMaybeEncryptedFile({
+              url: src,
+              fileName: 'voice-note.webm',
+              e2eeKey,
+              e2eeIv,
+              mimeType,
+              authToken,
+            })
+          }
+          className="underline"
+        >
           Download voice note
-        </a>
+        </button>
       </div>
     );
   }

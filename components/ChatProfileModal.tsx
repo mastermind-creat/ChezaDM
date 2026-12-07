@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { Loader2, MapPin, UserPlus, UserRoundCheck, X } from 'lucide-react';
+import { Loader2, Lock, MapPin, ShieldCheck, UserPlus, UserRoundCheck, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import type { ChatUserProfile } from '../types';
 import { THEMES } from '../constants';
 import { getDefaultAvatarUrl } from '../utils/avatar';
 import { formatLastSeen } from '../utils/presence';
+import { formatFingerprintShort } from '../utils/e2ee';
 
 interface ChatProfileModalProps {
   roomId: string;
@@ -25,6 +26,8 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({ roomId, user
     respondToFriendRequest,
     cancelFriendRequest,
     removeFriend,
+    e2eeSupported,
+    getDirectRoomSafetyInfo,
     theme,
   } = useApp();
   const [profile, setProfile] = useState<ChatUserProfile | null>(null);
@@ -32,6 +35,13 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({ roomId, user
   const [working, setWorking] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [error, setError] = useState('');
+  const [safetyInfo, setSafetyInfo] = useState<{
+    myFingerprint: string;
+    peerFingerprint: string;
+    safetyNumber: string;
+    peerName: string;
+    peerUsername?: string;
+  } | null>(null);
   const t = THEMES[theme];
 
   useEffect(() => {
@@ -40,6 +50,7 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({ roomId, user
     setLoading(true);
     setError('');
     setConfirmRemove(false);
+    setSafetyInfo(null);
 
     getChatProfile(roomId, userId)
       .then((loadedProfile) => {
@@ -52,10 +63,18 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({ roomId, user
         if (active) setLoading(false);
       });
 
+    if (e2eeSupported && currentRoom?.id === roomId && currentRoom.isDirect && currentRoom.directParticipant?.id === userId) {
+      getDirectRoomSafetyInfo(roomId)
+        .then((info) => {
+          if (active) setSafetyInfo(info);
+        })
+        .catch(() => {});
+    }
+
     return () => {
       active = false;
     };
-  }, [getChatProfile, roomId, userId]);
+  }, [getChatProfile, getDirectRoomSafetyInfo, e2eeSupported, currentRoom?.id, currentRoom?.isDirect, currentRoom?.directParticipant?.id, roomId, userId]);
 
   const isSelf = profile?.id === currentUser?.id;
   const matchedFriend = friends.find((friend) => friend.id === (profile?.id || userId));
@@ -197,6 +216,36 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({ roomId, user
                   <MapPin className="w-3.5 h-3.5" />
                   {profile.location}
                 </p>
+              )}
+
+              {!isSelf && safetyInfo?.safetyNumber && (
+                <div className={`mt-5 p-3.5 rounded-2xl border ${t.border} ${t.surface} text-left space-y-2`}>
+                  <div className="flex items-center gap-2 text-emerald-500 text-xs font-bold">
+                    <ShieldCheck className="w-4 h-4 shrink-0" />
+                    <span>End-to-End Encrypted DM</span>
+                  </div>
+                  <p className={`text-[11px] leading-relaxed ${t.muted}`}>
+                    Compare this safety number with {profile.name} to verify your keys match.
+                  </p>
+                  <div className={`p-2.5 rounded-xl border ${t.border} ${t.card} font-mono text-[11px] leading-relaxed tracking-wider text-center ${t.text}`}>
+                    {safetyInfo.safetyNumber}
+                  </div>
+                  {safetyInfo.peerFingerprint && (
+                    <p className={`text-[10px] font-mono ${t.muted} flex items-center justify-between`}>
+                      <span>Peer key</span>
+                      <span>{formatFingerprintShort(safetyInfo.peerFingerprint)}</span>
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {!isSelf && currentRoom?.id === roomId && currentRoom.isDirect && currentRoom.directParticipant?.id === profile.id && !safetyInfo?.safetyNumber && (
+                <div className={`mt-5 p-3 rounded-2xl border ${t.border} ${t.surface} text-left flex items-start gap-2`}>
+                  <Lock className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${t.muted}`} />
+                  <p className={`text-[11px] leading-relaxed ${t.muted}`}>
+                    End-to-end encryption activates automatically once both devices publish an identity key.
+                  </p>
+                </div>
               )}
 
               {!isSelf && (

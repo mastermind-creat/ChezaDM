@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Pool } from 'pg';
 import type { PoolClient } from 'pg';
+import { validatePublicHttpUrl } from './mediaAndPush.ts';
 import type {
   BotType,
   CallDirection,
@@ -202,6 +203,10 @@ export async function initDb(): Promise<void> {
           wa_bot_enabled INTEGER NOT NULL DEFAULT 0,
           wa_bot_webhook TEXT NOT NULL DEFAULT '',
           wa_bot_api_key TEXT NOT NULL DEFAULT '',
+          e2ee_public_key TEXT NOT NULL DEFAULT '',
+          e2ee_key_fingerprint TEXT NOT NULL DEFAULT '',
+          e2ee_key_backup TEXT NOT NULL DEFAULT '',
+          e2ee_key_updated_at BIGINT NOT NULL DEFAULT 0,
           token_hash TEXT UNIQUE,
           last_seen BIGINT NOT NULL DEFAULT 0,
           created_at BIGINT NOT NULL,
@@ -399,6 +404,10 @@ export async function initDb(): Promise<void> {
         ALTER TABLE users ADD COLUMN IF NOT EXISTS bio TEXT NOT NULL DEFAULT '';
         ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash TEXT NOT NULL DEFAULT '';
         ALTER TABLE users ADD COLUMN IF NOT EXISTS last_seen BIGINT NOT NULL DEFAULT 0;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS e2ee_public_key TEXT NOT NULL DEFAULT '';
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS e2ee_key_fingerprint TEXT NOT NULL DEFAULT '';
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS e2ee_key_backup TEXT NOT NULL DEFAULT '';
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS e2ee_key_updated_at BIGINT NOT NULL DEFAULT 0;
         ALTER TABLE users ALTER COLUMN token_hash DROP NOT NULL;
         ALTER TABLE rooms ADD COLUMN IF NOT EXISTS is_broadcast INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE rooms ADD COLUMN IF NOT EXISTS requires_approval INTEGER NOT NULL DEFAULT 0;
@@ -508,6 +517,10 @@ export async function initDb(): Promise<void> {
         wa_bot_enabled INTEGER NOT NULL DEFAULT 0,
         wa_bot_webhook TEXT NOT NULL DEFAULT '',
         wa_bot_api_key TEXT NOT NULL DEFAULT '',
+        e2ee_public_key TEXT NOT NULL DEFAULT '',
+        e2ee_key_fingerprint TEXT NOT NULL DEFAULT '',
+        e2ee_key_backup TEXT NOT NULL DEFAULT '',
+        e2ee_key_updated_at BIGINT NOT NULL DEFAULT 0,
         token_hash TEXT UNIQUE,
         last_seen BIGINT NOT NULL DEFAULT 0,
         created_at BIGINT NOT NULL,
@@ -739,6 +752,18 @@ export async function initDb(): Promise<void> {
     if (!userCols.some((c) => c.name === 'last_seen')) {
       sqliteDb.exec('ALTER TABLE users ADD COLUMN last_seen BIGINT NOT NULL DEFAULT 0');
     }
+    if (!userCols.some((c) => c.name === 'e2ee_public_key')) {
+      sqliteDb.exec("ALTER TABLE users ADD COLUMN e2ee_public_key TEXT NOT NULL DEFAULT ''");
+    }
+    if (!userCols.some((c) => c.name === 'e2ee_key_fingerprint')) {
+      sqliteDb.exec("ALTER TABLE users ADD COLUMN e2ee_key_fingerprint TEXT NOT NULL DEFAULT ''");
+    }
+    if (!userCols.some((c) => c.name === 'e2ee_key_backup')) {
+      sqliteDb.exec("ALTER TABLE users ADD COLUMN e2ee_key_backup TEXT NOT NULL DEFAULT ''");
+    }
+    if (!userCols.some((c) => c.name === 'e2ee_key_updated_at')) {
+      sqliteDb.exec('ALTER TABLE users ADD COLUMN e2ee_key_updated_at BIGINT NOT NULL DEFAULT 0');
+    }
     sqliteDb.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users(username_lower)');
 
     const roomCols = sqliteDb.prepare("PRAGMA table_info('rooms')").all() as Array<{ name: string }>;
@@ -906,10 +931,9 @@ const VALID_MSG_TYPES: ReadonlySet<string> = new Set([
 ]);
 
 function isAllowedAvatarUrl(url?: string): url is string {
-  return Boolean(
-    url &&
-      (url.startsWith('https://') || url.startsWith('data:image/') || url.startsWith('/api/avatars/'))
-  );
+  if (!url || typeof url !== 'string' || url.length > 500_000) return false;
+  if (url.startsWith('https://') || url.startsWith('/api/avatars/')) return true;
+  return /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[a-zA-Z0-9+/=]+$/i.test(url);
 }
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -987,10 +1011,14 @@ function mapUserRow(row: any): UserRecord {
       isAnonymous: Boolean(row.is_anonymous),
       avatarUrl: row.avatar_url,
       vibe: row.vibe || '',
+      e2eePublicKey: row.e2ee_public_key || undefined,
+      e2eeKeyFingerprint: row.e2ee_key_fingerprint || undefined,
+      e2eeKeyUpdatedAt: row.e2ee_key_updated_at ? Number(row.e2ee_key_updated_at) : undefined,
       whatsappBot: {
         enabled: Boolean(row.wa_bot_enabled),
         webhookUrl: row.wa_bot_webhook || '',
-        apiKey: row.wa_bot_api_key || '',
+        apiKey: '',
+        hasApiKey: Boolean(row.wa_bot_api_key),
       },
     },
     theme: VALID_THEMES.has(row.theme) ? (row.theme as ThemeType) : 'light',
@@ -1035,6 +1063,8 @@ function mapRoomRow(row: any): Room {
           avatarUrl: row.direct_avatar_url || undefined,
           vibe: row.direct_vibe || '',
           lastSeen: row.direct_last_seen ? Number(row.direct_last_seen) : undefined,
+          e2eePublicKey: row.direct_e2ee_public_key || undefined,
+          e2eeKeyFingerprint: row.direct_e2ee_key_fingerprint || undefined,
         }
       : undefined,
     creatorName: row.creator_name || undefined,
@@ -1384,6 +1414,62 @@ export async function deleteSessionByToken(token: string): Promise<void> {
   await exec.run('UPDATE users SET token_hash = NULL WHERE token_hash = ?', [tokenHash]);
 }
 
+export async function purgeExpiredSessions(): Promise<number> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const res = await exec.run('DELETE FROM user_sessions WHERE expires_at <= ?', [Date.now()]);
+  return res.changes || 0;
+}
+
+export async function updateUserE2eeKey(
+  userId: string,
+  input: { publicKey: string; fingerprint: string; keyBackup?: string }
+): Promise<UserRecord | null> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const now = Date.now();
+  const backupClause = typeof input.keyBackup === 'string' ? ', e2ee_key_backup = ?' : '';
+  const params: unknown[] = [input.publicKey, input.fingerprint, now, now];
+  if (typeof input.keyBackup === 'string') {
+    params.push(input.keyBackup.slice(0, 8192));
+  }
+  params.push(userId);
+  await exec.run(
+    `UPDATE users
+     SET e2ee_public_key = ?, e2ee_key_fingerprint = ?, e2ee_key_updated_at = ?, updated_at = ?${backupClause}
+     WHERE id = ?`,
+    params
+  );
+  const updated = await exec.get('SELECT * FROM users WHERE id = ?', [userId]);
+  return updated ? mapUserRow(updated) : null;
+}
+
+export async function getUserE2eeBackup(userId: string): Promise<{
+  e2eePublicKey: string;
+  e2eeKeyFingerprint: string;
+  e2eeKeyBackup: string;
+  e2eeKeyUpdatedAt: number;
+} | null> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const row = await exec.get<{
+    e2ee_public_key: string;
+    e2ee_key_fingerprint: string;
+    e2ee_key_backup: string;
+    e2ee_key_updated_at: number | string;
+  }>(
+    'SELECT e2ee_public_key, e2ee_key_fingerprint, e2ee_key_backup, e2ee_key_updated_at FROM users WHERE id = ?',
+    [userId]
+  );
+  if (!row) return null;
+  return {
+    e2eePublicKey: row.e2ee_public_key || '',
+    e2eeKeyFingerprint: row.e2ee_key_fingerprint || '',
+    e2eeKeyBackup: row.e2ee_key_backup || '',
+    e2eeKeyUpdatedAt: Number(row.e2ee_key_updated_at || 0),
+  };
+}
+
 export async function updateUserProfile(
   userId: string,
   updates: {
@@ -1474,15 +1560,29 @@ export async function updateUserProfile(
         : 0
       : existing.wa_bot_enabled;
 
-  const nextWaWebhook =
-    typeof updates.whatsappBot?.webhookUrl === 'string'
-      ? updates.whatsappBot.webhookUrl.trim().slice(0, 500)
-      : existing.wa_bot_webhook;
+  let nextWaWebhook = existing.wa_bot_webhook || '';
+  if (typeof updates.whatsappBot?.webhookUrl === 'string') {
+    const trimmedHook = updates.whatsappBot.webhookUrl.trim().slice(0, 500);
+    if (trimmedHook) {
+      const checked = await validatePublicHttpUrl(trimmedHook);
+      if (!checked) {
+        return { conflict: true, error: 'Webhook URL must be a valid public HTTP(S) address.' };
+      }
+      nextWaWebhook = checked.toString();
+    } else {
+      nextWaWebhook = '';
+    }
+  }
 
-  const nextWaApiKey =
-    typeof updates.whatsappBot?.apiKey === 'string'
-      ? updates.whatsappBot.apiKey.trim().slice(0, 500)
-      : existing.wa_bot_api_key;
+  let nextWaApiKey = existing.wa_bot_api_key || '';
+  if (typeof updates.whatsappBot?.apiKey === 'string') {
+    const rawKey = updates.whatsappBot.apiKey.trim();
+    if (rawKey === '__CLEAR__') {
+      nextWaApiKey = '';
+    } else if (rawKey && rawKey !== '••••••••') {
+      nextWaApiKey = rawKey.slice(0, 500);
+    }
+  }
 
   await exec.run(
     `UPDATE users
@@ -1522,6 +1622,8 @@ function mapFriendSummaryRow(row: any): FriendSummary {
     avatarUrl: row.avatar_url || undefined,
     vibe: row.vibe || '',
     lastSeen: row.last_seen ? Number(row.last_seen) : undefined,
+    e2eePublicKey: row.e2ee_public_key || undefined,
+    e2eeKeyFingerprint: row.e2ee_key_fingerprint || undefined,
   };
 }
 
@@ -1541,13 +1643,15 @@ export async function listFriends(userId: string): Promise<FriendLists> {
             CASE WHEN f.user_a_id = ? THEN ub.username ELSE ua.username END AS username,
             CASE WHEN f.user_a_id = ? THEN ub.avatar_url ELSE ua.avatar_url END AS avatar_url,
             CASE WHEN f.user_a_id = ? THEN ub.vibe ELSE ua.vibe END AS vibe,
-            CASE WHEN f.user_a_id = ? THEN ub.last_seen ELSE ua.last_seen END AS last_seen
+            CASE WHEN f.user_a_id = ? THEN ub.last_seen ELSE ua.last_seen END AS last_seen,
+            CASE WHEN f.user_a_id = ? THEN ub.e2ee_public_key ELSE ua.e2ee_public_key END AS e2ee_public_key,
+            CASE WHEN f.user_a_id = ? THEN ub.e2ee_key_fingerprint ELSE ua.e2ee_key_fingerprint END AS e2ee_key_fingerprint
      FROM friendships f
      INNER JOIN users ua ON ua.id = f.user_a_id
      INNER JOIN users ub ON ub.id = f.user_b_id
      WHERE (f.user_a_id = ? OR f.user_b_id = ?) AND f.status = 'ACCEPTED'
      ORDER BY LOWER(CASE WHEN f.user_a_id = ? THEN ub.name ELSE ua.name END)`,
-    [userId, userId, userId, userId, userId, userId, userId, userId, userId]
+    [userId, userId, userId, userId, userId, userId, userId, userId, userId, userId, userId]
   );
   const incomingRows = await exec.all(
     `SELECT CASE WHEN f.requested_by = f.user_a_id THEN ua.id ELSE ub.id END AS id,
@@ -1724,14 +1828,16 @@ export async function getOrCreateFriendRoom(
               CASE WHEN r.direct_user_a = ? THEN direct_b.username ELSE direct_a.username END AS direct_username,
               CASE WHEN r.direct_user_a = ? THEN direct_b.avatar_url ELSE direct_a.avatar_url END AS direct_avatar_url,
               CASE WHEN r.direct_user_a = ? THEN direct_b.vibe ELSE direct_a.vibe END AS direct_vibe,
-              CASE WHEN r.direct_user_a = ? THEN direct_b.last_seen ELSE direct_a.last_seen END AS direct_last_seen
+              CASE WHEN r.direct_user_a = ? THEN direct_b.last_seen ELSE direct_a.last_seen END AS direct_last_seen,
+              CASE WHEN r.direct_user_a = ? THEN direct_b.e2ee_public_key ELSE direct_a.e2ee_public_key END AS direct_e2ee_public_key,
+              CASE WHEN r.direct_user_a = ? THEN direct_b.e2ee_key_fingerprint ELSE direct_a.e2ee_key_fingerprint END AS direct_e2ee_key_fingerprint
        FROM rooms r
        LEFT JOIN users u ON u.id = r.created_by
        LEFT JOIN users direct_a ON direct_a.id = r.direct_user_a
        LEFT JOIN users direct_b ON direct_b.id = r.direct_user_b
        LEFT JOIN user_room_prefs up ON up.room_id = r.id AND up.user_id = ?
        WHERE r.id = ?`,
-      [userId, userId, userId, userId, userId, userId, userId, directRoom.id]
+      [userId, userId, userId, userId, userId, userId, userId, userId, userId, directRoom.id]
     );
     if (!roomRow) throw new Error('Could not load the friend chat.');
 
@@ -1866,14 +1972,16 @@ export async function attemptJoinRoom(
               CASE WHEN r.direct_user_a = ? THEN direct_b.username ELSE direct_a.username END AS direct_username,
               CASE WHEN r.direct_user_a = ? THEN direct_b.avatar_url ELSE direct_a.avatar_url END AS direct_avatar_url,
               CASE WHEN r.direct_user_a = ? THEN direct_b.vibe ELSE direct_a.vibe END AS direct_vibe,
-              CASE WHEN r.direct_user_a = ? THEN direct_b.last_seen ELSE direct_a.last_seen END AS direct_last_seen
+              CASE WHEN r.direct_user_a = ? THEN direct_b.last_seen ELSE direct_a.last_seen END AS direct_last_seen,
+              CASE WHEN r.direct_user_a = ? THEN direct_b.e2ee_public_key ELSE direct_a.e2ee_public_key END AS direct_e2ee_public_key,
+              CASE WHEN r.direct_user_a = ? THEN direct_b.e2ee_key_fingerprint ELSE direct_a.e2ee_key_fingerprint END AS direct_e2ee_key_fingerprint
        FROM rooms r
        LEFT JOIN users u ON u.id = r.created_by
        LEFT JOIN users direct_a ON direct_a.id = r.direct_user_a
        LEFT JOIN users direct_b ON direct_b.id = r.direct_user_b
        LEFT JOIN user_room_prefs up ON up.room_id = r.id AND up.user_id = ?
        WHERE r.id = ?`,
-      [userId, userId, userId, userId, userId, userId, userId, cleanId]
+      [userId, userId, userId, userId, userId, userId, userId, userId, userId, cleanId]
     ),
     isRoomMember(cleanId, userId),
   ]);
@@ -1977,7 +2085,8 @@ export async function getRoomMemberProfile(
   const exec = getDefaultExecutor();
   const cleanId = roomId.trim().toUpperCase();
   const row = await exec.get(
-    `SELECT u.id, u.name, u.username, u.avatar_url, u.bio, u.location, u.vibe, u.is_anonymous, u.last_seen
+    `SELECT u.id, u.name, u.username, u.avatar_url, u.bio, u.location, u.vibe, u.is_anonymous, u.last_seen,
+            u.e2ee_public_key, u.e2ee_key_fingerprint
      FROM room_members viewer_member
      INNER JOIN room_members target_member
        ON target_member.room_id = viewer_member.room_id AND target_member.user_id = ?
@@ -1996,6 +2105,8 @@ export async function getRoomMemberProfile(
     vibe: row.vibe || undefined,
     isAnonymous: Boolean(row.is_anonymous),
     lastSeen: row.last_seen ? Number(row.last_seen) : undefined,
+    e2eePublicKey: row.e2ee_public_key || undefined,
+    e2eeKeyFingerprint: row.e2ee_key_fingerprint || undefined,
   };
 }
 
@@ -2159,8 +2270,10 @@ export async function listRoomMembers(
     avatar_url: string | null;
     vibe: string | null;
     last_seen: number | null;
+    e2ee_public_key: string | null;
+    e2ee_key_fingerprint: string | null;
   }>(
-    `SELECT u.id, u.name, u.username, u.avatar_url, u.vibe, u.last_seen
+    `SELECT u.id, u.name, u.username, u.avatar_url, u.vibe, u.last_seen, u.e2ee_public_key, u.e2ee_key_fingerprint
      FROM room_members rm
      INNER JOIN users u ON u.id = rm.user_id
      WHERE rm.room_id = ?
@@ -2176,6 +2289,8 @@ export async function listRoomMembers(
     isCreator: room.createdBy === row.id,
     isAdmin: room.createdBy === row.id || room.adminIds.includes(row.id),
     lastSeen: row.last_seen ? Number(row.last_seen) : undefined,
+    e2eePublicKey: row.e2ee_public_key || undefined,
+    e2eeKeyFingerprint: row.e2ee_key_fingerprint || undefined,
   }));
 }
 
@@ -2211,14 +2326,16 @@ export async function getRoomWithMessages(
               CASE WHEN r.direct_user_a = ? THEN direct_b.username ELSE direct_a.username END AS direct_username,
               CASE WHEN r.direct_user_a = ? THEN direct_b.avatar_url ELSE direct_a.avatar_url END AS direct_avatar_url,
               CASE WHEN r.direct_user_a = ? THEN direct_b.vibe ELSE direct_a.vibe END AS direct_vibe,
-              CASE WHEN r.direct_user_a = ? THEN direct_b.last_seen ELSE direct_a.last_seen END AS direct_last_seen
+              CASE WHEN r.direct_user_a = ? THEN direct_b.last_seen ELSE direct_a.last_seen END AS direct_last_seen,
+              CASE WHEN r.direct_user_a = ? THEN direct_b.e2ee_public_key ELSE direct_a.e2ee_public_key END AS direct_e2ee_public_key,
+              CASE WHEN r.direct_user_a = ? THEN direct_b.e2ee_key_fingerprint ELSE direct_a.e2ee_key_fingerprint END AS direct_e2ee_key_fingerprint
        FROM rooms r
        LEFT JOIN users u ON u.id = r.created_by
        LEFT JOIN users direct_a ON direct_a.id = r.direct_user_a
        LEFT JOIN users direct_b ON direct_b.id = r.direct_user_b
        LEFT JOIN user_room_prefs up ON up.room_id = r.id AND up.user_id = ?
        WHERE r.id = ?`,
-      [userId, userId, userId, userId, userId, userId, userId, cleanId]
+      [userId, userId, userId, userId, userId, userId, userId, userId, userId, cleanId]
     ),
   ]);
   if (!member || !roomRow) return null;
@@ -2275,6 +2392,8 @@ export async function listUserRooms(userId: string): Promise<Room[]> {
             , CASE WHEN r.direct_user_a = ? THEN direct_b.avatar_url ELSE direct_a.avatar_url END AS direct_avatar_url
             , CASE WHEN r.direct_user_a = ? THEN direct_b.vibe ELSE direct_a.vibe END AS direct_vibe
             , CASE WHEN r.direct_user_a = ? THEN direct_b.last_seen ELSE direct_a.last_seen END AS direct_last_seen
+            , CASE WHEN r.direct_user_a = ? THEN direct_b.e2ee_public_key ELSE direct_a.e2ee_public_key END AS direct_e2ee_public_key
+            , CASE WHEN r.direct_user_a = ? THEN direct_b.e2ee_key_fingerprint ELSE direct_a.e2ee_key_fingerprint END AS direct_e2ee_key_fingerprint
             , COALESCE((
                 SELECT MAX(m_act.timestamp)
                 FROM messages m_act
@@ -2291,7 +2410,7 @@ export async function listUserRooms(userId: string): Promise<Room[]> {
      WHERE rm.user_id = ?
      ORDER BY last_activity_at DESC, r.created_at DESC
      LIMIT 30`,
-    [userId, userId, userId, userId, userId, userId, now, userId, userId]
+    [userId, userId, userId, userId, userId, userId, userId, userId, now, userId, userId]
   );
 
   if (rows.length === 0) return [];
@@ -2543,14 +2662,16 @@ export async function extendRoomExpiry(roomId: string, userId: string): Promise<
             CASE WHEN r.direct_user_a = ? THEN direct_b.username ELSE direct_a.username END AS direct_username,
             CASE WHEN r.direct_user_a = ? THEN direct_b.avatar_url ELSE direct_a.avatar_url END AS direct_avatar_url,
             CASE WHEN r.direct_user_a = ? THEN direct_b.vibe ELSE direct_a.vibe END AS direct_vibe,
-            CASE WHEN r.direct_user_a = ? THEN direct_b.last_seen ELSE direct_a.last_seen END AS direct_last_seen
+            CASE WHEN r.direct_user_a = ? THEN direct_b.last_seen ELSE direct_a.last_seen END AS direct_last_seen,
+            CASE WHEN r.direct_user_a = ? THEN direct_b.e2ee_public_key ELSE direct_a.e2ee_public_key END AS direct_e2ee_public_key,
+            CASE WHEN r.direct_user_a = ? THEN direct_b.e2ee_key_fingerprint ELSE direct_a.e2ee_key_fingerprint END AS direct_e2ee_key_fingerprint
      FROM rooms r
      LEFT JOIN users u ON u.id = r.created_by
      LEFT JOIN users direct_a ON direct_a.id = r.direct_user_a
      LEFT JOIN users direct_b ON direct_b.id = r.direct_user_b
      LEFT JOIN user_room_prefs up ON up.room_id = r.id AND up.user_id = ?
      WHERE r.id = ?`,
-    [userId, userId, userId, userId, userId, userId, userId, cleanId]
+    [userId, userId, userId, userId, userId, userId, userId, userId, userId, cleanId]
   );
   return updated ? { ...mapRoomRow(updated), expiresAt: nextExpiresAt, isMember: true } : null;
 }
@@ -3082,11 +3203,15 @@ export async function createMessage(params: {
     return null;
   }
 
-  const msgId = params.id && typeof params.id === 'string' ? params.id : crypto.randomUUID();
+  const rawId = params.id && typeof params.id === 'string' ? params.id.trim() : '';
+  const msgId = /^[a-zA-Z0-9_-]{8,64}$/.test(rawId) ? rawId : crypto.randomUUID();
   const existing = await exec.get('SELECT * FROM messages WHERE id = ?', [msgId]);
   if (existing) {
     return mapMessageRow(existing);
   }
+
+  const boundedContent = typeof params.content === 'string' ? params.content.slice(0, 64_000) : '';
+  if (!boundedContent) return null;
 
   const room = await exec.get<{ is_direct: number }>(
     'SELECT is_direct FROM rooms WHERE id = ?',
@@ -3117,7 +3242,7 @@ export async function createMessage(params: {
       params.senderId,
       params.senderName,
       params.senderUsername || '',
-      params.content,
+      boundedContent,
       now,
       safeExpiresAt,
       safeType,
@@ -3198,6 +3323,14 @@ export async function forwardMessageToRoom(
     }
   }
 
+  // Server cannot re-encrypt E2EE envelopes for another room; client must decrypt and send freshly.
+  if (
+    (typeof original.content === 'string' && original.content.startsWith('e2ee:v1:')) ||
+    Boolean(originalMeta?.e2ee?.encMeta)
+  ) {
+    return null;
+  }
+
   return createMessage({
     roomId: cleanTarget,
     senderId: sender.id,
@@ -3240,7 +3373,7 @@ export async function editMessage(
   ]);
   if (!row || row.sender_id !== userId || row.is_deleted || row.type !== 'TEXT') return null;
 
-  const trimmed = newContent.trim();
+  const trimmed = newContent.trim().slice(0, 64_000);
   if (!trimmed) return null;
 
   await exec.run('UPDATE messages SET content = ?, is_edited = 1 WHERE id = ? AND room_id = ?', [
@@ -3582,16 +3715,12 @@ export async function addRoomResource(
 
   if (!title || !url) return null;
 
-  const isLocalUpload = url.startsWith('/api/uploads/files/');
+  const isLocalUpload = /^\/api\/uploads\/files\/[a-zA-Z0-9._-]+(?:\?s=[a-f0-9]+)?$/.test(url);
+  let safeUrl = url;
   if (!isLocalUpload) {
-    try {
-      const parsed = new URL(url);
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-        return null;
-      }
-    } catch {
-      return null;
-    }
+    const checked = await validatePublicHttpUrl(url);
+    if (!checked) return null;
+    safeUrl = checked.toString();
   }
 
   const id = crypto.randomUUID();
@@ -3600,7 +3729,7 @@ export async function addRoomResource(
   await exec.run(
     `INSERT INTO room_resources (id, room_id, title, url, note, category, added_by, added_by_name, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [id, cleanId, title, url, note, category, userId, userName, now]
+    [id, cleanId, title, safeUrl, note, category, userId, userName, now]
   );
 
   const row = await exec.get('SELECT * FROM room_resources WHERE id = ?', [id]);

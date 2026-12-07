@@ -1,5 +1,6 @@
 import express from 'express';
 import http from 'node:http';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -39,6 +40,7 @@ import {
   getRoomReadReceipts,
   getRoomWithMessages,
   getUserByToken,
+  getUserE2eeBackup,
   getUserSummaryById,
   initDb,
   isPostgresMode,
@@ -63,6 +65,7 @@ import {
   markUserCallsSeen,
   playDuelMove,
   purgeExpiredMessages,
+  purgeExpiredSessions,
   registerUserAccount,
   removeFriend,
   removePushSubscription,
@@ -81,6 +84,7 @@ import {
   updateMessageMeta,
   updateRoomBots,
   updateRoomBroadcast,
+  updateUserE2eeKey,
   updateUserLastSeen,
   updateUserProfile,
   updateUserRoomPrefs,
@@ -110,7 +114,10 @@ import {
   saveLocalMediaUpload,
   sendWebPushBatch,
   signCloudinaryUploadParams,
+  validatePublicHttpUrl,
+  verifyUploadSignature,
 } from './server/mediaAndPush.ts';
+import { isPaystackCheckoutUrl } from './utils/safeUrl.ts';
 
 const IS_PROD =
   process.env.NODE_ENV === 'production' ||
@@ -137,29 +144,96 @@ interface SocketSession {
   roomId: string | null;
 }
 
-function isSafeExternalWebhookUrl(rawUrl: string): boolean {
-  if (!rawUrl) return true;
+function getRequestHost(req: http.IncomingMessage | express.Request): string {
+  const forwardedHost =
+    typeof req.headers['x-forwarded-host'] === 'string'
+      ? req.headers['x-forwarded-host'].split(',')[0].trim().toLowerCase()
+      : '';
+  return forwardedHost || (typeof req.headers.host === 'string' ? req.headers.host.trim().toLowerCase() : '');
+}
+
+function isOriginAllowed(req: http.IncomingMessage | express.Request): boolean {
+  const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  if (!origin) return true;
+  const host = getRequestHost(req);
+  if (!host) return false;
   try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
-    const host = parsed.hostname.toLowerCase();
-    if (
-      host === 'localhost' ||
-      host === '127.0.0.1' ||
-      host === '0.0.0.0' ||
-      host === '::1' ||
-      host.endsWith('.local') ||
-      host.startsWith('10.') ||
-      host.startsWith('192.168.') ||
-      host.startsWith('169.254.') ||
-      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
-    ) {
-      return false;
-    }
-    return true;
+    return new URL(origin).host.toLowerCase() === host;
   } catch {
     return false;
   }
+}
+
+function createRateLimiter(opts: { windowMs: number; max: number; keyPrefix: string }) {
+  const hits = new Map<string, number[]>();
+  const sweep = setInterval(() => {
+    const cutoff = Date.now() - opts.windowMs;
+    for (const [k, stamps] of hits.entries()) {
+      const active = stamps.filter((t) => t > cutoff);
+      if (active.length === 0) hits.delete(k);
+      else hits.set(k, active);
+    }
+  }, Math.max(30_000, opts.windowMs));
+  sweep.unref();
+
+  return (req: AuthenticatedRequest, res: express.Response, next: express.NextFunction): void => {
+    const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+    const identity = req.auth?.user?.id || ip;
+    const key = `${opts.keyPrefix}:${identity}:${ip}`;
+    const now = Date.now();
+    const cutoff = now - opts.windowMs;
+    const recent = (hits.get(key) || []).filter((t) => t > cutoff);
+    if (recent.length >= opts.max) {
+      res.setHeader('Retry-After', String(Math.ceil(opts.windowMs / 1000)));
+      res.status(429).json({ error: 'Too many requests. Please wait a moment and try again.' });
+      return;
+    }
+    recent.push(now);
+    hits.set(key, recent);
+    next();
+  };
+}
+
+function verifyP256PublicJwk(rawKey: string, claimedFingerprint: string): {
+  ok: true;
+  canonicalJson: string;
+  fingerprint: string;
+} | { ok: false; error: string } {
+  if (!rawKey || rawKey.length > 1024) {
+    return { ok: false, error: 'Invalid public key payload.' };
+  }
+  let parsed: any;
+  try {
+    parsed = JSON.parse(rawKey);
+  } catch {
+    return { ok: false, error: 'Malformed public key JSON.' };
+  }
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    parsed.kty !== 'EC' ||
+    parsed.crv !== 'P-256' ||
+    typeof parsed.x !== 'string' ||
+    typeof parsed.y !== 'string' ||
+    'd' in parsed
+  ) {
+    return { ok: false, error: 'Public key must be a valid EC P-256 public JWK without private fields.' };
+  }
+  const canonicalObj = {
+    crv: 'P-256',
+    kty: 'EC',
+    x: parsed.x.trim(),
+    y: parsed.y.trim(),
+  };
+  if (!canonicalObj.x || !canonicalObj.y || canonicalObj.x.length > 96 || canonicalObj.y.length > 96) {
+    return { ok: false, error: 'Invalid EC P-256 key coordinates.' };
+  }
+  const canonicalJson = JSON.stringify(canonicalObj);
+  const computedFingerprint = crypto.createHash('sha256').update(canonicalJson, 'utf8').digest('base64url');
+  if (claimedFingerprint && claimedFingerprint !== computedFingerprint) {
+    return { ok: false, error: 'Public key fingerprint mismatch.' };
+  }
+  return { ok: true, canonicalJson, fingerprint: computedFingerprint };
 }
 
 function extractBearerToken(req: express.Request): string | null {
@@ -204,16 +278,13 @@ function clearSessionCookie(res: express.Response): void {
 }
 
 function isSameOriginOrCustomHeader(req: http.IncomingMessage | express.Request): boolean {
+  if (!isOriginAllowed(req)) return false;
   const customHeader = req.headers['x-requested-with'];
   if (typeof customHeader === 'string' && customHeader.trim().length > 0) {
     return true;
   }
   const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
-  const forwardedHost =
-    typeof req.headers['x-forwarded-host'] === 'string'
-      ? req.headers['x-forwarded-host'].split(',')[0].trim().toLowerCase()
-      : '';
-  const host = forwardedHost || (typeof req.headers.host === 'string' ? req.headers.host.trim().toLowerCase() : '');
+  const host = getRequestHost(req);
   if (!origin || !host) return false;
   try {
     return new URL(origin).host.toLowerCase() === host;
@@ -257,7 +328,40 @@ async function requireAuth(
 }
 
 const app = express();
+app.disable('x-powered-by');
 app.set('trust proxy', 1);
+
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=()');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+  if (IS_PROD && (req.secure || req.headers['x-forwarded-proto'] === 'https')) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  if (!req.path.startsWith('/api/')) {
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; connect-src 'self' ws: wss: https:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors *;"
+    );
+  }
+  next();
+});
+
+app.use('/api', (req, res, next) => {
+  if (!isOriginAllowed(req)) {
+    res.status(403).json({ error: 'Cross-origin request rejected' });
+    return;
+  }
+  next();
+});
+
+const authRateLimit = createRateLimiter({ windowMs: 5 * 60 * 1000, max: 20, keyPrefix: 'auth' });
+const socialRateLimit = createRateLimiter({ windowMs: 60 * 1000, max: 30, keyPrefix: 'social' });
+const tipRateLimit = createRateLimiter({ windowMs: 5 * 60 * 1000, max: 12, keyPrefix: 'tip' });
+const aiRateLimit = createRateLimiter({ windowMs: 60 * 1000, max: 24, keyPrefix: 'ai' });
+const uploadRateLimit = createRateLimiter({ windowMs: 60 * 1000, max: 30, keyPrefix: 'upload' });
+
 const jsonMiddleware = express.json({ limit: '15mb' });
 app.use((req, res, next) => {
   if (req.path === '/api/uploads/local') {
@@ -520,7 +624,7 @@ function getAndroidShellInfo(): AndroidShellInfo | null {
 }
 
 // Auth & User Profile
-app.post('/api/auth/register', async (req, res, next) => {
+app.post('/api/auth/register', authRateLimit, async (req, res, next) => {
   try {
     const body = req.body || {};
     const result = await registerUserAccount({
@@ -553,7 +657,7 @@ app.post('/api/auth/register', async (req, res, next) => {
   }
 });
 
-app.post('/api/auth/login', async (req, res, next) => {
+app.post('/api/auth/login', authRateLimit, async (req, res, next) => {
   try {
     const username = typeof req.body?.username === 'string' ? req.body.username : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
@@ -575,7 +679,7 @@ app.post('/api/auth/login', async (req, res, next) => {
   }
 });
 
-app.post('/api/auth/session', async (req, res, next) => {
+app.post('/api/auth/session', authRateLimit, async (req, res, next) => {
   try {
     const name = typeof req.body?.name === 'string' ? req.body.name : '';
     const avatarUrl = typeof req.body?.avatarUrl === 'string' ? req.body.avatarUrl : undefined;
@@ -592,7 +696,7 @@ app.post('/api/auth/session', async (req, res, next) => {
   }
 });
 
-app.post('/api/auth/upgrade', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+app.post('/api/auth/upgrade', requireAuth, authRateLimit, async (req: AuthenticatedRequest, res, next) => {
   try {
     const body = req.body || {};
     const result = await upgradeGuestAccount(req.auth!.user.id, {
@@ -676,9 +780,24 @@ app.patch('/api/users/me', requireAuth, async (req: AuthenticatedRequest, res, n
     const record = req.auth!;
     const body = req.body || {};
 
-    if (body.whatsappBot?.webhookUrl && !isSafeExternalWebhookUrl(String(body.whatsappBot.webhookUrl))) {
-      res.status(400).json({ error: 'Invalid or disallowed webhook URL' });
-      return;
+    if (body.whatsappBot?.webhookUrl && String(body.whatsappBot.webhookUrl).trim()) {
+      const checkedHook = await validatePublicHttpUrl(String(body.whatsappBot.webhookUrl).trim());
+      if (!checkedHook) {
+        res.status(400).json({ error: 'Invalid or disallowed public webhook URL' });
+        return;
+      }
+    }
+
+    if (typeof body.avatarUrl === 'string' && body.avatarUrl.trim()) {
+      const candidate = body.avatarUrl.trim();
+      const allowedAvatar =
+        candidate.startsWith('https://') ||
+        candidate.startsWith('/api/avatars/') ||
+        /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[a-zA-Z0-9+/=]+$/i.test(candidate);
+      if (!allowedAvatar || candidate.length > 500_000) {
+        res.status(400).json({ error: 'Unsupported or unsafe avatar URL format' });
+        return;
+      }
     }
 
     const updated = await updateUserProfile(record.user.id, {
@@ -725,6 +844,92 @@ app.patch('/api/users/me', requireAuth, async (req: AuthenticatedRequest, res, n
     theme: updated.theme,
     chatBg: updated.chatBg,
   });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.put('/api/users/me/e2ee-key', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const rawPublicKey = typeof req.body?.publicKey === 'string' ? req.body.publicKey : '';
+    const claimedFingerprint = typeof req.body?.fingerprint === 'string' ? req.body.fingerprint.trim() : '';
+    const checked = verifyP256PublicJwk(rawPublicKey, claimedFingerprint);
+    if (!checked.ok && 'error' in checked) {
+      res.status(400).json({ error: checked.error });
+      return;
+    }
+    if (!checked.ok) {
+      res.status(400).json({ error: 'Invalid public key' });
+      return;
+    }
+
+    let keyBackup: string | undefined;
+    if (typeof req.body?.keyBackup === 'string') {
+      const trimmedBackup = req.body.keyBackup.trim();
+      if (trimmedBackup.length > 8192) {
+        res.status(400).json({ error: 'Key backup payload exceeds size limit.' });
+        return;
+      }
+      if (trimmedBackup) {
+        const jsonPart = trimmedBackup.startsWith('chezadm-e2ee-backup:v1:')
+          ? trimmedBackup.slice('chezadm-e2ee-backup:v1:'.length)
+          : trimmedBackup;
+        try {
+          const parsedBackup = JSON.parse(jsonPart);
+          if (!parsedBackup || typeof parsedBackup !== 'object') {
+            res.status(400).json({ error: 'Malformed key backup payload.' });
+            return;
+          }
+        } catch {
+          res.status(400).json({ error: 'Malformed key backup payload.' });
+          return;
+        }
+      }
+      keyBackup = trimmedBackup;
+    }
+
+    const updated = await updateUserE2eeKey(req.auth!.user.id, {
+      publicKey: checked.canonicalJson,
+      fingerprint: checked.fingerprint,
+      keyBackup,
+    });
+    if (!updated) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+
+    listUserPresencePeerIds(req.auth!.user.id)
+      .then((peerIds) => {
+        const event = {
+          type: 'E2EE_KEY_UPDATED',
+          userId: req.auth!.user.id,
+          publicKey: checked.canonicalJson,
+          fingerprint: checked.fingerprint,
+        };
+        for (const peerId of peerIds) {
+          sendToUser(peerId, event);
+        }
+      })
+      .catch(() => {});
+
+    res.json({
+      user: updated.user,
+      publicKey: checked.canonicalJson,
+      fingerprint: checked.fingerprint,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/users/me/e2ee-backup', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const backup = await getUserE2eeBackup(req.auth!.user.id);
+    if (!backup) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    res.json(backup);
   } catch (err) {
     next(err);
   }
@@ -815,7 +1020,7 @@ app.get('/api/friends', requireAuth, async (req: AuthenticatedRequest, res, next
   }
 });
 
-app.post('/api/friends/requests', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+app.post('/api/friends/requests', requireAuth, socialRateLimit, async (req: AuthenticatedRequest, res, next) => {
   try {
     if (req.auth!.user.isAnonymous) {
       res.status(403).json({ error: 'Register or sign in to add friends.' });
@@ -965,7 +1170,7 @@ app.post(
   }
 );
 
-app.post('/api/tips/initialize', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+app.post('/api/tips/initialize', requireAuth, tipRateLimit, async (req: AuthenticatedRequest, res, next) => {
   try {
     if (req.auth!.user.isAnonymous) {
       res.status(403).json({ error: 'Register or sign in to send tips.' });
@@ -1034,9 +1239,17 @@ app.post('/api/tips/initialize', requireAuth, async (req: AuthenticatedRequest, 
       return;
     }
 
+    const checkoutUrl = String(initData.data.authorization_url);
+    if (!isPaystackCheckoutUrl(checkoutUrl)) {
+      res.status(502).json({
+        error: 'Paystack returned an unexpected checkout domain.',
+      });
+      return;
+    }
+
     res.json({
       configured: true,
-      authorizationUrl: String(initData.data.authorization_url),
+      authorizationUrl: checkoutUrl,
       reference: String(initData.data.reference || ''),
       amountKes,
       recipientName: recipient.name,
@@ -1101,7 +1314,7 @@ app.post('/api/rooms', requireAuth, async (req: AuthenticatedRequest, res, next)
   }
 });
 
-app.post('/api/rooms/:roomId/join', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+app.post('/api/rooms/:roomId/join', requireAuth, socialRateLimit, async (req: AuthenticatedRequest, res, next) => {
   try {
     const roomId = String(req.params.roomId || '').trim().toUpperCase();
     if (!roomId) {
@@ -1173,7 +1386,7 @@ app.patch('/api/rooms/:roomId/broadcast', requireAuth, async (req: Authenticated
   }
 });
 
-app.post('/api/rooms/:roomId/request-join', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+app.post('/api/rooms/:roomId/request-join', requireAuth, socialRateLimit, async (req: AuthenticatedRequest, res, next) => {
   try {
     const roomId = String(req.params.roomId || '').trim().toUpperCase();
     const message = typeof req.body?.message === 'string' ? req.body.message : '';
@@ -1654,7 +1867,9 @@ app.post('/api/rooms/:roomId/messages', requireAuth, async (req: AuthenticatedRe
 
     broadcastToRoom(roomId, { type: 'CHAT_MESSAGE', message: saved });
     await markConnectedMembersDelivered(roomId, req.auth!.user.id, saved.timestamp);
-    resolveAndAttachLinkPreview(roomId, saved).catch(() => {});
+    if (!isEncryptedMessagePayload(saved.content, saved.meta)) {
+      resolveAndAttachLinkPreview(roomId, saved).catch(() => {});
+    }
 
     const room = await getRoomById(roomId);
     if (room) {
@@ -1732,7 +1947,7 @@ app.delete('/api/rooms/:roomId/resources/:resourceId', requireAuth, async (req: 
 });
 
 // Server-side Gemini AI endpoints
-app.post('/api/ai/bot-reply', requireAuth, async (req: AuthenticatedRequest, res) => {
+app.post('/api/ai/bot-reply', requireAuth, aiRateLimit, async (req: AuthenticatedRequest, res) => {
   const roomId = typeof req.body?.roomId === 'string' ? req.body.roomId.trim().toUpperCase() : '';
   const botType = typeof req.body?.botType === 'string' ? req.body.botType : '';
   const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
@@ -1776,7 +1991,7 @@ app.post('/api/ai/bot-reply', requireAuth, async (req: AuthenticatedRequest, res
   }
 });
 
-app.post('/api/ai/polish', requireAuth, async (req: AuthenticatedRequest, res) => {
+app.post('/api/ai/polish', requireAuth, aiRateLimit, async (req: AuthenticatedRequest, res) => {
   const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
   if (!text) {
     res.status(400).json({ error: 'Text is required' });
@@ -1792,7 +2007,7 @@ app.post('/api/ai/polish', requireAuth, async (req: AuthenticatedRequest, res) =
   }
 });
 
-app.post('/api/ai/moderate', requireAuth, async (req: AuthenticatedRequest, res) => {
+app.post('/api/ai/moderate', requireAuth, aiRateLimit, async (req: AuthenticatedRequest, res) => {
   const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
   if (!text) {
     res.status(400).json({ error: 'Text is required' });
@@ -1808,7 +2023,7 @@ app.post('/api/ai/moderate', requireAuth, async (req: AuthenticatedRequest, res)
   }
 });
 
-app.post('/api/ai/edit-image', requireAuth, async (req: AuthenticatedRequest, res) => {
+app.post('/api/ai/edit-image', requireAuth, aiRateLimit, async (req: AuthenticatedRequest, res) => {
   const roomId = typeof req.body?.roomId === 'string' ? req.body.roomId.trim().toUpperCase() : '';
   const image = typeof req.body?.image === 'string' ? req.body.image : '';
   const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
@@ -1925,7 +2140,7 @@ app.post('/api/link-preview', requireAuth, async (req, res, next) => {
 });
 
 // Signed Upload Params (Cloudinary signed upload; local authenticated upload fallback)
-app.post('/api/uploads/cloudinary-sign', requireAuth, (req, res) => {
+app.post('/api/uploads/cloudinary-sign', requireAuth, uploadRateLimit, (req, res) => {
   const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType : '';
   const fileSize = Number(req.body?.fileSize || 0);
   const kind =
@@ -1947,10 +2162,12 @@ app.post('/api/uploads/cloudinary-sign', requireAuth, (req, res) => {
 app.post(
   '/api/uploads/local',
   requireAuth,
+  uploadRateLimit,
   express.raw({ type: () => true, limit: '11mb' }),
   async (req: AuthenticatedRequest, res, next) => {
     try {
       const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const encrypted = String(req.headers['x-file-encrypted'] || '') === '1';
       const mimeType = String(req.headers['x-file-mime'] || 'application/octet-stream');
       const rawName = String(req.headers['x-file-name'] || 'upload');
       let fileName = rawName;
@@ -1964,6 +2181,7 @@ app.post(
         buffer,
         mimeType,
         fileName,
+        encrypted,
       });
       res.status(201).json({ file: saved });
     } catch (err: any) {
@@ -1979,20 +2197,35 @@ app.post(
 app.get('/api/uploads/files/:id', async (req, res, next) => {
   try {
     const id = String(req.params.id || '');
+    const sig = typeof req.query.s === 'string' ? req.query.s.trim() : '';
+    const token = extractBearerToken(req) || parseCookieToken(req.headers.cookie);
+    const hasValidSig = Boolean(sig && verifyUploadSignature(id, sig));
+    let hasValidUser = false;
+    if (!hasValidSig && token) {
+      hasValidUser = Boolean(await getUserByToken(token));
+    }
+    if (!hasValidSig && !hasValidUser) {
+      res.status(401).json({ error: 'Authentication required to access file' });
+      return;
+    }
+
     const asset = await readLocalMediaUpload(id);
     if (!asset) {
       res.status(404).json({ error: 'File not found' });
       return;
     }
-    res.setHeader('Content-Type', asset.mimeType);
+    const responseMime = asset.encrypted ? 'application/octet-stream' : asset.mimeType;
+    res.setHeader('Content-Type', responseMime);
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-    const isInlineMedia =
-      asset.mimeType.startsWith('image/') ||
-      asset.mimeType.startsWith('audio/') ||
-      asset.mimeType.startsWith('video/');
-    if (!isInlineMedia) {
-      const safeDownloadName = asset.name.replace(/["\\\r\n]/g, '_');
+    res.setHeader('Cache-Control', 'private, no-store');
+
+    const safeInlineMedia =
+      !asset.encrypted &&
+      (/^image\/(?:jpeg|png|webp|gif)$/i.test(responseMime) ||
+        responseMime.startsWith('audio/') ||
+        responseMime.startsWith('video/'));
+    if (!safeInlineMedia) {
+      const safeDownloadName = (asset.encrypted ? 'encrypted.bin' : asset.name).replace(/["\\\r\n]/g, '_');
       res.setHeader('Content-Disposition', `attachment; filename="${safeDownloadName}"`);
     }
     res.sendFile(asset.filePath);
@@ -2112,7 +2345,7 @@ app.post('/api/livekit/token', requireAuth, async (req: AuthenticatedRequest, re
 
 // Create HTTP + WebSocket Server
 const server = http.createServer(app);
-const wss = new WebSocketServer({ server, path: '/ws' });
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 2 * 1024 * 1024 });
 
 const roomSockets = new Map<string, Set<WebSocket>>();
 const roomTypingSockets = new Map<string, Map<string, Set<WebSocket>>>();
@@ -2503,6 +2736,13 @@ function isSafeMetaUrl(raw: unknown): raw is string {
   }
 }
 
+function isEncryptedMessagePayload(content?: string, meta?: MessageMeta | null): boolean {
+  return Boolean(
+    (typeof content === 'string' && content.startsWith('e2ee:v1:')) ||
+      (meta?.e2ee && typeof meta.e2ee.encMeta === 'string' && meta.e2ee.encMeta.length > 0)
+  );
+}
+
 function sanitizeMessageMeta(raw: any): MessageMeta | null {
   if (!raw || typeof raw !== 'object') return null;
   const out: MessageMeta = {};
@@ -2547,6 +2787,22 @@ function sanitizeMessageMeta(raw: any): MessageMeta | null {
     const trimmedCaption = raw.caption.trim().slice(0, 500);
     if (trimmedCaption) {
       out.caption = trimmedCaption;
+    }
+  }
+
+  if (raw.e2ee && typeof raw.e2ee === 'object' && typeof raw.e2ee.sk === 'string') {
+    const sk = raw.e2ee.sk.trim().slice(0, 80);
+    if (sk) {
+      out.e2ee = {
+        v: 1,
+        sk,
+        rp: typeof raw.e2ee.rp === 'string' && raw.e2ee.rp.trim() ? raw.e2ee.rp.trim().slice(0, 80) : undefined,
+        pk: typeof raw.e2ee.pk === 'string' && raw.e2ee.pk.trim() ? raw.e2ee.pk.trim().slice(0, 512) : undefined,
+        encMeta:
+          typeof raw.e2ee.encMeta === 'string' && raw.e2ee.encMeta.trim()
+            ? raw.e2ee.encMeta.trim().slice(0, 16_000)
+            : undefined,
+      };
     }
   }
 
@@ -2616,8 +2872,10 @@ async function dispatchOfflinePushNotifications(room: Room, message: any, sender
   if (subs.length === 0) return;
 
   const senderLabel = message.senderUsername ? `@${message.senderUsername}` : message.senderName;
-  const previewBody =
-    message.isSpoiler
+  const encrypted = isEncryptedMessagePayload(message.content, message.meta);
+  const previewBody = encrypted
+    ? 'New encrypted message'
+    : message.isSpoiler
       ? 'Sent a spoiler message'
       : message.type === 'IMAGE'
         ? 'Sent a photo'
@@ -2693,31 +2951,38 @@ function detachSocketFromRoom(ws: WebSocket) {
 }
 
 wss.on('connection', (ws, req) => {
+  const originMatchesHost = isOriginAllowed(req);
+  if (!originMatchesHost) {
+    ws.close(4003, 'Forbidden origin');
+    return;
+  }
+
   aliveSockets.add(ws);
   ws.on('pong', () => {
     aliveSockets.add(ws);
   });
 
   const cookieToken = parseCookieToken(req.headers.cookie);
-  const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
-  const forwardedHost =
-    typeof req.headers['x-forwarded-host'] === 'string'
-      ? req.headers['x-forwarded-host'].split(',')[0].trim().toLowerCase()
-      : '';
-  const reqHost =
-    forwardedHost || (typeof req.headers.host === 'string' ? req.headers.host.trim().toLowerCase() : '');
-  const originMatchesHost = (() => {
-    if (!originHeader) return true;
-    if (!reqHost) return false;
-    try {
-      return new URL(originHeader).host.toLowerCase() === reqHost;
-    } catch {
-      return false;
+  const msgTimestamps: number[] = [];
+  const authDeadline = setTimeout(() => {
+    if (!socketSessions.has(ws) && ws.readyState === WebSocket.OPEN) {
+      ws.close(4001, 'Authentication timeout');
     }
-  })();
+  }, 12_000);
+  authDeadline.unref();
 
   ws.on('message', async (raw) => {
     aliveSockets.add(ws);
+    const nowTs = Date.now();
+    while (msgTimestamps.length > 0 && nowTs - msgTimestamps[0] > 10_000) {
+      msgTimestamps.shift();
+    }
+    if (msgTimestamps.length >= 60) {
+      sendJson(ws, { type: 'ERROR', error: 'Rate limit exceeded. Slow down.' });
+      return;
+    }
+    msgTimestamps.push(nowTs);
+
     let data: any;
     try {
       data = JSON.parse(raw.toString());
@@ -2737,6 +3002,7 @@ wss.on('connection', (ws, req) => {
           ws.close(4001, 'Unauthorized');
           return;
         }
+        clearTimeout(authDeadline);
         hasOpenUserSocket(record.user.id);
         socketSessions.set(ws, {
           userId: record.user.id,
@@ -2903,8 +3169,12 @@ wss.on('connection', (ws, req) => {
           broadcastToRoom(roomId, { type: 'CHAT_MESSAGE', message: saved });
           await markConnectedMembersDelivered(roomId, session.userId, saved.timestamp);
 
-          // Resolve OG link preview in background without blocking delivery
-          resolveAndAttachLinkPreview(roomId, saved).catch(() => {});
+          const isE2ee = isEncryptedMessagePayload(saved.content, saved.meta);
+
+          // Resolve OG link preview in background without blocking delivery (never inspect E2EE messages)
+          if (!isE2ee) {
+            resolveAndAttachLinkPreview(roomId, saved).catch(() => {});
+          }
 
           // Notify room members who are currently on another screen/room or offline (DMs / @mentions only)
           const room = await getRoomById(roomId);
@@ -2918,8 +3188,13 @@ wss.on('connection', (ws, req) => {
             dispatchOfflinePushNotifications(room, saved, session.userId).catch(() => {});
           }
 
-          // Run active Moderator bot check in background if enabled in room
-          if (room && room.activeBots.includes('MODERATOR' as any) && messageType === 'TEXT') {
+          // Run active Moderator bot check in background if enabled in room (only on non-encrypted messages)
+          if (
+            !isE2ee &&
+            room &&
+            room.activeBots.includes('MODERATOR' as any) &&
+            messageType === 'TEXT'
+          ) {
             checkModeration(content)
               .then(async (mod) => {
                 if (!mod.safe && mod.reason) {
@@ -3429,6 +3704,7 @@ wss.on('connection', (ws, req) => {
 
 async function startServer() {
   await initDb();
+  await purgeExpiredSessions().catch(() => {});
 
   app.use('/api', (err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     console.error('API error:', err);
@@ -3508,6 +3784,7 @@ async function startServer() {
   wsHeartbeatSweep.unref();
 
   const expirySweep = setInterval(() => {
+    purgeExpiredSessions().catch(() => {});
     purgeExpiredMessages()
       .then((removed) => {
         if (removed.length === 0) return;

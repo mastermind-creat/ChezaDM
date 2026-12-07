@@ -25,7 +25,9 @@ import {
   Heart,
   Image as ImageIcon,
   Info,
+  KeyRound,
   Loader2,
+  Lock,
   Maximize2,
   Mic,
   MessageCircle,
@@ -48,6 +50,7 @@ import {
   Search,
   Send,
   Share2,
+  ShieldCheck,
   Smile,
   Sparkles,
   Square,
@@ -92,6 +95,8 @@ import { SOUNDBOARD_EFFECTS, playSoundEffect } from '../utils/soundEffects';
 import { getDefaultAvatarUrl } from '../utils/avatar';
 import { formatLastSeen } from '../utils/presence';
 import { triggerHaptic } from '../utils/haptics';
+import { sanitizeExternalUrl } from '../utils/safeUrl';
+import { formatFingerprintShort } from '../utils/e2ee';
 import {
   ALLOWED_CLIENT_MEDIA_MIMES,
   MAX_MEDIA_UPLOAD_BYTES,
@@ -99,6 +104,7 @@ import {
   normalizeMediaMime,
   uploadMediaFile,
 } from '../utils/mediaUpload';
+import { downloadMaybeEncryptedFile, useDecryptedMediaUrl } from '../hooks/useDecryptedMediaUrl';
 import { MatrixBackground } from './MatrixBackground';
 import { StarfieldBackground } from './StarfieldBackground';
 import { AvatarWithRings } from './AvatarWithRings';
@@ -117,6 +123,130 @@ import { VoiceNoteBubble } from './VoiceNoteBubble';
 import { BotIcon, REACTION_ITEMS, ReactionIcon } from './Icons';
 import { useKeyboardInset } from '../hooks/useKeyboardInset';
 import { useBackHandler } from '../utils/backNavigation';
+
+const DecryptedImageBubble: React.FC<{
+  mediaUrl: string;
+  alt: string;
+  e2eeKey?: string;
+  e2eeIv?: string;
+  mimeType?: string;
+  authToken?: string | null;
+  onOpenViewer: () => void;
+  onEditAi?: () => void;
+}> = ({ mediaUrl, alt, e2eeKey, e2eeIv, mimeType, authToken, onOpenViewer, onEditAi }) => {
+  const { resolvedUrl, isDecrypting, error } = useDecryptedMediaUrl({
+    url: mediaUrl,
+    e2eeKey,
+    e2eeIv,
+    mimeType,
+    authToken,
+  });
+
+  if (error) {
+    return (
+      <div className="px-3 py-4 rounded-[13px] bg-black/20 flex items-center gap-2 text-xs opacity-80">
+        <Lock className="w-4 h-4 shrink-0" />
+        <span>Encrypted photo unavailable on this key</span>
+      </div>
+    );
+  }
+
+  return (
+    <div className="relative group/image">
+      <button
+        type="button"
+        onClick={onOpenViewer}
+        aria-label="Open photo in full screen"
+        className="block w-full rounded-[13px] overflow-hidden focus:outline-none focus:ring-2 focus:ring-white/60 bg-black/15"
+      >
+        {isDecrypting || !resolvedUrl ? (
+          <div className="w-56 h-40 flex items-center justify-center bg-black/20">
+            <Loader2 className="w-5 h-5 animate-spin opacity-75" />
+          </div>
+        ) : (
+          <img
+            src={resolvedUrl}
+            referrerPolicy="no-referrer"
+            className="block w-full max-w-[320px] sm:max-w-[360px] max-h-96 min-h-[110px] object-cover rounded-[13px] cursor-zoom-in"
+            loading="lazy"
+            alt={alt}
+          />
+        )}
+      </button>
+      {onEditAi && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onEditAi();
+          }}
+          aria-label="Edit image with AI"
+          title="Edit image with AI"
+          className="hidden sm:flex sm:opacity-0 sm:group-hover/image:opacity-100 focus:opacity-100 absolute top-2 right-2 w-8 h-8 rounded-full bg-black/55 hover:bg-black/80 text-white backdrop-blur-sm items-center justify-center transition-opacity"
+        >
+          <Wand2 className="w-3.5 h-3.5" />
+        </button>
+      )}
+    </div>
+  );
+};
+
+const DecryptedVideoBubble: React.FC<{
+  videoUrl: string;
+  e2eeKey?: string;
+  e2eeIv?: string;
+  mimeType?: string;
+  authToken?: string | null;
+  onOpenViewer: () => void;
+}> = ({ videoUrl, e2eeKey, e2eeIv, mimeType, authToken, onOpenViewer }) => {
+  const { resolvedUrl, isDecrypting, error } = useDecryptedMediaUrl({
+    url: videoUrl,
+    e2eeKey,
+    e2eeIv,
+    mimeType,
+    authToken,
+  });
+
+  if (error) {
+    return (
+      <div className="px-3 py-4 rounded-[13px] bg-black/30 flex items-center gap-2 text-xs text-white/80">
+        <Lock className="w-4 h-4 shrink-0" />
+        <span>Encrypted video unavailable on this key</span>
+      </div>
+    );
+  }
+
+  return (
+    <div className="relative group/video rounded-[13px] overflow-hidden bg-black">
+      {isDecrypting || !resolvedUrl ? (
+        <div className="w-60 h-40 flex items-center justify-center bg-black text-white/75">
+          <Loader2 className="w-5 h-5 animate-spin" />
+        </div>
+      ) : (
+        <video
+          src={resolvedUrl}
+          controls
+          playsInline
+          preload="metadata"
+          className="block w-full max-w-[320px] sm:max-w-[360px] max-h-96 rounded-[13px] bg-black"
+        />
+      )}
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onOpenViewer();
+        }}
+        aria-label="Play video in full screen"
+        title="Full screen"
+        className="absolute top-2 right-2 min-h-[32px] px-2.5 rounded-full bg-black/60 hover:bg-black/85 text-white backdrop-blur-sm text-[11px] font-semibold flex items-center gap-1 transition-colors"
+      >
+        <Maximize2 className="w-3.5 h-3.5" />
+        <span className="hidden sm:inline">Full screen</span>
+      </button>
+    </div>
+  );
+};
 
 const MAX_VOICE_SECONDS = 120;
 
@@ -322,22 +452,27 @@ function renderTextWithMentions(
     const token = match[0];
     if (token.startsWith('http://') || token.startsWith('https://')) {
       const cleanUrl = token.replace(/[),.!?;:]+$/, '');
+      const safeHref = sanitizeExternalUrl(cleanUrl);
       const trailing = token.slice(cleanUrl.length);
-      parts.push(
-        <React.Fragment key={`u-${keyIdx++}`}>
-          <a
-            href={cleanUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className={`underline break-all ${
-              isMe ? 'text-white decoration-white/80 hover:opacity-85' : 'text-[var(--cheza-accent,#007BFF)] dark:text-sky-400 hover:opacity-85'
-            }`}
-          >
-            {cleanUrl}
-          </a>
-          {trailing}
-        </React.Fragment>
-      );
+      if (safeHref) {
+        parts.push(
+          <React.Fragment key={`u-${keyIdx++}`}>
+            <a
+              href={safeHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={`underline break-all ${
+                isMe ? 'text-white decoration-white/80 hover:opacity-85' : 'text-[var(--cheza-accent,#007BFF)] dark:text-sky-400 hover:opacity-85'
+              }`}
+            >
+              {cleanUrl}
+            </a>
+            {trailing}
+          </React.Fragment>
+        );
+      } else {
+        parts.push(<React.Fragment key={`u-${keyIdx++}`}>{token}</React.Fragment>);
+      }
     } else {
       parts.push(
         <span
@@ -444,6 +579,8 @@ export const ChatRoom: React.FC = () => {
     toggleStarMessage,
     draftsByRoom,
     setRoomDraft,
+    e2eeSupported,
+    getDirectRoomSafetyInfo,
   } = useApp();
   const { unreadCount, prefs, notify } = useNotifications();
   const prefersReducedMotion = useReducedMotion();
@@ -515,6 +652,14 @@ export const ChatRoom: React.FC = () => {
   const [funModalTab, setFunModalTab] = useState<FunModalTab>('trivia');
   const [showRoomInfo, setShowRoomInfo] = useState(false);
   const [showRoomStarred, setShowRoomStarred] = useState(false);
+  const [safetyModalInfo, setSafetyModalInfo] = useState<{
+    myFingerprint: string;
+    peerFingerprint: string;
+    safetyNumber: string;
+    peerName: string;
+    peerUsername?: string;
+  } | null>(null);
+  const [showSafetyModal, setShowSafetyModal] = useState(false);
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
   const [showSearch, setShowSearch] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -563,6 +708,7 @@ export const ChatRoom: React.FC = () => {
   useBackHandler(showFunModal, () => setShowFunModal(false));
   useBackHandler(showRoomInfo, () => setShowRoomInfo(false));
   useBackHandler(showRoomStarred, () => setShowRoomStarred(false));
+  useBackHandler(showSafetyModal, () => setShowSafetyModal(false));
   useBackHandler(Boolean(selectedProfileId), () => setSelectedProfileId(null));
   useBackHandler(Boolean(messageInfoMsg), () => setMessageInfoMsg(null));
   useBackHandler(Boolean(forwardMsg), () => setForwardMsg(null));
@@ -723,7 +869,7 @@ export const ChatRoom: React.FC = () => {
   const roomGalleryMedia = useMemo<LightboxMediaItem[]>(() => {
     const items: LightboxMediaItem[] = [];
     for (const m of messages) {
-      if (m.isDeleted || m.isSpoiler) continue;
+      if (m.isDeleted || m.isSpoiler || m.e2eeError) continue;
       if (m.type === MessageType.IMAGE) {
         const mediaUrl = m.meta?.file?.url || m.content;
         if (!mediaUrl) continue;
@@ -737,6 +883,9 @@ export const ChatRoom: React.FC = () => {
           senderName: m.senderUsername ? `@${m.senderUsername}` : m.senderName,
           timestamp: m.timestamp,
           fileName: m.meta?.file?.name || `chezadm-photo-${m.timestamp}.png`,
+          e2eeKey: m.meta?.file?.e2eeKey,
+          e2eeIv: m.meta?.file?.e2eeIv,
+          mimeType: m.meta?.file?.mimeType,
         });
       } else if (m.type === MessageType.GIF) {
         const gifUrl = m.meta?.gif?.url || m.content;
@@ -765,6 +914,9 @@ export const ChatRoom: React.FC = () => {
           senderName: m.senderUsername ? `@${m.senderUsername}` : m.senderName,
           timestamp: m.timestamp,
           fileName: m.meta?.file?.name || `chezadm-video-${m.timestamp}.mp4`,
+          e2eeKey: m.meta?.file?.e2eeKey,
+          e2eeIv: m.meta?.file?.e2eeIv,
+          mimeType: m.meta?.file?.mimeType,
         });
       }
     }
@@ -1457,6 +1609,9 @@ export const ChatRoom: React.FC = () => {
             file: voiceFile,
             authToken,
             kind: 'audio',
+            encryptForE2ee: Boolean(
+              currentRoom?.isDirect && currentRoom.directParticipant?.e2eePublicKey
+            ),
             signal: abortController.signal,
             onProgress: (percent) => setUploadProgress({ name: 'Voice note', percent }),
           });
@@ -1757,6 +1912,9 @@ export const ChatRoom: React.FC = () => {
           file: item.file,
           authToken,
           kind,
+          encryptForE2ee: Boolean(
+            currentRoom?.isDirect && currentRoom.directParticipant?.e2eePublicKey
+          ),
           signal: abortController.signal,
           onProgress: (percent) => setUploadProgress({ name: label, percent }),
         });
@@ -1780,7 +1938,7 @@ export const ChatRoom: React.FC = () => {
           captionText ? { file: uploaded, caption: captionText } : { file: uploaded }
         );
 
-        if (stageSaveToVault) {
+        if (stageSaveToVault && !uploaded.e2eeKey) {
           const vaultCategory: 'file' | 'media' =
             item.messageType === MessageType.IMAGE || item.messageType === MessageType.VIDEO
               ? 'media'
@@ -1893,6 +2051,14 @@ export const ChatRoom: React.FC = () => {
     collapsedCalls?: ParsedCallAttempt[]
   ) => {
     if (msg.isDeleted) return <p className="italic opacity-60 text-xs">This message was deleted</p>;
+    if (msg.e2eeError) {
+      return (
+        <div className="flex items-center gap-2 text-xs italic opacity-80 py-0.5">
+          <Lock className="w-3.5 h-3.5 shrink-0" />
+          <span>Encrypted message — restore your key backup in Settings to read.</span>
+        </div>
+      );
+    }
 
     const innerContent = (() => {
       switch (msg.type) {
@@ -1900,46 +2066,35 @@ export const ChatRoom: React.FC = () => {
           const mediaUrl = msg.meta?.file?.url || msg.content;
           if (!mediaUrl) return null;
           return (
-            <div className="relative group/image">
-              <button
-                type="button"
-                onClick={() =>
-                  openMediaInViewer({
-                    id: msg.id,
-                    messageId: msg.id,
-                    src: mediaUrl,
-                    alt: msg.meta?.file?.name || 'Shared photo',
-                    kind: 'image',
-                    caption: msg.meta?.caption,
-                    senderName: msg.senderUsername ? `@${msg.senderUsername}` : msg.senderName,
-                    timestamp: msg.timestamp,
-                    fileName: msg.meta?.file?.name || `chezadm-photo-${msg.timestamp}.png`,
-                  })
-                }
-                aria-label="Open photo in full screen"
-                className="block w-full rounded-[13px] overflow-hidden focus:outline-none focus:ring-2 focus:ring-white/60 bg-black/15"
-              >
-                <img
-                  src={mediaUrl}
-                  referrerPolicy="no-referrer"
-                  className="block w-full max-w-[320px] sm:max-w-[360px] max-h-96 min-h-[110px] object-cover rounded-[13px] cursor-zoom-in"
-                  loading="lazy"
-                  alt={msg.meta?.file?.name || 'Shared media'}
-                />
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setImageToEdit({ id: msg.id, content: mediaUrl });
-                }}
-                aria-label="Edit image with AI"
-                title="Edit image with AI"
-                className="hidden sm:flex sm:opacity-0 sm:group-hover/image:opacity-100 focus:opacity-100 absolute top-2 right-2 w-8 h-8 rounded-full bg-black/55 hover:bg-black/80 text-white backdrop-blur-sm items-center justify-center transition-opacity"
-              >
-                <Wand2 className="w-3.5 h-3.5" />
-              </button>
-            </div>
+            <DecryptedImageBubble
+              mediaUrl={mediaUrl}
+              alt={msg.meta?.file?.name || 'Shared media'}
+              e2eeKey={msg.meta?.file?.e2eeKey}
+              e2eeIv={msg.meta?.file?.e2eeIv}
+              mimeType={msg.meta?.file?.mimeType}
+              authToken={authToken}
+              onOpenViewer={() =>
+                openMediaInViewer({
+                  id: msg.id,
+                  messageId: msg.id,
+                  src: mediaUrl,
+                  alt: msg.meta?.file?.name || 'Shared photo',
+                  kind: 'image',
+                  caption: msg.meta?.caption,
+                  senderName: msg.senderUsername ? `@${msg.senderUsername}` : msg.senderName,
+                  timestamp: msg.timestamp,
+                  fileName: msg.meta?.file?.name || `chezadm-photo-${msg.timestamp}.png`,
+                  e2eeKey: msg.meta?.file?.e2eeKey,
+                  e2eeIv: msg.meta?.file?.e2eeIv,
+                  mimeType: msg.meta?.file?.mimeType,
+                })
+              }
+              onEditAi={
+                msg.e2eeEncrypted
+                  ? undefined
+                  : () => setImageToEdit({ id: msg.id, content: mediaUrl })
+              }
+            />
           );
         }
         case MessageType.GIF: {
@@ -1978,38 +2133,29 @@ export const ChatRoom: React.FC = () => {
           const videoUrl = msg.meta?.file?.url || msg.content;
           if (!videoUrl) return null;
           return (
-            <div className="relative group/video rounded-[13px] overflow-hidden bg-black">
-              <video
-                src={videoUrl}
-                controls
-                playsInline
-                preload="metadata"
-                className="block w-full max-w-[320px] sm:max-w-[360px] max-h-96 rounded-[13px] bg-black"
-              />
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  openMediaInViewer({
-                    id: msg.id,
-                    messageId: msg.id,
-                    src: videoUrl,
-                    alt: msg.meta?.file?.name || 'Shared video',
-                    kind: 'video',
-                    caption: msg.meta?.caption,
-                    senderName: msg.senderUsername ? `@${msg.senderUsername}` : msg.senderName,
-                    timestamp: msg.timestamp,
-                    fileName: msg.meta?.file?.name || `chezadm-video-${msg.timestamp}.mp4`,
-                  });
-                }}
-                aria-label="Play video in full screen"
-                title="Full screen"
-                className="absolute top-2 right-2 min-h-[32px] px-2.5 rounded-full bg-black/60 hover:bg-black/85 text-white backdrop-blur-sm text-[11px] font-semibold flex items-center gap-1 transition-colors"
-              >
-                <Maximize2 className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Full screen</span>
-              </button>
-            </div>
+            <DecryptedVideoBubble
+              videoUrl={videoUrl}
+              e2eeKey={msg.meta?.file?.e2eeKey}
+              e2eeIv={msg.meta?.file?.e2eeIv}
+              mimeType={msg.meta?.file?.mimeType}
+              authToken={authToken}
+              onOpenViewer={() =>
+                openMediaInViewer({
+                  id: msg.id,
+                  messageId: msg.id,
+                  src: videoUrl,
+                  alt: msg.meta?.file?.name || 'Shared video',
+                  kind: 'video',
+                  caption: msg.meta?.caption,
+                  senderName: msg.senderUsername ? `@${msg.senderUsername}` : msg.senderName,
+                  timestamp: msg.timestamp,
+                  fileName: msg.meta?.file?.name || `chezadm-video-${msg.timestamp}.mp4`,
+                  e2eeKey: msg.meta?.file?.e2eeKey,
+                  e2eeIv: msg.meta?.file?.e2eeIv,
+                  mimeType: msg.meta?.file?.mimeType,
+                })
+              }
+            />
           );
         }
         case MessageType.AUDIO:
@@ -2020,6 +2166,10 @@ export const ChatRoom: React.FC = () => {
               waveform={msg.meta?.file?.waveform}
               isMe={isMe}
               theme={theme}
+              e2eeKey={msg.meta?.file?.e2eeKey}
+              e2eeIv={msg.meta?.file?.e2eeIv}
+              mimeType={msg.meta?.file?.mimeType}
+              authToken={authToken}
             />
           ) : null;
         case MessageType.POLL: {
@@ -2636,16 +2786,23 @@ export const ChatRoom: React.FC = () => {
                   {extLabel} · {formatFileSize(fileInfo.size)}
                 </p>
               </div>
-              <a
-                href={downloadHref}
-                download={fileInfo.name}
-                target="_blank"
-                rel="noopener noreferrer"
+              <button
+                type="button"
+                onClick={() =>
+                  void downloadMaybeEncryptedFile({
+                    url: downloadHref,
+                    fileName: fileInfo!.name,
+                    e2eeKey: fileInfo!.e2eeKey,
+                    e2eeIv: fileInfo!.e2eeIv,
+                    mimeType: fileInfo!.mimeType,
+                    authToken,
+                  })
+                }
                 aria-label={`Download ${fileInfo.name}`}
                 className="min-w-[36px] min-h-[36px] flex items-center justify-center hover:bg-black/15 rounded-lg transition-colors shrink-0"
               >
                 <Download className="w-4 h-4" />
-              </a>
+              </button>
             </div>
           );
         }
@@ -2885,7 +3042,21 @@ export const ChatRoom: React.FC = () => {
                       ·
                     </span>
                     {currentRoom?.isDirect ? (
-                      <span className="hidden sm:inline">48h message expiry</span>
+                      <>
+                        <span className="hidden sm:inline">48h message expiry</span>
+                        {e2eeSupported && currentRoom.directParticipant?.e2eePublicKey && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span
+                              className="inline-flex items-center gap-1 text-emerald-500 font-semibold shrink-0"
+                              title="End-to-end encrypted direct chat"
+                            >
+                              <Lock className="w-3 h-3" />
+                              <span className="hidden sm:inline">E2EE</span>
+                            </span>
+                          </>
+                        )}
+                      </>
                     ) : (
                       <span className="font-mono hidden sm:inline">{currentRoom?.id}</span>
                     )}
@@ -3031,6 +3202,29 @@ export const ChatRoom: React.FC = () => {
                         </span>
                       )}
                     </button>
+
+                    {currentRoom?.isDirect && e2eeSupported && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={async () => {
+                          setHeaderMenuOpen(false);
+                          const info = await getDirectRoomSafetyInfo(currentRoom.id);
+                          setSafetyModalInfo(info);
+                          setShowSafetyModal(true);
+                        }}
+                        className={`w-full min-h-[40px] px-2.5 rounded-xl flex items-center gap-2.5 text-left text-xs font-semibold ${t.text} hover:bg-black/5 dark:hover:bg-white/5 transition-colors`}
+                      >
+                        <span className="inline-flex items-center justify-center w-5 h-5 shrink-0">
+                          <ShieldCheck
+                            className={`w-4 h-4 ${
+                              currentRoom.directParticipant?.e2eePublicKey ? 'text-emerald-500' : ''
+                            }`}
+                          />
+                        </span>
+                        <span className="truncate flex-1">Verify encryption</span>
+                      </button>
+                    )}
 
                     {!currentRoom?.isDirect && (
                       <button
@@ -3655,6 +3849,9 @@ export const ChatRoom: React.FC = () => {
                             </span>
                           </span>
                         )}
+                        {msg.e2eeEncrypted && !msg.e2eeError && (
+                          <Lock className="w-2.5 h-2.5 opacity-80" aria-label="End-to-end encrypted" />
+                        )}
                         {isStarred && (
                           <Star
                             className="w-2.5 h-2.5 text-amber-400 fill-amber-400"
@@ -3728,6 +3925,9 @@ export const ChatRoom: React.FC = () => {
                                   : `${Math.ceil(expiryRemaining / 86400000)}d`}
                           </span>
                         </span>
+                      )}
+                      {msg.e2eeEncrypted && !msg.e2eeError && (
+                        <Lock className="w-2.5 h-2.5 opacity-65" aria-label="End-to-end encrypted" />
                       )}
                       {isStarred && (
                         <Star
@@ -4095,6 +4295,7 @@ export const ChatRoom: React.FC = () => {
             </button>
           )}
           {!contextMenu.msg.isDeleted &&
+            !contextMenu.msg.e2eeEncrypted &&
             contextMenu.msg.type === MessageType.IMAGE &&
             (contextMenu.msg.meta?.file?.url || contextMenu.msg.content) && (
               <button
@@ -4745,6 +4946,7 @@ export const ChatRoom: React.FC = () => {
         <ImageLightboxModal
           items={lightboxState.items}
           initialIndex={lightboxState.initialIndex}
+          authToken={authToken}
           onSaveToVault={(item) =>
             handleSaveMessageToVault({
               id: item.messageId || item.id || 'media',
@@ -5340,6 +5542,73 @@ export const ChatRoom: React.FC = () => {
                 ))
               )}
             </div>
+          </div>
+        </div>
+      )}
+      {showSafetyModal && (
+        <div
+          className="fixed inset-0 z-[220] bg-black/55 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
+          onClick={() => setShowSafetyModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full sm:max-w-md ${t.card} rounded-t-3xl sm:rounded-3xl p-6 border ${t.border} shadow-2xl animate-slide-up space-y-4`}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
+                  <ShieldCheck className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className={`text-base font-bold ${t.text}`}>Verify Encryption</h3>
+                  <p className={`text-xs ${t.muted}`}>
+                    {currentRoom?.directParticipant?.name || currentRoom?.name}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSafetyModal(false)}
+                aria-label="Close verification modal"
+                className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-black/5 ${t.text}`}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {safetyModalInfo?.safetyNumber ? (
+              <div className="space-y-3">
+                <p className={`text-xs leading-relaxed ${t.muted}`}>
+                  Messages, voice notes, photos, and files in this direct chat are end-to-end encrypted. Compare this 60-digit safety number with your friend to verify there is no interception.
+                </p>
+                <div
+                  className={`p-4 rounded-2xl border ${t.border} ${t.surface} font-mono text-sm leading-relaxed tracking-widest text-center font-semibold ${t.text}`}
+                >
+                  {safetyModalInfo.safetyNumber}
+                </div>
+                <div className={`p-3 rounded-xl border ${t.border} ${t.surface} space-y-1.5 text-[11px] font-mono`}>
+                  {safetyModalInfo.myFingerprint && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className={t.muted}>Your key</span>
+                      <span className={t.text}>{formatFingerprintShort(safetyModalInfo.myFingerprint)}</span>
+                    </div>
+                  )}
+                  {safetyModalInfo.peerFingerprint && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className={t.muted}>Peer key</span>
+                      <span className={t.text}>{formatFingerprintShort(safetyModalInfo.peerFingerprint)}</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className={`p-4 rounded-2xl border ${t.border} ${t.surface} flex items-start gap-2.5`}>
+                <KeyRound className={`w-4 h-4 mt-0.5 shrink-0 ${t.muted}`} />
+                <p className={`text-xs leading-relaxed ${t.muted}`}>
+                  End-to-end encryption activates automatically once both of your devices have opened the app and published an identity key.
+                </p>
+              </div>
+            )}
           </div>
         </div>
       )}

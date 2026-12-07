@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
@@ -174,7 +175,7 @@ function isPrivateOrReservedIpv4(ip: string): boolean {
   return false;
 }
 
-function isPrivateOrReservedIp(ip: string): boolean {
+export function isPrivateOrReservedIp(ip: string): boolean {
   const clean = ip.split('%')[0].trim().toLowerCase();
   const ver = net.isIP(clean);
   if (ver === 4) return isPrivateOrReservedIpv4(clean);
@@ -200,7 +201,7 @@ function isPrivateOrReservedIp(ip: string): boolean {
   return true;
 }
 
-async function validatePublicHttpUrl(rawUrl: string): Promise<URL | null> {
+export async function validatePublicHttpUrl(rawUrl: string): Promise<URL | null> {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
@@ -474,15 +475,150 @@ export function signCloudinaryUploadParams(input: {
 }
 
 const LOCAL_UPLOAD_DIR = path.resolve(process.cwd(), 'data', 'uploads');
+const UPLOAD_SECRET_FILE = path.resolve(process.cwd(), 'data', '.upload_signing_secret');
+let cachedUploadSecret: string | null = null;
+
+function getUploadSigningSecret(): string {
+  if (cachedUploadSecret) return cachedUploadSecret;
+  const fromEnv =
+    process.env.UPLOAD_SIGNING_SECRET?.trim() ||
+    process.env.SESSION_SECRET?.trim() ||
+    process.env.DATABASE_URL?.trim();
+  if (fromEnv) {
+    cachedUploadSecret = crypto
+      .createHash('sha256')
+      .update(`chezadm-upload-v1:${fromEnv}`)
+      .digest('hex');
+    return cachedUploadSecret;
+  }
+  try {
+    const existing = fsSync.readFileSync(UPLOAD_SECRET_FILE, 'utf8').trim();
+    if (existing.length >= 32) {
+      cachedUploadSecret = existing;
+      return cachedUploadSecret;
+    }
+  } catch {
+    // create below
+  }
+  const generated = crypto.randomBytes(32).toString('hex');
+  try {
+    fsSync.mkdirSync(path.dirname(UPLOAD_SECRET_FILE), { recursive: true });
+    fsSync.writeFileSync(UPLOAD_SECRET_FILE, generated, { mode: 0o600 });
+  } catch {
+    // in-memory fallback if filesystem is read-only
+  }
+  cachedUploadSecret = generated;
+  return cachedUploadSecret;
+}
+
+export function signUploadFileId(storedId: string): string {
+  return crypto
+    .createHmac('sha256', getUploadSigningSecret())
+    .update(`file:${storedId}`)
+    .digest('hex')
+    .slice(0, 32);
+}
+
+export function verifyUploadSignature(storedId: string, providedSig: string): boolean {
+  if (!storedId || typeof providedSig !== 'string' || !/^[a-f0-9]{32}$/i.test(providedSig)) {
+    return false;
+  }
+  const expected = signUploadFileId(storedId);
+  return crypto.timingSafeEqual(Buffer.from(expected, 'utf8'), Buffer.from(providedSig.toLowerCase(), 'utf8'));
+}
+
+function verifyFileMagicBytes(buffer: Buffer, cleanMime: string, isEncrypted: boolean): boolean {
+  if (isEncrypted) {
+    // Encrypted payloads upload as application/octet-stream (minimum GCM tag length 16 bytes)
+    return cleanMime === 'application/octet-stream' && buffer.byteLength >= 16;
+  }
+  if (buffer.byteLength < 2) {
+    return cleanMime === 'text/plain' || cleanMime === 'text/csv';
+  }
+  switch (cleanMime) {
+    case 'image/jpeg':
+      return buffer.byteLength >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+    case 'image/png':
+      return (
+        buffer.byteLength >= 8 &&
+        buffer[0] === 0x89 &&
+        buffer[1] === 0x50 &&
+        buffer[2] === 0x4e &&
+        buffer[3] === 0x47
+      );
+    case 'image/gif': {
+      const hdr = buffer.subarray(0, 6).toString('ascii');
+      return hdr === 'GIF87a' || hdr === 'GIF89a';
+    }
+    case 'image/webp':
+      return (
+        buffer.byteLength >= 12 &&
+        buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+      );
+    case 'video/mp4':
+    case 'video/quicktime':
+    case 'audio/mp4':
+      return buffer.byteLength >= 12 && buffer.subarray(4, 8).toString('ascii') === 'ftyp';
+    case 'video/webm':
+    case 'audio/webm':
+      return (
+        buffer.byteLength >= 4 &&
+        buffer[0] === 0x1a &&
+        buffer[1] === 0x45 &&
+        buffer[2] === 0xdf &&
+        buffer[3] === 0xa3
+      );
+    case 'audio/ogg':
+      return buffer.byteLength >= 4 && buffer.subarray(0, 4).toString('ascii') === 'OggS';
+    case 'audio/wav':
+      return (
+        buffer.byteLength >= 12 &&
+        buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        buffer.subarray(8, 12).toString('ascii') === 'WAVE'
+      );
+    case 'audio/mpeg':
+      return (
+        (buffer.byteLength >= 3 && buffer.subarray(0, 3).toString('ascii') === 'ID3') ||
+        (buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0)
+      );
+    case 'application/pdf':
+      return buffer.byteLength >= 5 && buffer.subarray(0, 5).toString('ascii') === '%PDF-';
+    case 'application/zip':
+    case 'application/vnd.openxmlformats-officedocument.wordprocessingml.document':
+    case 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':
+    case 'application/vnd.openxmlformats-officedocument.presentationml.presentation':
+      return buffer.byteLength >= 4 && buffer[0] === 0x50 && buffer[1] === 0x4b;
+    case 'text/plain':
+    case 'text/csv':
+    case 'application/json': {
+      // Reject binary files pretending to be text/json
+      const sample = buffer.subarray(0, Math.min(4096, buffer.byteLength));
+      if (sample.includes(0)) return false;
+      if (cleanMime === 'application/json') {
+        const trimmed = buffer.toString('utf8', 0, Math.min(256, buffer.byteLength)).trimStart();
+        return trimmed.startsWith('{') || trimmed.startsWith('[') || trimmed.startsWith('"');
+      }
+      return true;
+    }
+    default:
+      return false;
+  }
+}
 
 export async function saveLocalMediaUpload(params: {
   buffer: Buffer;
   mimeType: string;
   fileName: string;
+  encrypted?: boolean;
 }): Promise<{ id: string; url: string; mimeType: string; size: number; name: string }> {
   const cleanMime = normalizeAllowedMime(params.mimeType);
-  if (!ALLOWED_MEDIA_MIME_TYPES.has(cleanMime)) {
+  const isEncrypted = Boolean(params.encrypted);
+  if (!isEncrypted && !ALLOWED_MEDIA_MIME_TYPES.has(cleanMime)) {
     throw Object.assign(new Error('Unsupported file type.'), { status: 400 });
+  }
+  if (isEncrypted && cleanMime !== 'application/octet-stream') {
+    throw Object.assign(new Error('Encrypted uploads must use application/octet-stream.'), { status: 400 });
   }
   if (params.buffer.byteLength <= 0) {
     throw Object.assign(new Error('File cannot be empty.'), { status: 400 });
@@ -490,26 +626,39 @@ export async function saveLocalMediaUpload(params: {
   if (params.buffer.byteLength > MAX_UPLOAD_BYTES) {
     throw Object.assign(new Error('File exceeds 10 MB limit.'), { status: 400 });
   }
+  if (!verifyFileMagicBytes(params.buffer, cleanMime, isEncrypted)) {
+    throw Object.assign(new Error('File contents do not match declared file format.'), { status: 400 });
+  }
 
   await fs.mkdir(LOCAL_UPLOAD_DIR, { recursive: true });
   const id = crypto.randomUUID();
-  const safeExt = cleanMime.split('/')[1]?.replace(/[^a-z0-9]/gi, '').slice(0, 8) || 'bin';
+  const safeExt = isEncrypted
+    ? 'enc'
+    : cleanMime.split('/')[1]?.replace(/[^a-z0-9]/gi, '').slice(0, 8) || 'bin';
   const storedName = `${id}.${safeExt}`;
   const filePath = path.resolve(LOCAL_UPLOAD_DIR, storedName);
   if (!filePath.startsWith(LOCAL_UPLOAD_DIR + path.sep)) {
     throw Object.assign(new Error('Invalid storage path'), { status: 400 });
   }
 
-  const cleanName = path.basename(params.fileName || `upload.${safeExt}`).slice(0, 120);
+  const cleanName = isEncrypted
+    ? 'encrypted.enc'
+    : path.basename(params.fileName || `upload.${safeExt}`).slice(0, 120);
   await fs.writeFile(filePath, params.buffer);
   await fs.writeFile(
     `${filePath}.meta.json`,
-    JSON.stringify({ mimeType: cleanMime, name: cleanName, size: params.buffer.byteLength })
+    JSON.stringify({
+      mimeType: cleanMime,
+      name: cleanName,
+      size: params.buffer.byteLength,
+      encrypted: isEncrypted,
+    })
   );
 
+  const sig = signUploadFileId(storedName);
   return {
     id: storedName,
-    url: `/api/uploads/files/${encodeURIComponent(storedName)}`,
+    url: `/api/uploads/files/${encodeURIComponent(storedName)}?s=${sig}`,
     mimeType: cleanMime,
     size: params.buffer.byteLength,
     name: cleanName,
@@ -518,7 +667,7 @@ export async function saveLocalMediaUpload(params: {
 
 export async function readLocalMediaUpload(
   storedId: string
-): Promise<{ filePath: string; mimeType: string; name: string } | null> {
+): Promise<{ filePath: string; mimeType: string; name: string; encrypted?: boolean } | null> {
   if (!/^[a-f0-9-]+\.[a-z0-9]{1,8}$/i.test(storedId)) return null;
   const filePath = path.resolve(LOCAL_UPLOAD_DIR, storedId);
   if (!filePath.startsWith(LOCAL_UPLOAD_DIR + path.sep)) return null;
@@ -531,6 +680,7 @@ export async function readLocalMediaUpload(
       filePath,
       mimeType: typeof meta?.mimeType === 'string' ? meta.mimeType : 'application/octet-stream',
       name: typeof meta?.name === 'string' ? meta.name : storedId,
+      encrypted: Boolean(meta?.encrypted),
     };
   } catch {
     return null;

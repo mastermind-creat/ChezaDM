@@ -12,6 +12,7 @@ import {
   Flame,
   Gamepad2,
   ListChecks,
+  Lock,
   LogOut,
   MailCheck,
   MailOpen,
@@ -99,6 +100,14 @@ function buildSmartPreview(
       ? 'You: '
       : `${last.senderName.split(' ')[0] || 'Member'}: `
     : '';
+
+  if (last.e2eeError) {
+    return {
+      icon: <Lock size={12} className={`shrink-0 ${mutedClass}`} />,
+      text: `${senderPrefix}Encrypted message`,
+      tone: 'default',
+    };
+  }
 
   if (last.isSpoiler) {
     return {
@@ -659,6 +668,13 @@ export const ChatListRow: React.FC<ChatListRowProps> = ({
                         <Check size={14} className={t.muted} />
                       )}
                     </span>
+                  )}
+                  {lastMsg?.e2eeEncrypted && !lastMsg?.e2eeError && (
+                    <Lock
+                      size={11}
+                      className={`shrink-0 opacity-75 ${t.muted}`}
+                      aria-label="End-to-end encrypted"
+                    />
                   )}
                   {preview.icon}
                   <span

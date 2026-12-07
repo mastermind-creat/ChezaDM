@@ -35,6 +35,24 @@ import { resolveAccentHex, THEMES, THEME_BACKDROP, withAlpha } from '../constant
 import { editChatImage, generateBotResponse, polishDraft } from '../services/geminiService';
 import { useNotifications } from './NotificationContext';
 import { usePushNotifications, UsePushNotificationsResult } from '../hooks/usePushNotifications';
+import {
+  E2EE_PREFIX,
+  StoredIdentityBundle,
+  buildEncryptedMediaEnvelope,
+  computeSafetyNumber,
+  decryptAndRestoreIdentityBackup,
+  decryptEnvelope,
+  decryptMessageForRoom,
+  encryptIdentityBackup,
+  encryptTextForDirectRoom,
+  getOrCreateIdentityBundle,
+  isE2eeSupported,
+  isEncryptedEnvelope,
+  saveIdentityBundle,
+  serializePublicJwk,
+  computePublicJwkFingerprint,
+  normalizePublicJwk,
+} from '../utils/e2ee';
 
 export interface CallSessionState {
   callId: string;
@@ -279,6 +297,21 @@ interface AppContextType {
   upgradeCallToVideo: () => void;
   inviteToActiveCall: (targetUserId: string) => void;
   requestCallToken: (roomId: string, callId?: string) => Promise<{ token: string; url: string; roomName: string }>;
+  e2eeSupported: boolean;
+  e2eeFingerprint: string | null;
+  e2eePublicKey: string | null;
+  e2eeHasBackupToRestore: boolean;
+  e2eeKeyMismatch: boolean;
+  backupE2eeKey: (passphrase: string) => Promise<void>;
+  restoreE2eeKey: (passphrase: string) => Promise<void>;
+  rotateE2eeKey: () => Promise<void>;
+  getDirectRoomSafetyInfo: (roomId: string) => Promise<{
+    myFingerprint: string;
+    peerFingerprint: string;
+    safetyNumber: string;
+    peerName: string;
+    peerUsername?: string;
+  } | null>;
 }
 
 function buildAuthHeaders(token: string | null, withJson = false): Record<string, string> {
@@ -307,6 +340,8 @@ function toRoomLastMessage(msg: Message): RoomLastMessageSummary {
     isSpoiler: msg.isSpoiler,
     isBot: msg.isBot,
     meta: msg.meta || null,
+    e2eeEncrypted: msg.e2eeEncrypted,
+    e2eeError: msg.e2eeError,
   };
 }
 
@@ -425,10 +460,18 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const lastCommunityQueryRef = useRef('');
   const onlineUsersRef = useRef<OnlineUser[]>([]);
   const activeCallRef = useRef<CallSessionState | null>(null);
+  const currentRoomRef = useRef<Room | null>(null);
   const recentRoomsRef = useRef<Room[]>([]);
+  const friendsRef = useRef<FriendSummary[]>([]);
   const messagesRef = useRef<Message[]>([]);
   const fetchRecentRoomsRef = useRef<((token: string | null) => Promise<void>) | null>(null);
   const broadcastRoomsRef = useRef<Room[]>([]);
+  const e2eeBundleRef = useRef<StoredIdentityBundle | null>(null);
+  const [e2eeFingerprint, setE2eeFingerprint] = useState<string | null>(null);
+  const [e2eePublicKey, setE2eePublicKey] = useState<string | null>(null);
+  const [e2eeHasBackupToRestore, setE2eeHasBackupToRestore] = useState(false);
+  const [e2eeKeyMismatch, setE2eeKeyMismatch] = useState(false);
+  const e2eeSupported = useMemo(() => isE2eeSupported(), []);
   const presenceOverridesRef = useRef<
     Map<string, { isOnline: boolean; lastSeen?: number; at: number }>
   >(new Map());
@@ -483,8 +526,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   }, [activeCall]);
 
   useEffect(() => {
+    currentRoomRef.current = currentRoom;
     currentRoomIdRef.current = currentRoom?.id || null;
-  }, [currentRoom?.id]);
+  }, [currentRoom]);
 
   useEffect(() => {
     loadingRoomIdRef.current = loadingRoomId;
@@ -493,6 +537,10 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   useEffect(() => {
     recentRoomsRef.current = recentRooms;
   }, [recentRooms]);
+
+  useEffect(() => {
+    friendsRef.current = friends;
+  }, [friends]);
 
   useEffect(() => {
     messagesRef.current = messages;
@@ -548,6 +596,120 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     }
     return false;
   }, []);
+
+  const resolvePeerPublicKeyForRoom = useCallback((roomId: string, explicitRoom?: Room | null): string | undefined => {
+    if (explicitRoom?.directParticipant?.e2eePublicKey) {
+      return explicitRoom.directParticipant.e2eePublicKey;
+    }
+    if (currentRoomRef.current?.id === roomId && currentRoomRef.current.directParticipant?.e2eePublicKey) {
+      return currentRoomRef.current.directParticipant.e2eePublicKey;
+    }
+    const recent = recentRoomsRef.current.find((r) => r.id === roomId);
+    if (recent?.directParticipant?.e2eePublicKey) {
+      return recent.directParticipant.e2eePublicKey;
+    }
+    const cached = roomCacheRef.current.get(roomId);
+    if (cached?.room.directParticipant?.e2eePublicKey) {
+      return cached.room.directParticipant.e2eePublicKey;
+    }
+    const roomObj =
+      explicitRoom ||
+      (currentRoomRef.current?.id === roomId ? currentRoomRef.current : undefined) ||
+      recentRoomsRef.current.find((r) => r.id === roomId) ||
+      roomCacheRef.current.get(roomId)?.room;
+    const peerId = roomObj?.directParticipant?.id;
+    if (peerId) {
+      const friend = friendsRef.current.find((f) => f.id === peerId);
+      if (friend?.e2eePublicKey) return friend.e2eePublicKey;
+    }
+    return undefined;
+  }, []);
+
+  const decryptMessageItem = useCallback(
+    async (msg: Message, roomId: string, explicitPeerPublicKey?: string): Promise<Message> => {
+      if (
+        !isEncryptedEnvelope(msg.content) &&
+        !isEncryptedEnvelope(msg.meta?.e2ee?.encMeta)
+      ) {
+        return msg;
+      }
+      const peerKey = explicitPeerPublicKey || resolvePeerPublicKeyForRoom(roomId);
+      const myUserId = currentUserIdRef.current || '';
+      return decryptMessageForRoom({
+        msg,
+        roomId,
+        myBundle: e2eeBundleRef.current,
+        myUserId,
+        peerPublicKey: peerKey,
+      });
+    },
+    [resolvePeerPublicKeyForRoom]
+  );
+
+  const decryptMessagesBatch = useCallback(
+    async (msgs: Message[], roomId: string, explicitRoom?: Room | null): Promise<Message[]> => {
+      if (!msgs.length) return msgs;
+      const hasAny = msgs.some(
+        (m) => isEncryptedEnvelope(m.content) || isEncryptedEnvelope(m.meta?.e2ee?.encMeta)
+      );
+      if (!hasAny) return msgs;
+      const peerKey = resolvePeerPublicKeyForRoom(roomId, explicitRoom);
+      return Promise.all(msgs.map((m) => decryptMessageItem(m, roomId, peerKey)));
+    },
+    [decryptMessageItem, resolvePeerPublicKeyForRoom]
+  );
+
+  const decryptRoomSummary = useCallback(
+    async (room: Room): Promise<Room> => {
+      const lm = room.lastMessage;
+      if (!lm) return room;
+      if (!isEncryptedEnvelope(lm.content) && !isEncryptedEnvelope(lm.meta?.e2ee?.encMeta)) {
+        return room;
+      }
+      const synthetic: Message = {
+        id: lm.id,
+        roomId: room.id,
+        senderId: lm.senderId,
+        senderName: lm.senderName,
+        senderUsername: lm.senderUsername,
+        content: lm.content,
+        timestamp: lm.timestamp,
+        type: lm.type,
+        status: lm.status,
+        reactions: {},
+        isSpoiler: lm.isSpoiler,
+        isBot: lm.isBot,
+        meta: lm.meta || null,
+      };
+      const dec = await decryptMessageItem(synthetic, room.id, room.directParticipant?.e2eePublicKey);
+      return {
+        ...room,
+        lastMessage: {
+          ...lm,
+          content: dec.content,
+          meta: dec.meta ?? lm.meta ?? null,
+          e2eeEncrypted: dec.e2eeEncrypted,
+          e2eeError: dec.e2eeError,
+        },
+      };
+    },
+    [decryptMessageItem]
+  );
+
+  const reDecryptActiveState = useCallback(async () => {
+    const activeRoom = currentRoomRef.current;
+    if (activeRoom && messagesRef.current.length > 0) {
+      const decMsgs = await decryptMessagesBatch(messagesRef.current, activeRoom.id, activeRoom);
+      if (currentRoomIdRef.current === activeRoom.id) {
+        messagesRef.current = decMsgs;
+        setMessages(decMsgs);
+      }
+    }
+    if (recentRoomsRef.current.length > 0) {
+      const decRooms = await Promise.all(recentRoomsRef.current.map(decryptRoomSummary));
+      setRecentRooms(sortRoomsByActivity(decRooms));
+    }
+  }, [decryptMessagesBatch, decryptRoomSummary]);
 
   const reconcileRoomPresence = useCallback((room: Room, fetchedAt = 0): Room => {
     if (!room.isDirect || !room.directParticipant) return room;
@@ -932,11 +1094,40 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       });
       if (!res.ok) return;
       const data = await res.json().catch(() => ({}));
-      setStarredMessages(Array.isArray(data.items) ? (data.items as StarredMessageItem[]) : []);
+      const rawItems = Array.isArray(data.items) ? (data.items as StarredMessageItem[]) : [];
+      const decItems = await Promise.all(
+        rawItems.map(async (item) => {
+          if (!isEncryptedEnvelope(item.content) && !isEncryptedEnvelope(item.meta?.e2ee?.encMeta)) {
+            return item;
+          }
+          const dec = await decryptMessageItem(
+            {
+              id: item.messageId,
+              roomId: item.roomId,
+              senderId: item.senderId,
+              senderName: item.senderName,
+              senderUsername: item.senderUsername,
+              content: item.content,
+              timestamp: item.timestamp,
+              type: item.type,
+              status: MessageStatus.SENT,
+              reactions: {},
+              meta: item.meta || null,
+            },
+            item.roomId
+          );
+          return {
+            ...item,
+            content: dec.content,
+            meta: dec.meta ?? item.meta ?? null,
+          };
+        })
+      );
+      setStarredMessages(decItems);
     } catch {
       // ignore transient errors
     }
-  }, []);
+  }, [decryptMessageItem]);
 
   const refreshCalls = useCallback(async () => {
     if (!currentUserIdRef.current) return;
@@ -1066,7 +1257,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           case 'ROOM_STATE': {
             const rawStateRoom = data.room as Room | undefined;
             if (rawStateRoom) {
-              const incomingMessages = Array.isArray(data.messages) ? (data.messages as Message[]) : [];
+              const rawIncomingMessages = Array.isArray(data.messages) ? (data.messages as Message[]) : [];
               const incomingReceipts = Array.isArray(data.readReceipts)
                 ? (data.readReceipts as RoomReadReceipt[])
                 : [];
@@ -1099,83 +1290,87 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
               );
               const incomingMembers = reconcileMembersPresence(incomingMembersRaw);
 
-              const stateLatest = getLatestActiveMessage(incomingMessages);
-              const receiptBounds = computePeerReceiptBounds(
-                incomingReceipts,
-                currentUserIdRef.current
-              );
-              const enrichedStateRoom: Room = {
-                ...stateRoom,
-                lastMessage: stateLatest ?? rawStateRoom.lastMessage ?? null,
-                unreadCount: 0,
-                peerLastDeliveredAt: Math.max(
-                  receiptBounds.peerLastDeliveredAt,
-                  rawStateRoom.peerLastDeliveredAt || 0
-                ),
-                peerLastReadAt: Math.max(
-                  receiptBounds.peerLastReadAt,
-                  rawStateRoom.peerLastReadAt || 0
-                ),
-              };
+              decryptMessagesBatch(rawIncomingMessages, stateRoom.id, stateRoom)
+                .then((incomingMessages) => {
+                  const stateLatest = getLatestActiveMessage(incomingMessages);
+                  const receiptBounds = computePeerReceiptBounds(
+                    incomingReceipts,
+                    currentUserIdRef.current
+                  );
+                  const enrichedStateRoom: Room = {
+                    ...stateRoom,
+                    lastMessage: stateLatest ?? rawStateRoom.lastMessage ?? null,
+                    unreadCount: 0,
+                    peerLastDeliveredAt: Math.max(
+                      receiptBounds.peerLastDeliveredAt,
+                      rawStateRoom.peerLastDeliveredAt || 0
+                    ),
+                    peerLastReadAt: Math.max(
+                      receiptBounds.peerLastReadAt,
+                      rawStateRoom.peerLastReadAt || 0
+                    ),
+                  };
 
-              roomCacheRef.current.set(enrichedStateRoom.id, {
-                room: enrichedStateRoom,
-                messages: incomingMessages,
-                resources: incomingResources,
-                joinRequests: incomingJoinRequests,
-                readReceipts: incomingReceipts,
-                members: incomingMembers,
-                onlineUsers: incomingOnline,
-                cachedAt: Date.now(),
-              });
+                  roomCacheRef.current.set(enrichedStateRoom.id, {
+                    room: enrichedStateRoom,
+                    messages: incomingMessages,
+                    resources: incomingResources,
+                    joinRequests: incomingJoinRequests,
+                    readReceipts: incomingReceipts,
+                    members: incomingMembers,
+                    onlineUsers: incomingOnline,
+                    cachedAt: Date.now(),
+                  });
 
-              const waiters = pendingWsJoinRef.current.get(enrichedStateRoom.id);
-              if (waiters) {
-                pendingWsJoinRef.current.delete(enrichedStateRoom.id);
-                waiters.forEach((w) => w.resolve());
-              }
+                  const waiters = pendingWsJoinRef.current.get(enrichedStateRoom.id);
+                  if (waiters) {
+                    pendingWsJoinRef.current.delete(enrichedStateRoom.id);
+                    waiters.forEach((w) => w.resolve());
+                  }
 
-              const intendedRoomId = targetRoomIdRef.current || currentRoomIdRef.current;
-              if (!intendedRoomId || intendedRoomId === enrichedStateRoom.id) {
-                setCurrentRoom(enrichedStateRoom);
-                setMessages(incomingMessages);
-                setReadReceipts(incomingReceipts);
-                setRoomMembers(incomingMembers);
-                setResources(incomingResources);
-                setJoinRequests(incomingJoinRequests);
-                onlineUsersRef.current = incomingOnline;
-                setOnlineUsers(incomingOnline);
-                setPendingPermissionRoom(null);
-                setLoadingRoomId((prev) => (prev === enrichedStateRoom.id ? null : prev));
-                setJoiningRoomCode((prev) => (prev === enrichedStateRoom.id ? null : prev));
-                setUnreadByRoom((prev) => {
-                  if (!prev[enrichedStateRoom.id]) return prev;
-                  const next = { ...prev };
-                  delete next[enrichedStateRoom.id];
-                  return next;
-                });
-                setRecentRooms((prev) =>
-                  sortRoomsByActivity(
-                    prev.map((r) =>
-                      r.id === enrichedStateRoom.id
-                        ? {
-                            ...enrichedStateRoom,
-                            lastMessage: enrichedStateRoom.lastMessage ?? r.lastMessage ?? null,
-                            unreadCount: 0,
-                            peerLastDeliveredAt: Math.max(
-                              enrichedStateRoom.peerLastDeliveredAt || 0,
-                              r.peerLastDeliveredAt || 0
-                            ),
-                            peerLastReadAt: Math.max(
-                              enrichedStateRoom.peerLastReadAt || 0,
-                              r.peerLastReadAt || 0
-                            ),
-                          }
-                        : r
-                    )
-                  )
-                );
-              }
+                  const intendedRoomId = targetRoomIdRef.current || currentRoomIdRef.current;
+                  if (!intendedRoomId || intendedRoomId === enrichedStateRoom.id) {
+                    setCurrentRoom(enrichedStateRoom);
+                    setMessages(incomingMessages);
+                    setReadReceipts(incomingReceipts);
+                    setRoomMembers(incomingMembers);
+                    setResources(incomingResources);
+                    setJoinRequests(incomingJoinRequests);
+                    onlineUsersRef.current = incomingOnline;
+                    setOnlineUsers(incomingOnline);
+                    setPendingPermissionRoom(null);
+                    setLoadingRoomId((prev) => (prev === enrichedStateRoom.id ? null : prev));
+                    setJoiningRoomCode((prev) => (prev === enrichedStateRoom.id ? null : prev));
+                    setUnreadByRoom((prev) => {
+                      if (!prev[enrichedStateRoom.id]) return prev;
+                      const next = { ...prev };
+                      delete next[enrichedStateRoom.id];
+                      return next;
+                    });
+                    setRecentRooms((prev) =>
+                      sortRoomsByActivity(
+                        prev.map((r) =>
+                          r.id === enrichedStateRoom.id
+                            ? {
+                                ...enrichedStateRoom,
+                                lastMessage: enrichedStateRoom.lastMessage ?? r.lastMessage ?? null,
+                                unreadCount: 0,
+                                peerLastDeliveredAt: Math.max(
+                                  enrichedStateRoom.peerLastDeliveredAt || 0,
+                                  r.peerLastDeliveredAt || 0
+                                ),
+                                peerLastReadAt: Math.max(
+                                  enrichedStateRoom.peerLastReadAt || 0,
+                                  r.peerLastReadAt || 0
+                                ),
+                              }
+                            : r
+                        )
+                      )
+                    );
+                  }
+                })
+                .catch(() => {});
             }
             setIsConnecting(false);
             break;
@@ -1451,87 +1646,162 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             }
             break;
           }
+          case 'E2EE_KEY_UPDATED': {
+            const targetUserId = typeof data.userId === 'string' ? data.userId : '';
+            const nextPubKey = typeof data.publicKey === 'string' ? data.publicKey : '';
+            const nextFp = typeof data.fingerprint === 'string' ? data.fingerprint : '';
+            if (!targetUserId || !nextPubKey || !nextFp) break;
+
+            setCurrentRoom((prev) =>
+              prev && prev.isDirect && prev.directParticipant?.id === targetUserId
+                ? {
+                    ...prev,
+                    directParticipant: {
+                      ...prev.directParticipant,
+                      e2eePublicKey: nextPubKey,
+                      e2eeKeyFingerprint: nextFp,
+                    },
+                  }
+                : prev
+            );
+            setRecentRooms((prev) =>
+              prev.map((r) =>
+                r.isDirect && r.directParticipant?.id === targetUserId
+                  ? {
+                      ...r,
+                      directParticipant: {
+                        ...r.directParticipant,
+                        e2eePublicKey: nextPubKey,
+                        e2eeKeyFingerprint: nextFp,
+                      },
+                    }
+                  : r
+              )
+            );
+            setFriends((prev) =>
+              prev.map((f) =>
+                f.id === targetUserId
+                  ? { ...f, e2eePublicKey: nextPubKey, e2eeKeyFingerprint: nextFp }
+                  : f
+              )
+            );
+            setRoomMembers((prev) =>
+              prev.map((m) =>
+                m.id === targetUserId
+                  ? { ...m, e2eePublicKey: nextPubKey, e2eeKeyFingerprint: nextFp }
+                  : m
+              )
+            );
+            for (const [cachedId, entry] of roomCacheRef.current.entries()) {
+              if (entry.room.isDirect && entry.room.directParticipant?.id === targetUserId) {
+                roomCacheRef.current.set(cachedId, {
+                  ...entry,
+                  room: {
+                    ...entry.room,
+                    directParticipant: {
+                      ...entry.room.directParticipant,
+                      e2eePublicKey: nextPubKey,
+                      e2eeKeyFingerprint: nextFp,
+                    },
+                  },
+                });
+              }
+            }
+            break;
+          }
           case 'CHAT_MESSAGE': {
-            const msg = data.message as Message;
-            if (!msg || msg.roomId !== currentRoomIdRef.current) return;
-            setMessages((prev) => {
-              const idx = prev.findIndex((m) => m.id === msg.id);
-              if (idx !== -1) {
-                const next = [...prev];
-                next[idx] = msg;
-                return next;
-              }
-              return [...prev, msg];
-            });
+            const rawMsg = data.message as Message;
+            if (!rawMsg || rawMsg.roomId !== currentRoomIdRef.current) return;
 
-            if (!msg.isDeleted) {
-              const summary = toRoomLastMessage(msg);
-              const isHidden = typeof document !== 'undefined' && document.hidden;
-              setRecentRooms((prev) =>
-                sortRoomsByActivity(
-                  prev.map((r) =>
-                    r.id === msg.roomId
-                      ? {
-                          ...r,
-                          lastMessage: summary,
-                          unreadCount:
-                            isHidden && msg.senderId !== currentUserIdRef.current
-                              ? (r.unreadCount || 0) + 1
-                              : 0,
-                        }
-                      : r
-                  )
-                )
-              );
-            }
-
-            if (msg.senderId) {
+            if (rawMsg.senderId) {
               setTypingByRoom((prev) => {
-                const roomMap = prev[msg.roomId];
-                if (!roomMap || !roomMap[msg.senderId]) return prev;
+                const roomMap = prev[rawMsg.roomId];
+                if (!roomMap || !roomMap[rawMsg.senderId]) return prev;
                 const nextRoomMap = { ...roomMap };
-                delete nextRoomMap[msg.senderId];
+                delete nextRoomMap[rawMsg.senderId];
                 const next = { ...prev };
-                if (Object.keys(nextRoomMap).length === 0) delete next[msg.roomId];
-                else next[msg.roomId] = nextRoomMap;
+                if (Object.keys(nextRoomMap).length === 0) delete next[rawMsg.roomId];
+                else next[rawMsg.roomId] = nextRoomMap;
                 return next;
               });
             }
 
-            if (msg.senderId !== currentUserIdRef.current) {
-              const isHidden = document.hidden;
-              const isRoomMuted = Boolean(
-                recentRoomsRef.current.find((r) => r.id === msg.roomId)?.isMuted
-              );
-              if (isHidden) {
-                setUnreadByRoom((prev) => ({
-                  ...prev,
-                  [msg.roomId]: (prev[msg.roomId] || 0) + 1,
-                }));
-              }
-              notify({
-                kind: msg.isBot ? 'bot' : msg.type === MessageType.CALL ? 'missed_call' : 'message',
-                title: msg.senderUsername ? `@${msg.senderUsername}` : msg.senderName,
-                body:
-                  msg.type === MessageType.TEXT
-                    ? msg.content
-                    : msg.type === MessageType.CALL
-                      ? (() => {
-                          try {
-                            const c = JSON.parse(msg.content) as CallData;
-                            return c.outcome === 'missed'
-                              ? `Missed ${c.kind === 'video' ? 'video' : 'voice'} call`
-                              : `${c.kind === 'video' ? 'Video' : 'Voice'} call`;
-                          } catch {
-                            return 'Call update';
-                          }
-                        })()
-                      : `Sent ${msg.type.toLowerCase()}`,
-                roomId: msg.roomId,
-                silent: !isHidden || msg.type === MessageType.CALL || isRoomMuted,
-                skipInbox: !isHidden || msg.type === MessageType.CALL || isRoomMuted,
-              });
-            }
+            decryptMessageItem(rawMsg, rawMsg.roomId)
+              .then((msg) => {
+                setMessages((prev) => {
+                  const idx = prev.findIndex((m) => m.id === msg.id);
+                  if (idx !== -1) {
+                    // Keep decrypted local optimistic content if sender echo arrives
+                    const existing = prev[idx];
+                    const merged: Message =
+                      existing.e2eeEncrypted && !existing.e2eeError && msg.e2eeError
+                        ? { ...msg, content: existing.content, meta: existing.meta, e2eeError: undefined }
+                        : msg;
+                    const next = [...prev];
+                    next[idx] = merged;
+                    return next;
+                  }
+                  return [...prev, msg];
+                });
+
+                if (!msg.isDeleted) {
+                  const summary = toRoomLastMessage(msg);
+                  const isHidden = typeof document !== 'undefined' && document.hidden;
+                  setRecentRooms((prev) =>
+                    sortRoomsByActivity(
+                      prev.map((r) =>
+                        r.id === msg.roomId
+                          ? {
+                              ...r,
+                              lastMessage: summary,
+                              unreadCount:
+                                isHidden && msg.senderId !== currentUserIdRef.current
+                                  ? (r.unreadCount || 0) + 1
+                                  : 0,
+                            }
+                          : r
+                      )
+                    )
+                  );
+                }
+
+                if (msg.senderId !== currentUserIdRef.current) {
+                  const isHidden = document.hidden;
+                  const isRoomMuted = Boolean(
+                    recentRoomsRef.current.find((r) => r.id === msg.roomId)?.isMuted
+                  );
+                  if (isHidden) {
+                    setUnreadByRoom((prev) => ({
+                      ...prev,
+                      [msg.roomId]: (prev[msg.roomId] || 0) + 1,
+                    }));
+                  }
+                  notify({
+                    kind: msg.isBot ? 'bot' : msg.type === MessageType.CALL ? 'missed_call' : 'message',
+                    title: msg.senderUsername ? `@${msg.senderUsername}` : msg.senderName,
+                    body: msg.e2eeError
+                      ? 'Encrypted message'
+                      : msg.type === MessageType.TEXT
+                        ? msg.content
+                        : msg.type === MessageType.CALL
+                          ? (() => {
+                              try {
+                                const c = JSON.parse(msg.content) as CallData;
+                                return c.outcome === 'missed'
+                                  ? `Missed ${c.kind === 'video' ? 'video' : 'voice'} call`
+                                  : `${c.kind === 'video' ? 'Video' : 'Voice'} call`;
+                              } catch {
+                                return 'Call update';
+                              }
+                            })()
+                          : `Sent ${msg.type.toLowerCase()}`,
+                    roomId: msg.roomId,
+                    silent: !isHidden || msg.type === MessageType.CALL || isRoomMuted,
+                    skipInbox: !isHidden || msg.type === MessageType.CALL || isRoomMuted,
+                  });
+                }
+              })
+              .catch(() => {});
             break;
           }
           case 'READ_RECEIPT_UPDATED': {
@@ -1601,79 +1871,88 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           case 'ROOM_NOTIFICATION': {
             const { roomId, roomName, message } = data;
             if (!roomId || !message) return;
-            const incomingMsg = message as Message;
-            const cachedEntry = roomCacheRef.current.get(roomId);
-            if (cachedEntry && incomingMsg.id && !cachedEntry.messages.some((m) => m.id === incomingMsg.id)) {
-              const nextCachedMsgs = [...cachedEntry.messages, incomingMsg];
-              roomCacheRef.current.set(roomId, {
-                ...cachedEntry,
-                messages: nextCachedMsgs,
-                room: {
-                  ...cachedEntry.room,
-                  lastMessage: getLatestActiveMessage(nextCachedMsgs),
-                },
-              });
-            }
-            setUnreadByRoom((prev) => ({
-              ...prev,
-              [roomId]: (prev[roomId] || 0) + 1,
-            }));
-            const summary = toRoomLastMessage(incomingMsg);
-            let roomKnownInList = false;
-            setRecentRooms((prev) => {
-              roomKnownInList = prev.some((r) => r.id === roomId);
-              if (!roomKnownInList) return prev;
-              return sortRoomsByActivity(
-                prev.map((r) =>
-                  r.id === roomId
-                    ? {
-                        ...r,
-                        lastMessage: summary,
-                        unreadCount: (r.unreadCount || 0) + 1,
-                      }
-                    : r
-                )
-              );
-            });
-            if (!roomKnownInList && currentUserIdRef.current) {
-              fetchRecentRoomsRef.current?.(authTokenRef.current);
-            }
-            const preview =
-              message.type === MessageType.TEXT
-                ? message.content
-                : message.type === MessageType.POLL
-                  ? 'Created a poll'
-                  : message.type === MessageType.TRIVIA
-                    ? 'Started a trivia challenge'
-                    : message.type === MessageType.SPLIT
-                      ? 'Shared a bill split'
-                      : message.type === MessageType.ICEBREAKER
-                        ? 'Dropped an icebreaker'
-                        : message.type === MessageType.SOUNDBOARD
-                          ? 'Played a sound cue'
-                          : message.type === MessageType.CALL
-                            ? (() => {
-                                try {
-                                  const c = JSON.parse(message.content) as CallData;
-                                  return c.outcome === 'missed'
-                                    ? `Missed ${c.kind === 'video' ? 'video' : 'voice'} call`
-                                    : `${c.kind === 'video' ? 'Video' : 'Voice'} call`;
-                                } catch {
-                                  return 'Call update';
-                                }
-                              })()
-                            : `Shared ${String(message.type || 'media').toLowerCase()}`;
-            const isRoomMuted = Boolean(
-              recentRoomsRef.current.find((r) => r.id === roomId)?.isMuted
-            );
-            notify({
-              kind: message.isBot ? 'bot' : message.type === MessageType.CALL ? 'missed_call' : 'message',
-              title: `${message.senderUsername ? `@${message.senderUsername}` : message.senderName} · ${roomName || roomId}`,
-              body: preview,
-              roomId,
-              silent: isRoomMuted,
-              skipInbox: isRoomMuted,
-            });
+            const rawIncomingMsg = message as Message;
+            decryptMessageItem(rawIncomingMsg, roomId)
+              .then((incomingMsg) => {
+                const cachedEntry = roomCacheRef.current.get(roomId);
+                if (cachedEntry && incomingMsg.id && !cachedEntry.messages.some((m) => m.id === incomingMsg.id)) {
+                  const nextCachedMsgs = [...cachedEntry.messages, incomingMsg];
+                  roomCacheRef.current.set(roomId, {
+                    ...cachedEntry,
+                    messages: nextCachedMsgs,
+                    room: {
+                      ...cachedEntry.room,
+                      lastMessage: getLatestActiveMessage(nextCachedMsgs),
+                    },
+                  });
+                }
+                setUnreadByRoom((prev) => ({
+                  ...prev,
+                  [roomId]: (prev[roomId] || 0) + 1,
+                }));
+                const summary = toRoomLastMessage(incomingMsg);
+                let roomKnownInList = false;
+                setRecentRooms((prev) => {
+                  roomKnownInList = prev.some((r) => r.id === roomId);
+                  if (!roomKnownInList) return prev;
+                  return sortRoomsByActivity(
+                    prev.map((r) =>
+                      r.id === roomId
+                        ? {
+                            ...r,
+                            lastMessage: summary,
+                            unreadCount: (r.unreadCount || 0) + 1,
+                          }
+                        : r
+                    )
+                  );
+                });
+                if (!roomKnownInList && currentUserIdRef.current) {
+                  fetchRecentRoomsRef.current?.(authTokenRef.current);
+                }
+                const preview = incomingMsg.e2eeError
+                  ? 'Encrypted message'
+                  : incomingMsg.type === MessageType.TEXT
+                    ? incomingMsg.content
+                    : incomingMsg.type === MessageType.POLL
+                      ? 'Created a poll'
+                      : incomingMsg.type === MessageType.TRIVIA
+                        ? 'Started a trivia challenge'
+                        : incomingMsg.type === MessageType.SPLIT
+                          ? 'Shared a bill split'
+                          : incomingMsg.type === MessageType.ICEBREAKER
+                            ? 'Dropped an icebreaker'
+                            : incomingMsg.type === MessageType.SOUNDBOARD
+                              ? 'Played a sound cue'
+                              : incomingMsg.type === MessageType.CALL
+                                ? (() => {
+                                    try {
+                                      const c = JSON.parse(incomingMsg.content) as CallData;
+                                      return c.outcome === 'missed'
+                                        ? `Missed ${c.kind === 'video' ? 'video' : 'voice'} call`
+                                        : `${c.kind === 'video' ? 'Video' : 'Voice'} call`;
+                                    } catch {
+                                      return 'Call update';
+                                    }
+                                  })()
+                                : `Shared ${String(incomingMsg.type || 'media').toLowerCase()}`;
+                const isRoomMuted = Boolean(
+                  recentRoomsRef.current.find((r) => r.id === roomId)?.isMuted
+                );
+                notify({
+                  kind: incomingMsg.isBot
+                    ? 'bot'
+                    : incomingMsg.type === MessageType.CALL
+                      ? 'missed_call'
+                      : 'message',
+                  title: `${incomingMsg.senderUsername ? `@${incomingMsg.senderUsername}` : incomingMsg.senderName} · ${roomName || roomId}`,
+                  body: preview,
+                  roomId,
+                  silent: isRoomMuted,
+                  skipInbox: isRoomMuted,
+                });
+              })
+              .catch(() => {});
             break;
           }
           case 'MESSAGE_EDIT':
@@ -1681,17 +1960,22 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           case 'MESSAGE_PIN':
           case 'POLL_VOTE':
           case 'MESSAGE_UPDATED': {
-            const updated = data.message as Message;
-            if (!updated || updated.roomId !== currentRoomIdRef.current) return;
-            const nextMsgs = messagesRef.current.map((m) => (m.id === updated.id ? updated : m));
-            messagesRef.current = nextMsgs;
-            setMessages(nextMsgs);
-            const nextSummary = getLatestActiveMessage(nextMsgs);
-            setRecentRooms((prev) =>
-              sortRoomsByActivity(
-                prev.map((r) => (r.id === updated.roomId ? { ...r, lastMessage: nextSummary } : r))
-              )
-            );
+            const rawUpdated = data.message as Message;
+            if (!rawUpdated || rawUpdated.roomId !== currentRoomIdRef.current) return;
+            decryptMessageItem(rawUpdated, rawUpdated.roomId)
+              .then((updated) => {
+                if (updated.roomId !== currentRoomIdRef.current) return;
+                const nextMsgs = messagesRef.current.map((m) => (m.id === updated.id ? updated : m));
+                messagesRef.current = nextMsgs;
+                setMessages(nextMsgs);
+                const nextSummary = getLatestActiveMessage(nextMsgs);
+                setRecentRooms((prev) =>
+                  sortRoomsByActivity(
+                    prev.map((r) => (r.id === updated.roomId ? { ...r, lastMessage: nextSummary } : r))
+                  )
+                );
+              })
+              .catch(() => {});
             break;
           }
           case 'MESSAGES_EXPIRED': {
@@ -1930,6 +2214,8 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     [
       applyUserPresenceSnapshot,
       applyUserPresenceUpdate,
+      decryptMessageItem,
+      decryptMessagesBatch,
       fetchCommunityUsers,
       notify,
       reconcileMembersPresence,
@@ -1938,6 +2224,95 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       refreshFriends,
     ]
   );
+
+  // Sync device E2EE identity key pair whenever a user signs in or restores session
+  useEffect(() => {
+    const uid = currentUser?.id;
+    if (!uid) {
+      e2eeBundleRef.current = null;
+      setE2eeFingerprint(null);
+      setE2eePublicKey(null);
+      setE2eeHasBackupToRestore(false);
+      setE2eeKeyMismatch(false);
+      return;
+    }
+    if (!isE2eeSupported()) return;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const { bundle, matchesServer } = await getOrCreateIdentityBundle(
+          uid,
+          currentUser.e2eeKeyFingerprint
+        );
+        if (cancelled || currentUserIdRef.current !== uid) return;
+        e2eeBundleRef.current = bundle;
+        setE2eeFingerprint(bundle.active.fingerprint);
+        setE2eePublicKey(serializePublicJwk(bundle.active.publicKeyJwk));
+
+        if (!currentUser.e2eePublicKey || !currentUser.e2eeKeyFingerprint) {
+          const pubStr = serializePublicJwk(bundle.active.publicKeyJwk);
+          const putRes = await fetch('/api/users/me/e2ee-key', {
+            method: 'PUT',
+            credentials: 'include',
+            headers: buildAuthHeaders(authTokenRef.current, true),
+            body: JSON.stringify({
+              publicKey: pubStr,
+              fingerprint: bundle.active.fingerprint,
+            }),
+          });
+          if (putRes.ok && !cancelled) {
+            const putData = await putRes.json().catch(() => ({}));
+            if (putData.user) {
+              setCurrentUser(putData.user);
+            }
+            setE2eeKeyMismatch(false);
+            setE2eeHasBackupToRestore(false);
+          }
+        } else if (!matchesServer) {
+          const backupRes = await fetch('/api/users/me/e2ee-backup', {
+            credentials: 'include',
+            headers: buildAuthHeaders(authTokenRef.current),
+          });
+          const backupData = await backupRes.json().catch(() => ({}));
+          if (cancelled) return;
+          if (backupRes.ok && backupData.e2eeKeyBackup) {
+            setE2eeHasBackupToRestore(true);
+            setE2eeKeyMismatch(true);
+          } else {
+            // No server backup exists — seamlessly publish this device's key
+            const pubStr = serializePublicJwk(bundle.active.publicKeyJwk);
+            const putRes = await fetch('/api/users/me/e2ee-key', {
+              method: 'PUT',
+              credentials: 'include',
+              headers: buildAuthHeaders(authTokenRef.current, true),
+              body: JSON.stringify({
+                publicKey: pubStr,
+                fingerprint: bundle.active.fingerprint,
+              }),
+            });
+            if (putRes.ok && !cancelled) {
+              const putData = await putRes.json().catch(() => ({}));
+              if (putData.user) setCurrentUser(putData.user);
+              setE2eeKeyMismatch(false);
+              setE2eeHasBackupToRestore(false);
+            }
+          }
+        } else {
+          setE2eeKeyMismatch(false);
+          setE2eeHasBackupToRestore(false);
+        }
+
+        await reDecryptActiveState();
+      } catch {
+        // ignore transient crypto/network error
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.id, currentUser?.e2eeKeyFingerprint, reDecryptActiveState]);
 
   useEffect(() => {
     const uid = currentUser?.id;
@@ -2064,12 +2439,16 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         headers: buildAuthHeaders(authTokenRef.current),
       })
         .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
+        .then(async (data) => {
           if (!data?.room) return;
           const prev = roomCacheRef.current.get(cleanId);
+          const reconciledRoom = reconcileRoomPresence(data.room as Room, requestStartedAt);
+          const rawMsgs = Array.isArray(data.messages) ? (data.messages as Message[]) : prev?.messages || [];
+          const decMsgs = await decryptMessagesBatch(rawMsgs, cleanId, reconciledRoom);
+          const decRoom = await decryptRoomSummary(reconciledRoom);
           roomCacheRef.current.set(cleanId, {
-            room: reconcileRoomPresence(data.room as Room, requestStartedAt),
-            messages: Array.isArray(data.messages) ? data.messages : prev?.messages || [],
+            room: decRoom,
+            messages: decMsgs,
             resources: Array.isArray(data.resources) ? data.resources : prev?.resources || [],
             joinRequests: prev?.joinRequests || [],
             readReceipts: prev?.readReceipts || [],
@@ -2085,7 +2464,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
       prefetchInFlightRef.current.set(cleanId, task);
     },
-    [reconcileMembersPresence, reconcileRoomPresence]
+    [decryptMessagesBatch, decryptRoomSummary, reconcileMembersPresence, reconcileRoomPresence]
   );
 
   const fetchRecentRooms = useCallback(
@@ -2101,36 +2480,36 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           const data = await roomsRes.json();
           const prevById = new Map<string, Room>();
           recentRoomsRef.current.forEach((existing) => prevById.set(existing.id, existing));
-          const roomsList = sortRoomsByActivity(
-            ((data.rooms || []) as Room[]).map((r) => {
-              const reconciled = reconcileRoomPresence(r, requestStartedAt);
-              const existing = prevById.get(reconciled.id);
-              const peerLastDeliveredAt = Math.max(
-                reconciled.peerLastDeliveredAt || 0,
-                existing?.peerLastDeliveredAt || 0
-              );
-              const peerLastReadAt = Math.max(
-                reconciled.peerLastReadAt || 0,
-                existing?.peerLastReadAt || 0
-              );
-              if (
-                existing?.lastMessage &&
-                existing.lastMessage.timestamp > (reconciled.lastMessage?.timestamp || 0)
-              ) {
-                return {
-                  ...reconciled,
-                  lastMessage: existing.lastMessage,
-                  peerLastDeliveredAt,
-                  peerLastReadAt,
-                };
-              }
+          const mergedRooms = ((data.rooms || []) as Room[]).map((r) => {
+            const reconciled = reconcileRoomPresence(r, requestStartedAt);
+            const existing = prevById.get(reconciled.id);
+            const peerLastDeliveredAt = Math.max(
+              reconciled.peerLastDeliveredAt || 0,
+              existing?.peerLastDeliveredAt || 0
+            );
+            const peerLastReadAt = Math.max(
+              reconciled.peerLastReadAt || 0,
+              existing?.peerLastReadAt || 0
+            );
+            if (
+              existing?.lastMessage &&
+              existing.lastMessage.timestamp > (reconciled.lastMessage?.timestamp || 0)
+            ) {
               return {
                 ...reconciled,
+                lastMessage: existing.lastMessage,
                 peerLastDeliveredAt,
                 peerLastReadAt,
               };
-            })
-          );
+            }
+            return {
+              ...reconciled,
+              peerLastDeliveredAt,
+              peerLastReadAt,
+            };
+          });
+          const decryptedRooms = await Promise.all(mergedRooms.map(decryptRoomSummary));
+          const roomsList = sortRoomsByActivity(decryptedRooms);
           setRecentRooms(roomsList);
           const visibleRoomId =
             typeof document !== 'undefined' && !document.hidden
@@ -2167,7 +2546,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         // ignore transient errors
       }
     },
-    [prefetchRoom, reconcileRoomPresence]
+    [decryptRoomSummary, prefetchRoom, reconcileRoomPresence]
   );
 
   useEffect(() => {
@@ -2335,7 +2714,8 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'Could not open friend chat');
     const rawNextRoom = reconcileRoomPresence(data.room as Room, requestStartedAt);
-    const nextMessages = Array.isArray(data.messages) ? (data.messages as Message[]) : [];
+    const rawNextMessages = Array.isArray(data.messages) ? (data.messages as Message[]) : [];
+    const nextMessages = await decryptMessagesBatch(rawNextMessages, rawNextRoom.id, rawNextRoom);
     const nextReceipts = Array.isArray(data.readReceipts)
       ? (data.readReceipts as RoomReadReceipt[])
       : [];
@@ -2815,7 +3195,8 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     if (!cleanId) return [];
     const cached = roomCacheRef.current.get(cleanId);
     if (cached && cached.messages.length > 0 && Date.now() - cached.cachedAt < 25_000) {
-      return cached.messages.filter((m) => !m.isDeleted).slice(-6);
+      const slice = cached.messages.filter((m) => !m.isDeleted).slice(-6);
+      return decryptMessagesBatch(slice, cleanId, cached.room);
     }
     const res = await fetch(`/api/rooms/${encodeURIComponent(cleanId)}`, {
       credentials: 'include',
@@ -2825,10 +3206,11 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     if (!res.ok || !Array.isArray(data.messages)) {
       return cached ? cached.messages.filter((m) => !m.isDeleted).slice(-6) : [];
     }
-    const msgs = data.messages as Message[];
-    if (data.room) {
+    const roomObj = data.room ? reconcileRoomPresence(data.room as Room) : cached?.room;
+    const msgs = await decryptMessagesBatch(data.messages as Message[], cleanId, roomObj);
+    if (roomObj) {
       roomCacheRef.current.set(cleanId, {
-        room: reconcileRoomPresence(data.room as Room),
+        room: await decryptRoomSummary(roomObj),
         messages: msgs,
         resources: Array.isArray(data.resources) ? data.resources : [],
         joinRequests: cached?.joinRequests || [],
@@ -2843,17 +3225,39 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
   const quickReplyToRoom = async (roomId: string, content: string): Promise<Message> => {
     const cleanId = roomId.trim().toUpperCase();
+    const plainText = content.trim();
+    const targetRoom =
+      recentRoomsRef.current.find((r) => r.id === cleanId) || roomCacheRef.current.get(cleanId)?.room;
+    const peerKey = targetRoom?.isDirect ? targetRoom.directParticipant?.e2eePublicKey : undefined;
+    const bundle = e2eeBundleRef.current;
+
+    let wireContent = plainText;
+    let encryptedLocally = false;
+    if (targetRoom?.isDirect && peerKey && bundle && isE2eeSupported()) {
+      wireContent = await encryptTextForDirectRoom({
+        plaintext: plainText,
+        roomId: cleanId,
+        senderBundle: bundle,
+        peerPublicKey: peerKey,
+        peerFingerprint: targetRoom.directParticipant?.e2eeKeyFingerprint,
+      });
+      encryptedLocally = true;
+    }
+
     const res = await fetch(`/api/rooms/${encodeURIComponent(cleanId)}/messages`, {
       method: 'POST',
       credentials: 'include',
       headers: buildAuthHeaders(authTokenRef.current, true),
-      body: JSON.stringify({ content: content.trim(), messageType: 'TEXT' }),
+      body: JSON.stringify({ content: wireContent, messageType: 'TEXT' }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.message) {
       throw new Error(data.error || 'Could not send quick reply');
     }
-    const saved = data.message as Message;
+    const rawSaved = data.message as Message;
+    const saved: Message = encryptedLocally
+      ? { ...rawSaved, content: plainText, e2eeEncrypted: true }
+      : await decryptMessageItem(rawSaved, cleanId, peerKey);
     const summary = toRoomLastMessage(saved);
     setRecentRooms((prev) =>
       sortRoomsByActivity(
@@ -3039,7 +3443,8 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       }
 
       const rawJoinedRoom = reconcileRoomPresence(data.room as Room, requestStartedAt);
-      const joinedMessages = Array.isArray(data.messages) ? (data.messages as Message[]) : [];
+      const rawJoinedMessages = Array.isArray(data.messages) ? (data.messages as Message[]) : [];
+      const joinedMessages = await decryptMessagesBatch(rawJoinedMessages, rawJoinedRoom.id, rawJoinedRoom);
       const joinedReceipts = Array.isArray(data.readReceipts)
         ? (data.readReceipts as RoomReadReceipt[])
         : [];
@@ -3436,10 +3841,31 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     const safeSpoiler = Boolean(isSpoiler) && (type === MessageType.TEXT || type === MessageType.IMAGE);
     const resolvedContent = content.trim() ? content : meta?.gif?.url || meta?.file?.url || '';
 
+    const targetRoomSnapshot = currentRoom;
+    const peerPublicKey = targetRoomSnapshot.isDirect
+      ? targetRoomSnapshot.directParticipant?.e2eePublicKey
+      : undefined;
+    const peerFingerprint = targetRoomSnapshot.isDirect
+      ? targetRoomSnapshot.directParticipant?.e2eeKeyFingerprint
+      : undefined;
+    const bundle = e2eeBundleRef.current;
+    const shouldEncrypt = Boolean(
+      targetRoomSnapshot.isDirect &&
+        peerPublicKey &&
+        bundle &&
+        isE2eeSupported() &&
+        (type === MessageType.TEXT ||
+          ((type === MessageType.IMAGE ||
+            type === MessageType.VIDEO ||
+            type === MessageType.AUDIO ||
+            type === MessageType.FILE) &&
+            Boolean(meta?.file)))
+    );
+
     const isOpen = wsRef.current?.readyState === WebSocket.OPEN;
     const optimisticMsg: Message = {
       id,
-      roomId: currentRoom.id,
+      roomId: targetRoomSnapshot.id,
       senderId: currentUser.id,
       senderName: currentUser.name,
       senderUsername: currentUser.username,
@@ -3452,39 +3878,204 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       replyTo,
       isSpoiler: safeSpoiler,
       meta: meta || null,
+      e2eeEncrypted: shouldEncrypt || undefined,
     };
 
     setMessages((prev) => (prev.some((m) => m.id === id) ? prev : [...prev, optimisticMsg]));
     setRecentRooms((prev) =>
       sortRoomsByActivity(
         prev.map((r) =>
-          r.id === currentRoom.id
+          r.id === targetRoomSnapshot.id
             ? { ...r, lastMessage: toRoomLastMessage(optimisticMsg), unreadCount: 0 }
             : r
         )
       )
     );
-    sendWs({
-      type: 'CHAT_MESSAGE',
-      id,
-      content: resolvedContent,
-      messageType: type,
-      replyTo,
-      expiresInSec,
-      isSpoiler: safeSpoiler,
-      meta: meta || undefined,
-    });
+
+    if (!shouldEncrypt || !peerPublicKey || !bundle) {
+      sendWs({
+        type: 'CHAT_MESSAGE',
+        id,
+        content: resolvedContent,
+        messageType: type,
+        replyTo,
+        expiresInSec,
+        isSpoiler: safeSpoiler,
+        meta: meta || undefined,
+      });
+      return;
+    }
+
+    (async () => {
+      try {
+        let wireContent = resolvedContent;
+        let wireMeta: MessageMeta | undefined = meta ? { ...meta } : undefined;
+
+        if (type === MessageType.TEXT) {
+          wireContent = await encryptTextForDirectRoom({
+            plaintext: resolvedContent,
+            roomId: targetRoomSnapshot.id,
+            senderBundle: bundle,
+            peerPublicKey,
+            peerFingerprint,
+          });
+        } else if (meta?.file) {
+          const e2eeMeta = await buildEncryptedMediaEnvelope({
+            mediaPayload: {
+              v: 1,
+              k: meta.file.e2eeKey || '',
+              iv: meta.file.e2eeIv || '',
+              mimeType: meta.file.mimeType,
+              name: meta.file.name,
+              size: meta.file.size,
+              caption: meta.caption,
+              durationSec: meta.file.durationSec,
+              waveform: meta.file.waveform,
+            },
+            roomId: targetRoomSnapshot.id,
+            senderBundle: bundle,
+            peerPublicKey,
+            peerFingerprint,
+          });
+          // Leave only opaque URL on wire meta.file; sensitive name, MIME, caption, key & IV live inside encrypted encMeta
+          wireContent = meta.file.url;
+          wireMeta = {
+            file: {
+              name: 'Encrypted attachment',
+              size: meta.file.size,
+              mimeType: 'application/octet-stream',
+              url: meta.file.url,
+              publicId: meta.file.publicId,
+              resourceType: meta.file.resourceType,
+            },
+            e2ee: e2eeMeta,
+          };
+        }
+
+        sendWs({
+          type: 'CHAT_MESSAGE',
+          id,
+          content: wireContent,
+          messageType: type,
+          replyTo,
+          expiresInSec,
+          isSpoiler: safeSpoiler,
+          meta: wireMeta,
+        });
+      } catch {
+        notify({
+          kind: 'error',
+          title: 'Encryption failed',
+          body: 'Could not encrypt message for private delivery.',
+          skipInbox: true,
+        });
+      }
+    })();
   };
 
   const forwardMessage = async (messageId: string, targetRoomId: string) => {
     if (!currentUser || !currentRoom) return;
+    const cleanTargetId = targetRoomId.trim().toUpperCase();
+    const origMsg = messagesRef.current.find((m) => m.id === messageId);
+    const targetRoom =
+      recentRoomsRef.current.find((r) => r.id === cleanTargetId) ||
+      roomCacheRef.current.get(cleanTargetId)?.room;
+
+    if (origMsg?.e2eeError) {
+      throw new Error('Unlock or restore your encryption key before forwarding this message.');
+    }
+
+    const usesClientForward = Boolean(
+      origMsg &&
+        (origMsg.e2eeEncrypted || currentRoom.isDirect || (targetRoom?.isDirect && targetRoom.directParticipant?.e2eePublicKey))
+    );
+
+    if (usesClientForward && origMsg) {
+      const peerKey = targetRoom?.isDirect ? targetRoom.directParticipant?.e2eePublicKey : undefined;
+      const peerFp = targetRoom?.isDirect ? targetRoom.directParticipant?.e2eeKeyFingerprint : undefined;
+      const bundle = e2eeBundleRef.current;
+
+      const cleanOrigMeta = (() => {
+        if (!origMsg.meta) return undefined;
+        const { e2ee: _dropE2ee, ...rest } = origMsg.meta;
+        return Object.keys(rest).length > 0 ? rest : undefined;
+      })();
+
+      let wireContent = origMsg.content;
+      let wireMeta: MessageMeta | undefined = cleanOrigMeta;
+
+      if (targetRoom?.isDirect && peerKey && bundle && isE2eeSupported()) {
+        if (origMsg.type === MessageType.TEXT) {
+          wireContent = await encryptTextForDirectRoom({
+            plaintext: origMsg.content,
+            roomId: cleanTargetId,
+            senderBundle: bundle,
+            peerPublicKey: peerKey,
+            peerFingerprint: peerFp,
+          });
+        } else if (origMsg.meta?.file) {
+          const e2eeMeta = await buildEncryptedMediaEnvelope({
+            mediaPayload: {
+              v: 1,
+              k: origMsg.meta.file.e2eeKey || '',
+              iv: origMsg.meta.file.e2eeIv || '',
+              mimeType: origMsg.meta.file.mimeType,
+              name: origMsg.meta.file.name,
+              size: origMsg.meta.file.size,
+              caption: origMsg.meta.caption,
+              durationSec: origMsg.meta.file.durationSec,
+              waveform: origMsg.meta.file.waveform,
+            },
+            roomId: cleanTargetId,
+            senderBundle: bundle,
+            peerPublicKey: peerKey,
+            peerFingerprint: peerFp,
+          });
+          wireContent = origMsg.meta.file.url;
+          wireMeta = {
+            file: {
+              name: 'Encrypted attachment',
+              size: origMsg.meta.file.size,
+              mimeType: 'application/octet-stream',
+              url: origMsg.meta.file.url,
+              publicId: origMsg.meta.file.publicId,
+              resourceType: origMsg.meta.file.resourceType,
+            },
+            e2ee: e2eeMeta,
+          };
+        }
+      }
+
+      const postRes = await fetch(`/api/rooms/${encodeURIComponent(cleanTargetId)}/messages`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildAuthHeaders(authToken, true),
+        body: JSON.stringify({
+          content: wireContent,
+          messageType: origMsg.type,
+          meta: wireMeta,
+        }),
+      });
+      const postData = await postRes.json().catch(() => ({}));
+      if (!postRes.ok) {
+        throw new Error(postData.error || 'Could not forward message');
+      }
+      notify({
+        kind: 'success',
+        title: 'Message forwarded',
+        body: 'Shared to the selected conversation.',
+        skipInbox: true,
+      });
+      return;
+    }
+
     const res = await fetch(
       `/api/rooms/${encodeURIComponent(currentRoom.id)}/messages/${encodeURIComponent(messageId)}/forward`,
       {
         method: 'POST',
         credentials: 'include',
         headers: buildAuthHeaders(authToken, true),
-        body: JSON.stringify({ targetRoomId }),
+        body: JSON.stringify({ targetRoomId: cleanTargetId }),
       }
     );
     const data = await res.json().catch(() => ({}));
@@ -3501,7 +4092,24 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
   const editMessage = (id: string, content: string) => {
     if (!content.trim()) return;
-    const nextMsgs = messagesRef.current.map((m) => (m.id === id ? { ...m, content, isEdited: true } : m));
+    const targetRoom = currentRoomRef.current;
+    const orig = messagesRef.current.find((m) => m.id === id);
+    const peerKey = targetRoom?.isDirect ? targetRoom.directParticipant?.e2eePublicKey : undefined;
+    const peerFp = targetRoom?.isDirect ? targetRoom.directParticipant?.e2eeKeyFingerprint : undefined;
+    const bundle = e2eeBundleRef.current;
+    const shouldEncrypt = Boolean(
+      targetRoom?.isDirect &&
+        peerKey &&
+        bundle &&
+        isE2eeSupported() &&
+        (!orig || orig.type === MessageType.TEXT)
+    );
+
+    const nextMsgs = messagesRef.current.map((m) =>
+      m.id === id
+        ? { ...m, content, isEdited: true, e2eeEncrypted: shouldEncrypt || m.e2eeEncrypted }
+        : m
+    );
     messagesRef.current = nextMsgs;
     setMessages(nextMsgs);
     if (currentRoomIdRef.current) {
@@ -3513,7 +4121,23 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         )
       );
     }
-    sendWs({ type: 'MESSAGE_EDIT', messageId: id, content });
+
+    if (!shouldEncrypt || !targetRoom || !peerKey || !bundle) {
+      sendWs({ type: 'MESSAGE_EDIT', messageId: id, content });
+      return;
+    }
+
+    encryptTextForDirectRoom({
+      plaintext: content,
+      roomId: targetRoom.id,
+      senderBundle: bundle,
+      peerPublicKey: peerKey,
+      peerFingerprint: peerFp,
+    })
+      .then((encryptedContent) => {
+        sendWs({ type: 'MESSAGE_EDIT', messageId: id, content: encryptedContent });
+      })
+      .catch(() => {});
   };
 
   const deleteMessage = (delId: string) => {
@@ -3865,9 +4489,15 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     if (!res.ok || !data.room) {
       throw new Error(data.error || 'Could not start call');
     }
-    const room = data.room as Room;
+    const rawRoom = data.room as Room;
+    const rawMsgs = Array.isArray(data.messages) ? (data.messages as Message[]) : [];
+    const decMsgs = await decryptMessagesBatch(rawMsgs, rawRoom.id, rawRoom);
+    const room = await decryptRoomSummary({
+      ...rawRoom,
+      lastMessage: getLatestActiveMessage(decMsgs) ?? rawRoom.lastMessage ?? null,
+    });
     setCurrentRoom(room);
-    setMessages(Array.isArray(data.messages) ? data.messages : []);
+    setMessages(decMsgs);
     setResources(Array.isArray(data.resources) ? data.resources : []);
     setReadReceipts(Array.isArray(data.readReceipts) ? data.readReceipts : []);
     setRoomMembers(Array.isArray(data.members) ? data.members : []);
@@ -4020,6 +4650,131 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     setRequestedHomeTab(tab);
   }, []);
 
+  const backupE2eeKey = async (passphrase: string) => {
+    if (!currentUser) throw new Error('Sign in required');
+    const bundle = e2eeBundleRef.current || (await getOrCreateIdentityBundle(currentUser.id)).bundle;
+    const encryptedBackup = await encryptIdentityBackup(bundle, passphrase);
+    const pubStr = serializePublicJwk(bundle.active.publicKeyJwk);
+    const res = await fetch('/api/users/me/e2ee-key', {
+      method: 'PUT',
+      credentials: 'include',
+      headers: buildAuthHeaders(authTokenRef.current, true),
+      body: JSON.stringify({
+        publicKey: pubStr,
+        fingerprint: bundle.active.fingerprint,
+        keyBackup: encryptedBackup,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Could not save key backup');
+    }
+    if (data.user) setCurrentUser(data.user);
+    setE2eeKeyMismatch(false);
+    setE2eeHasBackupToRestore(false);
+    notify({
+      kind: 'success',
+      title: 'Encryption backup saved',
+      body: 'Your private identity key is backed up with your recovery passphrase.',
+      skipInbox: true,
+    });
+  };
+
+  const restoreE2eeKey = async (passphrase: string) => {
+    if (!currentUser) throw new Error('Sign in required');
+    const res = await fetch('/api/users/me/e2ee-backup', {
+      credentials: 'include',
+      headers: buildAuthHeaders(authTokenRef.current),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.e2eeKeyBackup) {
+      throw new Error(data.error || 'No encrypted key backup found on server.');
+    }
+    const restored = await decryptAndRestoreIdentityBackup(
+      currentUser.id,
+      String(data.e2eeKeyBackup),
+      passphrase
+    );
+    e2eeBundleRef.current = restored;
+    setE2eeFingerprint(restored.active.fingerprint);
+    setE2eePublicKey(serializePublicJwk(restored.active.publicKeyJwk));
+    setE2eeHasBackupToRestore(false);
+    setE2eeKeyMismatch(
+      Boolean(currentUser.e2eeKeyFingerprint && restored.active.fingerprint !== currentUser.e2eeKeyFingerprint)
+    );
+    await reDecryptActiveState();
+    await refreshStarredMessages();
+    notify({
+      kind: 'success',
+      title: 'Encryption key restored',
+      body: 'Your encrypted direct chats are now unlocked on this device.',
+      skipInbox: true,
+    });
+  };
+
+  const rotateE2eeKey = async () => {
+    if (!currentUser || !isE2eeSupported()) throw new Error('Web Crypto API unavailable');
+    const subtle = window.crypto.subtle;
+    const keyPair = await subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, [
+      'deriveBits',
+    ]);
+    const publicKeyJwk = normalizePublicJwk(await subtle.exportKey('jwk', keyPair.publicKey))!;
+    const privateKeyJwk = await subtle.exportKey('jwk', keyPair.privateKey);
+    const fingerprint = await computePublicJwkFingerprint(publicKeyJwk);
+    const existing = e2eeBundleRef.current;
+    const nextRecord = { fingerprint, publicKeyJwk, privateKeyJwk, createdAt: Date.now() };
+    const nextBundle: StoredIdentityBundle = {
+      userId: currentUser.id,
+      active: nextRecord,
+      history: { ...(existing?.history || {}), [fingerprint]: nextRecord },
+    };
+    await saveIdentityBundle(nextBundle);
+    e2eeBundleRef.current = nextBundle;
+    const pubStr = serializePublicJwk(publicKeyJwk);
+    setE2eeFingerprint(fingerprint);
+    setE2eePublicKey(pubStr);
+
+    const res = await fetch('/api/users/me/e2ee-key', {
+      method: 'PUT',
+      credentials: 'include',
+      headers: buildAuthHeaders(authTokenRef.current, true),
+      body: JSON.stringify({ publicKey: pubStr, fingerprint }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Could not update key on server');
+    }
+    if (data.user) setCurrentUser(data.user);
+    setE2eeKeyMismatch(false);
+    setE2eeHasBackupToRestore(false);
+    await reDecryptActiveState();
+    notify({
+      kind: 'success',
+      title: 'New encryption key active',
+      body: 'Previous keys remain cached locally so older messages stay readable.',
+      skipInbox: true,
+    });
+  };
+
+  const getDirectRoomSafetyInfo = async (roomId: string) => {
+    const cleanId = roomId.trim().toUpperCase();
+    const room =
+      (currentRoomRef.current?.id === cleanId ? currentRoomRef.current : undefined) ||
+      recentRoomsRef.current.find((r) => r.id === cleanId) ||
+      roomCacheRef.current.get(cleanId)?.room;
+    const peer = room?.directParticipant;
+    const bundle = e2eeBundleRef.current;
+    if (!room?.isDirect || !peer?.e2eePublicKey || !bundle) return null;
+    const safetyNumber = await computeSafetyNumber(bundle.active.publicKeyJwk, peer.e2eePublicKey);
+    return {
+      myFingerprint: bundle.active.fingerprint,
+      peerFingerprint: peer.e2eeKeyFingerprint || (await computePublicJwkFingerprint(peer.e2eePublicKey)),
+      safetyNumber,
+      peerName: peer.name,
+      peerUsername: peer.username,
+    };
+  };
+
   const starredMessageIds = useMemo(
     () => new Set(starredMessages.map((item) => item.messageId)),
     [starredMessages]
@@ -4167,6 +4922,15 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         upgradeCallToVideo,
         inviteToActiveCall,
         requestCallToken,
+        e2eeSupported,
+        e2eeFingerprint,
+        e2eePublicKey,
+        e2eeHasBackupToRestore,
+        e2eeKeyMismatch,
+        backupE2eeKey,
+        restoreE2eeKey,
+        rotateE2eeKey,
+        getDirectRoomSafetyInfo,
       }}
     >
       {children}

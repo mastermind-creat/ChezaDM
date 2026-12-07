@@ -4,6 +4,7 @@ import { Coins, ExternalLink, Loader2, ShieldCheck, X } from 'lucide-react';
 import { THEMES } from '../constants';
 import { ThemeType } from '../types';
 import { triggerHaptic } from '../utils/haptics';
+import { isPaystackCheckoutUrl } from '../utils/safeUrl';
 import { AvatarWithRings } from './AvatarWithRings';
 
 export interface TipTarget {
@@ -119,7 +120,7 @@ export const TipModal: React.FC<TipModalProps> = ({
 
         {result ? (
           <div className="space-y-4">
-            {result.configured && result.authorizationUrl ? (
+            {result.configured && result.authorizationUrl && isPaystackCheckoutUrl(result.authorizationUrl) ? (
               <>
                 <div className={`p-3.5 rounded-xl border ${t.card} ${t.border} space-y-1`}>
                   <div className="flex items-center gap-2 text-emerald-500 font-semibold text-sm">
@@ -147,6 +148,13 @@ export const TipModal: React.FC<TipModalProps> = ({
                   <ExternalLink size={15} />
                 </a>
               </>
+            ) : result.configured && result.authorizationUrl ? (
+              <div className={`p-3.5 rounded-xl border border-rose-500/30 bg-rose-500/10 space-y-1.5`}>
+                <p className="text-sm font-semibold text-rose-500">Blocked unexpected checkout link</p>
+                <p className={`text-xs leading-relaxed ${t.muted}`}>
+                  The payment URL returned did not match a verified Paystack checkout domain.
+                </p>
+              </div>
             ) : (
               <div className={`p-3.5 rounded-xl border ${t.card} ${t.border} space-y-1.5`}>
                 <p className="text-sm font-semibold">Paystack keys not configured yet</p>

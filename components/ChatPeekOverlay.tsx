@@ -7,6 +7,7 @@ import {
   Clock,
   Coins,
   Loader2,
+  Lock,
   Pin,
   PinOff,
   Send,
@@ -137,7 +138,12 @@ export const ChatPeekOverlay: React.FC<ChatPeekOverlayProps> = ({
             expiresAt={room.expiresAt}
           />
           <div className="flex-1 min-w-0">
-            <h3 className="text-sm font-bold truncate">{title}</h3>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <h3 className="text-sm font-bold truncate">{title}</h3>
+              {room.isDirect && room.directParticipant?.e2eePublicKey && (
+                <Lock size={12} className="shrink-0 text-emerald-500" aria-label="End-to-end encrypted" />
+              )}
+            </div>
             <p className={`text-[11px] truncate ${t.muted}`}>{subtitle}</p>
           </div>
           <button
@@ -177,8 +183,9 @@ export const ChatPeekOverlay: React.FC<ChatPeekOverlayProps> = ({
           ) : (
             messages.map((m) => {
               const mine = m.senderId === currentUserId;
-              const label =
-                m.type === MessageType.TEXT
+              const label = m.e2eeError
+                ? 'Encrypted message (restore key in Settings)'
+                : m.type === MessageType.TEXT
                   ? m.isSpoiler
                     ? 'Hidden spoiler message'
                     : m.content

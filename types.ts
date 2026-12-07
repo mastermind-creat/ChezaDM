@@ -11,9 +11,13 @@ export interface User {
   vibe?: string;
   whatsappBot?: {
     apiKey: string;
+    hasApiKey?: boolean;
     webhookUrl: string;
     enabled: boolean;
   };
+  e2eePublicKey?: string;
+  e2eeKeyFingerprint?: string;
+  e2eeKeyUpdatedAt?: number;
 }
 
 export interface FriendSummary {
@@ -24,6 +28,8 @@ export interface FriendSummary {
   vibe?: string;
   isOnline?: boolean;
   lastSeen?: number;
+  e2eePublicKey?: string;
+  e2eeKeyFingerprint?: string;
 }
 
 export interface FriendRequestSummary extends FriendSummary {
@@ -76,6 +82,8 @@ export interface ChatUserProfile {
   isAnonymous: boolean;
   isOnline?: boolean;
   lastSeen?: number;
+  e2eePublicKey?: string;
+  e2eeKeyFingerprint?: string;
 }
 
 export interface RoomReadReceipt {
@@ -96,6 +104,8 @@ export interface RoomMemberSummary {
   isAdmin: boolean;
   isOnline?: boolean;
   lastSeen?: number;
+  e2eePublicKey?: string;
+  e2eeKeyFingerprint?: string;
 }
 
 export enum MessageType {
@@ -250,6 +260,16 @@ export interface MediaFileData {
   resourceType?: string;
   durationSec?: number;
   waveform?: number[];
+  e2eeKey?: string;
+  e2eeIv?: string;
+}
+
+export interface E2eeMeta {
+  v: 1;
+  sk: string;
+  rp?: string;
+  pk?: string;
+  encMeta?: string;
 }
 
 export interface MessageMeta {
@@ -257,6 +277,7 @@ export interface MessageMeta {
   linkPreview?: LinkPreviewData;
   file?: MediaFileData;
   caption?: string;
+  e2ee?: E2eeMeta;
 }
 
 export interface Message {
@@ -279,6 +300,8 @@ export interface Message {
   isPinned?: boolean;
   isSpoiler?: boolean;
   meta?: MessageMeta | null;
+  e2eeEncrypted?: boolean;
+  e2eeError?: boolean;
 }
 
 export interface RoomResource {
@@ -322,6 +345,8 @@ export interface RoomLastMessageSummary {
   isSpoiler?: boolean;
   isBot?: boolean;
   meta?: MessageMeta | null;
+  e2eeEncrypted?: boolean;
+  e2eeError?: boolean;
 }
 
 export interface Room {

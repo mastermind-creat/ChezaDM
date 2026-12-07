@@ -11,7 +11,9 @@ import {
   EyeOff,
   FolderOpen,
   HardDrive,
+  KeyRound,
   Loader2,
+  Lock,
   LogOut,
   Mail,
   MapPin,
@@ -21,6 +23,7 @@ import {
   Palette,
   Phone,
   RefreshCw,
+  RotateCcw,
   Send,
   ShieldAlert,
   ShieldCheck,
@@ -38,6 +41,7 @@ import { VIBE_PRESETS } from '../data/funPrompts';
 import { ThemeIcon } from './Icons';
 import { PWAInstallButton } from './PWAInstallButton';
 import { getDefaultAvatarUrl } from '../utils/avatar';
+import { formatFingerprintShort } from '../utils/e2ee';
 import {
   ANDROID_APK_URL,
   ANDROID_RELEASES_URL,
@@ -137,6 +141,13 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
     setChatBg,
     logout,
     push,
+    e2eeSupported,
+    e2eeFingerprint,
+    e2eeHasBackupToRestore,
+    e2eeKeyMismatch,
+    backupE2eeKey,
+    restoreE2eeKey,
+    rotateE2eeKey,
   } = useApp();
   const {
     prefs,
@@ -196,6 +207,12 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
   const [waConfig, setWaConfig] = useState(
     currentUser?.whatsappBot || { apiKey: '', webhookUrl: '', enabled: false }
   );
+  const [clearWaSecret, setClearWaSecret] = useState(false);
+  const [backupPassphrase, setBackupPassphrase] = useState('');
+  const [restorePassphrase, setRestorePassphrase] = useState('');
+  const [e2eeBusy, setE2eeBusy] = useState<'backup' | 'restore' | 'rotate' | null>(null);
+  const [e2eeFeedback, setE2eeFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [confirmRotate, setConfirmRotate] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
   const avatarInputRef = useRef<HTMLInputElement>(null);
 
@@ -247,6 +264,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
       profileBio.trim() !== (currentUser.bio || '').trim() ||
       profileVibe.trim() !== (currentUser.vibe || '').trim() ||
       waConfig.enabled !== Boolean(baseWa.enabled) ||
+      clearWaSecret ||
       waConfig.apiKey !== (baseWa.apiKey || '') ||
       waConfig.webhookUrl !== (baseWa.webhookUrl || '')
     );
@@ -260,6 +278,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
     profileBio,
     profileVibe,
     waConfig,
+    clearWaSecret,
   ]);
 
   const handleNameBlur = () => {
@@ -289,8 +308,13 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
         location: profileLocation.trim(),
         bio: profileBio.trim(),
         vibe: profileVibe.trim(),
-        whatsappBot: waConfig,
+        whatsappBot: {
+          ...waConfig,
+          apiKey: clearWaSecret ? '__CLEAR__' : waConfig.apiKey,
+        },
       });
+      setClearWaSecret(false);
+      setWaConfig((prev) => ({ ...prev, apiKey: '' }));
       triggerHaptic('success');
       notify({
         kind: 'success',
@@ -868,6 +892,203 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                 {profileError && <p className="text-rose-500 text-xs font-medium">{profileError}</p>}
               </section>
 
+              {/* End-to-End Encryption (Direct Chats) */}
+              {e2eeSupported && (
+                <section className={`p-4 rounded-2xl ${t.surface} border ${t.border} space-y-3`}>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <div className="w-9 h-9 bg-emerald-600/15 text-emerald-500 rounded-xl flex items-center justify-center shrink-0">
+                        <Lock className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h3 className={`text-xs font-bold ${t.text}`}>End-to-End Encryption</h3>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                              e2eeHasBackupToRestore || e2eeKeyMismatch
+                                ? 'bg-amber-500/15 text-amber-500 border-amber-500/25'
+                                : 'bg-emerald-500/15 text-emerald-500 border-emerald-500/25'
+                            }`}
+                          >
+                            {e2eeHasBackupToRestore
+                              ? 'Restore backup'
+                              : e2eeKeyMismatch
+                                ? 'Key mismatch'
+                                : 'Active on DMs'}
+                          </span>
+                        </div>
+                        <p className={`text-[11px] mt-0.5 ${t.muted}`}>
+                          Direct friend messages and attachments are encrypted on this device before upload.
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {e2eeFingerprint && (
+                    <div className={`px-3 py-2 rounded-xl border ${t.border} ${t.card} flex items-center justify-between gap-2`}>
+                      <span className={`text-[11px] flex items-center gap-1.5 ${t.muted}`}>
+                        <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                        <span>Device key fingerprint</span>
+                      </span>
+                      <span className={`font-mono text-[11px] font-semibold ${t.text}`}>
+                        {formatFingerprintShort(e2eeFingerprint)}
+                      </span>
+                    </div>
+                  )}
+
+                  {e2eeHasBackupToRestore && (
+                    <div className="p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-600 dark:text-amber-300 leading-relaxed">
+                      An encrypted key backup exists on your account. Enter your recovery passphrase below to restore previous DM history on this device.
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className={`p-3 rounded-xl border ${t.border} ${t.card} space-y-2`}>
+                      <label className={`block text-[11px] font-semibold ${t.text}`}>
+                        Back up identity key
+                      </label>
+                      <input
+                        type="password"
+                        value={backupPassphrase}
+                        onChange={(e) => setBackupPassphrase(e.target.value)}
+                        placeholder="Recovery passphrase (8+ chars)"
+                        className={`w-full px-3 py-2 rounded-xl text-xs border ${t.border} ${t.surface} ${t.text} outline-none focus:border-emerald-500`}
+                      />
+                      <button
+                        type="button"
+                        disabled={e2eeBusy !== null || backupPassphrase.trim().length < 8}
+                        onClick={async () => {
+                          setE2eeBusy('backup');
+                          setE2eeFeedback(null);
+                          try {
+                            await backupE2eeKey(backupPassphrase);
+                            setBackupPassphrase('');
+                            triggerHaptic('success');
+                            setE2eeFeedback({
+                              kind: 'ok',
+                              text: 'Encrypted key backup saved to your account.',
+                            });
+                          } catch (err: any) {
+                            setE2eeFeedback({
+                              kind: 'err',
+                              text: err?.message || 'Could not back up identity key.',
+                            });
+                          } finally {
+                            setE2eeBusy(null);
+                          }
+                        }}
+                        className="w-full min-h-[36px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold disabled:opacity-50"
+                      >
+                        {e2eeBusy === 'backup' ? 'Encrypting backup...' : 'Save Key Backup'}
+                      </button>
+                    </div>
+
+                    <div className={`p-3 rounded-xl border ${t.border} ${t.card} space-y-2`}>
+                      <label className={`block text-[11px] font-semibold ${t.text}`}>
+                        Restore key from backup
+                      </label>
+                      <input
+                        type="password"
+                        value={restorePassphrase}
+                        onChange={(e) => setRestorePassphrase(e.target.value)}
+                        placeholder="Enter recovery passphrase"
+                        className={`w-full px-3 py-2 rounded-xl text-xs border ${t.border} ${t.surface} ${t.text} outline-none focus:border-[var(--cheza-accent,#007BFF)]`}
+                      />
+                      <button
+                        type="button"
+                        disabled={e2eeBusy !== null || restorePassphrase.trim().length < 4}
+                        onClick={async () => {
+                          setE2eeBusy('restore');
+                          setE2eeFeedback(null);
+                          try {
+                            await restoreE2eeKey(restorePassphrase);
+                            setRestorePassphrase('');
+                            triggerHaptic('success');
+                            setE2eeFeedback({
+                              kind: 'ok',
+                              text: 'Identity key restored on this device.',
+                            });
+                          } catch (err: any) {
+                            setE2eeFeedback({
+                              kind: 'err',
+                              text: err?.message || 'Wrong passphrase or no backup found.',
+                            });
+                          } finally {
+                            setE2eeBusy(null);
+                          }
+                        }}
+                        className="w-full min-h-[36px] px-3 rounded-xl bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white text-xs font-semibold disabled:opacity-50"
+                      >
+                        {e2eeBusy === 'restore' ? 'Restoring...' : 'Restore Key'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {e2eeFeedback && (
+                    <p
+                      className={`text-[11px] font-medium ${
+                        e2eeFeedback.kind === 'ok' ? 'text-emerald-500' : 'text-rose-500'
+                      }`}
+                    >
+                      {e2eeFeedback.text}
+                    </p>
+                  )}
+
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    {confirmRotate ? (
+                      <div className="flex items-center gap-2 w-full">
+                        <span className={`text-[11px] flex-1 ${t.muted}`}>
+                          Rotating creates a fresh device key; older encrypted messages need a backup.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmRotate(false)}
+                          className={`px-2.5 py-1.5 rounded-lg border ${t.border} ${t.card} text-[11px] font-semibold ${t.text}`}
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={e2eeBusy !== null}
+                          onClick={async () => {
+                            setE2eeBusy('rotate');
+                            setE2eeFeedback(null);
+                            try {
+                              await rotateE2eeKey();
+                              setConfirmRotate(false);
+                              triggerHaptic('warning');
+                              setE2eeFeedback({
+                                kind: 'ok',
+                                text: 'New encryption key generated and published.',
+                              });
+                            } catch (err: any) {
+                              setE2eeFeedback({
+                                kind: 'err',
+                                text: err?.message || 'Could not rotate key.',
+                              });
+                            } finally {
+                              setE2eeBusy(null);
+                            }
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg bg-rose-600 text-white text-[11px] font-semibold disabled:opacity-50"
+                        >
+                          {e2eeBusy === 'rotate' ? 'Rotating...' : 'Confirm'}
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmRotate(true)}
+                        className={`inline-flex items-center gap-1.5 text-[11px] font-semibold ${t.muted} hover:text-rose-500 transition-colors`}
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>Rotate device key</span>
+                      </button>
+                    )}
+                  </div>
+                </section>
+              )}
+
               {/* WhatsApp Relay */}
               <section className={`p-4 rounded-2xl ${t.surface} border ${t.border}`}>
                 <div className="flex justify-between items-center gap-3">
@@ -892,15 +1113,46 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                 {waConfig.enabled && (
                   <div className="space-y-3 mt-4 animate-slide-up">
                     <div>
-                      <label className={`block text-[11px] font-medium mb-1 ${t.muted}`}>
-                        Webhook secret
-                      </label>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className={`block text-[11px] font-medium ${t.muted}`}>
+                          Webhook secret
+                        </label>
+                        {currentUser?.whatsappBot?.hasApiKey && !clearWaSecret && (
+                          <div className="flex items-center gap-2">
+                            <span className="text-[10px] font-semibold text-emerald-500">
+                              Secret saved
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setClearWaSecret(true);
+                                setWaConfig((prev) => ({ ...prev, apiKey: '' }));
+                              }}
+                              className="text-[10px] font-semibold text-rose-500 hover:underline"
+                            >
+                              Clear
+                            </button>
+                          </div>
+                        )}
+                        {clearWaSecret && (
+                          <span className="text-[10px] font-semibold text-amber-500">
+                            Will clear on save
+                          </span>
+                        )}
+                      </div>
                       <input
                         type="password"
                         value={waConfig.apiKey}
-                        onChange={(e) => setWaConfig({ ...waConfig, apiKey: e.target.value })}
+                        onChange={(e) => {
+                          if (clearWaSecret) setClearWaSecret(false);
+                          setWaConfig({ ...waConfig, apiKey: e.target.value });
+                        }}
                         className={`w-full px-3.5 py-2.5 rounded-xl text-xs font-medium border ${t.border} ${t.card} ${t.text} outline-none focus:border-emerald-500`}
-                        placeholder="Optional bearer secret"
+                        placeholder={
+                          currentUser?.whatsappBot?.hasApiKey && !clearWaSecret
+                            ? 'Leave blank to keep saved secret, or enter new secret'
+                            : 'Optional bearer secret'
+                        }
                       />
                     </div>
                     <div>

@@ -1,0 +1,38 @@
+export function sanitizeExternalUrl(
+  raw: string | null | undefined,
+  options?: { allowRelativeUploads?: boolean; allowMailto?: boolean }
+): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 4096) return null;
+
+  if (options?.allowRelativeUploads && /^\/api\/(?:uploads\/files|avatars)\/[a-zA-Z0-9._-]+(?:\?[a-zA-Z0-9_=&%.-]+)?$/.test(trimmed)) {
+    return trimmed;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    const protocol = parsed.protocol.toLowerCase();
+    if (protocol === 'https:' || protocol === 'http:') {
+      return parsed.toString();
+    }
+    if (options?.allowMailto && protocol === 'mailto:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function isPaystackCheckoutUrl(raw: string | null | undefined): boolean {
+  if (typeof raw !== 'string') return false;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return host === 'checkout.paystack.com' || host.endsWith('.paystack.com');
+  } catch {
+    return false;
+  }
+}

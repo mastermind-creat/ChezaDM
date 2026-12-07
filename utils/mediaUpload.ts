@@ -1,4 +1,5 @@
 import type { MediaFileData } from '../types';
+import { encryptFileForUpload } from './e2ee';
 
 export const MAX_MEDIA_UPLOAD_BYTES = 10 * 1024 * 1024;
 
@@ -104,12 +105,81 @@ export interface UploadMediaOptions {
   file: File;
   authToken: string | null;
   kind?: 'image' | 'video' | 'audio' | 'file';
+  encryptForE2ee?: boolean;
   onProgress?: (percent: number) => void;
   signal?: AbortSignal;
 }
 
+function uploadLocalBlob(params: {
+  blob: File;
+  mimeType: string;
+  fileName: string;
+  authToken: string | null;
+  encrypted: boolean;
+  onProgress?: (percent: number) => void;
+  signal?: AbortSignal;
+}): Promise<any> {
+  const { blob, mimeType, fileName, authToken, encrypted, onProgress, signal } = params;
+  return new Promise<any>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/uploads/local');
+    xhr.withCredentials = true;
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.setRequestHeader('X-Requested-With', 'ChezaDM');
+    xhr.setRequestHeader('X-File-Mime', encrypted ? 'application/octet-stream' : mimeType);
+    xhr.setRequestHeader('X-File-Name', encodeURIComponent(encrypted ? 'encrypted.bin' : fileName || 'upload'));
+    if (encrypted) {
+      xhr.setRequestHeader('X-File-Encrypted', '1');
+    }
+    if (authToken) {
+      xhr.setRequestHeader('Authorization', `Bearer ${authToken}`);
+    }
+
+    const onAbort = () => {
+      xhr.abort();
+      reject(new DOMException('Upload cancelled', 'AbortError'));
+    };
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0) {
+        const pct = Math.min(99, Math.max(5, Math.round((ev.loaded / ev.total) * 100)));
+        onProgress?.(pct);
+      }
+    };
+
+    xhr.onload = () => {
+      signal?.removeEventListener('abort', onAbort);
+      try {
+        const parsed = JSON.parse(xhr.responseText || '{}');
+        if (xhr.status >= 200 && xhr.status < 300 && parsed.file?.url) {
+          onProgress?.(100);
+          resolve(parsed.file);
+        } else {
+          reject(new Error(parsed?.error || `Upload failed (${xhr.status})`));
+        }
+      } catch {
+        reject(new Error('Invalid upload response'));
+      }
+    };
+
+    xhr.onerror = () => {
+      signal?.removeEventListener('abort', onAbort);
+      reject(new Error('Network error during upload'));
+    };
+
+    xhr.send(blob);
+  });
+}
+
 export async function uploadMediaFile(options: UploadMediaOptions): Promise<MediaFileData> {
-  const { authToken, kind, onProgress, signal } = options;
+  const { authToken, kind, encryptForE2ee, onProgress, signal } = options;
   let candidate = options.file;
 
   const initialMime = normalizeMediaMime(candidate.type || 'application/octet-stream');
@@ -130,6 +200,32 @@ export async function uploadMediaFile(options: UploadMediaOptions): Promise<Medi
   }
 
   onProgress?.(4);
+
+  if (encryptForE2ee) {
+    const encryptedPkg = await encryptFileForUpload(candidate);
+    if (signal?.aborted) {
+      throw new DOMException('Upload cancelled', 'AbortError');
+    }
+    const localUploaded = await uploadLocalBlob({
+      blob: encryptedPkg.encryptedFile,
+      mimeType: 'application/octet-stream',
+      fileName: 'encrypted.bin',
+      authToken,
+      encrypted: true,
+      onProgress,
+      signal,
+    });
+    return {
+      name: encryptedPkg.originalName,
+      size: encryptedPkg.originalSize,
+      mimeType: encryptedPkg.originalMimeType,
+      url: String(localUploaded.url),
+      publicId: localUploaded.id ? String(localUploaded.id) : undefined,
+      resourceType: kind,
+      e2eeKey: encryptedPkg.fileKeyB64,
+      e2eeIv: encryptedPkg.fileIvB64,
+    };
+  }
 
   const signHeaders: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -223,58 +319,14 @@ export async function uploadMediaFile(options: UploadMediaOptions): Promise<Medi
   }
 
   // Local signed upload fallback when Cloudinary env vars are not set
-  const localUploaded = await new Promise<any>((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', '/api/uploads/local');
-    xhr.withCredentials = true;
-    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-    xhr.setRequestHeader('X-Requested-With', 'ChezaDM');
-    xhr.setRequestHeader('X-File-Mime', finalMime);
-    xhr.setRequestHeader('X-File-Name', encodeURIComponent(candidate.name || 'upload'));
-    if (authToken) {
-      xhr.setRequestHeader('Authorization', `Bearer ${authToken}`);
-    }
-
-    const onAbort = () => {
-      xhr.abort();
-      reject(new DOMException('Upload cancelled', 'AbortError'));
-    };
-    if (signal) {
-      if (signal.aborted) {
-        onAbort();
-        return;
-      }
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
-
-    xhr.upload.onprogress = (ev) => {
-      if (ev.lengthComputable && ev.total > 0) {
-        const pct = Math.min(99, Math.max(5, Math.round((ev.loaded / ev.total) * 100)));
-        onProgress?.(pct);
-      }
-    };
-
-    xhr.onload = () => {
-      signal?.removeEventListener('abort', onAbort);
-      try {
-        const parsed = JSON.parse(xhr.responseText || '{}');
-        if (xhr.status >= 200 && xhr.status < 300 && parsed.file?.url) {
-          onProgress?.(100);
-          resolve(parsed.file);
-        } else {
-          reject(new Error(parsed?.error || `Upload failed (${xhr.status})`));
-        }
-      } catch {
-        reject(new Error('Invalid upload response'));
-      }
-    };
-
-    xhr.onerror = () => {
-      signal?.removeEventListener('abort', onAbort);
-      reject(new Error('Network error during upload'));
-    };
-
-    xhr.send(candidate);
+  const localUploaded = await uploadLocalBlob({
+    blob: candidate,
+    mimeType: finalMime,
+    fileName: candidate.name || 'upload',
+    authToken,
+    encrypted: false,
+    onProgress,
+    signal,
   });
 
   return {

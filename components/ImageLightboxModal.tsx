@@ -5,6 +5,8 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  Loader2,
+  Lock,
   Maximize2,
   Minimize2,
   Share2,
@@ -13,6 +15,8 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { downloadMaybeEncryptedFile, useDecryptedMediaUrl } from '../hooks/useDecryptedMediaUrl';
+import { sanitizeExternalUrl } from '../utils/safeUrl';
 
 export interface LightboxMediaItem {
   id?: string;
@@ -24,6 +28,9 @@ export interface LightboxMediaItem {
   timestamp?: number;
   messageId?: string;
   fileName?: string;
+  e2eeKey?: string;
+  e2eeIv?: string;
+  mimeType?: string;
 }
 
 interface ImageLightboxModalProps {
@@ -32,6 +39,7 @@ interface ImageLightboxModalProps {
   kind?: 'image' | 'video' | 'gif';
   items?: LightboxMediaItem[];
   initialIndex?: number;
+  authToken?: string | null;
   canEditWithAi?: boolean;
   onEditWithAi?: (item: LightboxMediaItem) => void;
   onSaveToVault?: (item: LightboxMediaItem) => Promise<void> | void;
@@ -44,6 +52,7 @@ export const ImageLightboxModal: React.FC<ImageLightboxModalProps> = ({
   kind = 'image',
   items,
   initialIndex = 0,
+  authToken,
   canEditWithAi,
   onEditWithAi,
   onSaveToVault,
@@ -73,6 +82,13 @@ export const ImageLightboxModal: React.FC<ImageLightboxModalProps> = ({
   }, [initialIndex, gallery.length]);
 
   const active = gallery[index] || gallery[0];
+  const { resolvedUrl, isDecrypting, error: decryptError } = useDecryptedMediaUrl({
+    url: active?.src,
+    e2eeKey: active?.e2eeKey,
+    e2eeIv: active?.e2eeIv,
+    mimeType: active?.mimeType,
+    authToken,
+  });
 
   const goPrev = useCallback(() => {
     if (gallery.length <= 1) return;
@@ -115,7 +131,10 @@ export const ImageLightboxModal: React.FC<ImageLightboxModalProps> = ({
   if (!active) return null;
 
   const isVideo = active.kind === 'video';
-  const showAiEdit = Boolean(onEditWithAi && (canEditWithAi || active.messageId) && active.kind === 'image');
+  const isEncrypted = Boolean(active.e2eeKey && active.e2eeIv);
+  const showAiEdit = Boolean(
+    !isEncrypted && onEditWithAi && (canEditWithAi || active.messageId) && active.kind === 'image'
+  );
 
   const handleToggleFullscreen = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -138,34 +157,24 @@ export const ImageLightboxModal: React.FC<ImageLightboxModalProps> = ({
       active.fileName ||
       active.alt ||
       (isVideo ? `chezadm-video-${Date.now()}.mp4` : `chezadm-photo-${Date.now()}.png`);
-    try {
-      const response = await fetch(active.src);
-      const blob = await response.blob();
-      const blobUrl = URL.createObjectURL(blob);
-      const anchor = document.createElement('a');
-      anchor.href = blobUrl;
-      anchor.download = fileName;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
-    } catch {
-      const anchor = document.createElement('a');
-      anchor.href = active.src;
-      anchor.download = fileName;
-      anchor.target = '_blank';
-      anchor.rel = 'noopener noreferrer';
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-    }
+    await downloadMaybeEncryptedFile({
+      url: active.src,
+      fileName,
+      e2eeKey: active.e2eeKey,
+      e2eeIv: active.e2eeIv,
+      mimeType: active.mimeType,
+      authToken,
+    });
   };
 
   const handleShare = async (e: React.MouseEvent) => {
     e.stopPropagation();
-    const absoluteUrl = active.src.startsWith('/')
+    if (isEncrypted) return;
+    const rawUrl = active.src.startsWith('/')
       ? `${window.location.origin}${active.src}`
       : active.src;
+    const absoluteUrl = sanitizeExternalUrl(rawUrl);
+    if (!absoluteUrl) return;
     try {
       if (typeof navigator.share === 'function') {
         await navigator.share({
@@ -285,15 +294,17 @@ export const ImageLightboxModal: React.FC<ImageLightboxModalProps> = ({
               )}
             </button>
           )}
-          <button
-            type="button"
-            onClick={handleShare}
-            aria-label="Share media"
-            title={shareCopied ? 'Link copied' : 'Share'}
-            className="min-w-[40px] min-h-[40px] rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center transition-colors"
-          >
-            {shareCopied ? <Check className="w-4 h-4 text-emerald-400" /> : <Share2 className="w-4 h-4" />}
-          </button>
+          {!isEncrypted && (
+            <button
+              type="button"
+              onClick={handleShare}
+              aria-label="Share media"
+              title={shareCopied ? 'Link copied' : 'Share'}
+              className="min-w-[40px] min-h-[40px] rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center transition-colors"
+            >
+              {shareCopied ? <Check className="w-4 h-4 text-emerald-400" /> : <Share2 className="w-4 h-4" />}
+            </button>
+          )}
           <button
             type="button"
             onClick={handleDownload}
@@ -337,10 +348,21 @@ export const ImageLightboxModal: React.FC<ImageLightboxModalProps> = ({
           zoomed && !isVideo ? 'overflow-auto' : 'overflow-hidden'
         }`}
       >
-        {isVideo ? (
+        {decryptError ? (
+          <div className="flex flex-col items-center gap-2 text-white/80 px-6 text-center">
+            <Lock className="w-7 h-7" />
+            <p className="text-sm font-semibold">Encrypted media cannot be decrypted</p>
+            <p className="text-xs text-white/60">Restore your encryption key backup in Settings if you switched devices.</p>
+          </div>
+        ) : isDecrypting || !resolvedUrl ? (
+          <div className="flex flex-col items-center gap-2 text-white/75">
+            <Loader2 className="w-7 h-7 animate-spin" />
+            <p className="text-xs font-medium">{isEncrypted ? 'Decrypting media...' : 'Loading...'}</p>
+          </div>
+        ) : isVideo ? (
           <video
-            key={active.src}
-            src={active.src}
+            key={resolvedUrl}
+            src={resolvedUrl}
             controls
             autoPlay
             playsInline
@@ -349,8 +371,8 @@ export const ImageLightboxModal: React.FC<ImageLightboxModalProps> = ({
           />
         ) : (
           <img
-            key={active.src}
-            src={active.src}
+            key={resolvedUrl}
+            src={resolvedUrl}
             alt={active.alt || 'Shared media'}
             referrerPolicy="no-referrer"
             onDoubleClick={(e) => {
