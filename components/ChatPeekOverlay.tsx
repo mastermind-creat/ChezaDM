@@ -184,7 +184,7 @@ export const ChatPeekOverlay: React.FC<ChatPeekOverlayProps> = ({
             messages.map((m) => {
               const mine = m.senderId === currentUserId;
               const label = m.e2eeError
-                ? 'Encrypted message'
+                ? ''
                 : m.type === MessageType.TEXT
                   ? m.isSpoiler
                     ? 'Hidden spoiler message'
@@ -207,7 +207,11 @@ export const ChatPeekOverlay: React.FC<ChatPeekOverlayProps> = ({
                     }`}
                     style={mine ? { backgroundColor: 'var(--cheza-accent, #007BFF)' } : undefined}
                   >
-                    {label}
+                    {m.e2eeError ? (
+                      <Lock size={13} className="opacity-80" aria-label="Encrypted message" />
+                    ) : (
+                      label
+                    )}
                   </div>
                 </div>
               );

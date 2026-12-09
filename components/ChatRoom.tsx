@@ -42,6 +42,7 @@ import {
   Plus,
   Radio,
   Receipt,
+  RefreshCw,
   Reply,
   RotateCcw,
   Search,
@@ -84,6 +85,7 @@ import {
   TimerData,
   CallData,
   RoomType,
+  DirectRoomSafetyInfo,
 } from '../types';
 import { THEMES, BOTS, getChatBgStyle, resolveAccentHex } from '../constants';
 import { playSoundEffect } from '../utils/soundEffects';
@@ -303,7 +305,7 @@ function pickSupportedAudioMime(): string {
 
 function formatReplyPreview(msg: Message): string {
   if (msg.isDeleted) return 'This message was deleted';
-  if (msg.e2eeError) return 'Encrypted message';
+  if (msg.e2eeError) return '';
   if (msg.isSpoiler) return 'Hidden spoiler message';
   switch (msg.type) {
     case MessageType.IMAGE:
@@ -581,6 +583,7 @@ export const ChatRoom: React.FC = () => {
     setRoomDraft,
     e2eeSupported,
     getDirectRoomSafetyInfo,
+    syncDirectRoomKeys,
   } = useApp();
   const { unreadCount, prefs, notify } = useNotifications();
   const prefersReducedMotion = useReducedMotion();
@@ -651,14 +654,10 @@ export const ChatRoom: React.FC = () => {
   const [funModalTab, setFunModalTab] = useState<FunModalTab>('trivia');
   const [showRoomInfo, setShowRoomInfo] = useState(false);
   const [showRoomStarred, setShowRoomStarred] = useState(false);
-  const [safetyModalInfo, setSafetyModalInfo] = useState<{
-    myFingerprint: string;
-    peerFingerprint: string;
-    safetyNumber: string;
-    peerName: string;
-    peerUsername?: string;
-  } | null>(null);
+  const [safetyModalInfo, setSafetyModalInfo] = useState<DirectRoomSafetyInfo | null>(null);
   const [showSafetyModal, setShowSafetyModal] = useState(false);
+  const [syncingSafetyKeys, setSyncingSafetyKeys] = useState(false);
+  const [safetySyncNote, setSafetySyncNote] = useState<{ tone: 'success' | 'warning' | 'info'; text: string } | null>(null);
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
   const [showSearch, setShowSearch] = useState(false);
   const [showScheduleModal, setShowScheduleModal] = useState(false);
@@ -1082,6 +1081,7 @@ export const ChatRoom: React.FC = () => {
       .filter(
         (m) =>
           !m.isDeleted &&
+          !m.e2eeError &&
           (
             m.content.toLowerCase().includes(q) ||
             Boolean(m.meta?.caption?.toLowerCase().includes(q)) ||
@@ -2035,7 +2035,7 @@ export const ChatRoom: React.FC = () => {
   };
 
   const handleCopyText = async (msg: Message) => {
-    if (msg.isDeleted || msg.type !== MessageType.TEXT) return;
+    if (msg.isDeleted || msg.e2eeError || msg.type !== MessageType.TEXT) return;
     try {
       await navigator.clipboard.writeText(msg.content);
       notify({ kind: 'success', title: 'Copied', body: 'Message copied to clipboard.', skipInbox: true });
@@ -2106,9 +2106,12 @@ export const ChatRoom: React.FC = () => {
     if (msg.isDeleted) return <p className="italic opacity-60 text-xs">This message was deleted</p>;
     if (msg.e2eeError) {
       return (
-        <div className="flex items-center gap-2 text-xs italic opacity-80 py-0.5">
-          <Lock className="w-3.5 h-3.5 shrink-0" />
-          <span>Encrypted message</span>
+        <div
+          className="flex items-center justify-center py-0.5 opacity-80"
+          title="Encrypted message — restore key backup in Settings to read"
+          aria-label="Encrypted message"
+        >
+          <Lock className="w-4 h-4 shrink-0" />
         </div>
       );
     }
@@ -3300,6 +3303,7 @@ export const ChatRoom: React.FC = () => {
                         role="menuitem"
                         onClick={async () => {
                           setHeaderMenuOpen(false);
+                          setSafetySyncNote(null);
                           const info = await getDirectRoomSafetyInfo(currentRoom.id);
                           setSafetyModalInfo(info);
                           setShowSafetyModal(true);
@@ -3504,7 +3508,11 @@ export const ChatRoom: React.FC = () => {
                   : pinnedMessages[pinnedMessages.length - 1].senderName}:
               </span>
               <span className={`text-xs truncate ${t.muted}`}>
-                {formatReplyPreview(pinnedMessages[pinnedMessages.length - 1])}
+                {pinnedMessages[pinnedMessages.length - 1].e2eeError ? (
+                  <Lock className="w-3 h-3 inline-block align-middle opacity-80" aria-label="Encrypted message" />
+                ) : (
+                  formatReplyPreview(pinnedMessages[pinnedMessages.length - 1])
+                )}
               </span>
             </div>
           </button>
@@ -3658,6 +3666,7 @@ export const ChatRoom: React.FC = () => {
           const expiryRemaining = msg.expiresAt ? msg.expiresAt - nowTick : 0;
           const canForward =
             !msg.isDeleted &&
+            !msg.e2eeError &&
             !msg.meta?.file?.viewOnceId &&
             msg.type !== MessageType.DUEL &&
             msg.type !== MessageType.TIMER;
@@ -3917,9 +3926,15 @@ export const ChatRoom: React.FC = () => {
                           {repliedMsg.senderUsername ? `@${repliedMsg.senderUsername}` : repliedMsg.senderName}
                         </span>
                       </p>
-                      <p className="text-xs opacity-80 truncate mt-0.5">
-                        {formatReplyPreview(repliedMsg)}
-                      </p>
+                      {repliedMsg.e2eeError ? (
+                        <p className="text-xs opacity-80 mt-0.5 flex items-center" aria-label="Encrypted message">
+                          <Lock className="w-3 h-3 shrink-0" />
+                        </p>
+                      ) : (
+                        <p className="text-xs opacity-80 truncate mt-0.5">
+                          {formatReplyPreview(repliedMsg)}
+                        </p>
+                      )}
                     </button>
                   )}
 
@@ -4355,7 +4370,7 @@ export const ChatRoom: React.FC = () => {
             <Reply className="w-4 h-4" />
             <span>Reply</span>
           </button>
-          {!contextMenu.msg.isDeleted && contextMenu.msg.type === MessageType.TEXT && (
+          {!contextMenu.msg.isDeleted && !contextMenu.msg.e2eeError && contextMenu.msg.type === MessageType.TEXT && (
             <button
               onClick={() => handleCopyText(contextMenu.msg)}
               className={`w-full text-left px-3 py-2.5 text-xs font-medium ${t.text} hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors flex items-center gap-2.5`}
@@ -4365,6 +4380,7 @@ export const ChatRoom: React.FC = () => {
             </button>
           )}
           {!contextMenu.msg.isDeleted &&
+            !contextMenu.msg.e2eeError &&
             !contextMenu.msg.meta?.file?.viewOnceId &&
             contextMenu.msg.type !== MessageType.DUEL &&
             contextMenu.msg.type !== MessageType.TIMER && (
@@ -4379,7 +4395,7 @@ export const ChatRoom: React.FC = () => {
                 <span>Forward</span>
               </button>
             )}
-          {!contextMenu.msg.isDeleted && contextMenu.msg.type === MessageType.TEXT && (
+          {!contextMenu.msg.isDeleted && !contextMenu.msg.e2eeError && contextMenu.msg.type === MessageType.TEXT && (
             <button
               onClick={() => handleShareMessage(contextMenu.msg)}
               className={`w-full text-left px-3 py-2.5 text-xs font-medium ${t.text} hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors flex items-center gap-2.5`}
@@ -4955,9 +4971,15 @@ export const ChatRoom: React.FC = () => {
             </div>
 
             <div className={`p-3.5 rounded-2xl ${t.surface} border ${t.border} mb-4`}>
-              <p className={`text-xs font-medium line-clamp-3 ${t.text}`}>
-                {formatReplyPreview(messageInfoMsg)}
-              </p>
+              {messageInfoMsg.e2eeError ? (
+                <div className={`flex items-center ${t.muted}`} aria-label="Encrypted message">
+                  <Lock className="w-3.5 h-3.5" />
+                </div>
+              ) : (
+                <p className={`text-xs font-medium line-clamp-3 ${t.text}`}>
+                  {formatReplyPreview(messageInfoMsg)}
+                </p>
+              )}
               <p className={`text-[11px] font-mono tabular-nums mt-1.5 ${t.muted}`}>
                 Sent {new Date(messageInfoMsg.timestamp).toLocaleString()}
               </p>
@@ -5050,7 +5072,13 @@ export const ChatRoom: React.FC = () => {
             </div>
 
             <div className={`p-3 rounded-2xl ${t.surface} border ${t.border} mb-4`}>
-              <p className={`text-xs truncate ${t.muted}`}>{formatReplyPreview(forwardMsg)}</p>
+              {forwardMsg.e2eeError ? (
+                <div className={`flex items-center ${t.muted}`} aria-label="Encrypted message">
+                  <Lock className="w-3.5 h-3.5" />
+                </div>
+              ) : (
+                <p className={`text-xs truncate ${t.muted}`}>{formatReplyPreview(forwardMsg)}</p>
+              )}
             </div>
 
             <div className="space-y-2">
@@ -5231,7 +5259,13 @@ export const ChatRoom: React.FC = () => {
                           })}
                         </span>
                       </div>
-                      <p className={`text-xs line-clamp-2 ${t.muted}`}>{item.content}</p>
+                      {item.e2eeError ? (
+                        <div className={`flex items-center ${t.muted}`} aria-label="Encrypted message">
+                          <Lock className="w-3.5 h-3.5" />
+                        </div>
+                      ) : (
+                        <p className={`text-xs line-clamp-2 ${t.muted}`}>{item.content}</p>
+                      )}
                     </button>
                     <button
                       type="button"
@@ -5261,25 +5295,72 @@ export const ChatRoom: React.FC = () => {
             className={`w-full sm:max-w-md ${t.card} rounded-t-3xl sm:rounded-3xl p-6 border ${t.border} shadow-2xl animate-slide-up space-y-4`}
           >
             <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
                 <div className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
                   <ShieldCheck className="w-5 h-5" />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <h3 className={`text-base font-bold ${t.text}`}>Verify Encryption</h3>
-                  <p className={`text-xs ${t.muted}`}>
+                  <p className={`text-xs truncate ${t.muted}`}>
                     {currentRoom?.directParticipant?.name || currentRoom?.name}
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowSafetyModal(false)}
-                aria-label="Close verification modal"
-                className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-black/5 ${t.text}`}
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {currentRoom?.id && (
+                  <button
+                    type="button"
+                    disabled={syncingSafetyKeys}
+                    onClick={async () => {
+                      if (!currentRoom?.id) return;
+                      setSyncingSafetyKeys(true);
+                      setSafetySyncNote(null);
+                      try {
+                        const synced = await syncDirectRoomKeys(currentRoom.id);
+                        setSafetyModalInfo(synced);
+                        if (!synced) {
+                          setSafetySyncNote({ tone: 'info', text: 'Unable to check keys right now.' });
+                        } else if (synced.needsBackupRestore) {
+                          setSafetySyncNote({
+                            tone: 'warning',
+                            text: 'Device key differs from cloud backup. Restore backup in Settings to read older chats.',
+                          });
+                        } else if (synced.autoEncryptReady && synced.localMatchesServer) {
+                          setSafetySyncNote({
+                            tone: 'success',
+                            text: 'Keys synced & matched. Messages auto-encrypt automatically.',
+                          });
+                        } else {
+                          setSafetySyncNote({
+                            tone: 'info',
+                            text: 'Your key is synced. Waiting for peer device key.',
+                          });
+                        }
+                      } catch (err) {
+                        setSafetySyncNote({
+                          tone: 'warning',
+                          text: err instanceof Error ? err.message : 'Key sync failed',
+                        });
+                      } finally {
+                        setSyncingSafetyKeys(false);
+                      }
+                    }}
+                    aria-label="Sync and compare security keys"
+                    className={`min-h-[36px] px-3 rounded-xl border ${t.border} ${t.surface} ${t.text} hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-60 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors`}
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${syncingSafetyKeys ? 'animate-spin' : ''}`} />
+                    <span>{syncingSafetyKeys ? 'Syncing...' : 'Sync'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowSafetyModal(false)}
+                  aria-label="Close verification modal"
+                  className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-black/5 ${t.text}`}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             {safetyModalInfo?.safetyNumber ? (
@@ -5308,13 +5389,41 @@ export const ChatRoom: React.FC = () => {
                 </div>
               </div>
             ) : (
-              <div className={`p-4 rounded-2xl border ${t.border} ${t.surface} flex items-start gap-2.5`}>
-                <KeyRound className={`w-4 h-4 mt-0.5 shrink-0 ${t.muted}`} />
-                <p className={`text-xs leading-relaxed ${t.muted}`}>
-                  End-to-end encryption activates automatically once both of your devices have opened the app and published an identity key.
-                </p>
+              <div className={`p-4 rounded-2xl border ${t.border} ${t.surface} space-y-2`}>
+                <div className="flex items-start gap-2.5">
+                  <KeyRound className={`w-4 h-4 mt-0.5 shrink-0 ${t.muted}`} />
+                  <p className={`text-xs leading-relaxed ${t.muted}`}>
+                    End-to-end encryption activates automatically once both of your devices have opened the app and synced an identity key.
+                  </p>
+                </div>
+                {safetyModalInfo?.myFingerprint && (
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono pt-1">
+                    <span className={t.muted}>Your key</span>
+                    <span className={t.text}>{formatFingerprintShort(safetyModalInfo.myFingerprint)}</span>
+                  </div>
+                )}
               </div>
             )}
+
+            {safetySyncNote ? (
+              <div
+                className={`flex items-center gap-1.5 text-xs font-medium ${
+                  safetySyncNote.tone === 'success'
+                    ? 'text-emerald-500'
+                    : safetySyncNote.tone === 'warning'
+                      ? 'text-amber-500'
+                      : t.muted
+                }`}
+              >
+                {safetySyncNote.tone === 'success' && <Check className="w-4 h-4 shrink-0" />}
+                <span>{safetySyncNote.text}</span>
+              </div>
+            ) : safetyModalInfo?.autoEncryptReady ? (
+              <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-500">
+                <Check className="w-4 h-4 shrink-0" />
+                <span>Auto-encryption active for this chat</span>
+              </div>
+            ) : null}
           </div>
         </div>
       )}

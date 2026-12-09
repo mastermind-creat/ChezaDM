@@ -25,6 +25,7 @@ export interface E2eeTextEnvelope {
   sp: string;
   rp?: string;
   pk?: string;
+  rpk?: string;
 }
 
 export interface E2eeMediaPayload {
@@ -491,6 +492,7 @@ export async function encryptTextForDirectRoom(params: {
     aesKey,
     new TextEncoder().encode(plaintext)
   );
+  const peerNorm = normalizePublicJwk(peerPublicKey);
   const envelope: E2eeTextEnvelope = {
     v: 1,
     iv: bytesToBase64(iv),
@@ -498,12 +500,24 @@ export async function encryptTextForDirectRoom(params: {
     sp: senderBundle.active.fingerprint,
     rp: peerFingerprint,
     pk: serializePublicJwk(senderBundle.active.publicKeyJwk),
+    rpk: peerNorm ? serializePublicJwk(peerNorm) : undefined,
   };
   return `${E2EE_PREFIX}${JSON.stringify(envelope)}`;
 }
 
 export function isEncryptedEnvelope(value: string | null | undefined): boolean {
   return typeof value === 'string' && value.startsWith(E2EE_PREFIX);
+}
+
+export function hasEncryptedPayload(msg: {
+  content?: string | null;
+  meta?: MessageMeta | null;
+  e2eeRawContent?: string;
+  e2eeRawMeta?: MessageMeta | null;
+}): boolean {
+  const content = msg.e2eeRawContent ?? msg.content;
+  const meta = msg.e2eeRawMeta ?? msg.meta;
+  return isEncryptedEnvelope(content) || isEncryptedEnvelope(meta?.e2ee?.encMeta);
 }
 
 export async function decryptEnvelope(params: {
@@ -531,10 +545,11 @@ export async function decryptEnvelope(params: {
       myRecord = (env.rp ? myBundle.history[env.rp] : undefined) || myBundle.active;
     }
 
-    // Choose peer public key (prefer inline sender key when receiving; prefer known peer key when sending)
+    // Choose peer public key (prefer inline sender key when receiving; try embedded recipient key + current peer key when sending)
     const candidatePeerKeys: string[] = [];
     if (iAmSender) {
       if (peerPublicKey) candidatePeerKeys.push(peerPublicKey);
+      if (env.rpk && env.rpk !== peerPublicKey) candidatePeerKeys.push(env.rpk);
     } else {
       if (env.pk) candidatePeerKeys.push(env.pk);
       if (peerPublicKey && peerPublicKey !== env.pk) candidatePeerKeys.push(peerPublicKey);
@@ -693,8 +708,10 @@ export async function decryptMessageForRoom(params: {
   const { msg, roomId, myBundle, myUserId, peerPublicKey } = params;
   if (msg.isDeleted) return msg;
 
-  const hasTextEnvelope = isEncryptedEnvelope(msg.content);
-  const encMetaEnvelope = msg.meta?.e2ee?.encMeta;
+  const rawContent = msg.e2eeRawContent ?? msg.content;
+  const rawMeta = msg.e2eeRawMeta ?? msg.meta ?? null;
+  const hasTextEnvelope = isEncryptedEnvelope(rawContent);
+  const encMetaEnvelope = rawMeta?.e2ee?.encMeta;
   const hasMediaEnvelope = Boolean(encMetaEnvelope && isEncryptedEnvelope(encMetaEnvelope));
 
   if (!hasTextEnvelope && !hasMediaEnvelope) {
@@ -704,19 +721,22 @@ export async function decryptMessageForRoom(params: {
   if (!myBundle) {
     return {
       ...msg,
-      content: hasTextEnvelope ? 'Encrypted message' : msg.content,
+      content: hasTextEnvelope ? '' : rawContent,
+      meta: rawMeta,
       e2eeEncrypted: true,
       e2eeError: true,
+      e2eeRawContent: rawContent,
+      e2eeRawMeta: rawMeta,
     };
   }
 
-  let nextContent = msg.content;
-  let nextMeta: MessageMeta | null = msg.meta ? { ...msg.meta } : null;
+  let nextContent = rawContent;
+  let nextMeta: MessageMeta | null = rawMeta ? { ...rawMeta } : null;
   let decryptError = false;
 
   if (hasTextEnvelope) {
     const decrypted = await decryptEnvelope({
-      envelopeStr: msg.content,
+      envelopeStr: rawContent,
       roomId,
       myBundle,
       senderId: msg.senderId,
@@ -726,7 +746,7 @@ export async function decryptMessageForRoom(params: {
     if (decrypted !== null) {
       nextContent = decrypted;
     } else {
-      nextContent = 'Encrypted message';
+      nextContent = '';
       decryptError = true;
     }
   }
@@ -743,7 +763,7 @@ export async function decryptMessageForRoom(params: {
     if (decryptedMetaStr) {
       try {
         const mediaPayload = JSON.parse(decryptedMetaStr) as E2eeMediaPayload;
-        const encryptedUrl = nextMeta?.file?.url || (!hasTextEnvelope ? msg.content : '');
+        const encryptedUrl = nextMeta?.file?.url || (!hasTextEnvelope ? rawContent : '');
         const nextFile = {
           ...(nextMeta?.file || { name: mediaPayload.name, size: mediaPayload.size, mimeType: mediaPayload.mimeType, url: encryptedUrl }),
           name: mediaPayload.name,
@@ -784,5 +804,7 @@ export async function decryptMessageForRoom(params: {
     meta: nextMeta,
     e2eeEncrypted: true,
     e2eeError: decryptError || undefined,
+    e2eeRawContent: decryptError ? rawContent : undefined,
+    e2eeRawMeta: decryptError ? rawMeta : undefined,
   };
 }

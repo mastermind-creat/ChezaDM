@@ -88,6 +88,7 @@ export interface StarredMessageItem {
   timestamp: number;
   starredAt: number;
   meta?: MessageMeta | null;
+  e2eeError?: boolean;
 }
 
 export interface ChatUserProfile {
@@ -323,6 +324,8 @@ export interface Message {
   meta?: MessageMeta | null;
   e2eeEncrypted?: boolean;
   e2eeError?: boolean;
+  e2eeRawContent?: string;
+  e2eeRawMeta?: MessageMeta | null;
 }
 
 export interface ScheduledMessage {
@@ -379,6 +382,8 @@ export interface RoomLastMessageSummary {
   meta?: MessageMeta | null;
   e2eeEncrypted?: boolean;
   e2eeError?: boolean;
+  e2eeRawContent?: string;
+  e2eeRawMeta?: MessageMeta | null;
 }
 
 export interface Room {
@@ -458,3 +463,19 @@ export interface P2PSignal {
   senderId: string;
   senderName: string;
 }
+
+export interface DirectRoomSafetyInfo {
+  myFingerprint: string;
+  serverMyFingerprint?: string;
+  peerFingerprint: string;
+  safetyNumber: string;
+  peerName: string;
+  peerUsername?: string;
+  localPublished: boolean;
+  localMatchesServer: boolean;
+  peerHasKey: boolean;
+  needsBackupRestore: boolean;
+  autoEncryptReady: boolean;
+  syncedAt?: number;
+}
+

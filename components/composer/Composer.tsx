@@ -3,6 +3,7 @@ import { motion } from 'framer-motion';
 import {
   Keyboard,
   Loader2,
+  Lock,
   Mic,
   Paperclip,
   Plus,
@@ -513,7 +514,13 @@ export const Composer: React.FC<ComposerProps> = ({
             <p className="text-xs font-semibold text-[var(--cheza-accent,#007BFF)]">
               Replying to {replyTo.senderUsername ? `@${replyTo.senderUsername}` : replyTo.senderName}
             </p>
-            <p className={`text-xs truncate ${t.muted}`}>{formatReplyPreview(replyTo)}</p>
+            {replyTo.e2eeError ? (
+              <p className={`text-xs mt-0.5 flex items-center ${t.muted}`} aria-label="Encrypted message">
+                <Lock className="w-3 h-3 shrink-0" />
+              </p>
+            ) : (
+              <p className={`text-xs truncate ${t.muted}`}>{formatReplyPreview(replyTo)}</p>
+            )}
           </div>
           <button
             type="button"
