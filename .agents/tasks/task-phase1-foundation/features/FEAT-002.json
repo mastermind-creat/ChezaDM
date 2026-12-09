@@ -1,0 +1,44 @@
+{
+  "id": "FEAT-002",
+  "type": "feat",
+  "description": "Scaffold the mobile/ Expo app: install packages, write all config files (app.json, metro.config.js, babel.config.js, tailwind.config.js, tsconfig.json, env.d.ts, .env.example), and write placeholder screens (root layout, auth stack, 5 tab screens). Depends on FEAT-001 (shared/ must exist for _layout.tsx import of @shared/services/apiClient).",
+  "status": "pending",
+  "steps": [
+    "Bootstrap Expo app from c:\\Mastermind\\ChezaDM: run 'npx create-expo-app@latest mobile --template blank-typescript'. This creates mobile/ with a blank TypeScript template.",
+    "Install core packages from mobile/: npx expo install expo-router expo-dev-client expo-secure-store expo-image expo-crypto react-native-reanimated react-native-gesture-handler @shopify/flash-list nativewind react-native-safe-area-context react-native-screens",
+    "Install NativeWind Tailwind peer from mobile/: npm install --save-dev tailwindcss@3",
+    "Install Lucide and SVG from mobile/: npm install lucide-react-native react-native-svg",
+    "Install Babel module-resolver from mobile/: npm install --save-dev babel-plugin-module-resolver",
+    "Overwrite mobile/app.json with: expo.name=ChezaDM, slug=chezadm, scheme=chezadm, android.package=com.mastermind.chezadm, android.versionCode=3, newArchEnabled=true, plugins=[expo-router,expo-secure-store,react-native-reanimated], experiments.typedRoutes=true. Preserve any icon/splash fields the template generated.",
+    "Overwrite mobile/metro.config.js: const {getDefaultConfig}=require('expo/metro-config'); const {withNativeWind}=require('nativewind/metro'); const path=require('path'); const projectRoot=__dirname; const repoRoot=path.resolve(projectRoot,'..'); const config=getDefaultConfig(projectRoot); config.watchFolders=[repoRoot]; config.resolver.nodeModulesPaths=[path.resolve(projectRoot,'node_modules'),path.resolve(repoRoot,'node_modules')]; config.resolver.extraNodeModules={'@shared':path.resolve(repoRoot,'shared')}; module.exports=withNativeWind(config,{input:'./global.css'});",
+    "Overwrite mobile/babel.config.js: presets=['babel-preset-expo'], plugins=[['module-resolver',{root:['./'],alias:{'@shared':'../shared'}}],'react-native-reanimated/plugin']. react-native-reanimated/plugin MUST be last.",
+    "Create mobile/global.css: @tailwind base; @tailwind components; @tailwind utilities;",
+    "Create mobile/tailwind.config.js with nativewind/preset, extend.colors navy (900:#050816,800:#0B111E,700:#131C2E,600:#1B273E) and accent (DEFAULT:#007BFF,emerald:#10B981,orange:#F97316,rose:#E11D48), darkMode:'class'.",
+    "Overwrite mobile/tsconfig.json: extends 'expo/tsconfig.base', strict:true, paths:{'@shared/*':['../shared/*']}, include:['**/*.ts','**/*.tsx','.expo/types/**/*.d.ts','expo-env.d.ts'].",
+    "Create mobile/env.d.ts with /// <reference types='expo/types' />, declare module '*.png' { const value: import('react-native').ImageSourcePropType; export default value; }, declare module '*.jpg' same, declare const __DEV__: boolean.",
+    "Create mobile/.env.example with EXPO_PUBLIC_API_URL=https://your-render-app.onrender.com and EXPO_PUBLIC_LIVEKIT_URL=wss://your-livekit-server.livekit.cloud and comment 'Copy to .env.local — never commit real values'.",
+    "Create mobile/app/_layout.tsx: GestureHandlerRootView (flex:1, bg #0a0f1e) > SafeAreaProvider > AuthProvider (from ../context/AuthContext) > Stack (headerShown:false). useEffect calls setApiBase(process.env.EXPO_PUBLIC_API_URL ?? '') from @shared/services/apiClient. Import '../global.css'.",
+    "Create mobile/app/index.tsx: export default function Index() { return <Redirect href='/(auth)/login' />; } using Redirect from expo-router.",
+    "Create mobile/app/(auth)/_layout.tsx: Stack with screenOptions headerShown:false.",
+    "Create mobile/app/(auth)/login.tsx: KeyboardAvoidingView + ScrollView wrapper, bg #0a0f1e, ChezaDM title, subtitle, username TextInput, password TextInput (secureTextEntry:true), Sign In TouchableOpacity. All styled with NativeWind className. TODO comment for auth wiring.",
+    "Create mobile/app/(tabs)/_layout.tsx: Tabs from expo-router with 5 tabs (chats/MessageCircle, calls/Phone, live/Radio, join/PlusCircle, friends/Users from lucide-react-native). Tab bar: bg #0B111E, activeTintColor #007BFF, inactiveTintColor #64748B.",
+    "Create 5 placeholder tab screens (mobile/app/(tabs)/chats.tsx, calls.tsx, live.tsx, join.tsx, friends.tsx): each exports a default View with flex:1, bg #0a0f1e, centered Text showing tab name."
+  ],
+  "acceptance_criteria": [
+    "mobile/package.json exists and contains expo-router, nativewind, react-native-reanimated, @shopify/flash-list, expo-secure-store, lucide-react-native",
+    "mobile/app.json has android.package='com.mastermind.chezadm' and android.versionCode=3 and newArchEnabled=true",
+    "mobile/metro.config.js has watchFolders including repo root and extraNodeModules @shared alias",
+    "mobile/babel.config.js has module-resolver with @shared alias and reanimated plugin last",
+    "mobile/tsconfig.json has strict:true and @shared/* path mapping",
+    "mobile/app/_layout.tsx imports setApiBase from @shared/services/apiClient",
+    "All 8 screen files exist: app/index.tsx, app/_layout.tsx, app/(auth)/_layout.tsx, app/(auth)/login.tsx, app/(tabs)/_layout.tsx + 5 tab screens",
+    "npx tsc --noEmit from mobile/ passes (or only errors about missing .expo/ generated files that resolve after prebuild)"
+  ],
+  "verification": [
+    "npx tsc --noEmit (from c:\\Mastermind\\ChezaDM\\mobile) — exits 0 or only .expo/ type generation warnings",
+    "npx tsc --noEmit (from c:\\Mastermind\\ChezaDM) — still exits 0 (web build unaffected)",
+    "npm run build (from c:\\Mastermind\\ChezaDM) — still exits 0"
+  ],
+  "blocked_reason": null,
+  "findings": ""
+}
