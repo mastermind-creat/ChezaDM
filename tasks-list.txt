@@ -1,0 +1,7 @@
+@{FullName=C:\Mastermind\ChezaDM\.agents\tasks\investigate-expo-start-failure}
+@{FullName=C:\Mastermind\ChezaDM\.agents\tasks\phase3c}
+@{FullName=C:\Mastermind\ChezaDM\.agents\tasks\settings-style-review}
+@{FullName=C:\Mastermind\ChezaDM\.agents\tasks\theme-app-wide-summary.md}
+@{FullName=C:\Mastermind\ChezaDM\.agents\tasks\investigate-expo-start-failure\report.md}
+@{FullName=C:\Mastermind\ChezaDM\.agents\tasks\settings-style-review\review.json}
+@{FullName=C:\Mastermind\ChezaDM\.agents\tasks\settings-style-review\review.md}

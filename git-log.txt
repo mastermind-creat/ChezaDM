@@ -1,0 +1,10 @@
+8460d8d feat: Phase 2 core chat - rooms list, chat screen, auth flow
+33fe609 docs: add theme app-wide wiring summary
+3114cd3 feat(mobile): complete app-wide theme wiring - chats, room, drawer, tip, auth layout
+51a84e3 fix(settings): address review findings
+479a13f fix(settings): address review findings
+db9d9f9 fix(settings): exact web match - theme grid, accent, backdrop, live preview
+c01f690 chore: restore mobile/app source files from chore/neon-cutover-prep
+7f1a789 feat: add scheduled messaging and social moments
+002811d feat: implement end-to-end encryption UI components
+cb9dec3 feat: add user welcome overlay and navigation logic

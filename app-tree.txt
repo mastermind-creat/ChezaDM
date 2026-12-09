@@ -1,0 +1,17 @@
+@{FullName=C:\Mastermind\ChezaDM\mobile\app\index.tsx}
+@{FullName=C:\Mastermind\ChezaDM\mobile\app\_layout.tsx}
+@{FullName=C:\Mastermind\ChezaDM\mobile\app\(auth)\login.tsx}
+@{FullName=C:\Mastermind\ChezaDM\mobile\app\(auth)\register.tsx}
+@{FullName=C:\Mastermind\ChezaDM\mobile\app\(auth)\_layout.tsx}
+@{FullName=C:\Mastermind\ChezaDM\mobile\app\(room)\[id].tsx}
+@{FullName=C:\Mastermind\ChezaDM\mobile\app\(room)\_layout.tsx}
+@{FullName=C:\Mastermind\ChezaDM\mobile\app\(tabs)\calls.tsx}
+@{FullName=C:\Mastermind\ChezaDM\mobile\app\(tabs)\chats.tsx}
+@{FullName=C:\Mastermind\ChezaDM\mobile\app\(tabs)\friends.tsx}
+@{FullName=C:\Mastermind\ChezaDM\mobile\app\(tabs)\join.tsx}
+@{FullName=C:\Mastermind\ChezaDM\mobile\app\(tabs)\live.tsx}
+@{FullName=C:\Mastermind\ChezaDM\mobile\app\(tabs)\_layout.tsx}
+@{FullName=C:\Mastermind\ChezaDM\mobile\app\chat\[roomId].tsx}
+@{FullName=C:\Mastermind\ChezaDM\mobile\app\chat\_layout.tsx}
+@{FullName=C:\Mastermind\ChezaDM\mobile\app\settings\index.tsx}
+@{FullName=C:\Mastermind\ChezaDM\mobile\app\settings\_layout.tsx}
