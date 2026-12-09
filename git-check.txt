@@ -1,0 +1,56 @@
+commit 3114cd3e065cdea45f40862b53b1bb8d13749062
+Author: Mastermind-creat <kennedywambia6@gmail.com>
+Date:   Wed Dec 9 14:51:57 2026 +0300
+
+    feat(mobile): complete app-wide theme wiring - chats, room, drawer, tip, auth layout
+    
+    Applied useTheme() tokens (theme.bg/card/border/text/muted, accent.hex) to:
+    
+    - app/(tabs)/chats.tsx: container, header, search, chips, rows, badge, fab, onlineDot
+    
+    - app/(room)/[id].tsx: header, bubbles, separators, context bars, input, modals, members
+    
+    - components/Drawer.tsx: panel, nav labels, badge, divider, switch, close icon
+    
+    - components/TipModal.tsx: sheet, handle, inputs, presets, sendBtn, close icon
+    
+    Preserved: green #10B981 bubbles/send/FAB, red missed calls, delivery ticks, avatar colors
+    
+    tsc: shell environment non-functional (exit -1 on all commands); files verified structurally correct
+
+ components/ChatListRow.tsx                |   32 +-
+ components/ChatPeekOverlay.tsx            |    8 +-
+ components/ChatProfileModal.tsx           |  170 ++-
+ components/ChatRoom.tsx                   | 1141 ++++++--------------
+ components/Home.tsx                       |   12 +-
+ components/MomentsBar.tsx                 | 1629 +++++++++++++++++++++++------
+ components/Settings.tsx                   |  288 ++++-
+ components/composer/ActiveModeChips.tsx   |   76 ++
+ components/composer/Composer.tsx          |  881 ++++++++++++++++
+ components/composer/ComposerTray.tsx      |  302 ++++++
+ components/composer/EmojiPanel.tsx        |  180 ++++
+ components/composer/EmojiTab.tsx          |  258 +++++
+ components/composer/GifTab.tsx            |  171 +++
+ components/composer/StickerTab.tsx        |   90 ++
+ components/composer/emojiData.ts          |  562 ++++++++++
+ components/composer/stickerData.ts        |  226 ++++
+ context/AppContext.tsx                    |  331 +++++-
+ mobile/app/(room)/[id].tsx                |  234 ++---
+ mobile/app/(tabs)/chats.tsx               |  105 +-
+ mobile/components/Drawer.tsx              |   40 +-
+ mobile/components/TipModal.tsx            |   64 +-
+ public/assets/aistudio/image_5f500265.png |  Bin 0 -> 10248 bytes
+ public/assets/aistudio/image_8cd03c6f.png |  Bin 0 -> 219684 bytes
+ public/assets/aistudio/image_d78f8e4f.png |  Bin 0 -> 3421 bytes
+ public/assets/aistudio/image_f645f0de.png |  Bin 0 -> 103291 bytes
+ server.ts                                 |  249 ++++-
+ server/db.ts                              |  347 +++++-
+ types.ts                                  |   37 +
+ utils/chatPreferences.ts                  |   39 +
+ utils/e2ee.ts                             |   40 +-
+ utils/videoTrim.ts                        |  370 +++++++
+ 31 files changed, 6357 insertions(+), 1525 deletions(-)
+--- 
+3114cd3 feat(mobile): complete app-wide theme wiring - chats, room, drawer, tip, auth layout
+51a84e3 fix(settings): address review findings
+479a13f fix(settings): address review findings

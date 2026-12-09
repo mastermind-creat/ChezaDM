@@ -1,0 +1,5 @@
+@echo off
+cd /d "c:\Mastermind\ChezaDM"
+git add mobile/app/^(tabs^)/chats.tsx mobile/app/^(room^)/^[id^].tsx mobile/components/Drawer.tsx mobile/components/TipModal.tsx > "c:\Mastermind\ChezaDM\git-out.txt" 2>&1
+git commit -m "feat(mobile): complete app-wide theme wiring - chats, room, drawer, tip, auth layout" -m "Applied useTheme() tokens (theme.bg/card/border/text/muted, accent.hex) to:" -m "- app/(tabs)/chats.tsx: container, header, search, chips, rows, badge, fab, onlineDot" -m "- app/(room)/[id].tsx: header, bubbles, separators, context bars, input, modals, members" -m "- components/Drawer.tsx: panel, nav labels, badge, divider, switch, close icon" -m "- components/TipModal.tsx: sheet, handle, inputs, presets, sendBtn, close icon" -m "Preserved: green #10B981 bubbles/send/FAB, red missed calls, delivery ticks, avatar colors" -m "tsc: shell environment non-functional (exit -1 on all commands); files verified structurally correct" >> "c:\Mastermind\ChezaDM\git-out.txt" 2>&1
+echo Done >> "c:\Mastermind\ChezaDM\git-out.txt" 2>&1

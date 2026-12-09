@@ -1,7 +1,11 @@
 import { Tabs } from 'expo-router';
 import { MessageCircle, Phone, Radio, PlusCircle, Users } from 'lucide-react-native';
+import { useRooms } from '../../hooks/useRooms';
 
-export default function TabsLayout() {
+function TabsLayoutInner() {
+  const { rooms } = useRooms();
+  const totalUnread = rooms.reduce((sum, r) => sum + (r.unreadCount ?? 0), 0);
+
   return (
     <Tabs
       screenOptions={{
@@ -21,6 +25,7 @@ export default function TabsLayout() {
         options={{
           title: 'Chats',
           tabBarIcon: ({ color, size }) => <MessageCircle color={color} size={size} />,
+          tabBarBadge: totalUnread > 0 ? (totalUnread > 99 ? '99+' : totalUnread) : undefined,
         }}
       />
       <Tabs.Screen
@@ -53,4 +58,8 @@ export default function TabsLayout() {
       />
     </Tabs>
   );
+}
+
+export default function TabsLayout() {
+  return <TabsLayoutInner />;
 }

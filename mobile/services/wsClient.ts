@@ -49,6 +49,10 @@ export function send(msg: object): void {
   }
 }
 
+export function isConnected(): boolean {
+  return ws !== null && ws.readyState === WebSocket.OPEN;
+}
+
 export function connect(authToken: string): void {
   _token = authToken;
   clearReconnect();

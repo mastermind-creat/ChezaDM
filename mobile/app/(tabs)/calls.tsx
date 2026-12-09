@@ -14,6 +14,7 @@ import { formatConversationTimestamp } from '../../utils/smartPreview';
 import type { CallLogEntry } from '@shared/types';
 import { getApiBase } from '@shared/services/apiClient';
 import { useAuth } from '../../context/AuthContext';
+import { useTheme } from '../../context/ThemeContext';
 import { useWS } from '../../hooks/useWS';
 
 const ACCENT_COLORS = ['#007BFF', '#10B981', '#F97316', '#E11D48', '#8B5CF6'] as const;
@@ -36,6 +37,7 @@ export default function CallsScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { token } = useAuth();
+  const { theme, accent } = useTheme();
 
   const [entries, setEntries] = useState<CallLogEntry[]>([]);
   const [activeFilter, setActiveFilter] = useState<CallFilter>('All');
@@ -86,16 +88,16 @@ export default function CallsScreen() {
       return <PhoneMissed size={12} color="#E11D48" />;
     }
     if (entry.direction === 'outgoing') {
-      return <PhoneOutgoing size={12} color="#007BFF" />;
+      return <PhoneOutgoing size={12} color={accent.hex} />;
     }
     return <PhoneIncoming size={12} color="#10B981" />;
   }
 
   return (
-    <View style={[styles.container, { paddingTop: insets.top }]}>
+    <View style={[styles.container, { paddingTop: insets.top, backgroundColor: theme.bg }]}>
       {/* Header */}
-      <View style={styles.header}>
-        <Text style={styles.headerTitle}>Calls</Text>
+      <View style={[styles.header, { borderBottomColor: theme.border }]}>
+        <Text style={[styles.headerTitle, { color: theme.text }]}>Calls</Text>
       </View>
 
       {/* Filter bar */}
@@ -103,11 +105,15 @@ export default function CallsScreen() {
         {(['All', 'Missed'] as CallFilter[]).map((f) => (
           <TouchableOpacity
             key={f}
-            style={[styles.chip, activeFilter === f && styles.chipActive]}
+            style={[
+              styles.chip,
+              { backgroundColor: theme.card, borderColor: theme.border, borderWidth: 1 },
+              activeFilter === f && { backgroundColor: accent.hex, borderColor: accent.hex },
+            ]}
             onPress={() => setActiveFilter(f)}
             activeOpacity={0.7}
           >
-            <Text style={[styles.chipText, activeFilter === f && styles.chipTextActive]}>
+            <Text style={[styles.chipText, { color: theme.muted }, activeFilter === f && styles.chipTextActive]}>
               {f}
             </Text>
           </TouchableOpacity>
@@ -160,26 +166,26 @@ export default function CallsScreen() {
               {/* Center */}
               <View style={{ flex: 1 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 2 }}>
-                  <Text style={styles.peerName}>{item.peer.name}</Text>
+                  <Text style={[styles.peerName, { color: theme.text }]}>{item.peer.name}</Text>
                   <DirectionIcon entry={item} />
                 </View>
-                <Text style={styles.callSubtitle}>
+                <Text style={[styles.callSubtitle, { color: theme.muted }]}>
                   {kindLabel}
                   {durationLabel}
                 </Text>
               </View>
 
               {/* Timestamp */}
-              <Text style={styles.timestamp}>
+              <Text style={[styles.timestamp, { color: theme.muted }]}>
                 {formatConversationTimestamp(item.startedAt)}
               </Text>
             </TouchableOpacity>
           );
         }}
-        ItemSeparatorComponent={() => <View style={styles.separator} />}
+        ItemSeparatorComponent={() => <View style={[styles.separator, { backgroundColor: theme.border }]} />}
         ListEmptyComponent={
           <View style={styles.emptyState}>
-            <Text style={styles.emptyText}>No calls yet</Text>
+            <Text style={[styles.emptyText, { color: theme.muted }]}>No calls yet</Text>
           </View>
         }
         contentContainerStyle={filtered.length === 0 ? { flexGrow: 1 } : undefined}
@@ -191,16 +197,13 @@ export default function CallsScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#0a0f1e',
   },
   header: {
     paddingHorizontal: 16,
     paddingVertical: 14,
     borderBottomWidth: 1,
-    borderBottomColor: '#1B273E',
   },
   headerTitle: {
-    color: '#ffffff',
     fontSize: 20,
     fontWeight: '700',
   },
@@ -211,16 +214,11 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   chip: {
-    backgroundColor: '#131C2E',
     borderRadius: 16,
     paddingHorizontal: 14,
     paddingVertical: 6,
   },
-  chipActive: {
-    backgroundColor: '#007BFF',
-  },
   chipText: {
-    color: '#64748B',
     fontSize: 13,
     fontWeight: '500',
   },
@@ -247,22 +245,18 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   peerName: {
-    color: '#ffffff',
     fontSize: 15,
     fontWeight: '700',
   },
   callSubtitle: {
-    color: '#64748B',
     fontSize: 12,
   },
   timestamp: {
-    color: '#64748B',
     fontSize: 11,
     marginLeft: 8,
   },
   separator: {
     height: 1,
-    backgroundColor: '#1B273E',
   },
   emptyState: {
     flex: 1,
@@ -271,7 +265,6 @@ const styles = StyleSheet.create({
     paddingTop: 80,
   },
   emptyText: {
-    color: '#64748B',
     fontSize: 15,
   },
 });

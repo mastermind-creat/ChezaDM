@@ -70,11 +70,11 @@ type Tab = (typeof TABS)[number];
 // ---------------------------------------------------------------------------
 // Section header helper (matches web Settings appearance labels)
 // ---------------------------------------------------------------------------
-function SectionHeader({ title }: { title: string }) {
+function SectionHeader({ title, accentHex }: { title: string; accentHex: string }) {
   return (
     <Text
       style={{
-        color: '#64748B',
+        color: accentHex,
         fontSize: 11,
         fontWeight: '700',
         letterSpacing: 1,
@@ -282,8 +282,10 @@ export default function SettingsScreen() {
             onPress={() => setActiveTab(tab)}
             style={[
               styles.tabPill,
-              { backgroundColor: activeTab === tab ? accent.hex : theme.card },
-              activeTab === tab ? undefined : { borderColor: theme.border },
+              {
+                backgroundColor: activeTab === tab ? accent.hex : theme.card,
+                borderColor: activeTab === tab ? accent.hex : theme.border,
+              },
             ]}
             activeOpacity={0.75}
           >
@@ -564,52 +566,41 @@ export default function SettingsScreen() {
   // ── Tab 4: Style — exact web match ───────────────────────────────────────
   function renderStyle() {
     // Fix 2C — tile widths
-    const themeTileWidth = (Dimensions.get('window').width - 48) / 3;
-    const accentTileWidth = (Dimensions.get('window').width - 48) / 4;
-    const backdropSwatchWidth = (Dimensions.get('window').width - 48) / 3;
+    const tileGap = 8;
+    const sidePad = 16;
+    const availableWidth = screenWidth - sidePad * 2;
+    const themeTileWidth = (availableWidth - tileGap * 2) / 3;
+    const accentTileWidth = (availableWidth - tileGap * 3) / 4;
+    const backdropSwatchWidth = (availableWidth - tileGap * 2) / 3;
 
     return (
       <View style={styles.section}>
-        {/* Fix 2B — Live preview strip */}
+        {/* Live preview strip */}
         <View
           style={{
-            backgroundColor: theme.bg,
+            backgroundColor: theme.card,
             borderRadius: 16,
             padding: 14,
-            marginBottom: 16,
+            marginBottom: 4,
             borderWidth: 1,
             borderColor: theme.border,
           }}
         >
-          <View style={{ flexDirection: 'row', gap: 8, marginBottom: 8 }}>
-            <View
-              style={{
-                backgroundColor: theme.card,
-                borderRadius: 12,
-                padding: 10,
-              }}
-            >
+          <View style={{ flexDirection: 'row', gap: 8, marginBottom: 8, alignItems: 'flex-end' }}>
+            <View style={{ backgroundColor: theme.bg, borderRadius: 12, padding: 10, borderWidth: 1, borderColor: theme.border }}>
               <Text style={{ color: theme.text, fontSize: 13 }}>Hey! 👋</Text>
             </View>
-            <View
-              style={{
-                backgroundColor: accent.hex,
-                borderRadius: 12,
-                padding: 10,
-              }}
-            >
+            <View style={{ backgroundColor: accent.hex, borderRadius: 12, padding: 10 }}>
               <Text style={{ color: '#ffffff', fontSize: 13 }}>Looks great! 🔥</Text>
             </View>
           </View>
-          <Text
-            style={{ color: theme.muted, fontSize: 11, textAlign: 'center' }}
-          >
+          <Text style={{ color: theme.muted, fontSize: 11, textAlign: 'center' }}>
             {accent.label} · {theme.label}
           </Text>
         </View>
 
         {/* Fix 2C — Theme grid: 3 columns */}
-        <SectionHeader title="Theme" />
+        <SectionHeader title="Theme" accentHex={accent.hex} />
         <View
           style={{
             flexDirection: 'row',
@@ -627,7 +618,7 @@ export default function SettingsScreen() {
                 onPress={() => setTheme(opt.id as AppTheme)}
                 style={{
                   width: themeTileWidth,
-                  height: 72,
+                  height: 80,
                   borderRadius: 16,
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -636,16 +627,20 @@ export default function SettingsScreen() {
                     : opt.card,
                   borderWidth: isSelected ? 2 : 1,
                   borderColor: isSelected ? accent.hex : opt.border,
+                  // Ensure tile is never transparent
+                  overflow: 'hidden',
                 }}
               >
                 <Text style={{ fontSize: 20 }}>{opt.icon}</Text>
                 <Text
                   style={{
-                    fontSize: 12,
+                    fontSize: 11,
                     fontWeight: '700',
-                    marginTop: 4,
+                    marginTop: 6,
                     color: isSelected ? accent.hex : opt.text,
+                    textAlign: 'center',
                   }}
+                  numberOfLines={1}
                 >
                   {opt.label}
                 </Text>
@@ -655,7 +650,7 @@ export default function SettingsScreen() {
         </View>
 
         {/* Fix 2D — Accent grid: 4 columns */}
-        <SectionHeader title="Accent Color" />
+        <SectionHeader title="Accent Color" accentHex={accent.hex} />
         <View
           style={{
             flexDirection: 'row',
@@ -677,6 +672,7 @@ export default function SettingsScreen() {
                   borderRadius: 16,
                   alignItems: 'center',
                   justifyContent: 'center',
+                  backgroundColor: isSelected ? withOpacity(opt.hex, 0.1) : theme.card,
                   borderWidth: isSelected ? 2 : 1,
                   borderColor: isSelected ? opt.hex : theme.border,
                 }}
@@ -684,15 +680,15 @@ export default function SettingsScreen() {
                 {/* Color circle with optional check icon */}
                 <View
                   style={{
-                    width: 20,
-                    height: 20,
-                    borderRadius: 10,
+                    width: 28,
+                    height: 28,
+                    borderRadius: 14,
                     backgroundColor: opt.hex,
                     alignItems: 'center',
                     justifyContent: 'center',
                   }}
                 >
-                  {isSelected && <Check size={12} color="#ffffff" />}
+                  {isSelected && <Check size={14} color="#ffffff" strokeWidth={3} />}
                 </View>
                 <Text
                   style={{
@@ -700,7 +696,7 @@ export default function SettingsScreen() {
                     fontWeight: '700',
                     textAlign: 'center',
                     marginTop: 6,
-                    color: theme.text,
+                    color: isSelected ? opt.hex : theme.text,
                   }}
                 >
                   {opt.label}
@@ -711,7 +707,7 @@ export default function SettingsScreen() {
         </View>
 
         {/* Fix 2E — Chat Backdrop grid: 3 columns */}
-        <SectionHeader title="Chat Backdrop" />
+        <SectionHeader title="Chat Backdrop" accentHex={accent.hex} />
         <View
           style={{
             flexDirection: 'row',
@@ -782,16 +778,17 @@ export default function SettingsScreen() {
             gap: 10,
           }}
         >
-          <Text style={{ fontSize: 12, color: theme.muted }}>ChezaDM v1.0.2</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+            <Text style={{ fontSize: 12, color: theme.muted }}>ChezaDM v1.0.2</Text>
+            <Text style={{ fontSize: 11, color: theme.muted, fontFamily: 'monospace' }}>Build 3</Text>
+          </View>
           <TouchableOpacity
-            style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}
-            onPress={() =>
-              Alert.alert('Up to date', 'You are on the latest version.')
-            }
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4 }}
+            onPress={() => Alert.alert('Up to date', 'You are on the latest version.')}
             activeOpacity={0.75}
           >
-            <RefreshCw size={14} color={theme.muted} />
-            <Text style={{ color: theme.text, fontSize: 14 }}>Check for updates</Text>
+            <RefreshCw size={14} color={accent.hex} />
+            <Text style={{ color: theme.text, fontSize: 14, fontWeight: '500' }}>Check for updates</Text>
           </TouchableOpacity>
         </View>
       </View>

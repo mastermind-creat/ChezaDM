@@ -10,10 +10,12 @@ import {
   Alert,
 } from 'react-native';
 import { useAuth } from '../../context/AuthContext';
+import { useTheme } from '../../context/ThemeContext';
 import { router } from 'expo-router';
 
 export default function LoginScreen() {
   const { login } = useAuth();
+  const { theme, accent } = useTheme();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
@@ -34,32 +36,32 @@ export default function LoginScreen() {
   return (
     <KeyboardAvoidingView
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-      style={{ flex: 1, backgroundColor: '#0a0f1e' }}
+      style={{ flex: 1, backgroundColor: theme.bg }}
     >
       <View style={{ flex: 1, justifyContent: 'center', paddingHorizontal: 28 }}>
         {/* Title */}
-        <Text style={{ color: '#fff', fontSize: 32, fontWeight: '700', marginBottom: 6 }}>
+        <Text style={{ color: theme.text, fontSize: 32, fontWeight: '700', marginBottom: 6 }}>
           ChezaDM
         </Text>
-        <Text style={{ color: '#64748B', fontSize: 15, marginBottom: 36 }}>
+        <Text style={{ color: theme.muted, fontSize: 15, marginBottom: 36 }}>
           Sign in to continue
         </Text>
 
         {/* Username */}
         <TextInput
           style={{
-            backgroundColor: '#131C2E',
-            color: '#fff',
+            backgroundColor: theme.card,
+            color: theme.text,
             borderRadius: 10,
             paddingHorizontal: 16,
             paddingVertical: 14,
             fontSize: 15,
             marginBottom: 14,
             borderWidth: 1,
-            borderColor: '#1B273E',
+            borderColor: theme.border,
           }}
           placeholder="Username"
-          placeholderTextColor="#64748B"
+          placeholderTextColor={theme.muted}
           autoCapitalize="none"
           autoCorrect={false}
           value={username}
@@ -71,18 +73,18 @@ export default function LoginScreen() {
         {/* Password */}
         <TextInput
           style={{
-            backgroundColor: '#131C2E',
-            color: '#fff',
+            backgroundColor: theme.card,
+            color: theme.text,
             borderRadius: 10,
             paddingHorizontal: 16,
             paddingVertical: 14,
             fontSize: 15,
             marginBottom: 24,
             borderWidth: 1,
-            borderColor: '#1B273E',
+            borderColor: theme.border,
           }}
           placeholder="Password"
-          placeholderTextColor="#64748B"
+          placeholderTextColor={theme.muted}
           secureTextEntry
           value={password}
           onChangeText={setPassword}
@@ -95,7 +97,7 @@ export default function LoginScreen() {
           onPress={handleLogin}
           disabled={loading}
           style={{
-            backgroundColor: '#007BFF',
+            backgroundColor: accent.hex,
             borderRadius: 10,
             paddingVertical: 15,
             alignItems: 'center',
@@ -111,9 +113,9 @@ export default function LoginScreen() {
 
         {/* Divider */}
         <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 20 }}>
-          <View style={{ flex: 1, height: 1, backgroundColor: '#1B273E' }} />
-          <Text style={{ color: '#64748B', fontSize: 12, marginHorizontal: 12 }}>or</Text>
-          <View style={{ flex: 1, height: 1, backgroundColor: '#1B273E' }} />
+          <View style={{ flex: 1, height: 1, backgroundColor: theme.border }} />
+          <Text style={{ color: theme.muted, fontSize: 12, marginHorizontal: 12 }}>or</Text>
+          <View style={{ flex: 1, height: 1, backgroundColor: theme.border }} />
         </View>
 
         {/* Switch to register */}
@@ -121,19 +123,19 @@ export default function LoginScreen() {
           onPress={() => router.push('/(auth)/register')}
           style={{
             borderWidth: 1,
-            borderColor: '#1B273E',
+            borderColor: theme.border,
             borderRadius: 10,
             paddingVertical: 14,
             alignItems: 'center',
           }}
           activeOpacity={0.8}
         >
-          <Text style={{ color: '#ffffff', fontWeight: '600', fontSize: 16 }}>
+          <Text style={{ color: theme.text, fontWeight: '600', fontSize: 16 }}>
             Create Account
           </Text>
         </TouchableOpacity>
 
-        <Text style={{ color: '#64748B', fontSize: 12, textAlign: 'center', marginTop: 20 }}>
+        <Text style={{ color: theme.muted, fontSize: 12, textAlign: 'center', marginTop: 20 }}>
           New to ChezaDM? Tap Create Account above.
         </Text>
       </View>

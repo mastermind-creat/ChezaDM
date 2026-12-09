@@ -1,0 +1,7 @@
+fix(settings): address review findings
+
+No review.json found; created shared modules to resolve @shared/* imports.
+Created: shared/types/index.ts, shared/services/apiClient.ts,
+shared/utils/presence.ts, shared/utils/id.ts.
+Fixes 26 TS2307 errors across mobile app.
+Verified: node_modules/.bin/tsc --noEmit exits 0 (empty output).

@@ -15,6 +15,7 @@ import { formatLastSeen } from '@shared/utils/presence';
 import type { FriendRequestSummary, FriendSummary } from '@shared/types';
 import { getApiBase } from '@shared/services/apiClient';
 import { useAuth } from '../../context/AuthContext';
+import { useTheme } from '../../context/ThemeContext';
 import { useWS } from '../../hooks/useWS';
 
 const ACCENT_COLORS = ['#007BFF', '#10B981', '#F97316', '#E11D48', '#8B5CF6'] as const;
@@ -42,6 +43,7 @@ export default function FriendsScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { token } = useAuth();
+  const { theme, accent } = useTheme();
 
   const [friends, setFriends] = useState<FriendSummary[]>([]);
   const [incomingRequests, setIncomingRequests] = useState<FriendRequestSummary[]>([]);
@@ -154,7 +156,7 @@ export default function FriendsScreen() {
               borderRadius: 6,
               backgroundColor: '#10B981',
               borderWidth: 2,
-              borderColor: '#0a0f1e',
+              borderColor: theme.bg,
             }}
           />
         )}
@@ -163,10 +165,10 @@ export default function FriendsScreen() {
   }
 
   return (
-    <View style={[styles.container, { paddingTop: insets.top }]}>
+    <View style={[styles.container, { paddingTop: insets.top, backgroundColor: theme.bg }]}>
       {/* Header */}
-      <View style={styles.header}>
-        <Text style={styles.headerTitle}>Friends · {friends.length}</Text>
+      <View style={[styles.header, { backgroundColor: theme.card, borderBottomColor: theme.border }]}>
+        <Text style={[styles.headerTitle, { color: theme.text }]}>Friends · {friends.length}</Text>
       </View>
 
       <FlatList
@@ -175,7 +177,7 @@ export default function FriendsScreen() {
         ListHeaderComponent={
           incomingRequests.length > 0 ? (
             <View>
-              <Text style={styles.sectionLabel}>REQUESTS · {incomingRequests.length}</Text>
+              <Text style={[styles.sectionLabel, { color: theme.muted }]}>REQUESTS · {incomingRequests.length}</Text>
               {incomingRequests.map((req) => (
                 <View key={req.id} style={styles.requestRow}>
                   <AvatarOrInitials
@@ -185,8 +187,8 @@ export default function FriendsScreen() {
                     size={40}
                   />
                   <View style={{ flex: 1 }}>
-                    <Text style={styles.friendName}>{req.name}</Text>
-                    <Text style={styles.friendUsername}>@{req.username}</Text>
+                    <Text style={[styles.friendName, { color: theme.text }]}>{req.name}</Text>
+                    <Text style={[styles.friendUsername, { color: theme.muted }]}>@{req.username}</Text>
                   </View>
                   <TouchableOpacity
                     style={styles.acceptBtn}
@@ -204,7 +206,7 @@ export default function FriendsScreen() {
                   </TouchableOpacity>
                 </View>
               ))}
-              <View style={styles.divider} />
+              <View style={[styles.divider, { backgroundColor: theme.border }]} />
             </View>
           ) : null
         }
@@ -218,8 +220,8 @@ export default function FriendsScreen() {
               size={48}
             />
             <View style={{ flex: 1 }}>
-              <Text style={styles.friendName}>{item.name}</Text>
-              <Text style={styles.friendSubtitle}>
+              <Text style={[styles.friendName, { color: theme.text }]}>{item.name}</Text>
+              <Text style={[styles.friendSubtitle, { color: theme.muted }]}>
                 {item.isOnline ? 'Online' : formatLastSeen(item.lastSeen)}
               </Text>
             </View>
@@ -231,7 +233,7 @@ export default function FriendsScreen() {
               <Text style={styles.tipBtnText}>💰 Tip</Text>
             </TouchableOpacity>
             <TouchableOpacity
-              style={styles.chatBtn}
+              style={[styles.chatBtn, { backgroundColor: accent.hex }]}
               onPress={() => openChat(item.id)}
               activeOpacity={0.8}
             >
@@ -239,11 +241,11 @@ export default function FriendsScreen() {
             </TouchableOpacity>
           </View>
         )}
-        ItemSeparatorComponent={() => <View style={styles.separator} />}
+        ItemSeparatorComponent={() => <View style={[styles.separator, { backgroundColor: theme.border }]} />}
         ListEmptyComponent={
           loading ? null : (
             <View style={styles.emptyState}>
-              <Text style={styles.emptyText}>No friends yet</Text>
+              <Text style={[styles.emptyText, { color: theme.muted }]}>No friends yet</Text>
             </View>
           )
         }
@@ -252,7 +254,7 @@ export default function FriendsScreen() {
 
       {/* FAB */}
       <TouchableOpacity
-        style={[styles.fab, { bottom: 20 + insets.bottom }]}
+        style={[styles.fab, { bottom: 20 + insets.bottom, backgroundColor: accent.hex, shadowColor: accent.hex }]}
         onPress={() =>
           Alert.alert(
             'Add Friend',
@@ -270,21 +272,17 @@ export default function FriendsScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#0a0f1e',
   },
   header: {
     paddingHorizontal: 16,
     paddingVertical: 14,
     borderBottomWidth: 1,
-    borderBottomColor: '#1B273E',
   },
   headerTitle: {
-    color: '#ffffff',
     fontSize: 20,
     fontWeight: '700',
   },
   sectionLabel: {
-    color: '#64748B',
     fontSize: 11,
     fontWeight: '600',
     letterSpacing: 1,
@@ -305,17 +303,14 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
   },
   friendName: {
-    color: '#ffffff',
     fontSize: 15,
     fontWeight: '700',
     marginBottom: 2,
   },
   friendUsername: {
-    color: '#64748B',
     fontSize: 13,
   },
   friendSubtitle: {
-    color: '#64748B',
     fontSize: 12,
   },
   acceptBtn: {
@@ -354,7 +349,6 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   chatBtn: {
-    backgroundColor: '#007BFF',
     borderRadius: 8,
     paddingHorizontal: 10,
     paddingVertical: 6,
@@ -366,12 +360,10 @@ const styles = StyleSheet.create({
   },
   separator: {
     height: 1,
-    backgroundColor: '#1B273E',
     marginLeft: 76,
   },
   divider: {
     height: 1,
-    backgroundColor: '#1B273E',
     marginVertical: 8,
   },
   emptyState: {
@@ -381,7 +373,6 @@ const styles = StyleSheet.create({
     paddingTop: 80,
   },
   emptyText: {
-    color: '#64748B',
     fontSize: 15,
   },
   fab: {
@@ -390,11 +381,9 @@ const styles = StyleSheet.create({
     width: 56,
     height: 56,
     borderRadius: 28,
-    backgroundColor: '#007BFF',
     alignItems: 'center',
     justifyContent: 'center',
     elevation: 8,
-    shadowColor: '#007BFF',
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.4,
     shadowRadius: 8,

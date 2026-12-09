@@ -1,0 +1,26 @@
+app/(room)/[id].tsx(45,65): error TS2307: Cannot find module '@shared/types' or its corresponding type declarations.
+app/(room)/[id].tsx(46,54): error TS2307: Cannot find module '@shared/types' or its corresponding type declarations.
+app/(room)/[id].tsx(47,32): error TS2307: Cannot find module '@shared/utils/presence' or its corresponding type declarations.
+app/(room)/[id].tsx(48,33): error TS2307: Cannot find module '@shared/utils/id' or its corresponding type declarations.
+app/(room)/[id].tsx(615,17): error TS18046: 'users' is of type 'unknown'.
+app/(room)/[id].tsx(624,57): error TS18046: 'users' is of type 'unknown'.
+app/(tabs)/calls.tsx(14,35): error TS2307: Cannot find module '@shared/types' or its corresponding type declarations.
+app/(tabs)/calls.tsx(15,28): error TS2307: Cannot find module '@shared/services/apiClient' or its corresponding type declarations.
+app/(tabs)/chats.tsx(37,27): error TS2307: Cannot find module '@shared/types' or its corresponding type declarations.
+app/(tabs)/chats.tsx(38,26): error TS2307: Cannot find module '@shared/types' or its corresponding type declarations.
+app/(tabs)/chats.tsx(42,32): error TS2307: Cannot find module '@shared/utils/presence' or its corresponding type declarations.
+app/(tabs)/friends.tsx(14,32): error TS2307: Cannot find module '@shared/utils/presence' or its corresponding type declarations.
+app/(tabs)/friends.tsx(15,58): error TS2307: Cannot find module '@shared/types' or its corresponding type declarations.
+app/(tabs)/friends.tsx(16,28): error TS2307: Cannot find module '@shared/services/apiClient' or its corresponding type declarations.
+app/(tabs)/join.tsx(17,33): error TS2307: Cannot find module '@shared/utils/id' or its corresponding type declarations.
+app/(tabs)/join.tsx(18,28): error TS2307: Cannot find module '@shared/services/apiClient' or its corresponding type declarations.
+app/(tabs)/join.tsx(19,26): error TS2307: Cannot find module '@shared/types' or its corresponding type declarations.
+app/_layout.tsx(6,28): error TS2307: Cannot find module '@shared/services/apiClient' or its corresponding type declarations.
+app/settings/index.tsx(33,28): error TS2307: Cannot find module '@shared/services/apiClient' or its corresponding type declarations.
+components/Drawer.tsx(29,33): error TS2307: Cannot find module '@shared/types' or its corresponding type declarations.
+components/TipModal.tsx(15,28): error TS2307: Cannot find module '@shared/services/apiClient' or its corresponding type declarations.
+context/AuthContext.tsx(2,27): error TS2307: Cannot find module '@shared/types' or its corresponding type declarations.
+hooks/useRooms.ts(2,27): error TS2307: Cannot find module '@shared/types' or its corresponding type declarations.
+hooks/useRooms.ts(3,28): error TS2307: Cannot find module '@shared/services/apiClient' or its corresponding type declarations.
+services/auth.ts(2,27): error TS2307: Cannot find module '@shared/types' or its corresponding type declarations.
+utils/smartPreview.ts(1,63): error TS2307: Cannot find module '@shared/types' or its corresponding type declarations.

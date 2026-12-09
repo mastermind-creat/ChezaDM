@@ -1,0 +1,5 @@
+warning: in the working copy of '.agents/tasks/theme-app-wide-summary.md', LF will be replaced by CRLF the next time Git touches it
+[main 33fe609] docs: add theme app-wide wiring summary
+ 1 file changed, 66 insertions(+)
+ create mode 100644 .agents/tasks/theme-app-wide-summary.md
+Done 

@@ -1,0 +1,18 @@
+[main 3114cd3] feat(mobile): complete app-wide theme wiring - chats, room, drawer, tip, auth layout
+ 31 files changed, 6357 insertions(+), 1525 deletions(-)
+ create mode 100644 components/composer/ActiveModeChips.tsx
+ create mode 100644 components/composer/Composer.tsx
+ create mode 100644 components/composer/ComposerTray.tsx
+ create mode 100644 components/composer/EmojiPanel.tsx
+ create mode 100644 components/composer/EmojiTab.tsx
+ create mode 100644 components/composer/GifTab.tsx
+ create mode 100644 components/composer/StickerTab.tsx
+ create mode 100644 components/composer/emojiData.ts
+ create mode 100644 components/composer/stickerData.ts
+ create mode 100644 public/assets/aistudio/image_5f500265.png
+ create mode 100644 public/assets/aistudio/image_8cd03c6f.png
+ create mode 100644 public/assets/aistudio/image_d78f8e4f.png
+ create mode 100644 public/assets/aistudio/image_f645f0de.png
+ create mode 100644 utils/chatPreferences.ts
+ create mode 100644 utils/videoTrim.ts
+Done 

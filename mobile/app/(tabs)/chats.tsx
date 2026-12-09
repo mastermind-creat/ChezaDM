@@ -2,8 +2,8 @@ import React, { useState } from 'react';
 import {
   Alert,
   Animated,
-  FlatList,
   Modal,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -11,6 +11,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { FlashList } from '@shopify/flash-list';
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
 import { Bell, Menu, Plus, Search } from 'lucide-react-native';
@@ -102,7 +103,7 @@ export default function ChatsScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { user, logout, token } = useAuth();
-  const { rooms } = useRooms();
+  const { rooms, loading, refresh } = useRooms();
   const { theme, accent } = useTheme();
 
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -164,7 +165,7 @@ export default function ChatsScreen() {
     return (
       <TouchableOpacity
         style={[styles.row, { backgroundColor: theme.bg }]}
-        onPress={() => router.push(`/(room)/${item.id}` as never)}
+        onPress={() => router.push(`/chat/${item.id}` as never)}
         activeOpacity={0.75}
       >
         {/* Avatar */}
@@ -336,17 +337,20 @@ export default function ChatsScreen() {
       </ScrollView>
 
       {/* Room list */}
-      <FlatList
+      <FlashList
         data={filtered}
         keyExtractor={(item) => item.id}
         renderItem={({ item }) => <RoomRow item={item} />}
+        estimatedItemSize={76}
         ItemSeparatorComponent={() => <View style={[styles.separator, { backgroundColor: theme.border }]} />}
         ListEmptyComponent={
           <View style={styles.emptyState}>
             <Text style={[styles.emptyText, { color: theme.muted }]}>No conversations yet</Text>
           </View>
         }
-        contentContainerStyle={filtered.length === 0 ? { flexGrow: 1 } : undefined}
+        refreshControl={
+          <RefreshControl refreshing={loading} onRefresh={refresh} tintColor="#007BFF" />
+        }
       />
 
       {/* FAB */}
