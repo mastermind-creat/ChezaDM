@@ -5,6 +5,7 @@ import {
   Bell,
   Camera,
   Check,
+  Clock,
   Copy,
   Download,
   Eye,
@@ -14,6 +15,7 @@ import {
   KeyRound,
   Loader2,
   Lock,
+  LockKeyhole,
   LogOut,
   Mail,
   MapPin,
@@ -24,23 +26,26 @@ import {
   Phone,
   RefreshCw,
   RotateCcw,
+  Search,
   Send,
   ShieldAlert,
   ShieldCheck,
   Smartphone,
   Sparkles,
   User,
+  Users,
   Volume2,
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useNotifications } from '../context/NotificationContext';
-import { ThemeType } from '../types';
+import { FriendSummary, ThemeType } from '../types';
 import { THEMES, CHAT_BGS, ACCENT_THEMES } from '../constants';
 import { VIBE_PRESETS } from '../data/funPrompts';
 import { ThemeIcon } from './Icons';
 import { PWAInstallButton } from './PWAInstallButton';
 import { getDefaultAvatarUrl } from '../utils/avatar';
+import { setShowBubbleExpiryTimer, useShowBubbleExpiryTimer } from '../utils/chatPreferences';
 import { formatFingerprintShort } from '../utils/e2ee';
 import {
   ANDROID_APK_URL,
@@ -135,6 +140,8 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
     accentColor,
     setAccentTheme,
     currentUser,
+    authToken,
+    friends,
     updateUser,
     upgradeAccount,
     chatBg,
@@ -215,6 +222,15 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
   const [confirmRotate, setConfirmRotate] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
   const avatarInputRef = useRef<HTMLInputElement>(null);
+  const showBubbleExpiryTimer = useShowBubbleExpiryTimer();
+
+  // Close Friends state (for Moments)
+  const [closeFriendIds, setCloseFriendIds] = useState<string[]>([]);
+  const [savedCloseFriendIds, setSavedCloseFriendIds] = useState<string[]>([]);
+  const [closeFriendsSearch, setCloseFriendsSearch] = useState('');
+  const [isLoadingCloseFriends, setIsLoadingCloseFriends] = useState(false);
+  const [isSavingCloseFriends, setIsSavingCloseFriends] = useState(false);
+  const [closeFriendsError, setCloseFriendsError] = useState<string | null>(null);
 
   // Notifications & Device Permissions state
   const [isTestingNotif, setIsTestingNotif] = useState(false);
@@ -250,6 +266,102 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
       document.removeEventListener('visibilitychange', handleFocus);
     };
   }, [refreshPermissions, desktopPermission, push.permission]);
+
+  useEffect(() => {
+    if (!currentUser || currentUser.isAnonymous) {
+      setCloseFriendIds([]);
+      setSavedCloseFriendIds([]);
+      setCloseFriendsError(null);
+      setIsLoadingCloseFriends(false);
+      return;
+    }
+    let active = true;
+    setIsLoadingCloseFriends(true);
+    setCloseFriendsError(null);
+    const reqHeaders: Record<string, string> = { 'X-Requested-With': 'ChezaDM' };
+    if (authToken) reqHeaders.Authorization = `Bearer ${authToken}`;
+    fetch('/api/close-friends', {
+      credentials: 'include',
+      headers: reqHeaders,
+      cache: 'no-store',
+    })
+      .then(async (response) => {
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || 'Could not load Close Friends.');
+        if (!active) return;
+        const ids = Array.isArray(data.friendIds) ? data.friendIds : [];
+        setCloseFriendIds(ids);
+        setSavedCloseFriendIds(ids);
+      })
+      .catch((error) => {
+        if (!active) return;
+        setCloseFriendsError(error instanceof Error ? error.message : 'Could not load Close Friends.');
+      })
+      .finally(() => {
+        if (active) setIsLoadingCloseFriends(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [currentUser?.id, currentUser?.isAnonymous, authToken]);
+
+  const closeFriendsDirty = useMemo(() => {
+    if (closeFriendIds.length !== savedCloseFriendIds.length) return true;
+    const savedSet = new Set(savedCloseFriendIds);
+    return closeFriendIds.some((id) => !savedSet.has(id));
+  }, [closeFriendIds, savedCloseFriendIds]);
+
+  const filteredCloseFriends = useMemo(() => {
+    const q = closeFriendsSearch.trim().toLowerCase().replace(/^@+/, '');
+    if (!q) return friends;
+    return friends.filter(
+      (f: FriendSummary) =>
+        f.name.toLowerCase().includes(q) || (f.username || '').toLowerCase().includes(q)
+    );
+  }, [friends, closeFriendsSearch]);
+
+  const handleSaveCloseFriends = async () => {
+    if (isSavingCloseFriends) return;
+    setIsSavingCloseFriends(true);
+    setCloseFriendsError(null);
+    try {
+      const reqHeaders: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'ChezaDM',
+      };
+      if (authToken) reqHeaders.Authorization = `Bearer ${authToken}`;
+      const response = await fetch('/api/close-friends', {
+        method: 'PUT',
+        credentials: 'include',
+        headers: reqHeaders,
+        body: JSON.stringify({ friendIds: closeFriendIds }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || 'Could not save Close Friends.');
+      const nextIds = Array.isArray(data.friendIds) ? data.friendIds : [];
+      setCloseFriendIds(nextIds);
+      setSavedCloseFriendIds(nextIds);
+      window.dispatchEvent(new Event('chezadm:close-friends-updated'));
+      triggerHaptic('success');
+      notify({
+        kind: 'success',
+        title: 'Close Friends updated',
+        body: `${nextIds.length} friend${nextIds.length === 1 ? '' : 's'} selected for private Moments.`,
+        skipInbox: true,
+      });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Could not update Close Friends.';
+      setCloseFriendsError(msg);
+      notify({
+        kind: 'error',
+        title: 'Could not update Close Friends',
+        body: msg,
+        skipInbox: true,
+      });
+    } finally {
+      setIsSavingCloseFriends(false);
+    }
+  };
 
   const hasUnsavedChanges = useMemo(() => {
     if (!currentUser) return false;
@@ -892,6 +1004,48 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                 {profileError && <p className="text-rose-500 text-xs font-medium">{profileError}</p>}
               </section>
 
+              {/* Message Expiry & Bubble Countdown Timers */}
+              <section className={`p-4 rounded-2xl ${t.surface} border ${t.border} space-y-3`}>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <div className="w-9 h-9 bg-amber-500/15 text-amber-500 rounded-xl flex items-center justify-center shrink-0">
+                      <Clock className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className={`text-xs font-bold ${t.text}`}>Message Expiry &amp; Timers</h3>
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold border bg-amber-500/15 text-amber-500 border-amber-500/25">
+                          48h Auto-Expiry
+                        </span>
+                      </div>
+                      <p className={`text-[11px] mt-0.5 leading-relaxed ${t.muted}`}>
+                        Direct chat messages automatically expire after 48 hours to keep private conversations ephemeral.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className={`p-3 rounded-xl border ${t.border} ${t.card} flex items-center justify-between gap-3`}>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <p className={`text-xs font-semibold ${t.text}`}>Bubble countdown timer</p>
+                      <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-mono tabular-nums ${t.surface} border ${t.border} ${t.muted}`}>
+                        <Clock className="w-2.5 h-2.5" />
+                        <span>37m</span>
+                      </span>
+                    </div>
+                    <p className={`text-[11px] mt-0.5 ${t.muted}`}>
+                      Show the remaining expiry countdown timer on individual message bubbles in chats.
+                    </p>
+                  </div>
+                  <ToggleSwitch
+                    checked={showBubbleExpiryTimer}
+                    label="Show countdown timer on message bubbles"
+                    onChange={() => setShowBubbleExpiryTimer(!showBubbleExpiryTimer)}
+                  />
+                </div>
+              </section>
+
               {/* End-to-End Encryption (Direct Chats) */}
               {e2eeSupported && (
                 <section className={`p-4 rounded-2xl ${t.surface} border ${t.border} space-y-3`}>
@@ -936,9 +1090,11 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                     </div>
                   )}
 
-                  {e2eeHasBackupToRestore && (
+                  {(e2eeHasBackupToRestore || e2eeKeyMismatch) && (
                     <div className="p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-600 dark:text-amber-300 leading-relaxed">
-                      An encrypted key backup exists on your account. Enter your recovery passphrase below to restore previous DM history on this device.
+                      {e2eeHasBackupToRestore
+                        ? 'Messages shown as "Encrypted message" were encrypted with a previous key backup. Enter your recovery passphrase below to restore and read your DM history on this device.'
+                        : 'Your active device key differs from older encrypted messages. Restore your key backup passphrase below to read previous encrypted messages on this device.'}
                     </div>
                   )}
 
@@ -1086,6 +1242,132 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                       </button>
                     )}
                   </div>
+                </section>
+              )}
+
+              {/* Close Friends (Moments Audience) */}
+              {currentUser && !currentUser.isAnonymous && (
+                <section className={`p-4 rounded-2xl ${t.surface} border ${t.border} space-y-3`}>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <div className="w-9 h-9 bg-[var(--cheza-accent-soft)] text-[var(--cheza-accent,#007BFF)] rounded-xl flex items-center justify-center shrink-0">
+                        <LockKeyhole className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h3 className={`text-xs font-bold ${t.text}`}>Close Friends</h3>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold border bg-[var(--cheza-accent-soft)] text-[var(--cheza-accent,#007BFF)] border-[var(--cheza-accent,#007BFF)]/25">
+                            {closeFriendIds.length} selected
+                          </span>
+                        </div>
+                        <p className={`text-[11px] mt-0.5 leading-relaxed ${t.muted}`}>
+                          Choose which friends can view Moments shared to Close Friends only.
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {friends.length > 0 && (
+                    <div className="relative">
+                      <Search className={`w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none ${t.muted}`} />
+                      <input
+                        type="text"
+                        value={closeFriendsSearch}
+                        onChange={(e) => setCloseFriendsSearch(e.target.value)}
+                        placeholder="Search friends by name or @username"
+                        aria-label="Search friends for Close Friends"
+                        className={`w-full pl-8 pr-8 py-2 rounded-xl text-xs border ${t.border} ${t.card} ${t.text} outline-none focus:border-[var(--cheza-accent,#007BFF)]`}
+                      />
+                      {closeFriendsSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setCloseFriendsSearch('')}
+                          aria-label="Clear friend search"
+                          className={`absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full flex items-center justify-center ${t.muted}`}
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  <div className={`rounded-xl border ${t.border} ${t.card} max-h-56 overflow-y-auto divide-y ${t.border}`}>
+                    {isLoadingCloseFriends ? (
+                      <div className={`py-6 flex items-center justify-center gap-2 text-xs ${t.muted}`}>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Loading Close Friends...</span>
+                      </div>
+                    ) : friends.length === 0 ? (
+                      <p className={`py-5 px-3 text-xs text-center ${t.muted}`}>
+                        Add friends in ChezaDM first, then pick who belongs in your Close Friends list.
+                      </p>
+                    ) : filteredCloseFriends.length === 0 ? (
+                      <p className={`py-5 px-3 text-xs text-center ${t.muted}`}>
+                        No friends match "{closeFriendsSearch.trim()}".
+                      </p>
+                    ) : (
+                      filteredCloseFriends.map((friend: FriendSummary) => {
+                        const selected = closeFriendIds.includes(friend.id);
+                        return (
+                          <label
+                            key={friend.id}
+                            className="min-h-[52px] px-3 py-2 flex items-center gap-3 cursor-pointer hover:bg-black/[0.02] dark:hover:bg-white/[0.03] transition-colors"
+                          >
+                            <img
+                              src={friend.avatarUrl || getDefaultAvatarUrl(friend.username || friend.id)}
+                              alt=""
+                              className="w-9 h-9 rounded-full object-cover shrink-0 bg-slate-200 dark:bg-slate-800"
+                            />
+                            <div className="flex-1 min-w-0">
+                              <p className={`text-xs font-semibold truncate ${t.text}`}>{friend.name}</p>
+                              {friend.username && (
+                                <p className={`text-[11px] truncate ${t.muted}`}>@{friend.username}</p>
+                              )}
+                            </div>
+                            <input
+                              type="checkbox"
+                              checked={selected}
+                              disabled={!selected && closeFriendIds.length >= 100}
+                              onChange={() => {
+                                triggerHaptic('selection');
+                                setCloseFriendIds((prev) =>
+                                  selected ? prev.filter((id) => id !== friend.id) : [...prev, friend.id]
+                                );
+                              }}
+                              aria-label={`${selected ? 'Remove' : 'Add'} ${friend.name} ${selected ? 'from' : 'to'} Close Friends`}
+                              className="w-4 h-4 accent-[var(--cheza-accent,#007BFF)] shrink-0"
+                            />
+                          </label>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  {closeFriendsError && (
+                    <p className="text-rose-500 text-[11px] font-medium">{closeFriendsError}</p>
+                  )}
+
+                  {friends.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={isSavingCloseFriends || isLoadingCloseFriends || !closeFriendsDirty}
+                      onClick={handleSaveCloseFriends}
+                      className="w-full min-h-[42px] rounded-xl bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white font-semibold text-xs flex items-center justify-center gap-2 disabled:opacity-50 transition-all"
+                    >
+                      {isSavingCloseFriends ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Users className="w-4 h-4" />
+                      )}
+                      <span>
+                        {isSavingCloseFriends
+                          ? 'Saving Close Friends...'
+                          : closeFriendsDirty
+                            ? 'Save Close Friends'
+                            : 'Close Friends Saved'}
+                      </span>
+                    </button>
+                  )}
                 </section>
               )}
 

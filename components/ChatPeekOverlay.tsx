@@ -184,7 +184,7 @@ export const ChatPeekOverlay: React.FC<ChatPeekOverlayProps> = ({
             messages.map((m) => {
               const mine = m.senderId === currentUserId;
               const label = m.e2eeError
-                ? 'Encrypted message (restore key in Settings)'
+                ? 'Encrypted message'
                 : m.type === MessageType.TEXT
                   ? m.isSpoiler
                     ? 'Hidden spoiler message'

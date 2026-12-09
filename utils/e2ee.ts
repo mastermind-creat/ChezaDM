@@ -704,7 +704,7 @@ export async function decryptMessageForRoom(params: {
   if (!myBundle) {
     return {
       ...msg,
-      content: hasTextEnvelope ? 'Encrypted message (key unavailable on this device)' : msg.content,
+      content: hasTextEnvelope ? 'Encrypted message' : msg.content,
       e2eeEncrypted: true,
       e2eeError: true,
     };
@@ -726,7 +726,7 @@ export async function decryptMessageForRoom(params: {
     if (decrypted !== null) {
       nextContent = decrypted;
     } else {
-      nextContent = 'Encrypted message — restore your key backup or verify device keys.';
+      nextContent = 'Encrypted message';
       decryptError = true;
     }
   }

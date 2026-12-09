@@ -92,6 +92,7 @@ import { formatLastSeen } from '../utils/presence';
 import { triggerHaptic } from '../utils/haptics';
 import { sanitizeExternalUrl } from '../utils/safeUrl';
 import { formatFingerprintShort } from '../utils/e2ee';
+import { useShowBubbleExpiryTimer } from '../utils/chatPreferences';
 import {
   ALLOWED_CLIENT_MEDIA_MIMES,
   MAX_MEDIA_UPLOAD_BYTES,
@@ -302,6 +303,7 @@ function pickSupportedAudioMime(): string {
 
 function formatReplyPreview(msg: Message): string {
   if (msg.isDeleted) return 'This message was deleted';
+  if (msg.e2eeError) return 'Encrypted message';
   if (msg.isSpoiler) return 'Hidden spoiler message';
   switch (msg.type) {
     case MessageType.IMAGE:
@@ -742,6 +744,7 @@ export const ChatRoom: React.FC = () => {
   const [copied, setCopied] = useState(false);
   const [hasUnreadBelow, setHasUnreadBelow] = useState(false);
   const [handlingReqId, setHandlingReqId] = useState<string | null>(null);
+  const showBubbleExpiryTimer = useShowBubbleExpiryTimer();
 
   // Responsive chat header: measures itself, always keeps the identity block (back, avatar,
   // name, Live pill) visible and pushes low-priority actions into the ⋮ menu when they don't fit.
@@ -2105,7 +2108,7 @@ export const ChatRoom: React.FC = () => {
       return (
         <div className="flex items-center gap-2 text-xs italic opacity-80 py-0.5">
           <Lock className="w-3.5 h-3.5 shrink-0" />
-          <span>Encrypted message — restore your key backup in Settings to read.</span>
+          <span>Encrypted message</span>
         </div>
       );
     }
@@ -3126,27 +3129,27 @@ export const ChatRoom: React.FC = () => {
                       }
                       return <span className="tabular-nums truncate">{onlineCount} online</span>;
                     })()}
-                    <span aria-hidden="true" className="hidden sm:inline">
-                      ·
-                    </span>
                     {currentRoom?.isDirect ? (
-                      <>
-                        <span className="hidden sm:inline">48h message expiry</span>
-                        {e2eeSupported && currentRoom.directParticipant?.e2eePublicKey && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span
-                              className="inline-flex items-center gap-1 text-emerald-500 font-semibold shrink-0"
-                              title="End-to-end encrypted direct chat"
-                            >
-                              <Lock className="w-3 h-3" />
-                              <span className="hidden sm:inline">E2EE</span>
-                            </span>
-                          </>
-                        )}
-                      </>
+                      e2eeSupported &&
+                      currentRoom.directParticipant?.e2eePublicKey && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span
+                            className="inline-flex items-center gap-1 text-emerald-500 font-semibold shrink-0"
+                            title="End-to-end encrypted direct chat"
+                          >
+                            <Lock className="w-3 h-3" />
+                            <span className="hidden sm:inline">E2EE</span>
+                          </span>
+                        </>
+                      )
                     ) : (
-                      <span className="font-mono hidden sm:inline">{currentRoom?.id}</span>
+                      <>
+                        <span aria-hidden="true" className="hidden sm:inline">
+                          ·
+                        </span>
+                        <span className="font-mono hidden sm:inline">{currentRoom?.id}</span>
+                      </>
                     )}
                   </div>
                 </>
@@ -3669,6 +3672,7 @@ export const ChatRoom: React.FC = () => {
           const swipeReady = isSwiping && swipeOffset <= -52;
           const isMediaType =
             !msg.isDeleted &&
+            !msg.e2eeError &&
             !msg.isSpoiler &&
             (msg.type === MessageType.IMAGE ||
               msg.type === MessageType.GIF ||
@@ -3924,7 +3928,7 @@ export const ChatRoom: React.FC = () => {
 
                     {hasFloatingMediaMeta && (
                       <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded-full bg-black/60 backdrop-blur-sm text-white flex items-center gap-1 shadow-sm">
-                        {msg.expiresAt && msg.expiresAt > nowTick && (
+                        {showBubbleExpiryTimer && msg.expiresAt && msg.expiresAt > nowTick && (
                           <span className="inline-flex items-center gap-0.5 text-[10px] font-mono tabular-nums">
                             <Clock className="w-2.5 h-2.5" />
                             <span>
@@ -4001,7 +4005,7 @@ export const ChatRoom: React.FC = () => {
                         isMediaType ? 'px-2.5 pt-1 pb-1' : 'mt-1.5'
                       } flex items-center justify-end gap-1.5`}
                     >
-                      {msg.expiresAt && msg.expiresAt > nowTick && (
+                      {showBubbleExpiryTimer && msg.expiresAt && msg.expiresAt > nowTick && (
                         <span className="inline-flex items-center gap-0.5 text-[10px] opacity-75 font-mono tabular-nums">
                           <Clock className="w-2.5 h-2.5" />
                           <span>

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Eye, ImagePlus, Loader2, LockKeyhole, Plus, Send, Trash2, Users, X } from 'lucide-react';
-import { FriendSummary, Moment, MomentAudience } from '../types';
+import { Eye, ImagePlus, Loader2, LockKeyhole, Plus, Send, Trash2, X } from 'lucide-react';
+import { Moment, MomentAudience } from '../types';
 import { THEMES } from '../constants';
 import { getDefaultAvatarUrl } from '../utils/avatar';
 import { compressImageFile, formatFileSize, MAX_MEDIA_UPLOAD_BYTES, normalizeMediaMime } from '../utils/mediaUpload';
@@ -22,7 +22,6 @@ export const MomentsBar: React.FC = () => {
   const {
     currentUser,
     authToken,
-    friends,
     recentRooms,
     theme,
     quickReplyToRoom,
@@ -34,14 +33,12 @@ export const MomentsBar: React.FC = () => {
   const [momentsOwnerId, setMomentsOwnerId] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [showComposer, setShowComposer] = useState(false);
-  const [showCloseFriends, setShowCloseFriends] = useState(false);
   const [closeFriendIds, setCloseFriendIds] = useState<string[]>([]);
   const [draftText, setDraftText] = useState('');
   const [draftAudience, setDraftAudience] = useState<MomentAudience>('FRIENDS');
   const [draftPhoto, setDraftPhoto] = useState<File | null>(null);
   const [draftPhotoData, setDraftPhotoData] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isSavingCloseFriends, setIsSavingCloseFriends] = useState(false);
   const [activeUserId, setActiveUserId] = useState<string | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const [viewerMediaUrl, setViewerMediaUrl] = useState('');
@@ -68,7 +65,6 @@ export const MomentsBar: React.FC = () => {
     setMoments([]);
     setCloseFriendIds([]);
     setShowComposer(false);
-    setShowCloseFriends(false);
     setActiveUserId(null);
     setReplyText('');
   }, [currentUser?.id]);
@@ -125,16 +121,22 @@ export const MomentsBar: React.FC = () => {
       }
     });
     refresh();
+    loadCloseFriends().catch(() => {});
+    const refreshCloseFriends = () => {
+      loadCloseFriends().catch(() => {});
+    };
     const interval = window.setInterval(refresh, 60_000);
     window.addEventListener('focus', refresh);
     window.addEventListener('chezadm:moments-updated', refresh);
+    window.addEventListener('chezadm:close-friends-updated', refreshCloseFriends);
     return () => {
       active = false;
       window.clearInterval(interval);
       window.removeEventListener('focus', refresh);
       window.removeEventListener('chezadm:moments-updated', refresh);
+      window.removeEventListener('chezadm:close-friends-updated', refreshCloseFriends);
     };
-  }, [currentUser?.id, currentUser?.isAnonymous, notify, refreshMoments]);
+  }, [currentUser?.id, currentUser?.isAnonymous, loadCloseFriends, notify, refreshMoments]);
 
   const visibleMoments = momentsOwnerId === currentUser?.id ? moments : [];
   const momentGroups = useMemo(() => {
@@ -270,34 +272,6 @@ export const MomentsBar: React.FC = () => {
     }
   };
 
-  const saveCloseFriends = async () => {
-    const requestedAccountId = currentUser?.id;
-    setIsSavingCloseFriends(true);
-    try {
-      const response = await fetch('/api/close-friends', {
-        method: 'PUT',
-        credentials: 'include',
-        headers: headers(true),
-        body: JSON.stringify({ friendIds: closeFriendIds }),
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.error || 'Could not save Close Friends.');
-      if (activeAccountIdRef.current !== requestedAccountId) return;
-      setCloseFriendIds(Array.isArray(data.friendIds) ? data.friendIds : []);
-      setShowCloseFriends(false);
-      notify({ kind: 'success', title: 'Close Friends updated', body: 'Your private audience is ready.', skipInbox: true });
-    } catch (error) {
-      notify({
-        kind: 'error',
-        title: 'Could not update Close Friends',
-        body: error instanceof Error ? error.message : 'Try again.',
-        skipInbox: true,
-      });
-    } finally {
-      setIsSavingCloseFriends(false);
-    }
-  };
-
   const reactToMoment = async (moment: Moment, emoji: string) => {
     try {
       const response = await fetch(`/api/moments/${encodeURIComponent(moment.id)}/reactions`, {
@@ -402,24 +376,6 @@ export const MomentsBar: React.FC = () => {
             <h2 className={`text-[11px] font-bold uppercase tracking-wider ${t.muted}`}>Moments · 24h</h2>
             <p className={`text-[10px] ${t.muted}`}>Share a quick photo or thought with friends.</p>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              loadCloseFriends().catch((error) => {
-                notify({
-                  kind: 'error',
-                  title: 'Could not load Close Friends',
-                  body: error instanceof Error ? error.message : 'Try again.',
-                  skipInbox: true,
-                });
-              });
-              setShowCloseFriends(true);
-            }}
-            className={`min-h-[36px] px-2.5 rounded-lg ${t.surface} border ${t.border} ${t.text} text-[10px] font-semibold flex items-center gap-1.5`}
-          >
-            <LockKeyhole className="w-3.5 h-3.5" />
-            Close Friends
-          </button>
         </div>
 
         <div className="px-4 flex items-start gap-3.5 overflow-x-auto no-scrollbar">
@@ -574,7 +530,7 @@ export const MomentsBar: React.FC = () => {
             {draftAudience === 'CLOSE_FRIENDS' && (
               <p className={`text-[10px] ${t.muted}`}>
                 Shared only with {closeFriendIds.length} selected Close Friend{closeFriendIds.length === 1 ? '' : 's'}.
-                {!closeFriendIds.length && ' Add friends using the Close Friends button first.'}
+                {!closeFriendIds.length && ' Add Close Friends in Settings first.'}
               </p>
             )}
             <button
@@ -590,66 +546,6 @@ export const MomentsBar: React.FC = () => {
         </div>
       )}
 
-      {showCloseFriends && (
-        <div className="fixed inset-0 z-[270] bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4" onClick={() => setShowCloseFriends(false)}>
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Manage Close Friends"
-            onClick={(event) => event.stopPropagation()}
-            className={`w-full sm:max-w-md ${t.card} rounded-t-3xl sm:rounded-3xl border ${t.border} p-4 space-y-3 shadow-2xl max-h-[85dvh] flex flex-col`}
-          >
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <h3 className={`text-sm font-bold ${t.text}`}>Close Friends</h3>
-                <p className={`text-[11px] ${t.muted}`}>Only this list can see Close Friends Moments.</p>
-              </div>
-              <button type="button" onClick={() => setShowCloseFriends(false)} aria-label="Close" className={`w-9 h-9 rounded-xl flex items-center justify-center ${t.muted}`}>
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="flex-1 overflow-y-auto divide-y divide-slate-200/60 dark:divide-slate-700/60">
-              {friends.length === 0 ? (
-                <p className={`py-5 text-xs text-center ${t.muted}`}>Add friends before making a Close Friends list.</p>
-              ) : (
-                friends.map((friend: FriendSummary) => {
-                  const selected = closeFriendIds.includes(friend.id);
-                  return (
-                    <label key={friend.id} className="min-h-[56px] flex items-center gap-3 cursor-pointer">
-                      <img
-                        src={friend.avatarUrl || getDefaultAvatarUrl(friend.username || friend.id)}
-                        alt=""
-                        className="w-9 h-9 rounded-full object-cover"
-                      />
-                      <span className={`flex-1 min-w-0 text-xs font-semibold truncate ${t.text}`}>{friend.name}</span>
-                      <input
-                        type="checkbox"
-                        checked={selected}
-                        disabled={!selected && closeFriendIds.length >= 100}
-                        onChange={() =>
-                          setCloseFriendIds((prev) =>
-                            selected ? prev.filter((id) => id !== friend.id) : [...prev, friend.id]
-                          )
-                        }
-                        className="w-4 h-4 accent-[var(--cheza-accent,#007BFF)]"
-                      />
-                    </label>
-                  );
-                })
-              )}
-            </div>
-            <button
-              type="button"
-              disabled={isSavingCloseFriends}
-              onClick={saveCloseFriends}
-              className="w-full min-h-[44px] rounded-xl bg-[var(--cheza-accent,#007BFF)] text-white font-semibold text-sm flex items-center justify-center gap-2 disabled:opacity-50"
-            >
-              {isSavingCloseFriends ? <Loader2 className="w-4 h-4 animate-spin" /> : <Users className="w-4 h-4" />}
-              Save Close Friends
-            </button>
-          </div>
-        </div>
-      )}
 
       {activeMoment && (
         <div className="fixed inset-0 z-[280] bg-black text-white flex items-center justify-center" role="dialog" aria-modal="true" aria-label={`${activeMoment.userName}'s Moment`}>
