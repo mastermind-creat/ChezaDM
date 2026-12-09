@@ -51,10 +51,42 @@ function getInitials(name: string): string {
     .toUpperCase();
 }
 
+/** Convert a hex colour + alpha to an rgba() string. */
+function withOpacity(hex: string, alpha: number): string {
+  const h = hex.replace('#', '');
+  const expanded =
+    h.length === 3
+      ? `${h[0]}${h[0]}${h[1]}${h[1]}${h[2]}${h[2]}`
+      : h;
+  const v = parseInt(expanded, 16);
+  return `rgba(${(v >> 16) & 255}, ${(v >> 8) & 255}, ${v & 255}, ${alpha})`;
+}
+
 const API_BASE = getApiBase() || (process.env.EXPO_PUBLIC_API_URL ?? '');
 
 const TABS = ['Account', 'Alerts', 'Permissions', 'Style'] as const;
 type Tab = (typeof TABS)[number];
+
+// ---------------------------------------------------------------------------
+// Section header helper (matches web Settings appearance labels)
+// ---------------------------------------------------------------------------
+function SectionHeader({ title }: { title: string }) {
+  return (
+    <Text
+      style={{
+        color: '#64748B',
+        fontSize: 11,
+        fontWeight: '700',
+        letterSpacing: 1,
+        textTransform: 'uppercase',
+        marginBottom: 12,
+        marginTop: 4,
+      }}
+    >
+      {title}
+    </Text>
+  );
+}
 
 // ---------------------------------------------------------------------------
 // Main component
@@ -62,7 +94,10 @@ type Tab = (typeof TABS)[number];
 export default function SettingsScreen() {
   const router = useRouter();
   const { user, token } = useAuth();
-  const { accent, theme, setAccent, setTheme, backdrop, setBackdrop } = useTheme();
+
+  // Fix 3 — wire ThemeContext at the top of the component
+  const { accent, theme, backdrop, setAccent, setTheme, setBackdrop } = useTheme();
+
   const { width: screenWidth } = Dimensions.get('window');
 
   // ── Profile fields ──────────────────────────────────────────────────────
@@ -114,7 +149,10 @@ export default function SettingsScreen() {
         Alert.alert('Error', data.error ?? 'Could not update profile.');
         return;
       }
-      await setItemAsync('chezadm_user', JSON.stringify({ ...user, name, username, email, phone, location, bio, vibe }));
+      await setItemAsync(
+        'chezadm_user',
+        JSON.stringify({ ...user, name, username, email, phone, location, bio, vibe }),
+      );
       Alert.alert('Saved', 'Profile updated.');
     } catch {
       Alert.alert('Error', 'Network error. Please try again.');
@@ -124,7 +162,10 @@ export default function SettingsScreen() {
   async function handleUpgrade() {
     const cleanUsername = upgradeUsername.trim().replace(/^@+/, '');
     if (!/^[a-zA-Z0-9._-]{3,24}$/.test(cleanUsername)) {
-      Alert.alert('Invalid username', 'Username must be 3-24 characters: letters, numbers, ., _, or -.');
+      Alert.alert(
+        'Invalid username',
+        'Username must be 3-24 characters: letters, numbers, ., _, or -.',
+      );
       return;
     }
     if (upgradePassword.length < 6) {
@@ -138,7 +179,11 @@ export default function SettingsScreen() {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token ?? ''}`,
         },
-        body: JSON.stringify({ username: cleanUsername, password: upgradePassword, name: name.trim() || user?.name }),
+        body: JSON.stringify({
+          username: cleanUsername,
+          password: upgradePassword,
+          name: name.trim() || user?.name,
+        }),
       });
       if (!res.ok) {
         const data = (await res.json()) as { error?: string };
@@ -166,15 +211,16 @@ export default function SettingsScreen() {
     return (
       <View style={styles.header}>
         <TouchableOpacity onPress={() => router.back()} hitSlop={8} style={styles.headerBack}>
-          <ChevronLeft size={24} color="#ffffff" />
+          <ChevronLeft size={24} color={theme.text} />
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>Settings</Text>
-        <TouchableOpacity
-          onPress={handleSaveAll}
-          hitSlop={8}
-          style={styles.headerSaveBtn}
-        >
-          <Text style={[styles.headerSaveText, hasUnsavedChanges && styles.headerSaveActive]}>
+        <Text style={[styles.headerTitle, { color: theme.text }]}>Settings</Text>
+        <TouchableOpacity onPress={handleSaveAll} hitSlop={8} style={styles.headerSaveBtn}>
+          <Text
+            style={[
+              styles.headerSaveText,
+              { color: hasUnsavedChanges ? accent.hex : theme.muted },
+            ]}
+          >
             {hasUnsavedChanges ? 'Save' : 'Done'}
           </Text>
         </TouchableOpacity>
@@ -187,7 +233,7 @@ export default function SettingsScreen() {
     const avatarUrl = user?.avatarUrl;
 
     return (
-      <View style={styles.profileBanner}>
+      <View style={[styles.profileBanner, { backgroundColor: theme.card, borderBottomColor: theme.border }]}>
         <TouchableOpacity
           onPress={() => Alert.alert('Avatar', 'Avatar upload coming soon')}
           activeOpacity={0.8}
@@ -195,15 +241,15 @@ export default function SettingsScreen() {
           {avatarUrl ? (
             <Image source={{ uri: avatarUrl }} style={styles.avatarImg} contentFit="cover" />
           ) : (
-            <View style={styles.avatarFallback}>
+            <View style={[styles.avatarFallback, { backgroundColor: accent.hex }]}>
               <Text style={styles.avatarInitials}>{getInitials(displayName)}</Text>
             </View>
           )}
         </TouchableOpacity>
 
         <View style={styles.profileInfo}>
-          <Text style={styles.profileName}>{displayName}</Text>
-          <Text style={styles.profileUsername}>
+          <Text style={[styles.profileName, { color: theme.text }]}>{displayName}</Text>
+          <Text style={[styles.profileUsername, { color: theme.muted }]}>
             {user?.username ? `@${user.username}` : ''}
           </Text>
           {user?.isAnonymous && (
@@ -213,8 +259,10 @@ export default function SettingsScreen() {
           )}
         </View>
 
-        <View style={styles.userIdChip}>
-          <Text style={styles.userIdText}>{(user?.id ?? '').slice(0, 8)}</Text>
+        <View style={[styles.userIdChip, { backgroundColor: theme.card, borderColor: theme.border }]}>
+          <Text style={[styles.userIdText, { color: theme.muted }]}>
+            {(user?.id ?? '').slice(0, 8)}
+          </Text>
         </View>
       </View>
     );
@@ -225,17 +273,26 @@ export default function SettingsScreen() {
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
-        style={styles.tabRow}
+        style={[styles.tabRow, { backgroundColor: theme.card, borderBottomColor: theme.border }]}
         contentContainerStyle={styles.tabRowContent}
       >
         {TABS.map((tab) => (
           <TouchableOpacity
             key={tab}
             onPress={() => setActiveTab(tab)}
-            style={[styles.tabPill, activeTab === tab && styles.tabPillActive]}
+            style={[
+              styles.tabPill,
+              { backgroundColor: activeTab === tab ? accent.hex : theme.card },
+              activeTab === tab ? undefined : { borderColor: theme.border },
+            ]}
             activeOpacity={0.75}
           >
-            <Text style={[styles.tabPillText, activeTab === tab && styles.tabPillTextActive]}>
+            <Text
+              style={[
+                styles.tabPillText,
+                { color: activeTab === tab ? '#ffffff' : theme.muted },
+              ]}
+            >
               {tab}
             </Text>
           </TouchableOpacity>
@@ -246,32 +303,41 @@ export default function SettingsScreen() {
 
   // ── Tab 1: Account ───────────────────────────────────────────────────────
   function renderAccount() {
+    const cardStyle = { backgroundColor: theme.card, borderColor: theme.border };
+    const textStyle = { color: theme.text };
+    const mutedStyle = { color: theme.muted };
+    const inputStyle = {
+      backgroundColor: theme.card,
+      borderColor: theme.border,
+      color: theme.text,
+    };
+
     return (
       <View style={styles.section}>
         {user?.isAnonymous && (
-          <View style={styles.card}>
-            <Text style={styles.cardTitle}>Save Account</Text>
-            <Text style={styles.cardSubtitle}>
+          <View style={[styles.card, cardStyle]}>
+            <Text style={[styles.cardTitle, textStyle]}>Save Account</Text>
+            <Text style={[styles.cardSubtitle, mutedStyle]}>
               Add username + password to keep your rooms across installs.
             </Text>
 
-            <View style={styles.inputRow}>
-              <AtSign size={16} color="#64748B" style={styles.inputIcon} />
+            <View style={[styles.inputRow, { backgroundColor: theme.card, borderColor: theme.border }]}>
+              <AtSign size={16} color={theme.muted} style={styles.inputIcon} />
               <TextInput
-                style={styles.textInputWithIcon}
+                style={[styles.textInputWithIcon, { color: theme.text }]}
                 placeholder="Choose username"
-                placeholderTextColor="#64748B"
+                placeholderTextColor={theme.muted}
                 autoCapitalize="none"
                 value={upgradeUsername}
                 onChangeText={setUpgradeUsername}
               />
             </View>
 
-            <View style={styles.inputRow}>
+            <View style={[styles.inputRow, { backgroundColor: theme.card, borderColor: theme.border }]}>
               <TextInput
-                style={[styles.textInputWithIcon, { flex: 1 }]}
+                style={[styles.textInputWithIcon, { flex: 1, color: theme.text }]}
                 placeholder="Password (6+ chars)"
-                placeholderTextColor="#64748B"
+                placeholderTextColor={theme.muted}
                 secureTextEntry={!showUpgradePassword}
                 value={upgradePassword}
                 onChangeText={setUpgradePassword}
@@ -282,101 +348,105 @@ export default function SettingsScreen() {
                 style={styles.eyeBtn}
               >
                 {showUpgradePassword ? (
-                  <EyeOff size={16} color="#64748B" />
+                  <EyeOff size={16} color={theme.muted} />
                 ) : (
-                  <Eye size={16} color="#64748B" />
+                  <Eye size={16} color={theme.muted} />
                 )}
               </TouchableOpacity>
             </View>
 
-            <TouchableOpacity style={styles.primaryBtn} onPress={handleUpgrade} activeOpacity={0.85}>
+            <TouchableOpacity
+              style={[styles.primaryBtn, { backgroundColor: accent.hex }]}
+              onPress={handleUpgrade}
+              activeOpacity={0.85}
+            >
               <Text style={styles.primaryBtnText}>Save Account</Text>
             </TouchableOpacity>
           </View>
         )}
 
-        <View style={styles.card}>
-          <Text style={styles.sectionLabel}>Identity &amp; Contact</Text>
+        <View style={[styles.card, cardStyle]}>
+          <Text style={[styles.sectionLabel, mutedStyle]}>Identity &amp; Contact</Text>
 
-          <Text style={styles.fieldLabel}>Display name</Text>
+          <Text style={[styles.fieldLabel, mutedStyle]}>Display name</Text>
           <TextInput
-            style={styles.textInput}
+            style={[styles.textInput, inputStyle]}
             value={name}
             onChangeText={setName}
             placeholder="Nickname"
-            placeholderTextColor="#64748B"
+            placeholderTextColor={theme.muted}
           />
 
           {!user?.isAnonymous && (
             <>
-              <Text style={styles.fieldLabel}>Username</Text>
-              <View style={styles.inputRow}>
-                <AtSign size={16} color="#64748B" style={styles.inputIcon} />
+              <Text style={[styles.fieldLabel, mutedStyle]}>Username</Text>
+              <View style={[styles.inputRow, { backgroundColor: theme.card, borderColor: theme.border }]}>
+                <AtSign size={16} color={theme.muted} style={styles.inputIcon} />
                 <TextInput
-                  style={styles.textInputWithIcon}
+                  style={[styles.textInputWithIcon, { color: theme.text }]}
                   value={username}
                   onChangeText={setUsername}
                   placeholder="username"
-                  placeholderTextColor="#64748B"
+                  placeholderTextColor={theme.muted}
                   autoCapitalize="none"
                 />
               </View>
             </>
           )}
 
-          <Text style={styles.fieldLabel}>Email</Text>
+          <Text style={[styles.fieldLabel, mutedStyle]}>Email</Text>
           <TextInput
-            style={styles.textInput}
+            style={[styles.textInput, inputStyle]}
             value={email}
             onChangeText={setEmail}
             placeholder="you@example.com"
-            placeholderTextColor="#64748B"
+            placeholderTextColor={theme.muted}
             keyboardType="email-address"
             autoCapitalize="none"
           />
 
-          <Text style={styles.fieldLabel}>Phone</Text>
+          <Text style={[styles.fieldLabel, mutedStyle]}>Phone</Text>
           <TextInput
-            style={styles.textInput}
+            style={[styles.textInput, inputStyle]}
             value={phone}
             onChangeText={setPhone}
             placeholder="+1 234 567 8900"
-            placeholderTextColor="#64748B"
+            placeholderTextColor={theme.muted}
             keyboardType="phone-pad"
           />
 
-          <Text style={styles.fieldLabel}>Location</Text>
-          <View style={styles.inputRow}>
-            <MapPin size={16} color="#64748B" style={styles.inputIcon} />
+          <Text style={[styles.fieldLabel, mutedStyle]}>Location</Text>
+          <View style={[styles.inputRow, { backgroundColor: theme.card, borderColor: theme.border }]}>
+            <MapPin size={16} color={theme.muted} style={styles.inputIcon} />
             <TextInput
-              style={styles.textInputWithIcon}
+              style={[styles.textInputWithIcon, { color: theme.text }]}
               value={location}
               onChangeText={setLocation}
               placeholder="City, Country"
-              placeholderTextColor="#64748B"
+              placeholderTextColor={theme.muted}
             />
           </View>
 
-          <Text style={styles.fieldLabel}>Bio</Text>
+          <Text style={[styles.fieldLabel, mutedStyle]}>Bio</Text>
           <TextInput
-            style={[styles.textInput, styles.multilineInput]}
+            style={[styles.textInput, styles.multilineInput, inputStyle]}
             value={bio}
             onChangeText={setBio}
             placeholder="Tell people about yourself…"
-            placeholderTextColor="#64748B"
+            placeholderTextColor={theme.muted}
             multiline
             numberOfLines={3}
           />
 
-          <Text style={styles.fieldLabel}>Vibe / status</Text>
-          <View style={styles.inputRow}>
-            <Sparkles size={16} color="#64748B" style={styles.inputIcon} />
+          <Text style={[styles.fieldLabel, mutedStyle]}>Vibe / status</Text>
+          <View style={[styles.inputRow, { backgroundColor: theme.card, borderColor: theme.border }]}>
+            <Sparkles size={16} color={theme.muted} style={styles.inputIcon} />
             <TextInput
-              style={styles.textInputWithIcon}
+              style={[styles.textInputWithIcon, { color: theme.text }]}
               value={vibe}
               onChangeText={setVibe}
               placeholder="What's your vibe?"
-              placeholderTextColor="#64748B"
+              placeholderTextColor={theme.muted}
             />
           </View>
         </View>
@@ -386,36 +456,40 @@ export default function SettingsScreen() {
 
   // ── Tab 2: Alerts ────────────────────────────────────────────────────────
   function renderAlerts() {
+    const cardStyle = { backgroundColor: theme.card, borderColor: theme.border };
+    const textStyle = { color: theme.text };
+    const dividerStyle = { backgroundColor: theme.border };
+
     return (
       <View style={styles.section}>
-        <View style={styles.card}>
+        <View style={[styles.card, cardStyle]}>
           <View style={styles.switchRow}>
-            <Text style={styles.switchLabel}>In-app sounds</Text>
+            <Text style={[styles.switchLabel, textStyle]}>In-app sounds</Text>
             <Switch
               value={soundEnabled}
               onValueChange={setSoundEnabled}
               thumbColor="#ffffff"
-              trackColor={{ false: '#1B273E', true: '#007BFF' }}
+              trackColor={{ false: theme.border, true: accent.hex }}
             />
           </View>
-          <View style={styles.divider} />
+          <View style={[styles.divider, dividerStyle]} />
           <View style={styles.switchRow}>
-            <Text style={styles.switchLabel}>Quiet Hours</Text>
+            <Text style={[styles.switchLabel, textStyle]}>Quiet Hours</Text>
             <Switch
               value={quietHours}
               onValueChange={setQuietHours}
               thumbColor="#ffffff"
-              trackColor={{ false: '#1B273E', true: '#007BFF' }}
+              trackColor={{ false: theme.border, true: accent.hex }}
             />
           </View>
-          <View style={styles.divider} />
+          <View style={[styles.divider, dividerStyle]} />
           <View style={styles.switchRow}>
-            <Text style={styles.switchLabel}>Message previews</Text>
+            <Text style={[styles.switchLabel, textStyle]}>Message previews</Text>
             <Switch
               value={messagePreviews}
               onValueChange={setMessagePreviews}
               thumbColor="#ffffff"
-              trackColor={{ false: '#1B273E', true: '#007BFF' }}
+              trackColor={{ false: theme.border, true: accent.hex }}
             />
           </View>
         </View>
@@ -427,11 +501,13 @@ export default function SettingsScreen() {
         </View>
 
         <TouchableOpacity
-          style={styles.outlineBtn}
+          style={[styles.outlineBtn, { borderColor: accent.hex }]}
           onPress={() => Linking.openSettings()}
           activeOpacity={0.85}
         >
-          <Text style={styles.outlineBtnText}>Open Notification Settings</Text>
+          <Text style={[styles.outlineBtnText, { color: accent.hex }]}>
+            Open Notification Settings
+          </Text>
         </TouchableOpacity>
       </View>
     );
@@ -441,153 +517,279 @@ export default function SettingsScreen() {
   function renderPermissions() {
     type PermRow = { icon: React.ReactNode; label: string };
     const rows: PermRow[] = [
-      { icon: <Bell size={18} color="#64748B" />, label: 'Notifications' },
-      { icon: <Camera size={18} color="#64748B" />, label: 'Camera' },
-      { icon: <Mic size={18} color="#64748B" />, label: 'Microphone' },
+      { icon: <Bell size={18} color={theme.muted} />, label: 'Notifications' },
+      { icon: <Camera size={18} color={theme.muted} />, label: 'Camera' },
+      { icon: <Mic size={18} color={theme.muted} />, label: 'Microphone' },
     ];
+
+    const cardStyle = { backgroundColor: theme.card, borderColor: theme.border };
+    const textStyle = { color: theme.text };
+    const mutedStyle = { color: theme.muted };
 
     return (
       <View style={styles.section}>
-        <View style={styles.card}>
+        <View style={[styles.card, cardStyle]}>
           {rows.map((row, idx) => (
             <React.Fragment key={row.label}>
-              {idx > 0 && <View style={styles.divider} />}
+              {idx > 0 && <View style={[styles.divider, { backgroundColor: theme.border }]} />}
               <View style={styles.permRow}>
                 <View style={styles.permLeft}>
                   {row.icon}
-                  <Text style={styles.permLabel}>{row.label}</Text>
+                  <Text style={[styles.permLabel, textStyle]}>{row.label}</Text>
                 </View>
                 <TouchableOpacity
-                  style={styles.openSettingsBtn}
+                  style={[
+                    styles.openSettingsBtn,
+                    { backgroundColor: theme.card, borderColor: theme.border },
+                  ]}
                   onPress={() => Linking.openSettings()}
                   activeOpacity={0.8}
                 >
-                  <Text style={styles.openSettingsText}>Open Settings</Text>
+                  <Text style={[styles.openSettingsText, { color: accent.hex }]}>
+                    Open Settings
+                  </Text>
                 </TouchableOpacity>
               </View>
             </React.Fragment>
           ))}
         </View>
 
-        <Text style={styles.permInfoText}>
+        <Text style={[styles.permInfoText, mutedStyle]}>
           Grant permissions in Android Settings → Apps → ChezaDM.
         </Text>
       </View>
     );
   }
 
-  // ── Tab 4: Style ─────────────────────────────────────────────────────────
+  // ── Tab 4: Style — exact web match ───────────────────────────────────────
   function renderStyle() {
+    // Fix 2C — tile widths
+    const themeTileWidth = (Dimensions.get('window').width - 48) / 3;
+    const accentTileWidth = (Dimensions.get('window').width - 48) / 4;
+    const backdropSwatchWidth = (Dimensions.get('window').width - 48) / 3;
+
     return (
       <View style={styles.section}>
-        {/* Live Preview */}
-        <View style={stylesStyle.previewCard}>
-          <View style={stylesStyle.previewBubbles}>
-            <View style={stylesStyle.previewBubbleLeft}>
-              <Text style={stylesStyle.previewBubbleText}>Hey! 👋</Text>
+        {/* Fix 2B — Live preview strip */}
+        <View
+          style={{
+            backgroundColor: '#0B111E',
+            borderRadius: 16,
+            padding: 14,
+            marginBottom: 16,
+          }}
+        >
+          <View style={{ flexDirection: 'row', gap: 8, marginBottom: 8 }}>
+            <View
+              style={{
+                backgroundColor: '#131C2E',
+                borderRadius: 12,
+                padding: 10,
+              }}
+            >
+              <Text style={{ color: '#ffffff', fontSize: 13 }}>Hey! 👋</Text>
             </View>
-            <View style={[stylesStyle.previewBubbleRight, { backgroundColor: accent.hex }]}>
-              <Text style={stylesStyle.previewBubbleText}>Looks great 🔥</Text>
+            <View
+              style={{
+                backgroundColor: accent.hex,
+                borderRadius: 12,
+                padding: 10,
+              }}
+            >
+              <Text style={{ color: '#ffffff', fontSize: 13 }}>Looks great! 🔥</Text>
             </View>
           </View>
-          <Text style={stylesStyle.previewCaption}>
-            Accent: {accent.label} · Theme: {theme.label}
+          <Text
+            style={{ color: '#64748B', fontSize: 11, textAlign: 'center' }}
+          >
+            {accent.label} · {theme.label}
           </Text>
         </View>
 
-        {/* Theme section */}
-        <Text style={stylesStyle.sectionHeader}>THEME</Text>
-        <View style={stylesStyle.themeGrid}>
-          {THEME_OPTIONS.map((t) => {
-            const isSelected = theme.id === t.id;
+        {/* Fix 2C — Theme grid: 3 columns */}
+        <SectionHeader title="Theme" />
+        <View
+          style={{
+            flexDirection: 'row',
+            flexWrap: 'wrap',
+            gap: 8,
+            marginBottom: 20,
+          }}
+        >
+          {THEME_OPTIONS.map((opt) => {
+            const isSelected = theme.id === opt.id;
             return (
               <TouchableOpacity
-                key={t.id}
+                key={opt.id}
                 activeOpacity={0.8}
-                onPress={() => setTheme(t.id)}
-                style={[
-                  stylesStyle.themeCard,
-                  { backgroundColor: t.bg, width: (screenWidth - 48) / 2 },
-                  isSelected ? stylesStyle.themeCardSelected : stylesStyle.themeCardUnselected,
-                ]}
+                onPress={() => setTheme(opt.id as AppTheme)}
+                style={{
+                  width: themeTileWidth,
+                  height: 72,
+                  borderRadius: 16,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  backgroundColor: isSelected
+                    ? withOpacity(accent.hex, 0.12)
+                    : opt.card,
+                  borderWidth: isSelected ? 2 : 1,
+                  borderColor: isSelected ? accent.hex : opt.border,
+                }}
               >
-                {isSelected && (
-                  <View style={stylesStyle.themeCardCheck}>
-                    <Check size={10} color="#ffffff" />
-                  </View>
-                )}
-                <Text style={stylesStyle.themeCardIcon}>{t.icon}</Text>
-                <View style={[stylesStyle.themeCardStripe, { backgroundColor: t.card }]} />
-                <Text style={[stylesStyle.themeCardLabel, { color: t.text }]}>{t.label}</Text>
+                <Text style={{ fontSize: 20 }}>{opt.icon}</Text>
+                <Text
+                  style={{
+                    fontSize: 12,
+                    fontWeight: '700',
+                    marginTop: 4,
+                    color: isSelected ? accent.hex : opt.text,
+                  }}
+                >
+                  {opt.label}
+                </Text>
               </TouchableOpacity>
             );
           })}
         </View>
 
-        {/* Accent Color section */}
-        <Text style={stylesStyle.sectionHeader}>ACCENT COLOR</Text>
-        <View style={stylesStyle.accentRow}>
+        {/* Fix 2D — Accent grid: 4 columns */}
+        <SectionHeader title="Accent Color" />
+        <View
+          style={{
+            flexDirection: 'row',
+            flexWrap: 'wrap',
+            gap: 8,
+            marginBottom: 20,
+          }}
+        >
           {ACCENT_OPTIONS.map((opt) => {
             const isSelected = accent.id === opt.id;
             return (
-              <View key={opt.id} style={stylesStyle.accentItem}>
-                <TouchableOpacity
-                  activeOpacity={0.85}
-                  onPress={() => setAccent(opt.id)}
-                  style={[
-                    stylesStyle.accentCircle,
-                    { backgroundColor: opt.hex },
-                    isSelected && stylesStyle.accentCircleSelected,
-                  ]}
+              <TouchableOpacity
+                key={opt.id}
+                activeOpacity={0.85}
+                onPress={() => setAccent(opt.id)}
+                style={{
+                  width: accentTileWidth,
+                  height: 72,
+                  borderRadius: 16,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  borderWidth: isSelected ? 2 : 1,
+                  borderColor: isSelected ? opt.hex : '#1B273E',
+                }}
+              >
+                {/* Color circle with optional check icon */}
+                <View
+                  style={{
+                    width: 20,
+                    height: 20,
+                    borderRadius: 10,
+                    backgroundColor: opt.hex,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
                 >
-                  {isSelected && <Check size={14} color="#ffffff" />}
-                </TouchableOpacity>
-                <Text style={stylesStyle.accentLabel}>{opt.label}</Text>
-              </View>
+                  {isSelected && <Check size={12} color="#ffffff" />}
+                </View>
+                <Text
+                  style={{
+                    fontSize: 11,
+                    fontWeight: '700',
+                    textAlign: 'center',
+                    marginTop: 6,
+                    color: theme.text,
+                  }}
+                >
+                  {opt.label}
+                </Text>
+              </TouchableOpacity>
             );
           })}
         </View>
 
-        {/* Chat Backdrop section */}
-        <Text style={stylesStyle.sectionHeader}>CHAT BACKDROP</Text>
-        <View style={stylesStyle.backdropGrid}>
+        {/* Fix 2E — Chat Backdrop grid: 3 columns */}
+        <SectionHeader title="Chat Backdrop" />
+        <View
+          style={{
+            flexDirection: 'row',
+            flexWrap: 'wrap',
+            gap: 8,
+            marginBottom: 20,
+          }}
+        >
           {BACKDROP_OPTIONS.map((opt) => {
             const isSelected = backdrop.id === opt.id;
-            const swatchWidth = (screenWidth - 56) / 3;
             return (
-              <View key={opt.id} style={{ width: swatchWidth }}>
-                <TouchableOpacity
-                  activeOpacity={0.8}
-                  onPress={() => setBackdrop(opt.id)}
-                  style={[
-                    stylesStyle.backdropSwatch,
-                    { width: swatchWidth },
-                    isSelected ? stylesStyle.backdropSwatchSelected : stylesStyle.backdropSwatchUnselected,
-                  ]}
+              <TouchableOpacity
+                key={opt.id}
+                activeOpacity={0.8}
+                onPress={() => setBackdrop(opt.id)}
+                style={{
+                  width: backdropSwatchWidth,
+                  height: 70,
+                  borderRadius: 12,
+                  overflow: 'hidden',
+                  borderWidth: isSelected ? 2 : 1,
+                  borderColor: isSelected ? accent.hex : '#1B273E',
+                }}
+              >
+                {/* Two-tone preview */}
+                <View style={{ flex: 1, flexDirection: 'column' }}>
+                  <View style={{ flex: 1, backgroundColor: opt.color1 }} />
+                  <View style={{ flex: 1, backgroundColor: opt.color2 ?? opt.color1 }} />
+                </View>
+                {/* Label overlay */}
+                <View
+                  style={{
+                    position: 'absolute',
+                    bottom: 0,
+                    left: 0,
+                    right: 0,
+                    paddingBottom: 4,
+                    alignItems: 'center',
+                  }}
                 >
-                  <View style={[stylesStyle.backdropHalf, { backgroundColor: opt.color1 }]} />
-                  <View style={[stylesStyle.backdropHalf, { backgroundColor: opt.color2 ?? opt.color1 }]} />
-                </TouchableOpacity>
-                <Text style={stylesStyle.backdropLabel}>{opt.label}</Text>
-              </View>
+                  <Text
+                    style={{
+                      color: '#ffffff',
+                      fontSize: 10,
+                      fontWeight: '700',
+                      textAlign: 'center',
+                      textShadowColor: 'rgba(0,0,0,0.6)',
+                      textShadowOffset: { width: 0, height: 1 },
+                      textShadowRadius: 2,
+                    }}
+                  >
+                    {opt.label}
+                  </Text>
+                </View>
+              </TouchableOpacity>
             );
           })}
         </View>
 
-        {/* App info */}
-        <View style={styles.card}>
-          <View style={styles.switchRow}>
-            <Text style={styles.switchLabel}>Version</Text>
-            <Text style={styles.mutedText}>ChezaDM v1.0.2 · Build 3</Text>
-          </View>
-          <View style={styles.divider} />
+        {/* Fix 2F — App info */}
+        <View
+          style={{
+            backgroundColor: theme.card,
+            borderRadius: 16,
+            padding: 16,
+            borderWidth: 1,
+            borderColor: theme.border,
+            gap: 10,
+          }}
+        >
+          <Text style={{ fontSize: 12, color: theme.muted }}>ChezaDM v1.0.2</Text>
           <TouchableOpacity
-            style={styles.switchRow}
-            onPress={() => Alert.alert('Up to date', 'You are on the latest version.')}
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}
+            onPress={() =>
+              Alert.alert('Up to date', 'You are on the latest version.')
+            }
             activeOpacity={0.75}
           >
-            <Text style={styles.switchLabel}>Check for updates</Text>
-            <RefreshCw size={16} color="#64748B" />
+            <RefreshCw size={14} color={theme.muted} />
+            <Text style={{ color: theme.text, fontSize: 14 }}>Check for updates</Text>
           </TouchableOpacity>
         </View>
       </View>
@@ -612,17 +814,17 @@ export default function SettingsScreen() {
 
   if (!user) {
     return (
-      <SafeAreaView style={styles.container}>
+      <SafeAreaView style={[styles.container, { backgroundColor: theme.bg }]}>
         <View style={styles.emptyState}>
-          <User size={40} color="#64748B" />
-          <Text style={styles.emptyText}>Not logged in</Text>
+          <User size={40} color={theme.muted} />
+          <Text style={[styles.emptyText, { color: theme.muted }]}>Not logged in</Text>
         </View>
       </SafeAreaView>
     );
   }
 
   return (
-    <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
+    <SafeAreaView style={[styles.container, { backgroundColor: theme.bg }]} edges={['top', 'left', 'right']}>
       {renderHeader()}
       {renderProfileBanner()}
       {renderTabBar()}
@@ -639,12 +841,11 @@ export default function SettingsScreen() {
 }
 
 // ---------------------------------------------------------------------------
-// Styles
+// Static styles — no dynamic theme values here (Fix 3: use inline styles instead)
 // ---------------------------------------------------------------------------
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#0a0f1e',
   },
 
   // Header
@@ -663,7 +864,6 @@ const styles = StyleSheet.create({
   headerTitle: {
     flex: 1,
     textAlign: 'center',
-    color: '#ffffff',
     fontSize: 17,
     fontWeight: '700',
   },
@@ -672,12 +872,8 @@ const styles = StyleSheet.create({
     alignItems: 'flex-end',
   },
   headerSaveText: {
-    color: '#64748B',
     fontSize: 15,
     fontWeight: '600',
-  },
-  headerSaveActive: {
-    color: '#007BFF',
   },
 
   // Profile banner
@@ -686,9 +882,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 16,
     paddingVertical: 14,
-    backgroundColor: '#0B111E',
     borderBottomWidth: 1,
-    borderBottomColor: '#1B273E',
     gap: 12,
   },
   avatarImg: {
@@ -700,7 +894,6 @@ const styles = StyleSheet.create({
     width: 56,
     height: 56,
     borderRadius: 28,
-    backgroundColor: '#007BFF',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -713,12 +906,10 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   profileName: {
-    color: '#ffffff',
     fontSize: 15,
     fontWeight: '700',
   },
   profileUsername: {
-    color: '#64748B',
     fontSize: 13,
     marginTop: 2,
   },
@@ -738,25 +929,20 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   userIdChip: {
-    backgroundColor: '#131C2E',
     borderRadius: 8,
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderWidth: 1,
-    borderColor: '#1B273E',
   },
   userIdText: {
-    color: '#64748B',
     fontSize: 11,
     fontFamily: 'monospace',
   },
 
-  // Tab bar
+  // Fix 1 — Tab bar: alignItems: 'center' and flexDirection: 'row' on content
   tabRow: {
     flexShrink: 0,
-    backgroundColor: '#0B111E',
     borderBottomWidth: 1,
-    borderBottomColor: '#1B273E',
   },
   tabRowContent: {
     paddingHorizontal: 12,
@@ -765,24 +951,18 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
   },
+  // Fix 1 — each pill uses alignSelf: 'flex-start' so it doesn't stretch
   tabPill: {
     paddingHorizontal: 16,
     paddingVertical: 7,
     borderRadius: 20,
-    backgroundColor: '#131C2E',
     marginRight: 6,
     alignSelf: 'flex-start',
-  },
-  tabPillActive: {
-    backgroundColor: '#007BFF',
+    borderWidth: 1,
   },
   tabPillText: {
-    color: '#64748B',
     fontSize: 13,
     fontWeight: '600',
-  },
-  tabPillTextActive: {
-    color: '#ffffff',
   },
 
   // Body
@@ -800,26 +980,21 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   card: {
-    backgroundColor: '#0B111E',
     borderRadius: 16,
     padding: 16,
     borderWidth: 1,
-    borderColor: '#1B273E',
     marginBottom: 12,
     gap: 10,
   },
   cardTitle: {
-    color: '#ffffff',
     fontSize: 14,
     fontWeight: '700',
   },
   cardSubtitle: {
-    color: '#64748B',
     fontSize: 13,
     lineHeight: 18,
   },
   sectionLabel: {
-    color: '#64748B',
     fontSize: 11,
     fontWeight: '700',
     textTransform: 'uppercase',
@@ -827,7 +1002,6 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   fieldLabel: {
-    color: '#64748B',
     fontSize: 12,
     fontWeight: '500',
     marginBottom: 4,
@@ -835,11 +1009,8 @@ const styles = StyleSheet.create({
 
   // Inputs
   textInput: {
-    backgroundColor: '#131C2E',
     borderRadius: 10,
     borderWidth: 1,
-    borderColor: '#1B273E',
-    color: '#ffffff',
     fontSize: 14,
     paddingHorizontal: 12,
     paddingVertical: 10,
@@ -852,10 +1023,8 @@ const styles = StyleSheet.create({
   inputRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#131C2E',
     borderRadius: 10,
     borderWidth: 1,
-    borderColor: '#1B273E',
     paddingHorizontal: 12,
     marginBottom: 4,
     gap: 8,
@@ -865,7 +1034,6 @@ const styles = StyleSheet.create({
   },
   textInputWithIcon: {
     flex: 1,
-    color: '#ffffff',
     fontSize: 14,
     paddingVertical: 10,
   },
@@ -875,7 +1043,6 @@ const styles = StyleSheet.create({
 
   // Buttons
   primaryBtn: {
-    backgroundColor: '#007BFF',
     borderRadius: 12,
     paddingVertical: 13,
     alignItems: 'center',
@@ -889,13 +1056,11 @@ const styles = StyleSheet.create({
   outlineBtn: {
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: '#007BFF',
     paddingVertical: 13,
     alignItems: 'center',
     marginBottom: 12,
   },
   outlineBtnText: {
-    color: '#007BFF',
     fontSize: 14,
     fontWeight: '600',
   },
@@ -908,13 +1073,11 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
   },
   switchLabel: {
-    color: '#ffffff',
     fontSize: 14,
     fontWeight: '500',
   },
   divider: {
     height: 1,
-    backgroundColor: '#1B273E',
     marginVertical: 4,
   },
 
@@ -942,25 +1105,20 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   permLabel: {
-    color: '#ffffff',
     fontSize: 14,
     fontWeight: '500',
   },
   openSettingsBtn: {
-    backgroundColor: '#131C2E',
     borderRadius: 8,
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderWidth: 1,
-    borderColor: '#1B273E',
   },
   openSettingsText: {
-    color: '#007BFF',
     fontSize: 12,
     fontWeight: '600',
   },
   permInfoText: {
-    color: '#64748B',
     fontSize: 12,
     textAlign: 'center',
     marginTop: 4,
@@ -968,10 +1126,6 @@ const styles = StyleSheet.create({
   },
 
   // Misc
-  mutedText: {
-    color: '#64748B',
-    fontSize: 13,
-  },
   emptyState: {
     flex: 1,
     alignItems: 'center',
@@ -979,163 +1133,6 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   emptyText: {
-    color: '#64748B',
     fontSize: 15,
-  },
-});
-
-// ---------------------------------------------------------------------------
-// Style-tab-specific styles
-// ---------------------------------------------------------------------------
-const stylesStyle = StyleSheet.create({
-  // Live preview card
-  previewCard: {
-    backgroundColor: '#0B111E',
-    borderRadius: 14,
-    padding: 14,
-    marginBottom: 20,
-    borderWidth: 1,
-    borderColor: '#1B273E',
-  },
-  previewBubbles: {
-    flexDirection: 'row',
-    gap: 8,
-    marginBottom: 8,
-  },
-  previewBubbleLeft: {
-    backgroundColor: '#131C2E',
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-  },
-  previewBubbleRight: {
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-  },
-  previewBubbleText: {
-    color: '#ffffff',
-    fontSize: 13,
-    fontWeight: '500',
-  },
-  previewCaption: {
-    color: '#64748B',
-    fontSize: 12,
-  },
-
-  // Section header
-  sectionHeader: {
-    color: '#64748B',
-    fontSize: 11,
-    fontWeight: '700',
-    textTransform: 'uppercase',
-    letterSpacing: 0.8,
-    marginBottom: 10,
-    marginTop: 4,
-  },
-
-  // Theme grid
-  themeGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10,
-    marginBottom: 20,
-  },
-  themeCard: {
-    height: 88,
-    borderRadius: 14,
-    padding: 10,
-    justifyContent: 'space-between',
-    overflow: 'hidden',
-  },
-  themeCardSelected: {
-    borderWidth: 2,
-    borderColor: '#007BFF',
-  },
-  themeCardUnselected: {
-    borderWidth: 1,
-    borderColor: '#1B273E',
-  },
-  themeCardCheck: {
-    position: 'absolute',
-    top: 8,
-    right: 8,
-    width: 18,
-    height: 18,
-    borderRadius: 9,
-    backgroundColor: '#007BFF',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  themeCardIcon: {
-    fontSize: 20,
-  },
-  themeCardStripe: {
-    borderRadius: 8,
-    height: 24,
-    marginTop: 6,
-  },
-  themeCardLabel: {
-    fontSize: 12,
-    fontWeight: '700',
-  },
-
-  // Accent row
-  accentRow: {
-    flexDirection: 'row',
-    gap: 12,
-    marginBottom: 20,
-    flexWrap: 'wrap',
-  },
-  accentItem: {
-    alignItems: 'center',
-    gap: 6,
-  },
-  accentCircle: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  accentCircleSelected: {
-    borderWidth: 3,
-    borderColor: '#ffffff',
-  },
-  accentLabel: {
-    color: '#64748B',
-    fontSize: 11,
-    textAlign: 'center',
-  },
-
-  // Backdrop grid
-  backdropGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10,
-    marginBottom: 20,
-  },
-  backdropSwatch: {
-    height: 70,
-    borderRadius: 12,
-    overflow: 'hidden',
-    flexDirection: 'column',
-  },
-  backdropSwatchSelected: {
-    borderWidth: 2,
-    borderColor: '#007BFF',
-  },
-  backdropSwatchUnselected: {
-    borderWidth: 1,
-    borderColor: '#1B273E',
-  },
-  backdropHalf: {
-    flex: 1,
-  },
-  backdropLabel: {
-    color: '#64748B',
-    fontSize: 11,
-    textAlign: 'center',
-    marginTop: 4,
   },
 });
