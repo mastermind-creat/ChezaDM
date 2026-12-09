@@ -34,6 +34,15 @@ export interface FriendSummary {
 
 export type MomentAudience = 'FRIENDS' | 'CLOSE_FRIENDS';
 
+export interface MomentViewer {
+  userId: string;
+  userName: string;
+  username?: string;
+  avatarUrl?: string;
+  viewedAt: number;
+  reaction?: string;
+}
+
 export interface Moment {
   id: string;
   userId: string;
@@ -41,14 +50,21 @@ export interface Moment {
   username?: string;
   avatarUrl?: string;
   text: string;
+  bgColor?: string;
   mediaUrl?: string;
   mediaType?: string;
   mediaName?: string;
+  durationSec?: number;
   audience: MomentAudience;
   createdAt: number;
   expiresAt: number;
   reactions: Record<string, number>;
   myReaction?: string;
+  viewedByMe?: boolean;
+  viewCount?: number;
+  repostedFromUserId?: string;
+  repostedFromName?: string;
+  repostedFromUsername?: string;
 }
 
 export interface FriendRequestSummary extends FriendSummary {

@@ -20,6 +20,7 @@ import type {
   MessageType,
   Moment,
   MomentAudience,
+  MomentViewer,
   FriendRequestSummary,
   FriendSummary,
   PollData,
@@ -250,10 +251,15 @@ export async function initDb(): Promise<void> {
           id TEXT PRIMARY KEY,
           user_id TEXT NOT NULL,
           text TEXT NOT NULL DEFAULT '',
+          bg_color TEXT,
           media_content BYTEA,
           media_mime TEXT,
           media_name TEXT,
+          duration_sec INTEGER,
           audience TEXT NOT NULL DEFAULT 'FRIENDS',
+          reposted_from_user_id TEXT,
+          reposted_from_name TEXT,
+          reposted_from_username TEXT,
           created_at BIGINT NOT NULL,
           expires_at BIGINT NOT NULL,
           FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -264,6 +270,15 @@ export async function initDb(): Promise<void> {
           user_id TEXT NOT NULL,
           emoji TEXT NOT NULL,
           created_at BIGINT NOT NULL,
+          PRIMARY KEY (moment_id, user_id),
+          FOREIGN KEY (moment_id) REFERENCES moments(id) ON DELETE CASCADE,
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS moment_views (
+          moment_id TEXT NOT NULL,
+          user_id TEXT NOT NULL,
+          viewed_at BIGINT NOT NULL,
           PRIMARY KEY (moment_id, user_id),
           FOREIGN KEY (moment_id) REFERENCES moments(id) ON DELETE CASCADE,
           FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -504,6 +519,11 @@ export async function initDb(): Promise<void> {
         ALTER TABLE messages ADD COLUMN IF NOT EXISTS sender_username TEXT NOT NULL DEFAULT '';
         ALTER TABLE messages ADD COLUMN IF NOT EXISTS notification_mode TEXT NOT NULL DEFAULT 'NORMAL';
         ALTER TABLE room_read_receipts ADD COLUMN IF NOT EXISTS last_delivered_at BIGINT NOT NULL DEFAULT 0;
+        ALTER TABLE moments ADD COLUMN IF NOT EXISTS bg_color TEXT;
+        ALTER TABLE moments ADD COLUMN IF NOT EXISTS duration_sec INTEGER;
+        ALTER TABLE moments ADD COLUMN IF NOT EXISTS reposted_from_user_id TEXT;
+        ALTER TABLE moments ADD COLUMN IF NOT EXISTS reposted_from_name TEXT;
+        ALTER TABLE moments ADD COLUMN IF NOT EXISTS reposted_from_username TEXT;
 
         CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users(username_lower);
         CREATE INDEX IF NOT EXISTS idx_friendships_user_a ON friendships(user_a_id, status);
@@ -515,6 +535,8 @@ export async function initDb(): Promise<void> {
         CREATE INDEX IF NOT EXISTS idx_moments_expiry ON moments(expires_at);
         CREATE INDEX IF NOT EXISTS idx_moments_owner_expiry ON moments(user_id, expires_at);
         CREATE INDEX IF NOT EXISTS idx_moment_reactions_moment ON moment_reactions(moment_id);
+        CREATE INDEX IF NOT EXISTS idx_moment_views_moment ON moment_views(moment_id, viewed_at);
+        CREATE INDEX IF NOT EXISTS idx_moment_views_user ON moment_views(user_id);
         CREATE INDEX IF NOT EXISTS idx_view_once_media_expiry ON view_once_media(expires_at);
         CREATE INDEX IF NOT EXISTS idx_view_once_recipients_user ON view_once_media_recipients(user_id, viewed_at);
         CREATE INDEX IF NOT EXISTS idx_scheduled_messages_due ON scheduled_messages(status, send_at);
@@ -648,10 +670,15 @@ export async function initDb(): Promise<void> {
         id TEXT PRIMARY KEY,
         user_id TEXT NOT NULL,
         text TEXT NOT NULL DEFAULT '',
+        bg_color TEXT,
         media_content BLOB,
         media_mime TEXT,
         media_name TEXT,
+        duration_sec INTEGER,
         audience TEXT NOT NULL DEFAULT 'FRIENDS',
+        reposted_from_user_id TEXT,
+        reposted_from_name TEXT,
+        reposted_from_username TEXT,
         created_at BIGINT NOT NULL,
         expires_at BIGINT NOT NULL,
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -662,6 +689,15 @@ export async function initDb(): Promise<void> {
         user_id TEXT NOT NULL,
         emoji TEXT NOT NULL,
         created_at BIGINT NOT NULL,
+        PRIMARY KEY (moment_id, user_id),
+        FOREIGN KEY (moment_id) REFERENCES moments(id) ON DELETE CASCADE,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS moment_views (
+        moment_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        viewed_at BIGINT NOT NULL,
         PRIMARY KEY (moment_id, user_id),
         FOREIGN KEY (moment_id) REFERENCES moments(id) ON DELETE CASCADE,
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -879,6 +915,8 @@ export async function initDb(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_moments_expiry ON moments(expires_at);
       CREATE INDEX IF NOT EXISTS idx_moments_owner_expiry ON moments(user_id, expires_at);
       CREATE INDEX IF NOT EXISTS idx_moment_reactions_moment ON moment_reactions(moment_id);
+      CREATE INDEX IF NOT EXISTS idx_moment_views_moment ON moment_views(moment_id, viewed_at);
+      CREATE INDEX IF NOT EXISTS idx_moment_views_user ON moment_views(user_id);
       CREATE INDEX IF NOT EXISTS idx_view_once_media_expiry ON view_once_media(expires_at);
       CREATE INDEX IF NOT EXISTS idx_view_once_recipients_user ON view_once_media_recipients(user_id, viewed_at);
       CREATE INDEX IF NOT EXISTS idx_scheduled_messages_due ON scheduled_messages(status, send_at);
@@ -994,6 +1032,23 @@ export async function initDb(): Promise<void> {
       sqliteDb.exec("ALTER TABLE messages ADD COLUMN notification_mode TEXT NOT NULL DEFAULT 'NORMAL'");
     }
     sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_messages_expires ON messages(expires_at)');
+
+    const momentCols = sqliteDb.prepare("PRAGMA table_info('moments')").all() as Array<{ name: string }>;
+    if (!momentCols.some((c) => c.name === 'bg_color')) {
+      sqliteDb.exec('ALTER TABLE moments ADD COLUMN bg_color TEXT');
+    }
+    if (!momentCols.some((c) => c.name === 'duration_sec')) {
+      sqliteDb.exec('ALTER TABLE moments ADD COLUMN duration_sec INTEGER');
+    }
+    if (!momentCols.some((c) => c.name === 'reposted_from_user_id')) {
+      sqliteDb.exec('ALTER TABLE moments ADD COLUMN reposted_from_user_id TEXT');
+    }
+    if (!momentCols.some((c) => c.name === 'reposted_from_name')) {
+      sqliteDb.exec('ALTER TABLE moments ADD COLUMN reposted_from_name TEXT');
+    }
+    if (!momentCols.some((c) => c.name === 'reposted_from_username')) {
+      sqliteDb.exec('ALTER TABLE moments ADD COLUMN reposted_from_username TEXT');
+    }
   })();
   return initPromise;
 }
@@ -1913,13 +1968,38 @@ export async function updateCloseFriends(userId: string, friendIds: string[]): P
   });
 }
 
+export const ALLOWED_MOMENT_MEDIA_MIMES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'video/mp4',
+  'video/webm',
+  'video/quicktime',
+]);
+
+function normalizeBgColor(raw?: string): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim().toLowerCase();
+  return /^[a-z0-9_-]{1,24}$/.test(trimmed) ? trimmed : undefined;
+}
+
 export async function createMoment(params: {
   userId: string;
   text: string;
+  bgColor?: string;
   audience: MomentAudience;
-  media?: { content: Buffer; mimeType: string; name: string };
+  media?: { content: Buffer; mimeType: string; name: string; durationSec?: number };
 }): Promise<Moment | null> {
   const text = params.text.trim();
+  const bgColor = normalizeBgColor(params.bgColor);
+  const safeDuration =
+    typeof params.media?.durationSec === 'number' &&
+    Number.isFinite(params.media.durationSec) &&
+    params.media.durationSec > 0
+      ? Math.min(35, Math.max(1, Math.round(params.media.durationSec)))
+      : undefined;
+
   if (
     text.length > 500 ||
     (!text && !params.media) ||
@@ -1927,7 +2007,7 @@ export async function createMoment(params: {
     (params.media &&
       (params.media.content.length === 0 ||
         params.media.content.length > 10 * 1024 * 1024 ||
-        !['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(params.media.mimeType)))
+        !ALLOWED_MOMENT_MEDIA_MIMES.has(params.media.mimeType)))
   ) {
     return null;
   }
@@ -1963,15 +2043,17 @@ export async function createMoment(params: {
     }
     await exec.run(
       `INSERT INTO moments
-       (id, user_id, text, media_content, media_mime, media_name, audience, created_at, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (id, user_id, text, bg_color, media_content, media_mime, media_name, duration_sec, audience, created_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         params.userId,
         text,
+        bgColor || null,
         params.media?.content || null,
         params.media?.mimeType || null,
         params.media?.name || null,
+        safeDuration ?? null,
         params.audience,
         now,
         expiresAt,
@@ -1988,13 +2070,17 @@ export async function createMoment(params: {
       username: userRow?.username || undefined,
       avatarUrl: userRow?.avatar_url || undefined,
       text,
+      bgColor,
       mediaUrl: params.media ? `/api/moments/${encodeURIComponent(id)}/media` : undefined,
       mediaType: params.media?.mimeType || undefined,
       mediaName: params.media?.name || undefined,
+      durationSec: safeDuration,
       audience: params.audience,
       createdAt: now,
       expiresAt,
       reactions: {},
+      viewedByMe: true,
+      viewCount: 0,
     };
   });
 }
@@ -2004,9 +2090,13 @@ export async function listMoments(userId: string, now = Date.now()): Promise<Mom
   const exec = getDefaultExecutor();
   const rows = await exec.all<any>(
     `SELECT m.id, m.user_id, u.name AS user_name, u.username, u.avatar_url,
-            m.text, m.media_mime, m.media_name, m.audience, m.created_at, m.expires_at,
+            m.text, m.bg_color, m.media_mime, m.media_name, m.duration_sec,
+            m.audience, m.reposted_from_user_id, m.reposted_from_name, m.reposted_from_username,
+            m.created_at, m.expires_at,
             (SELECT emoji FROM moment_reactions mr
-             WHERE mr.moment_id = m.id AND mr.user_id = ? LIMIT 1) AS my_reaction
+             WHERE mr.moment_id = m.id AND mr.user_id = ? LIMIT 1) AS my_reaction,
+            (SELECT 1 FROM moment_views mv
+             WHERE mv.moment_id = m.id AND mv.user_id = ? LIMIT 1) AS viewed_by_me
      FROM moments m
      INNER JOIN users u ON u.id = m.user_id
      WHERE m.expires_at > ?
@@ -2028,7 +2118,7 @@ export async function listMoments(userId: string, now = Date.now()): Promise<Mom
        )
      ORDER BY m.created_at DESC
      LIMIT 200`,
-    [userId, now, userId, userId, userId, userId]
+    [userId, userId, now, userId, userId, userId, userId]
   );
   if (rows.length === 0) return [];
 
@@ -2044,22 +2134,49 @@ export async function listMoments(userId: string, now = Date.now()): Promise<Mom
     current[row.emoji] = (current[row.emoji] || 0) + 1;
     reactions.set(row.moment_id, current);
   }
-  return rows.map((row) => ({
-    id: row.id,
-    userId: row.user_id,
-    userName: row.user_name || '',
-    username: row.username || undefined,
-    avatarUrl: row.avatar_url || undefined,
-    text: row.text || '',
-    mediaUrl: row.media_mime ? `/api/moments/${encodeURIComponent(row.id)}/media` : undefined,
-    mediaType: row.media_mime || undefined,
-    mediaName: row.media_name || undefined,
-    audience: row.audience === 'CLOSE_FRIENDS' ? 'CLOSE_FRIENDS' : 'FRIENDS',
-    createdAt: Number(row.created_at),
-    expiresAt: Number(row.expires_at),
-    reactions: reactions.get(row.id) || {},
-    myReaction: row.my_reaction || undefined,
-  }));
+
+  const ownedMomentIds = rows.filter((row) => row.user_id === userId).map((row) => row.id);
+  const viewCounts = new Map<string, number>();
+  if (ownedMomentIds.length > 0) {
+    const ownedPlaceholders = ownedMomentIds.map(() => '?').join(', ');
+    const countRows = await exec.all<{ moment_id: string; cnt: number | string }>(
+      `SELECT moment_id, COUNT(*) AS cnt
+       FROM moment_views
+       WHERE moment_id IN (${ownedPlaceholders}) AND user_id != ?
+       GROUP BY moment_id`,
+      [...ownedMomentIds, userId]
+    );
+    for (const row of countRows) {
+      viewCounts.set(row.moment_id, Number(row.cnt || 0));
+    }
+  }
+
+  return rows.map((row) => {
+    const isOwner = row.user_id === userId;
+    return {
+      id: row.id,
+      userId: row.user_id,
+      userName: row.user_name || '',
+      username: row.username || undefined,
+      avatarUrl: row.avatar_url || undefined,
+      text: row.text || '',
+      bgColor: row.bg_color || undefined,
+      mediaUrl: row.media_mime ? `/api/moments/${encodeURIComponent(row.id)}/media` : undefined,
+      mediaType: row.media_mime || undefined,
+      mediaName: row.media_name || undefined,
+      durationSec: row.duration_sec !== null && row.duration_sec !== undefined ? Number(row.duration_sec) : undefined,
+      audience: row.audience === 'CLOSE_FRIENDS' ? 'CLOSE_FRIENDS' : 'FRIENDS',
+      createdAt: Number(row.created_at),
+      expiresAt: Number(row.expires_at),
+      reactions: reactions.get(row.id) || {},
+      myReaction: row.my_reaction || undefined,
+      viewedByMe: isOwner ? true : Boolean(row.viewed_by_me),
+      viewCount: isOwner ? viewCounts.get(row.id) || 0 : undefined,
+      repostedFromUserId: row.reposted_from_user_id || undefined,
+      repostedFromName: row.reposted_from_name || undefined,
+      repostedFromUsername: row.reposted_from_username || undefined,
+    };
+  });
 }
 
 export async function countActiveMoments(userId: string, now = Date.now()): Promise<number> {
@@ -2165,6 +2282,190 @@ export async function toggleMomentReaction(
       );
     }
     return true;
+  });
+}
+
+export async function recordMomentView(
+  momentId: string,
+  viewerUserId: string
+): Promise<{ recorded: boolean; ownerId?: string }> {
+  await initDb();
+  const now = Date.now();
+  return withTransaction(async (exec) => {
+    const moment = await exec.get<{ id: string; user_id: string }>(
+      'SELECT id, user_id FROM moments WHERE id = ? AND expires_at > ?',
+      [momentId, now]
+    );
+    if (!moment || !(await canViewMoment(exec, momentId, viewerUserId, now))) {
+      return { recorded: false };
+    }
+    if (moment.user_id === viewerUserId) {
+      return { recorded: false, ownerId: moment.user_id };
+    }
+    const res = await exec.run(
+      `INSERT INTO moment_views (moment_id, user_id, viewed_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT (moment_id, user_id) DO NOTHING`,
+      [momentId, viewerUserId, now]
+    );
+    return { recorded: res.changes > 0, ownerId: moment.user_id };
+  });
+}
+
+export async function listMomentViewers(
+  momentId: string,
+  ownerUserId: string
+): Promise<MomentViewer[] | null> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const now = Date.now();
+  const moment = await exec.get<{ id: string; user_id: string }>(
+    'SELECT id, user_id FROM moments WHERE id = ? AND expires_at > ?',
+    [momentId, now]
+  );
+  if (!moment || moment.user_id !== ownerUserId) {
+    return null;
+  }
+  const rows = await exec.all<{
+    user_id: string;
+    name: string;
+    username: string | null;
+    avatar_url: string | null;
+    viewed_at: number;
+    reaction: string | null;
+  }>(
+    `SELECT mv.user_id, u.name, u.username, u.avatar_url, mv.viewed_at,
+            mr.emoji AS reaction
+     FROM moment_views mv
+     INNER JOIN users u ON u.id = mv.user_id
+     LEFT JOIN moment_reactions mr
+       ON mr.moment_id = mv.moment_id AND mr.user_id = mv.user_id
+     WHERE mv.moment_id = ? AND mv.user_id != ?
+     ORDER BY mv.viewed_at DESC`,
+    [momentId, ownerUserId]
+  );
+  return rows.map((row) => ({
+    userId: row.user_id,
+    userName: row.name || '',
+    username: row.username || undefined,
+    avatarUrl: row.avatar_url || undefined,
+    viewedAt: Number(row.viewed_at),
+    reaction: row.reaction || undefined,
+  }));
+}
+
+export async function repostMoment(params: {
+  momentId: string;
+  userId: string;
+  audience: MomentAudience;
+  note?: string;
+}): Promise<Moment | null> {
+  if (!MOMENT_AUDIENCES.has(params.audience)) return null;
+  const now = Date.now();
+  const expiresAt = now + 24 * 60 * 60 * 1000;
+  const newId = crypto.randomUUID();
+  return withTransaction(async (exec) => {
+    const userSql = pgPool
+      ? 'SELECT is_anonymous, name, username, avatar_url FROM users WHERE id = ? FOR UPDATE'
+      : 'SELECT is_anonymous, name, username, avatar_url FROM users WHERE id = ?';
+    const actor = await exec.get<{
+      is_anonymous: number;
+      name: string;
+      username: string | null;
+      avatar_url: string | null;
+    }>(userSql, [params.userId]);
+    if (!actor || actor.is_anonymous) return null;
+
+    const activeCount = await exec.get<{ count: number | string }>(
+      'SELECT COUNT(*) AS count FROM moments WHERE user_id = ? AND expires_at > ?',
+      [params.userId, now]
+    );
+    if (Number(activeCount?.count || 0) >= MAX_ACTIVE_MOMENTS) return null;
+
+    if (params.audience === 'CLOSE_FRIENDS') {
+      const closeFriend = await exec.get(
+        `SELECT 1 FROM close_friends cf
+         INNER JOIN friendships f
+           ON f.status = 'ACCEPTED'
+           AND ((f.user_a_id = cf.user_id AND f.user_b_id = cf.friend_id)
+             OR (f.user_a_id = cf.friend_id AND f.user_b_id = cf.user_id))
+         WHERE cf.user_id = ? LIMIT 1`,
+        [params.userId]
+      );
+      if (!closeFriend) return null;
+    }
+
+    if (!(await canViewMoment(exec, params.momentId, params.userId, now))) {
+      return null;
+    }
+
+    const orig = await exec.get<any>(
+      `SELECT m.id, m.user_id, m.text, m.bg_color, m.media_content, m.media_mime, m.media_name, m.duration_sec,
+              m.reposted_from_user_id, m.reposted_from_name, m.reposted_from_username,
+              u.name AS owner_name, u.username AS owner_username
+       FROM moments m
+       INNER JOIN users u ON u.id = m.user_id
+       WHERE m.id = ? AND m.expires_at > ?`,
+      [params.momentId, now]
+    );
+    if (!orig) return null;
+
+    const noteText = typeof params.note === 'string' ? params.note.trim().slice(0, 500) : '';
+    const finalText = (noteText || orig.text || '').slice(0, 500);
+    const fromUserId = orig.reposted_from_user_id || orig.user_id;
+    const fromName = orig.reposted_from_name || orig.owner_name || '';
+    const fromUsername = orig.reposted_from_username || orig.owner_username || undefined;
+    const mediaBuffer = orig.media_content
+      ? Buffer.isBuffer(orig.media_content)
+        ? orig.media_content
+        : Buffer.from(orig.media_content)
+      : null;
+
+    await exec.run(
+      `INSERT INTO moments
+       (id, user_id, text, bg_color, media_content, media_mime, media_name, duration_sec, audience,
+        reposted_from_user_id, reposted_from_name, reposted_from_username, created_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        newId,
+        params.userId,
+        finalText,
+        orig.bg_color || null,
+        mediaBuffer,
+        orig.media_mime || null,
+        orig.media_name || null,
+        orig.duration_sec ?? null,
+        params.audience,
+        fromUserId,
+        fromName,
+        fromUsername || null,
+        now,
+        expiresAt,
+      ]
+    );
+
+    return {
+      id: newId,
+      userId: params.userId,
+      userName: actor.name || '',
+      username: actor.username || undefined,
+      avatarUrl: actor.avatar_url || undefined,
+      text: finalText,
+      bgColor: orig.bg_color || undefined,
+      mediaUrl: orig.media_mime ? `/api/moments/${encodeURIComponent(newId)}/media` : undefined,
+      mediaType: orig.media_mime || undefined,
+      mediaName: orig.media_name || undefined,
+      durationSec: orig.duration_sec !== null && orig.duration_sec !== undefined ? Number(orig.duration_sec) : undefined,
+      audience: params.audience,
+      createdAt: now,
+      expiresAt,
+      reactions: {},
+      viewedByMe: true,
+      viewCount: 0,
+      repostedFromUserId: fromUserId,
+      repostedFromName: fromName || undefined,
+      repostedFromUsername: fromUsername || undefined,
+    };
   });
 }
 
