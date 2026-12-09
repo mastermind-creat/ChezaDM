@@ -209,7 +209,7 @@ export default function SettingsScreen() {
   // ── Render helpers ───────────────────────────────────────────────────────
   function renderHeader() {
     return (
-      <View style={styles.header}>
+      <View style={[styles.header, { borderBottomColor: theme.border }]}>
         <TouchableOpacity onPress={() => router.back()} hitSlop={8} style={styles.headerBack}>
           <ChevronLeft size={24} color={theme.text} />
         </TouchableOpacity>
@@ -573,21 +573,23 @@ export default function SettingsScreen() {
         {/* Fix 2B — Live preview strip */}
         <View
           style={{
-            backgroundColor: '#0B111E',
+            backgroundColor: theme.bg,
             borderRadius: 16,
             padding: 14,
             marginBottom: 16,
+            borderWidth: 1,
+            borderColor: theme.border,
           }}
         >
           <View style={{ flexDirection: 'row', gap: 8, marginBottom: 8 }}>
             <View
               style={{
-                backgroundColor: '#131C2E',
+                backgroundColor: theme.card,
                 borderRadius: 12,
                 padding: 10,
               }}
             >
-              <Text style={{ color: '#ffffff', fontSize: 13 }}>Hey! 👋</Text>
+              <Text style={{ color: theme.text, fontSize: 13 }}>Hey! 👋</Text>
             </View>
             <View
               style={{
@@ -600,7 +602,7 @@ export default function SettingsScreen() {
             </View>
           </View>
           <Text
-            style={{ color: '#64748B', fontSize: 11, textAlign: 'center' }}
+            style={{ color: theme.muted, fontSize: 11, textAlign: 'center' }}
           >
             {accent.label} · {theme.label}
           </Text>
@@ -676,7 +678,7 @@ export default function SettingsScreen() {
                   alignItems: 'center',
                   justifyContent: 'center',
                   borderWidth: isSelected ? 2 : 1,
-                  borderColor: isSelected ? opt.hex : '#1B273E',
+                  borderColor: isSelected ? opt.hex : theme.border,
                 }}
               >
                 {/* Color circle with optional check icon */}
@@ -731,7 +733,7 @@ export default function SettingsScreen() {
                   borderRadius: 12,
                   overflow: 'hidden',
                   borderWidth: isSelected ? 2 : 1,
-                  borderColor: isSelected ? accent.hex : '#1B273E',
+                  borderColor: isSelected ? accent.hex : theme.border,
                 }}
               >
                 {/* Two-tone preview */}
@@ -855,7 +857,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 12,
     borderBottomWidth: 1,
-    borderBottomColor: '#1B273E',
   },
   headerBack: {
     width: 40,
