@@ -49,6 +49,7 @@ import { generateShortID } from '@shared/utils/id';
 import { useAuth } from '../../context/AuthContext';
 import { useWS, useSendWS } from '../../hooks/useWS';
 import { send } from '../../services/wsClient';
+import { useTheme } from '../../context/ThemeContext';
 
 // ---------------------------------------------------------------------------
 // WS payload types
@@ -158,8 +159,6 @@ function buildListItems(msgs: Message[]): ListItem[] {
   }
 
   // Reverse so newest is at index 0 for inverted FlatList.
-  // Separators should appear above the first message of their day in UI,
-  // which means below in the reversed array — so after reversing they end up correctly positioned.
   return items.reverse();
 }
 
@@ -186,6 +185,7 @@ export default function RoomScreen() {
   const insets = useSafeAreaInsets();
   const { user, token } = useAuth();
   const sendWS = useSendWS();
+  const { theme, accent } = useTheme();
 
   // Core state
   const [room, setRoom] = useState<Room | null>(null);
@@ -426,7 +426,7 @@ export default function RoomScreen() {
 
   function renderBubbleBody(message: Message, isOwn: boolean) {
     if (message.isDeleted) {
-      return <Text style={styles.deletedText}>This message was deleted.</Text>;
+      return <Text style={[styles.deletedText, { color: theme.muted }]}>This message was deleted.</Text>;
     }
 
     switch (message.type) {
@@ -446,8 +446,8 @@ export default function RoomScreen() {
       case MessageType.AUDIO:
         return (
           <View style={styles.fileRow}>
-            <Mic color="#94a3b8" size={18} />
-            <Text style={[styles.messageText, isOwn ? styles.ownText : styles.otherText, { marginLeft: 6 }]}>
+            <Mic color={theme.muted} size={18} />
+            <Text style={[styles.messageText, isOwn ? styles.ownText : null, !isOwn ? { color: theme.text } : null, { marginLeft: 6 }]}>
               Voice message{message.meta?.file?.size ? `  ${formatBytes(message.meta.file.size)}` : ''}
             </Text>
           </View>
@@ -455,8 +455,8 @@ export default function RoomScreen() {
       case MessageType.FILE:
         return (
           <View style={styles.fileRow}>
-            <FileText color="#94a3b8" size={18} />
-            <Text style={[styles.messageText, isOwn ? styles.ownText : styles.otherText, { marginLeft: 6 }]} numberOfLines={1}>
+            <FileText color={theme.muted} size={18} />
+            <Text style={[styles.messageText, isOwn ? styles.ownText : null, !isOwn ? { color: theme.text } : null, { marginLeft: 6 }]} numberOfLines={1}>
               {message.meta?.file?.name ?? 'File'}
               {message.meta?.file?.size ? `  ${formatBytes(message.meta.file.size)}` : ''}
             </Text>
@@ -476,10 +476,10 @@ export default function RoomScreen() {
         return (
           <View style={styles.fileRow}>
             {isVideo
-              ? <Video color="#94a3b8" size={18} />
-              : <Phone color="#94a3b8" size={18} />
+              ? <Video color={theme.muted} size={18} />
+              : <Phone color={theme.muted} size={18} />
             }
-            <Text style={[styles.messageText, isOwn ? styles.ownText : styles.otherText, { marginLeft: 6 }]}>
+            <Text style={[styles.messageText, isOwn ? styles.ownText : null, !isOwn ? { color: theme.text } : null, { marginLeft: 6 }]}>
               {summary}
             </Text>
           </View>
@@ -490,15 +490,15 @@ export default function RoomScreen() {
         if (isSpoilerHidden) {
           return (
             <TouchableOpacity onPress={() => handleRevealSpoiler(message.id)} activeOpacity={0.7}>
-              <Text style={[styles.messageText, isOwn ? styles.ownText : styles.otherText, { opacity: 0.05 }]}>
+              <Text style={[styles.messageText, isOwn ? styles.ownText : null, !isOwn ? { color: theme.text } : null, { opacity: 0.05 }]}>
                 {message.content}
               </Text>
-              <Text style={styles.spoilerLabel}>🔒 Tap to reveal</Text>
+              <Text style={[styles.spoilerLabel, { color: theme.muted }]}>🔒 Tap to reveal</Text>
             </TouchableOpacity>
           );
         }
         return (
-          <Text style={[styles.messageText, isOwn ? styles.ownText : styles.otherText]}>
+          <Text style={[styles.messageText, isOwn ? styles.ownText : null, !isOwn ? { color: theme.text } : null]}>
             {message.content}
             {message.isEdited ? <Text style={styles.editedSuffix}> (edited)</Text> : null}
           </Text>
@@ -514,12 +514,11 @@ export default function RoomScreen() {
       case MessageType.SOUNDBOARD:
       case MessageType.STICKER:
       case MessageType.SYSTEM: {
-        // TODO: implement interactive widget for each type
         const label = message.type as string;
         return (
-          <View style={styles.widgetCard}>
-            <Text style={styles.widgetType}>{label}</Text>
-            <Text style={[styles.messageText, isOwn ? styles.ownText : styles.otherText]} numberOfLines={3}>
+          <View style={[styles.widgetCard, { borderColor: theme.border }]}>
+            <Text style={[styles.widgetType, { color: theme.muted }]}>{label}</Text>
+            <Text style={[styles.messageText, isOwn ? styles.ownText : null, !isOwn ? { color: theme.text } : null]} numberOfLines={3}>
               {message.content.slice(0, 80)}
             </Text>
           </View>
@@ -527,7 +526,7 @@ export default function RoomScreen() {
       }
       default:
         return (
-          <Text style={[styles.messageText, isOwn ? styles.ownText : styles.otherText]}>
+          <Text style={[styles.messageText, isOwn ? styles.ownText : null, !isOwn ? { color: theme.text } : null]}>
             {message.content}
           </Text>
         );
@@ -538,9 +537,9 @@ export default function RoomScreen() {
     if (listItem.kind === 'separator') {
       return (
         <View style={styles.separatorRow} key={listItem.key}>
-          <View style={styles.separatorLine} />
-          <Text style={styles.separatorLabel}>{listItem.label}</Text>
-          <View style={styles.separatorLine} />
+          <View style={[styles.separatorLine, { backgroundColor: theme.border }]} />
+          <Text style={[styles.separatorLabel, { color: theme.muted }]}>{listItem.label}</Text>
+          <View style={[styles.separatorLine, { backgroundColor: theme.border }]} />
         </View>
       );
     }
@@ -565,7 +564,7 @@ export default function RoomScreen() {
               <View style={[styles.miniAvatar, { backgroundColor: avatarColor(message.senderName) }]}>
                 <Text style={styles.miniAvatarText}>{getInitials(message.senderName)}</Text>
               </View>
-              <Text style={styles.senderName}>
+              <Text style={[styles.senderName, { color: theme.muted }]}>
                 @{message.senderUsername ?? message.senderName}
               </Text>
             </View>
@@ -575,7 +574,7 @@ export default function RoomScreen() {
           {replyMessage && (
             <View style={[styles.replyBox, isOwn ? styles.ownReplyBox : styles.otherReplyBox]}>
               <Text style={styles.replyBoxSender}>{replyMessage.senderName}</Text>
-              <Text style={styles.replyText} numberOfLines={1}>
+              <Text style={[styles.replyText, { color: theme.muted }]} numberOfLines={1}>
                 {replyMessage.content.slice(0, 60)}
               </Text>
             </View>
@@ -584,7 +583,8 @@ export default function RoomScreen() {
           {/* Bubble */}
           <View style={[
             styles.bubble,
-            isOwn ? styles.ownBubble : styles.otherBubble,
+            isOwn ? styles.ownBubble : null,
+            !isOwn ? { backgroundColor: theme.card } : null,
             isGroupFirst && !isOwn ? styles.groupFirstOther : null,
             isGroupFirst && isOwn ? styles.groupFirstOwn : null,
             isGroupLast && !isOwn ? styles.groupLastOther : null,
@@ -595,7 +595,7 @@ export default function RoomScreen() {
 
           {/* Timestamp row */}
           <View style={[styles.timestampRow, isOwn ? styles.ownTimestampRow : styles.otherTimestampRow]}>
-            <Text style={styles.msgTimestamp}>
+            <Text style={[styles.msgTimestamp, { color: theme.muted }]}>
               {formatRelativeDay(message.timestamp) !== 'today'
                 ? `${formatRelativeDay(message.timestamp)} · `
                 : ''}
@@ -615,13 +615,13 @@ export default function RoomScreen() {
                 users.length > 0 ? (
                   <TouchableOpacity
                     key={emoji}
-                    style={styles.reactionPill}
+                    style={[styles.reactionPill, { backgroundColor: theme.border }]}
                     onPress={() => send({ type: 'REACTION', messageId: message.id, emoji })}
                     onLongPress={() => send({ type: 'REACTION', messageId: message.id, emoji })}
                     activeOpacity={0.7}
                   >
                     <Text style={styles.reactionEmoji}>{emoji}</Text>
-                    <Text style={styles.reactionCount}>{users.length}</Text>
+                    <Text style={[styles.reactionCount, { color: theme.muted }]}>{users.length}</Text>
                   </TouchableOpacity>
                 ) : null
               )}
@@ -642,30 +642,30 @@ export default function RoomScreen() {
 
   return (
     <KeyboardAvoidingView
-      style={[styles.screen, { paddingBottom: insets.bottom }]}
+      style={[styles.screen, { paddingBottom: insets.bottom, backgroundColor: theme.bg }]}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       keyboardVerticalOffset={insets.top}
     >
       {/* ------------------------------------------------------------------ */}
       {/* Header */}
       {/* ------------------------------------------------------------------ */}
-      <View style={[styles.header, { paddingTop: insets.top + 4 }]}>
+      <View style={[styles.header, { paddingTop: insets.top + 4, backgroundColor: theme.card, borderBottomColor: theme.border }]}>
         <TouchableOpacity onPress={() => router.back()} hitSlop={8} style={styles.backBtn}>
-          <ChevronLeft color="#ffffff" size={24} />
+          <ChevronLeft color={theme.text} size={24} />
         </TouchableOpacity>
 
         {searchMode ? (
-          <View style={styles.searchInputWrapper}>
+          <View style={[styles.searchInputWrapper, { backgroundColor: theme.card }]}>
             <TextInput
-              style={styles.searchInput}
+              style={[styles.searchInput, { color: theme.text }]}
               value={searchQuery}
               onChangeText={setSearchQuery}
               placeholder="Search messages…"
-              placeholderTextColor="#64748B"
+              placeholderTextColor={theme.muted}
               autoFocus
             />
             <TouchableOpacity onPress={() => { setSearchMode(false); setSearchQuery(''); }} hitSlop={8}>
-              <XIcon color="#94a3b8" size={18} />
+              <XIcon color={theme.muted} size={18} />
             </TouchableOpacity>
           </View>
         ) : (
@@ -686,7 +686,7 @@ export default function RoomScreen() {
                   </View>
                 )}
                 <View style={styles.headerTextBlock}>
-                  <Text style={styles.headerName} numberOfLines={1}>
+                  <Text style={[styles.headerName, { color: theme.text }]} numberOfLines={1}>
                     @{room?.directParticipant?.username ?? room?.directParticipant?.name ?? room?.name ?? '…'}
                   </Text>
                   {room?.directParticipant?.isOnline ? (
@@ -695,7 +695,7 @@ export default function RoomScreen() {
                       <Text style={styles.onlineText}>Online</Text>
                     </View>
                   ) : (
-                    <Text style={styles.subtitleText} numberOfLines={1}>
+                    <Text style={[styles.subtitleText, { color: theme.muted }]} numberOfLines={1}>
                       {formatLastSeen(room?.directParticipant?.lastSeen)}
                     </Text>
                   )}
@@ -709,8 +709,8 @@ export default function RoomScreen() {
                   </Text>
                 </View>
                 <View style={styles.headerTextBlock}>
-                  <Text style={styles.headerName} numberOfLines={1}>{room?.name ?? '…'}</Text>
-                  <Text style={styles.subtitleText} numberOfLines={1}>
+                  <Text style={[styles.headerName, { color: theme.text }]} numberOfLines={1}>{room?.name ?? '…'}</Text>
+                  <Text style={[styles.subtitleText, { color: theme.muted }]} numberOfLines={1}>
                     {room ? `${room.memberCount ?? 0} members · ${room.onlineCount ?? 0} online` : ''}
                   </Text>
                 </View>
@@ -725,21 +725,21 @@ export default function RoomScreen() {
             hitSlop={8}
             style={styles.headerIconBtn}
           >
-            <Video color="#94a3b8" size={20} />
+            <Video color={theme.muted} size={20} />
           </TouchableOpacity>
           <TouchableOpacity
             onPress={() => Alert.alert('Phone call', 'Coming in Phase 4')}
             hitSlop={8}
             style={styles.headerIconBtn}
           >
-            <Phone color="#94a3b8" size={20} />
+            <Phone color={theme.muted} size={20} />
           </TouchableOpacity>
           <TouchableOpacity
             onPress={() => setShowKebabMenu(true)}
             hitSlop={8}
             style={styles.headerIconBtn}
           >
-            <MoreVertical color="#94a3b8" size={20} />
+            <MoreVertical color={theme.muted} size={20} />
           </TouchableOpacity>
         </View>
       </View>
@@ -785,7 +785,7 @@ export default function RoomScreen() {
       {/* ------------------------------------------------------------------ */}
       {typingLabel ? (
         <View style={styles.typingRow}>
-          <Text style={styles.typingText}>
+          <Text style={[styles.typingText, { color: theme.muted }]}>
             {'·'.repeat(dotCount)} {typingLabel}
           </Text>
         </View>
@@ -795,12 +795,12 @@ export default function RoomScreen() {
       {/* Edit bar */}
       {/* ------------------------------------------------------------------ */}
       {editingMessage && (
-        <View style={styles.contextBar}>
+        <View style={[styles.contextBar, { backgroundColor: theme.card, borderTopColor: theme.border }]}>
           <View style={styles.contextBarAccent} />
           <View style={styles.contextBarContent}>
             <Pencil color="#10B981" size={14} />
             <Text style={styles.contextBarTitle}>  Editing message</Text>
-            <Text style={styles.contextBarText} numberOfLines={1}>
+            <Text style={[styles.contextBarText, { color: theme.muted }]} numberOfLines={1}>
               {editingMessage.content.slice(0, 60)}
             </Text>
           </View>
@@ -808,7 +808,7 @@ export default function RoomScreen() {
             onPress={() => { setEditingMessage(null); setInputText(''); }}
             hitSlop={8}
           >
-            <XIcon color="#94a3b8" size={18} />
+            <XIcon color={theme.muted} size={18} />
           </TouchableOpacity>
         </View>
       )}
@@ -817,17 +817,17 @@ export default function RoomScreen() {
       {/* Reply bar */}
       {/* ------------------------------------------------------------------ */}
       {replyingTo && !editingMessage && (
-        <View style={styles.contextBar}>
+        <View style={[styles.contextBar, { backgroundColor: theme.card, borderTopColor: theme.border }]}>
           <View style={styles.contextBarAccent} />
           <View style={styles.contextBarContent}>
             <Reply color="#10B981" size={14} />
             <Text style={styles.contextBarTitle}>  {replyingTo.senderName}</Text>
-            <Text style={styles.contextBarText} numberOfLines={1}>
+            <Text style={[styles.contextBarText, { color: theme.muted }]} numberOfLines={1}>
               {replyingTo.content.slice(0, 60)}
             </Text>
           </View>
           <TouchableOpacity onPress={() => setReplyingTo(null)} hitSlop={8}>
-            <XIcon color="#94a3b8" size={18} />
+            <XIcon color={theme.muted} size={18} />
           </TouchableOpacity>
         </View>
       )}
@@ -836,7 +836,7 @@ export default function RoomScreen() {
       {/* Emoji picker */}
       {/* ------------------------------------------------------------------ */}
       {showEmojiPicker && (
-        <View style={styles.emojiPickerContainer}>
+        <View style={[styles.emojiPickerContainer, { backgroundColor: theme.card, borderTopColor: theme.border }]}>
           <FlatList
             data={EMOJI_GRID}
             numColumns={8}
@@ -860,36 +860,36 @@ export default function RoomScreen() {
       {/* ------------------------------------------------------------------ */}
       {/* Input bar */}
       {/* ------------------------------------------------------------------ */}
-      <View style={styles.inputBar}>
+      <View style={[styles.inputBar, { backgroundColor: theme.card, borderTopColor: theme.border }]}>
         <View style={styles.inputLeftIcons}>
           <TouchableOpacity
             onPress={() => Alert.alert('Attachments', 'Media upload coming in Phase 4')}
             hitSlop={6}
             style={styles.inputIconBtn}
           >
-            <Paperclip color="#94a3b8" size={20} />
+            <Paperclip color={theme.muted} size={20} />
           </TouchableOpacity>
           <TouchableOpacity
             onPress={() => setShowEmojiPicker((v) => !v)}
             hitSlop={6}
             style={styles.inputIconBtn}
           >
-            <Smile color={showEmojiPicker ? '#10B981' : '#94a3b8'} size={20} />
+            <Smile color={showEmojiPicker ? '#10B981' : theme.muted} size={20} />
           </TouchableOpacity>
           <TouchableOpacity
             onPress={() => Alert.alert('GIF', 'GIF picker coming in Phase 4')}
             hitSlop={6}
             style={styles.inputIconBtn}
           >
-            <Film color="#94a3b8" size={20} />
+            <Film color={theme.muted} size={20} />
           </TouchableOpacity>
         </View>
         <TextInput
-          style={styles.input}
+          style={[styles.input, { color: theme.text, backgroundColor: theme.card }]}
           value={inputText}
           onChangeText={handleInputChange}
           placeholder="Write a message or /command…"
-          placeholderTextColor="#64748B"
+          placeholderTextColor={theme.muted}
           multiline
           maxLength={2000}
         />
@@ -899,7 +899,7 @@ export default function RoomScreen() {
             hitSlop={6}
             style={styles.sendBtn}
           >
-            <Mic color="#94a3b8" size={22} />
+            <Mic color={theme.muted} size={22} />
           </TouchableOpacity>
         ) : (
           <TouchableOpacity
@@ -926,61 +926,61 @@ export default function RoomScreen() {
           activeOpacity={1}
           onPress={() => setShowKebabMenu(false)}
         />
-        <View style={[styles.kebabPanel, { paddingBottom: insets.bottom + 8 }]}>
+        <View style={[styles.kebabPanel, { paddingBottom: insets.bottom + 8, backgroundColor: theme.card }]}>
           {/* Search messages */}
           <TouchableOpacity
             style={styles.kebabRow}
             onPress={() => { setSearchMode(true); setShowKebabMenu(false); }}
           >
-            <Search color="#94a3b8" size={18} />
-            <Text style={styles.kebabLabel}>Search messages</Text>
+            <Search color={theme.muted} size={18} />
+            <Text style={[styles.kebabLabel, { color: theme.text }]}>Search messages</Text>
           </TouchableOpacity>
           {/* Shared files */}
           <TouchableOpacity
             style={styles.kebabRow}
             onPress={() => { Alert.alert('Shared files', 'Coming in Phase 4'); setShowKebabMenu(false); }}
           >
-            <FolderOpen color="#94a3b8" size={18} />
-            <Text style={styles.kebabLabel}>Shared files</Text>
+            <FolderOpen color={theme.muted} size={18} />
+            <Text style={[styles.kebabLabel, { color: theme.text }]}>Shared files</Text>
           </TouchableOpacity>
           {/* Room members */}
           <TouchableOpacity
             style={styles.kebabRow}
             onPress={() => { setShowMembersSheet(true); setShowKebabMenu(false); }}
           >
-            <Users color="#94a3b8" size={18} />
-            <Text style={styles.kebabLabel}>Room members</Text>
+            <Users color={theme.muted} size={18} />
+            <Text style={[styles.kebabLabel, { color: theme.text }]}>Room members</Text>
           </TouchableOpacity>
           {/* AI assistants */}
           <TouchableOpacity
             style={styles.kebabRow}
             onPress={() => { Alert.alert('AI assistants', 'Coming in Phase 4'); setShowKebabMenu(false); }}
           >
-            <Sparkles color="#94a3b8" size={18} />
-            <Text style={styles.kebabLabel}>AI assistants</Text>
+            <Sparkles color={theme.muted} size={18} />
+            <Text style={[styles.kebabLabel, { color: theme.text }]}>AI assistants</Text>
           </TouchableOpacity>
           {/* Mute toggle */}
           <TouchableOpacity
             style={styles.kebabRow}
             onPress={() => { setIsMuted((v) => !v); setShowKebabMenu(false); }}
           >
-            {isMuted ? <Bell color="#94a3b8" size={18} /> : <BellOff color="#94a3b8" size={18} />}
-            <Text style={styles.kebabLabel}>{isMuted ? 'Unmute' : 'Mute notifications'}</Text>
+            {isMuted ? <Bell color={theme.muted} size={18} /> : <BellOff color={theme.muted} size={18} />}
+            <Text style={[styles.kebabLabel, { color: theme.text }]}>{isMuted ? 'Unmute' : 'Mute notifications'}</Text>
           </TouchableOpacity>
           {/* Notifications */}
           <TouchableOpacity
             style={styles.kebabRow}
             onPress={() => { Alert.alert('Notifications', 'Manage in Settings'); setShowKebabMenu(false); }}
           >
-            <Bell color="#94a3b8" size={18} />
-            <Text style={styles.kebabLabel}>Notifications</Text>
+            <Bell color={theme.muted} size={18} />
+            <Text style={[styles.kebabLabel, { color: theme.text }]}>Notifications</Text>
           </TouchableOpacity>
           {/* Dismiss */}
           <TouchableOpacity
-            style={[styles.kebabRow, styles.kebabDismissRow]}
+            style={[styles.kebabRow, styles.kebabDismissRow, { borderTopColor: theme.border }]}
             onPress={() => setShowKebabMenu(false)}
           >
-            <Text style={styles.kebabDismissLabel}>Dismiss</Text>
+            <Text style={[styles.kebabDismissLabel, { color: theme.muted }]}>Dismiss</Text>
           </TouchableOpacity>
         </View>
       </Modal>
@@ -999,11 +999,11 @@ export default function RoomScreen() {
           activeOpacity={1}
           onPress={() => setShowMembersSheet(false)}
         />
-        <View style={[styles.membersPanel, { paddingBottom: insets.bottom + 8 }]}>
-          <View style={styles.membersPanelHeader}>
-            <Text style={styles.membersPanelTitle}>Room members</Text>
+        <View style={[styles.membersPanel, { paddingBottom: insets.bottom + 8, backgroundColor: theme.card }]}>
+          <View style={[styles.membersPanelHeader, { borderBottomColor: theme.border }]}>
+            <Text style={[styles.membersPanelTitle, { color: theme.text }]}>Room members</Text>
             <TouchableOpacity onPress={() => setShowMembersSheet(false)} hitSlop={8}>
-              <XIcon color="#94a3b8" size={22} />
+              <XIcon color={theme.muted} size={22} />
             </TouchableOpacity>
           </View>
           {membersLoading ? (
@@ -1022,11 +1022,13 @@ export default function RoomScreen() {
                         <Text style={styles.memberAvatarInitials}>{getInitials(m.name)}</Text>
                       </View>
                     )}
-                    {m.isOnline && <View style={styles.memberOnlineDot} />}
+                    {m.isOnline && (
+                      <View style={[styles.memberOnlineDot, { borderColor: theme.card }]} />
+                    )}
                   </View>
                   <View style={{ flex: 1 }}>
-                    <Text style={styles.memberName}>{m.name}</Text>
-                    <Text style={styles.memberUsername}>@{m.username ?? m.name}</Text>
+                    <Text style={[styles.memberName, { color: theme.text }]}>{m.name}</Text>
+                    <Text style={[styles.memberUsername, { color: theme.muted }]}>@{m.username ?? m.name}</Text>
                   </View>
                 </View>
               )}
@@ -1050,7 +1052,7 @@ export default function RoomScreen() {
           onPress={() => setReactionPickerMessageId(null)}
         />
         {reactionTargetMessage && (
-          <View style={styles.reactionPickerContainer}>
+          <View style={[styles.reactionPickerContainer, { backgroundColor: theme.card }]}>
             {/* Quick reactions */}
             <View style={styles.quickReactionsRow}>
               {QUICK_REACTIONS.map((emoji) => (
@@ -1068,7 +1070,7 @@ export default function RoomScreen() {
             </View>
 
             {/* Message actions */}
-            <View style={styles.msgActionsRow}>
+            <View style={[styles.msgActionsRow, { borderTopColor: theme.border }]}>
               {/* Reply */}
               <TouchableOpacity
                 style={styles.msgActionBtn}
@@ -1077,8 +1079,8 @@ export default function RoomScreen() {
                   setReactionPickerMessageId(null);
                 }}
               >
-                <Reply color="#94a3b8" size={18} />
-                <Text style={styles.msgActionLabel}>Reply</Text>
+                <Reply color={theme.muted} size={18} />
+                <Text style={[styles.msgActionLabel, { color: theme.muted }]}>Reply</Text>
               </TouchableOpacity>
               {/* Copy */}
               <TouchableOpacity
@@ -1088,8 +1090,8 @@ export default function RoomScreen() {
                   setReactionPickerMessageId(null);
                 }}
               >
-                <Copy color="#94a3b8" size={18} />
-                <Text style={styles.msgActionLabel}>Copy</Text>
+                <Copy color={theme.muted} size={18} />
+                <Text style={[styles.msgActionLabel, { color: theme.muted }]}>Copy</Text>
               </TouchableOpacity>
               {/* Edit — own non-deleted only */}
               {reactionTargetMessage.senderId === user?.id && !reactionTargetMessage.isDeleted && (
@@ -1100,8 +1102,8 @@ export default function RoomScreen() {
                     setReactionPickerMessageId(null);
                   }}
                 >
-                  <Pencil color="#94a3b8" size={18} />
-                  <Text style={styles.msgActionLabel}>Edit</Text>
+                  <Pencil color={theme.muted} size={18} />
+                  <Text style={[styles.msgActionLabel, { color: theme.muted }]}>Edit</Text>
                 </TouchableOpacity>
               )}
               {/* Delete — own only */}
@@ -1143,13 +1145,13 @@ export default function RoomScreen() {
           activeOpacity={1}
           onPress={() => setShowRoomInfoSheet(false)}
         />
-        <View style={[styles.membersPanel, { paddingBottom: insets.bottom + 8 }]}>
-          <View style={styles.membersPanelHeader}>
-            <Text style={styles.membersPanelTitle}>
+        <View style={[styles.membersPanel, { paddingBottom: insets.bottom + 8, backgroundColor: theme.card }]}>
+          <View style={[styles.membersPanelHeader, { borderBottomColor: theme.border }]}>
+            <Text style={[styles.membersPanelTitle, { color: theme.text }]}>
               {isDirect ? (room?.directParticipant?.name ?? 'Profile') : (room?.name ?? 'Room info')}
             </Text>
             <TouchableOpacity onPress={() => setShowRoomInfoSheet(false)} hitSlop={8}>
-              <XIcon color="#94a3b8" size={22} />
+              <XIcon color={theme.muted} size={22} />
             </TouchableOpacity>
           </View>
           <View style={{ padding: 20, alignItems: 'center' }}>
@@ -1162,11 +1164,11 @@ export default function RoomScreen() {
                 </Text>
               </View>
             )}
-            <Text style={[styles.memberName, { marginTop: 12, fontSize: 18 }]}>
+            <Text style={[styles.memberName, { marginTop: 12, fontSize: 18, color: theme.text }]}>
               {isDirect ? room?.directParticipant?.name : room?.name}
             </Text>
             {!isDirect && (
-              <Text style={styles.memberUsername}>
+              <Text style={[styles.memberUsername, { color: theme.muted }]}>
                 {room?.memberCount ?? 0} members · {room?.onlineCount ?? 0} online
               </Text>
             )}
@@ -1184,15 +1186,12 @@ export default function RoomScreen() {
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
-    backgroundColor: '#0a0f1e',
   },
   // ---- Header ----
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#0B111E',
     borderBottomWidth: 1,
-    borderBottomColor: '#1B273E',
     paddingHorizontal: 8,
     paddingBottom: 10,
     minHeight: 56,
@@ -1223,12 +1222,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   headerName: {
-    color: '#ffffff',
     fontSize: 15,
     fontWeight: '700',
   },
   subtitleText: {
-    color: '#64748B',
     fontSize: 11,
     marginTop: 1,
   },
@@ -1262,7 +1259,6 @@ const styles = StyleSheet.create({
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#131C2E',
     borderRadius: 20,
     paddingHorizontal: 12,
     paddingVertical: 6,
@@ -1270,7 +1266,6 @@ const styles = StyleSheet.create({
   },
   searchInput: {
     flex: 1,
-    color: '#ffffff',
     fontSize: 14,
   },
   // ---- Loading ----
@@ -1318,7 +1313,6 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   senderName: {
-    color: '#94a3b8',
     fontSize: 11,
   },
   // ---- Reply box ----
@@ -1343,7 +1337,6 @@ const styles = StyleSheet.create({
     marginBottom: 1,
   },
   replyText: {
-    color: '#94a3b8',
     fontSize: 12,
   },
   // ---- Bubble ----
@@ -1355,10 +1348,6 @@ const styles = StyleSheet.create({
   ownBubble: {
     backgroundColor: '#10B981',
     borderBottomRightRadius: 4,
-  },
-  otherBubble: {
-    backgroundColor: '#131C2E',
-    borderBottomLeftRadius: 4,
   },
   groupFirstOther: {
     borderTopLeftRadius: 16,
@@ -1379,11 +1368,7 @@ const styles = StyleSheet.create({
   ownText: {
     color: '#ffffff',
   },
-  otherText: {
-    color: '#e2e8f0',
-  },
   deletedText: {
-    color: '#64748B',
     fontSize: 13,
     fontStyle: 'italic',
   },
@@ -1392,7 +1377,6 @@ const styles = StyleSheet.create({
     fontSize: 11,
   },
   spoilerLabel: {
-    color: '#94a3b8',
     fontSize: 11,
     textAlign: 'center',
     marginTop: 2,
@@ -1410,12 +1394,10 @@ const styles = StyleSheet.create({
   // ---- Widget card ----
   widgetCard: {
     borderWidth: 1,
-    borderColor: '#1B273E',
     borderRadius: 8,
     padding: 8,
   },
   widgetType: {
-    color: '#94a3b8',
     fontSize: 10,
     fontWeight: '800',
     letterSpacing: 1,
@@ -1435,7 +1417,6 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-start',
   },
   msgTimestamp: {
-    color: '#64748B',
     fontSize: 10,
   },
   // ---- Reactions ----
@@ -1454,7 +1435,6 @@ const styles = StyleSheet.create({
   reactionPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#1B273E',
     borderRadius: 10,
     paddingHorizontal: 7,
     paddingVertical: 2,
@@ -1463,7 +1443,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
   },
   reactionCount: {
-    color: '#94a3b8',
     fontSize: 11,
     marginLeft: 3,
   },
@@ -1477,10 +1456,8 @@ const styles = StyleSheet.create({
   separatorLine: {
     flex: 1,
     height: 1,
-    backgroundColor: '#1B273E',
   },
   separatorLabel: {
-    color: '#64748B',
     fontSize: 11,
     marginHorizontal: 10,
   },
@@ -1490,7 +1467,6 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
   },
   typingText: {
-    color: '#64748B',
     fontSize: 12,
     fontStyle: 'italic',
   },
@@ -1498,9 +1474,7 @@ const styles = StyleSheet.create({
   contextBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#0B111E',
     borderTopWidth: 1,
-    borderTopColor: '#1B273E',
     paddingHorizontal: 12,
     paddingVertical: 8,
   },
@@ -1524,16 +1498,13 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   contextBarText: {
-    color: '#94a3b8',
     fontSize: 12,
     marginLeft: 4,
     flex: 1,
   },
   // ---- Emoji picker ----
   emojiPickerContainer: {
-    backgroundColor: '#0B111E',
     borderTopWidth: 1,
-    borderTopColor: '#1B273E',
     paddingVertical: 8,
     paddingHorizontal: 4,
   },
@@ -1549,9 +1520,7 @@ const styles = StyleSheet.create({
   inputBar: {
     flexDirection: 'row',
     alignItems: 'flex-end',
-    backgroundColor: '#0B111E',
     borderTopWidth: 1,
-    borderTopColor: '#1B273E',
     paddingHorizontal: 8,
     paddingVertical: 8,
   },
@@ -1565,12 +1534,10 @@ const styles = StyleSheet.create({
   },
   input: {
     flex: 1,
-    color: '#ffffff',
     fontSize: 14,
     maxHeight: 100,
     paddingHorizontal: 12,
     paddingVertical: 8,
-    backgroundColor: '#131C2E',
     borderRadius: 20,
     marginRight: 6,
   },
@@ -1607,7 +1574,6 @@ const styles = StyleSheet.create({
     bottom: 0,
     left: 0,
     right: 0,
-    backgroundColor: '#0B111E',
     borderTopLeftRadius: 16,
     borderTopRightRadius: 16,
     paddingTop: 12,
@@ -1619,18 +1585,15 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
   },
   kebabLabel: {
-    color: '#e2e8f0',
     fontSize: 15,
     marginLeft: 14,
   },
   kebabDismissRow: {
     justifyContent: 'center',
     borderTopWidth: 1,
-    borderTopColor: '#1B273E',
     marginTop: 4,
   },
   kebabDismissLabel: {
-    color: '#64748B',
     fontSize: 15,
   },
   // ---- Members sheet ----
@@ -1639,7 +1602,6 @@ const styles = StyleSheet.create({
     bottom: 0,
     left: 0,
     right: 0,
-    backgroundColor: '#0B111E',
     borderTopLeftRadius: 16,
     borderTopRightRadius: 16,
     maxHeight: '75%',
@@ -1652,10 +1614,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingBottom: 12,
     borderBottomWidth: 1,
-    borderBottomColor: '#1B273E',
   },
   membersPanelTitle: {
-    color: '#ffffff',
     fontSize: 16,
     fontWeight: '700',
   },
@@ -1688,15 +1648,12 @@ const styles = StyleSheet.create({
     borderRadius: 5,
     backgroundColor: '#10B981',
     borderWidth: 1.5,
-    borderColor: '#0B111E',
   },
   memberName: {
-    color: '#e2e8f0',
     fontSize: 14,
     fontWeight: '600',
   },
   memberUsername: {
-    color: '#64748B',
     fontSize: 12,
     marginTop: 1,
   },
@@ -1706,7 +1663,6 @@ const styles = StyleSheet.create({
     left: 20,
     right: 20,
     top: '35%',
-    backgroundColor: '#0B111E',
     borderRadius: 16,
     padding: 16,
     elevation: 8,
@@ -1730,7 +1686,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-around',
     borderTopWidth: 1,
-    borderTopColor: '#1B273E',
     paddingTop: 12,
   },
   msgActionBtn: {
@@ -1738,7 +1693,6 @@ const styles = StyleSheet.create({
     padding: 8,
   },
   msgActionLabel: {
-    color: '#94a3b8',
     fontSize: 11,
     marginTop: 4,
   },

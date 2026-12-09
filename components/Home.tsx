@@ -3756,9 +3756,15 @@ export const Home: React.FC = () => {
                               {formatConversationTimestamp(item.timestamp)}
                             </span>
                           </div>
-                          <p className={`text-xs font-medium line-clamp-3 break-words ${t.text}`}>
-                            {previewLabel}
-                          </p>
+                          {item.e2eeError ? (
+                            <div className={`flex items-center pt-0.5 ${t.muted}`} aria-label="Encrypted message">
+                              <Lock className="w-3.5 h-3.5" />
+                            </div>
+                          ) : (
+                            <p className={`text-xs font-medium line-clamp-3 break-words ${t.text}`}>
+                              {previewLabel}
+                            </p>
+                          )}
                         </button>
                         <button
                           type="button"

@@ -21,7 +21,6 @@ import {
   Flame,
   FolderOpen,
   Forward,
-  Gamepad2,
   Heart,
   Image as ImageIcon,
   Info,
@@ -29,10 +28,8 @@ import {
   Loader2,
   Lock,
   Maximize2,
-  Mic,
   MessageCircle,
   MoreVertical,
-  Paperclip,
   Pause,
   Pencil,
   Phone,
@@ -45,15 +42,13 @@ import {
   Plus,
   Radio,
   Receipt,
+  RefreshCw,
   Reply,
   RotateCcw,
   Search,
   Send,
-  Siren,
   Share2,
   ShieldCheck,
-  Smile,
-  Sparkles,
   Square,
   Star,
   Swords,
@@ -66,7 +61,6 @@ import {
   Users,
   Video,
   Volume2,
-  VolumeX,
   Wand2,
   Wifi,
   WifiOff,
@@ -91,14 +85,16 @@ import {
   TimerData,
   CallData,
   RoomType,
+  DirectRoomSafetyInfo,
 } from '../types';
 import { THEMES, BOTS, getChatBgStyle, resolveAccentHex } from '../constants';
-import { SOUNDBOARD_EFFECTS, playSoundEffect } from '../utils/soundEffects';
+import { playSoundEffect } from '../utils/soundEffects';
 import { getDefaultAvatarUrl } from '../utils/avatar';
 import { formatLastSeen } from '../utils/presence';
 import { triggerHaptic } from '../utils/haptics';
 import { sanitizeExternalUrl } from '../utils/safeUrl';
 import { formatFingerprintShort } from '../utils/e2ee';
+import { useShowBubbleExpiryTimer } from '../utils/chatPreferences';
 import {
   ALLOWED_CLIENT_MEDIA_MIMES,
   MAX_MEDIA_UPLOAD_BYTES,
@@ -118,8 +114,8 @@ import { PollModal } from './PollModal';
 import { FunActivityModal, FunModalTab } from './FunActivityModal';
 import { RoomInfoModal } from './RoomInfoModal';
 import { ChatProfileModal } from './ChatProfileModal';
-import { EmojiPickerPopover } from './EmojiPickerPopover';
-import { GifPickerPopover } from './GifPickerPopover';
+import { Composer } from './composer/Composer';
+import { StickerItem, stickerToImageFile } from './composer/stickerData';
 import { LinkPreviewCard } from './LinkPreviewCard';
 import { ImageLightboxModal, LightboxMediaItem } from './ImageLightboxModal';
 import { VoiceNoteBubble } from './VoiceNoteBubble';
@@ -309,6 +305,7 @@ function pickSupportedAudioMime(): string {
 
 function formatReplyPreview(msg: Message): string {
   if (msg.isDeleted) return 'This message was deleted';
+  if (msg.e2eeError) return '';
   if (msg.isSpoiler) return 'Hidden spoiler message';
   switch (msg.type) {
     case MessageType.IMAGE:
@@ -586,6 +583,7 @@ export const ChatRoom: React.FC = () => {
     setRoomDraft,
     e2eeSupported,
     getDirectRoomSafetyInfo,
+    syncDirectRoomKeys,
   } = useApp();
   const { unreadCount, prefs, notify } = useNotifications();
   const prefersReducedMotion = useReducedMotion();
@@ -647,8 +645,7 @@ export const ChatRoom: React.FC = () => {
   }, [currentRoom?.id, currentRoom?.isBroadcast]);
 
   const [inputText, setInputText] = useState('');
-  const [showAttachMenu, setShowAttachMenu] = useState(false);
-  const [showSoundboard, setShowSoundboard] = useState(false);
+  const [composerDismissSignal, setComposerDismissSignal] = useState(0);
   const [showBotControl, setShowBotControl] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
   const [showResources, setShowResources] = useState(false);
@@ -657,14 +654,10 @@ export const ChatRoom: React.FC = () => {
   const [funModalTab, setFunModalTab] = useState<FunModalTab>('trivia');
   const [showRoomInfo, setShowRoomInfo] = useState(false);
   const [showRoomStarred, setShowRoomStarred] = useState(false);
-  const [safetyModalInfo, setSafetyModalInfo] = useState<{
-    myFingerprint: string;
-    peerFingerprint: string;
-    safetyNumber: string;
-    peerName: string;
-    peerUsername?: string;
-  } | null>(null);
+  const [safetyModalInfo, setSafetyModalInfo] = useState<DirectRoomSafetyInfo | null>(null);
   const [showSafetyModal, setShowSafetyModal] = useState(false);
+  const [syncingSafetyKeys, setSyncingSafetyKeys] = useState(false);
+  const [safetySyncNote, setSafetySyncNote] = useState<{ tone: 'success' | 'warning' | 'info'; text: string } | null>(null);
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
   const [showSearch, setShowSearch] = useState(false);
   const [showScheduleModal, setShowScheduleModal] = useState(false);
@@ -680,9 +673,6 @@ export const ChatRoom: React.FC = () => {
   const [forwardingRoomId, setForwardingRoomId] = useState<string | null>(null);
   const [expandedCallGroupIds, setExpandedCallGroupIds] = useState<Set<string>>(() => new Set());
   const [nowTick, setNowTick] = useState(() => Date.now());
-
-  const [showEmojiPicker, setShowEmojiPicker] = useState(false);
-  const [showGifPicker, setShowGifPicker] = useState(false);
   const [lightboxState, setLightboxState] = useState<{
     items: LightboxMediaItem[];
     initialIndex: number;
@@ -710,10 +700,6 @@ export const ChatRoom: React.FC = () => {
     setShowSearch(false);
     setSearchQuery('');
   });
-  useBackHandler(showAttachMenu, () => setShowAttachMenu(false));
-  useBackHandler(showSoundboard, () => setShowSoundboard(false));
-  useBackHandler(showEmojiPicker, () => setShowEmojiPicker(false));
-  useBackHandler(showGifPicker, () => setShowGifPicker(false));
   useBackHandler(showBotControl, () => setShowBotControl(false));
   useEffect(() => {
     if (!showSendOptions) return;
@@ -757,6 +743,7 @@ export const ChatRoom: React.FC = () => {
   const [copied, setCopied] = useState(false);
   const [hasUnreadBelow, setHasUnreadBelow] = useState(false);
   const [handlingReqId, setHandlingReqId] = useState<string | null>(null);
+  const showBubbleExpiryTimer = useShowBubbleExpiryTimer();
 
   // Responsive chat header: measures itself, always keeps the identity block (back, avatar,
   // name, Live pill) visible and pushes low-priority actions into the ⋮ menu when they don't fit.
@@ -801,25 +788,6 @@ export const ChatRoom: React.FC = () => {
     longPressTimer: number | null;
   } | null>(null);
   const lastTouchLongPressRef = useRef(0);
-  const MAX_TEXTAREA_HEIGHT = 160;
-
-  const resizeTextarea = useCallback(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    const nextHeight = Math.min(el.scrollHeight, MAX_TEXTAREA_HEIGHT);
-    el.style.height = `${nextHeight}px`;
-    el.style.overflowY = el.scrollHeight > MAX_TEXTAREA_HEIGHT ? 'auto' : 'hidden';
-  }, []);
-
-  useLayoutEffect(() => {
-    resizeTextarea();
-  }, [inputText, isRecording, currentRoom?.id, resizeTextarea]);
-
-  useEffect(() => {
-    window.addEventListener('resize', resizeTextarea);
-    return () => window.removeEventListener('resize', resizeTextarea);
-  }, [resizeTextarea]);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const highlightTimeoutRef = useRef<number | null>(null);
@@ -1113,6 +1081,7 @@ export const ChatRoom: React.FC = () => {
       .filter(
         (m) =>
           !m.isDeleted &&
+          !m.e2eeError &&
           (
             m.content.toLowerCase().includes(q) ||
             Boolean(m.meta?.caption?.toLowerCase().includes(q)) ||
@@ -1469,23 +1438,6 @@ export const ChatRoom: React.FC = () => {
     isNearBottomRef.current = true;
   };
 
-  const insertEmojiAtCursor = (unicode: string) => {
-    const el = textareaRef.current;
-    if (!el) {
-      setInputText((prev) => prev + unicode);
-      return;
-    }
-    const start = el.selectionStart ?? inputText.length;
-    const end = el.selectionEnd ?? inputText.length;
-    const nextValue = inputText.slice(0, start) + unicode + inputText.slice(end);
-    setInputText(nextValue);
-    window.requestAnimationFrame(() => {
-      el.focus();
-      const pos = start + unicode.length;
-      el.setSelectionRange(pos, pos);
-    });
-  };
-
   const handleSelectGif = (gif: GifData) => {
     sendMessage(
       gif.url,
@@ -1497,6 +1449,41 @@ export const ChatRoom: React.FC = () => {
     );
     setReplyTo(null);
     isNearBottomRef.current = true;
+  };
+
+  const handleSelectSticker = async (sticker: StickerItem) => {
+    try {
+      const file = await stickerToImageFile(sticker);
+      setUploadProgress({ name: sticker.label, percent: 15 });
+      const uploaded = await uploadMediaFile({
+        file,
+        authToken,
+        kind: 'image',
+        encryptForE2ee: Boolean(
+          currentRoom?.isDirect && currentRoom.directParticipant?.e2eePublicKey
+        ),
+        onProgress: (percent) => setUploadProgress({ name: sticker.label, percent }),
+      });
+      sendMessage(
+        uploaded.url,
+        MessageType.IMAGE,
+        replyTo?.id,
+        ghostSeconds > 0 ? ghostSeconds : undefined,
+        false,
+        { file: uploaded }
+      );
+      setReplyTo(null);
+      isNearBottomRef.current = true;
+    } catch (err: any) {
+      notify({
+        kind: 'error',
+        title: 'Could not send sticker',
+        body: err?.message || 'Unable to send sticker right now.',
+        skipInbox: true,
+      });
+    } finally {
+      setUploadProgress(null);
+    }
   };
 
   const stopVoiceRecording = useCallback((cancel = false) => {
@@ -1828,7 +1815,6 @@ export const ChatRoom: React.FC = () => {
       }
 
       if (nextItems.length === 0) return;
-      setShowAttachMenu(false);
 
       if (append && stagedAttachmentsRef.current.length > 0) {
         setStagedAttachments((prev) => {
@@ -1867,14 +1853,6 @@ export const ChatRoom: React.FC = () => {
     setActiveStagedIdx(0);
     setStageSaveToVault(false);
   }, []);
-
-  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>, type: MessageType) => {
-    const files = e.target.files;
-    if (files && files.length > 0) {
-      stageFilesForPreview(files, type, false);
-    }
-    e.target.value = '';
-  };
 
   const handleSaveMessageToVault = useCallback(
     async (msg: Message) => {
@@ -2057,7 +2035,7 @@ export const ChatRoom: React.FC = () => {
   };
 
   const handleCopyText = async (msg: Message) => {
-    if (msg.isDeleted || msg.type !== MessageType.TEXT) return;
+    if (msg.isDeleted || msg.e2eeError || msg.type !== MessageType.TEXT) return;
     try {
       await navigator.clipboard.writeText(msg.content);
       notify({ kind: 'success', title: 'Copied', body: 'Message copied to clipboard.', skipInbox: true });
@@ -2128,15 +2106,19 @@ export const ChatRoom: React.FC = () => {
     if (msg.isDeleted) return <p className="italic opacity-60 text-xs">This message was deleted</p>;
     if (msg.e2eeError) {
       return (
-        <div className="flex items-center gap-2 text-xs italic opacity-80 py-0.5">
-          <Lock className="w-3.5 h-3.5 shrink-0" />
-          <span>Encrypted message — restore your key backup in Settings to read.</span>
+        <div
+          className="flex items-center justify-center py-0.5 opacity-80"
+          title="Encrypted message — restore key backup in Settings to read"
+          aria-label="Encrypted message"
+        >
+          <Lock className="w-4 h-4 shrink-0" />
         </div>
       );
     }
 
     const innerContent = (() => {
       switch (msg.type) {
+        case MessageType.STICKER:
         case MessageType.IMAGE: {
           if (msg.meta?.file?.viewOnceId) {
             return (
@@ -3150,27 +3132,27 @@ export const ChatRoom: React.FC = () => {
                       }
                       return <span className="tabular-nums truncate">{onlineCount} online</span>;
                     })()}
-                    <span aria-hidden="true" className="hidden sm:inline">
-                      ·
-                    </span>
                     {currentRoom?.isDirect ? (
-                      <>
-                        <span className="hidden sm:inline">48h message expiry</span>
-                        {e2eeSupported && currentRoom.directParticipant?.e2eePublicKey && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span
-                              className="inline-flex items-center gap-1 text-emerald-500 font-semibold shrink-0"
-                              title="End-to-end encrypted direct chat"
-                            >
-                              <Lock className="w-3 h-3" />
-                              <span className="hidden sm:inline">E2EE</span>
-                            </span>
-                          </>
-                        )}
-                      </>
+                      e2eeSupported &&
+                      currentRoom.directParticipant?.e2eePublicKey && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span
+                            className="inline-flex items-center gap-1 text-emerald-500 font-semibold shrink-0"
+                            title="End-to-end encrypted direct chat"
+                          >
+                            <Lock className="w-3 h-3" />
+                            <span className="hidden sm:inline">E2EE</span>
+                          </span>
+                        </>
+                      )
                     ) : (
-                      <span className="font-mono hidden sm:inline">{currentRoom?.id}</span>
+                      <>
+                        <span aria-hidden="true" className="hidden sm:inline">
+                          ·
+                        </span>
+                        <span className="font-mono hidden sm:inline">{currentRoom?.id}</span>
+                      </>
                     )}
                   </div>
                 </>
@@ -3321,6 +3303,7 @@ export const ChatRoom: React.FC = () => {
                         role="menuitem"
                         onClick={async () => {
                           setHeaderMenuOpen(false);
+                          setSafetySyncNote(null);
                           const info = await getDirectRoomSafetyInfo(currentRoom.id);
                           setSafetyModalInfo(info);
                           setShowSafetyModal(true);
@@ -3525,7 +3508,11 @@ export const ChatRoom: React.FC = () => {
                   : pinnedMessages[pinnedMessages.length - 1].senderName}:
               </span>
               <span className={`text-xs truncate ${t.muted}`}>
-                {formatReplyPreview(pinnedMessages[pinnedMessages.length - 1])}
+                {pinnedMessages[pinnedMessages.length - 1].e2eeError ? (
+                  <Lock className="w-3 h-3 inline-block align-middle opacity-80" aria-label="Encrypted message" />
+                ) : (
+                  formatReplyPreview(pinnedMessages[pinnedMessages.length - 1])
+                )}
               </span>
             </div>
           </button>
@@ -3547,10 +3534,7 @@ export const ChatRoom: React.FC = () => {
         onClick={() => {
           setContextMenu(null);
           setMobileActionMsgId(null);
-          setShowAttachMenu(false);
-          setShowSoundboard(false);
-          setShowEmojiPicker(false);
-          setShowGifPicker(false);
+          setComposerDismissSignal((n) => n + 1);
           setReactionPickerId(null);
         }}
       >
@@ -3682,6 +3666,7 @@ export const ChatRoom: React.FC = () => {
           const expiryRemaining = msg.expiresAt ? msg.expiresAt - nowTick : 0;
           const canForward =
             !msg.isDeleted &&
+            !msg.e2eeError &&
             !msg.meta?.file?.viewOnceId &&
             msg.type !== MessageType.DUEL &&
             msg.type !== MessageType.TIMER;
@@ -3696,6 +3681,7 @@ export const ChatRoom: React.FC = () => {
           const swipeReady = isSwiping && swipeOffset <= -52;
           const isMediaType =
             !msg.isDeleted &&
+            !msg.e2eeError &&
             !msg.isSpoiler &&
             (msg.type === MessageType.IMAGE ||
               msg.type === MessageType.GIF ||
@@ -3940,9 +3926,15 @@ export const ChatRoom: React.FC = () => {
                           {repliedMsg.senderUsername ? `@${repliedMsg.senderUsername}` : repliedMsg.senderName}
                         </span>
                       </p>
-                      <p className="text-xs opacity-80 truncate mt-0.5">
-                        {formatReplyPreview(repliedMsg)}
-                      </p>
+                      {repliedMsg.e2eeError ? (
+                        <p className="text-xs opacity-80 mt-0.5 flex items-center" aria-label="Encrypted message">
+                          <Lock className="w-3 h-3 shrink-0" />
+                        </p>
+                      ) : (
+                        <p className="text-xs opacity-80 truncate mt-0.5">
+                          {formatReplyPreview(repliedMsg)}
+                        </p>
+                      )}
                     </button>
                   )}
 
@@ -3951,7 +3943,7 @@ export const ChatRoom: React.FC = () => {
 
                     {hasFloatingMediaMeta && (
                       <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded-full bg-black/60 backdrop-blur-sm text-white flex items-center gap-1 shadow-sm">
-                        {msg.expiresAt && msg.expiresAt > nowTick && (
+                        {showBubbleExpiryTimer && msg.expiresAt && msg.expiresAt > nowTick && (
                           <span className="inline-flex items-center gap-0.5 text-[10px] font-mono tabular-nums">
                             <Clock className="w-2.5 h-2.5" />
                             <span>
@@ -4028,7 +4020,7 @@ export const ChatRoom: React.FC = () => {
                         isMediaType ? 'px-2.5 pt-1 pb-1' : 'mt-1.5'
                       } flex items-center justify-end gap-1.5`}
                     >
-                      {msg.expiresAt && msg.expiresAt > nowTick && (
+                      {showBubbleExpiryTimer && msg.expiresAt && msg.expiresAt > nowTick && (
                         <span className="inline-flex items-center gap-0.5 text-[10px] opacity-75 font-mono tabular-nums">
                           <Clock className="w-2.5 h-2.5" />
                           <span>
@@ -4378,7 +4370,7 @@ export const ChatRoom: React.FC = () => {
             <Reply className="w-4 h-4" />
             <span>Reply</span>
           </button>
-          {!contextMenu.msg.isDeleted && contextMenu.msg.type === MessageType.TEXT && (
+          {!contextMenu.msg.isDeleted && !contextMenu.msg.e2eeError && contextMenu.msg.type === MessageType.TEXT && (
             <button
               onClick={() => handleCopyText(contextMenu.msg)}
               className={`w-full text-left px-3 py-2.5 text-xs font-medium ${t.text} hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors flex items-center gap-2.5`}
@@ -4388,6 +4380,7 @@ export const ChatRoom: React.FC = () => {
             </button>
           )}
           {!contextMenu.msg.isDeleted &&
+            !contextMenu.msg.e2eeError &&
             !contextMenu.msg.meta?.file?.viewOnceId &&
             contextMenu.msg.type !== MessageType.DUEL &&
             contextMenu.msg.type !== MessageType.TIMER && (
@@ -4402,7 +4395,7 @@ export const ChatRoom: React.FC = () => {
                 <span>Forward</span>
               </button>
             )}
-          {!contextMenu.msg.isDeleted && contextMenu.msg.type === MessageType.TEXT && (
+          {!contextMenu.msg.isDeleted && !contextMenu.msg.e2eeError && contextMenu.msg.type === MessageType.TEXT && (
             <button
               onClick={() => handleShareMessage(contextMenu.msg)}
               className={`w-full text-left px-3 py-2.5 text-xs font-medium ${t.text} hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors flex items-center gap-2.5`}
@@ -4486,676 +4479,139 @@ export const ChatRoom: React.FC = () => {
         </div>
       )}
 
-      {/* Composer */}
-      <div className={`px-2 py-2 sm:px-4 sm:py-3 ${t.card} border-t ${t.border} z-20 shrink-0`}>
-        {aiError && (
-          <div className="mb-2.5 px-3 py-2 rounded-xl bg-rose-500/10 text-rose-500 text-xs font-medium flex justify-between items-center">
-            <span>{aiError}</span>
-            <button onClick={() => setAiError(null)} aria-label="Dismiss error" className="ml-2 p-1">
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
-
-        {activeBots.length > 0 && (
-          <div className="flex items-center gap-2 overflow-x-auto pb-2.5 scrollbar-hide">
-            {activeBots.map((botKey) => {
-              const bot = BOTS[botKey];
-              const busy = isBotThinking === botKey;
-              return (
-                <button
-                  key={botKey}
-                  onClick={() => handleTriggerBot(botKey)}
-                  disabled={!!isBotThinking}
-                  className={`shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border ${t.border} ${t.surface} hover:border-[var(--cheza-accent,#007BFF)] transition-colors ${t.text} disabled:opacity-40 whitespace-nowrap`}
-                >
-                  {busy ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <BotIcon type={botKey} className="w-3.5 h-3.5 text-[var(--cheza-accent,#007BFF)]" />
-                  )}
-                  <span>{busy ? 'Thinking...' : bot.name}</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
-
-        {mentionSuggestions.length > 0 && (
-          <div className={`mb-2 p-1.5 rounded-xl ${t.surface} border ${t.border} flex items-center gap-1.5 overflow-x-auto scrollbar-hide`}>
-            {mentionSuggestions.map((member) => (
-              <button
-                key={member.id}
-                type="button"
-                onClick={() => applyMention(member.username!)}
-                className={`shrink-0 px-2.5 py-1.5 rounded-lg ${t.card} border ${t.border} hover:border-[var(--cheza-accent,#007BFF)] text-xs font-semibold ${t.text} flex items-center gap-1.5`}
-              >
-                <span className="text-[var(--cheza-accent,#007BFF)]">@{member.username}</span>
-                <span className={`font-normal ${t.muted}`}>{member.name}</span>
-              </button>
-            ))}
-          </div>
-        )}
-
-        {slashCommands.length > 0 && (
-          <div className={`mb-2 p-1.5 rounded-xl ${t.surface} border ${t.border} space-y-1`}>
-            {slashCommands.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  if (item.id === 'poll') {
-                    setInputText('');
-                    setShowPollModal(true);
-                  } else if (item.id === 'trivia' || item.id === 'split') {
-                    setInputText('');
-                    setFunModalTab(item.id);
-                    setShowFunModal(true);
-                  } else if (item.id === 'duel') {
-                    setInputText('');
-                    launchDuel();
-                  } else {
-                    setInputText(item.cmd);
-                  }
-                }}
-                className={`w-full text-left px-3 py-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/5 flex items-center justify-between gap-2 text-xs`}
-              >
-                <span className="font-mono font-bold text-[var(--cheza-accent,#007BFF)]">{item.cmd}</span>
-                <span className={t.muted}>{item.hint}</span>
-              </button>
-            ))}
-          </div>
-        )}
-
-        {editingId && (
-          <div
-            className={`mb-2.5 p-3 ${t.surface} rounded-xl border ${t.border} flex items-center justify-between gap-3 animate-slide-up`}
-          >
-            <div className="truncate flex-1">
-              <p className="text-xs font-semibold text-amber-500">Editing message</p>
-              <p className={`text-xs truncate ${t.muted}`}>
-                Make changes below or cancel to restore your draft
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                setEditingId(null);
-                setInputText(currentRoom?.id ? draftsByRoomRef.current[currentRoom.id] || '' : '');
-              }}
-              aria-label="Cancel edit"
-              className={`min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg hover:bg-black/5 ${t.text}`}
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        )}
-
-        {replyTo && (
-          <div
-            className={`mb-2.5 p-3 ${t.surface} rounded-xl border ${t.border} flex items-center justify-between gap-3 animate-slide-up`}
-          >
-            <div className="truncate flex-1">
-              <p className="text-xs font-semibold text-[var(--cheza-accent,#007BFF)]">
-                Replying to {replyTo.senderUsername ? `@${replyTo.senderUsername}` : replyTo.senderName}
-              </p>
-              <p className={`text-xs truncate ${t.muted}`}>{formatReplyPreview(replyTo)}</p>
-            </div>
-            <button
-              onClick={() => setReplyTo(null)}
-              aria-label="Cancel reply"
-              className={`min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg hover:bg-black/5 ${t.text}`}
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        )}
-
-        {uploadProgress && (
-          <div
-            className={`mb-2.5 px-3.5 py-2.5 rounded-xl ${t.surface} border ${t.border} flex items-center gap-3`}
-          >
-            <div className="flex-1 min-w-0 space-y-1.5">
-              <div className="flex items-center justify-between gap-2 text-xs">
-                <span className={`font-semibold truncate ${t.text}`}>
-                  Uploading {uploadProgress.name}
-                </span>
-                <span className="font-mono tabular-nums text-[var(--cheza-accent,#007BFF)] shrink-0">
-                  {uploadProgress.percent}%
-                </span>
-              </div>
-              <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                <div
-                  className="h-full bg-[var(--cheza-accent,#007BFF)] transition-all duration-150"
-                  style={{ width: `${uploadProgress.percent}%` }}
-                />
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => uploadAbortRef.current?.abort()}
-              aria-label="Cancel upload"
-              className={`min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg hover:bg-black/5 ${t.muted}`}
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        )}
-
-        {isRecording ? (
-          <div
-            className={`flex items-center justify-between gap-3 px-4 py-2.5 rounded-2xl ${t.surface} border ${
-              recordSwipeCancel ? 'border-amber-500/60 bg-amber-500/10' : 'border-rose-500/40'
-            }`}
-          >
-            <div className="flex items-center gap-2.5 min-w-0 flex-1">
-              <span className="relative flex h-2.5 w-2.5 shrink-0">
-                <span className="animate-ping motion-reduce:animate-none absolute inline-flex h-full w-full rounded-full bg-rose-500 opacity-75" />
-                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-rose-500" />
-              </span>
-              <span className={`text-xs font-mono tabular-nums shrink-0 ${t.text}`}>
-                {formatSeconds(recordSeconds)} / 2:00
-              </span>
-              <div className="hidden sm:flex items-center gap-[2px] h-6 flex-1 max-w-[160px]" aria-hidden="true">
-                {liveWaveform.map((amp, i) => (
-                  <span
-                    key={i}
-                    style={{ height: `${Math.round(amp * 22)}px` }}
-                    className="flex-1 rounded-full bg-rose-500/80 transition-all duration-75"
-                  />
-                ))}
-              </div>
-              {recordSwipeCancel && (
-                <span className="text-[11px] font-semibold text-amber-500 truncate">
-                  Release to cancel
-                </span>
-              )}
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => stopVoiceRecording(true)}
-                className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold ${t.muted} hover:bg-black/5`}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => stopVoiceRecording(false)}
-                className="min-h-[40px] px-3.5 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-semibold flex items-center gap-1.5"
-              >
-                <Square className="w-3.5 h-3.5 fill-current" />
-                <span>Send</span>
-              </button>
-            </div>
-          </div>
-        ) : (
-          <div className="relative flex items-end gap-1 sm:gap-2">
-            {showEmojiPicker && (
-              <div className="absolute bottom-14 left-0 sm:left-auto sm:right-12 z-50">
-                <EmojiPickerPopover
-                  theme={theme}
-                  onSelectEmoji={insertEmojiAtCursor}
-                  onClose={() => setShowEmojiPicker(false)}
-                />
-              </div>
-            )}
-
-            {showGifPicker && (
-              <div className="absolute bottom-14 left-0 sm:left-auto sm:right-12 z-50">
-                <GifPickerPopover
-                  theme={theme}
-                  authToken={authToken}
-                  onSelectGif={handleSelectGif}
-                  onClose={() => setShowGifPicker(false)}
-                />
-              </div>
-            )}
-
-            <div className="relative flex items-center gap-0.5 sm:gap-1">
-              <button
-                onClick={() => {
-                  setShowAttachMenu(!showAttachMenu);
-                  setShowSoundboard(false);
-                  setShowEmojiPicker(false);
-                  setShowGifPicker(false);
-                }}
-                aria-label="Attach or create"
-                className={`min-w-[40px] min-h-[44px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/5 transition-colors ${t.text}`}
-              >
-                <Paperclip className="w-5 h-5" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  const enabled = !isViewOnceMode;
-                  setIsViewOnceMode(enabled);
-                  if (enabled) {
-                    setStageSaveToVault(false);
-                    setStageAsSpoiler(false);
-                    setIsSpoilerMode(false);
-                  }
-                }}
-                aria-label={isViewOnceMode ? 'Turn off view-once mode' : 'Turn on view-once mode'}
-                aria-pressed={isViewOnceMode}
-                title="View once: photos, videos, and voice notes"
-                className={`min-w-[40px] min-h-[44px] flex items-center justify-center rounded-xl transition-colors ${
-                  isViewOnceMode
-                    ? 'bg-violet-500/15 text-violet-500 border border-violet-500/30'
-                    : `hover:bg-black/5 dark:hover:bg-white/5 ${t.text}`
-                }`}
-              >
-                <Eye className="w-4 h-4" />
-                <span className="ml-0.5 text-[9px] font-bold">1x</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setShowEmojiPicker((v) => !v);
-                  setShowGifPicker(false);
-                  setShowAttachMenu(false);
-                  setShowSoundboard(false);
-                }}
-                aria-label="Insert emoji"
-                title="Emojis"
-                className={`min-w-[40px] min-h-[44px] flex items-center justify-center rounded-xl transition-colors ${
-                  showEmojiPicker
-                    ? 'bg-[var(--cheza-accent,#007BFF)] text-white'
-                    : `hover:bg-black/5 dark:hover:bg-white/5 ${t.text}`
-                }`}
-              >
-                <Smile className="w-5 h-5" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setShowGifPicker((v) => !v);
-                  setShowEmojiPicker(false);
-                  setShowAttachMenu(false);
-                  setShowSoundboard(false);
-                }}
-                aria-label="Search and send GIF"
-                title="Send GIF"
-                className={`min-w-[40px] min-h-[44px] px-1.5 flex items-center justify-center rounded-xl text-[11px] font-extrabold tracking-tight transition-colors ${
-                  showGifPicker
-                    ? 'bg-[var(--cheza-accent,#007BFF)] text-white'
-                    : `hover:bg-black/5 dark:hover:bg-white/5 ${t.text}`
-                }`}
-              >
-                GIF
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setFunModalTab('trivia');
-                  setShowFunModal(true);
-                  setShowAttachMenu(false);
-                  setShowSoundboard(false);
-                  setShowEmojiPicker(false);
-                  setShowGifPicker(false);
-                }}
-                aria-label="Group games, duels, timers and split bill"
-                title="Trivia, Duel, Timer, Split Bill & Debates"
-                className={`hidden md:flex min-w-[40px] min-h-[44px] items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/5 transition-colors ${t.text}`}
-              >
-                <Gamepad2 className="w-5 h-5 text-[var(--cheza-accent,#007BFF)]" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setShowSoundboard(!showSoundboard);
-                  setShowAttachMenu(false);
-                  setShowEmojiPicker(false);
-                  setShowGifPicker(false);
-                }}
-                aria-label="Soundboard drops"
-                title="Soundboard"
-                className={`hidden sm:flex min-w-[40px] min-h-[44px] items-center justify-center rounded-xl transition-colors ${
-                  showSoundboard
-                    ? 'bg-[var(--cheza-accent,#007BFF)] text-white'
-                    : `hover:bg-black/5 dark:hover:bg-white/5 ${t.text}`
-                }`}
-              >
-                <Volume2 className="w-4 h-4" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() =>
-                  setGhostSeconds((prev) =>
-                    prev === 0 ? 60 : prev === 60 ? 600 : prev === 600 ? 3600 : 0
-                  )
-                }
-                aria-label="Toggle disappearing message timer"
-                title={
-                  ghostSeconds === 0
-                    ? 'Ghost Mode: Off (tap to set auto-delete timer)'
-                    : `Ghost Mode: messages disappear after ${
-                        ghostSeconds === 60 ? '1m' : ghostSeconds === 600 ? '10m' : '1h'
-                      }`
-                }
-                className={`hidden sm:flex min-w-[40px] min-h-[44px] px-2 items-center justify-center gap-1 rounded-xl text-xs font-mono font-semibold transition-colors ${
-                  ghostSeconds > 0
-                    ? 'bg-amber-500/15 text-amber-500 border border-amber-500/30'
-                    : `hover:bg-black/5 dark:hover:bg-white/5 ${t.muted}`
-                }`}
-              >
-                <Clock className="w-4 h-4" />
-                {ghostSeconds > 0 && (
-                  <span className="tabular-nums">
-                    {ghostSeconds === 60 ? '1m' : ghostSeconds === 600 ? '10m' : '1h'}
-                  </span>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setIsSpoilerMode((prev) => !prev)}
-                aria-label="Toggle spoiler cloak for next message"
-                title={isSpoilerMode ? 'Spoiler cloak ON (tap to disable)' : 'Hide next text or photo as tap-to-reveal spoiler'}
-                className={`hidden sm:flex min-w-[40px] min-h-[44px] items-center justify-center rounded-xl transition-colors ${
-                  isSpoilerMode
-                    ? 'bg-violet-500/15 text-violet-500 border border-violet-500/30'
-                    : `hover:bg-black/5 dark:hover:bg-white/5 ${t.muted}`
-                }`}
-              >
-                {isSpoilerMode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
-
-              {showSoundboard && (
-                <div
-                  className={`absolute bottom-14 left-0 ${t.card} shadow-xl rounded-2xl p-2 w-64 border ${t.border} animate-slide-up z-50`}
-                >
-                  <p className={`text-[11px] font-semibold px-2 py-1 ${t.muted}`}>
-                    Drop a live sound cue
-                  </p>
-                  <div className="grid grid-cols-2 gap-1.5 mt-1">
-                    {SOUNDBOARD_EFFECTS.map((fx) => (
-                      <button
-                        key={fx.id}
-                        type="button"
-                        onClick={() => {
-                          if (prefs.soundEnabled) playSoundEffect(fx.id);
-                          sendSoundEffect(fx.id, fx.label);
-                          setShowSoundboard(false);
-                          isNearBottomRef.current = true;
-                        }}
-                        className={`min-h-[42px] px-2.5 py-2 rounded-xl border ${t.border} ${t.surface} hover:border-[var(--cheza-accent,#007BFF)] text-left transition-colors`}
-                      >
-                        <p className={`text-xs font-semibold truncate ${t.text}`}>{fx.label}</p>
-                        <p className={`text-[10px] truncate ${t.muted}`}>{fx.hint}</p>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {showAttachMenu && (
-                <div
-                  className={`absolute bottom-14 left-0 ${t.card} shadow-xl rounded-2xl p-1.5 w-56 border ${t.border} animate-slide-up flex flex-col z-50`}
-                >
-                  {[
-                    { icon: ImageIcon, label: 'Photo (compressed, 10 MB max)', id: 'f-img', accept: 'image/jpeg,image/png,image/webp,image/gif', type: MessageType.IMAGE },
-                    { icon: Film, label: 'Video (10 MB max)', id: 'f-vid', accept: 'video/mp4,video/webm,video/quicktime', type: MessageType.VIDEO },
-                    {
-                      icon: FileText,
-                      label: 'Document / File (10 MB max)',
-                      id: 'f-doc',
-                      accept: '.pdf,.txt,.csv,.json,.zip,.docx,.xlsx,.pptx',
-                      type: MessageType.FILE,
-                    },
-                  ].map((btn) => {
-                    const Icon = btn.icon;
-                    return (
-                      <button
-                        key={btn.id}
-                        onClick={() => document.getElementById(btn.id)?.click()}
-                        className={`min-h-[44px] flex items-center px-3 gap-3 hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors ${t.text}`}
-                      >
-                        <Icon className="w-4 h-4 text-[var(--cheza-accent,#007BFF)]" />
-                        <span className="text-xs font-medium text-left">{btn.label}</span>
-                        <input
-                          id={btn.id}
-                          type="file"
-                          multiple
-                          accept={btn.accept}
-                          className="hidden"
-                          onChange={(e) => handleFileSelect(e, btn.type)}
-                        />
-                      </button>
-                    );
-                  })}
-                  <div className={`my-1 border-t ${t.border}`} />
-                  <button
-                    onClick={() => {
-                      setShowAttachMenu(false);
-                      setShowPollModal(true);
-                    }}
-                    className={`min-h-[44px] flex items-center px-3 gap-3 hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors ${t.text}`}
-                  >
-                    <BarChart3 className="w-4 h-4 text-emerald-500" />
-                    <span className="text-xs font-medium">Create poll</span>
-                  </button>
-                  <button
-                    onClick={() => {
-                      setShowAttachMenu(false);
-                      setFunModalTab('trivia');
-                      setShowFunModal(true);
-                    }}
-                    className={`min-h-[44px] flex items-center px-3 gap-3 hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors ${t.text}`}
-                  >
-                    <Trophy className="w-4 h-4 text-amber-500" />
-                    <span className="text-xs font-medium">Trivia & Games</span>
-                  </button>
-                  <button
-                    onClick={() => {
-                      setShowAttachMenu(false);
-                      setFunModalTab('duel');
-                      setShowFunModal(true);
-                    }}
-                    className={`min-h-[44px] flex items-center px-3 gap-3 hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors ${t.text}`}
-                  >
-                    <Swords className="w-4 h-4 text-[var(--cheza-accent,#007BFF)]" />
-                    <span className="text-xs font-medium">Tic-Tac-Toe Duel</span>
-                  </button>
-                  <button
-                    onClick={() => {
-                      setShowAttachMenu(false);
-                      setFunModalTab('timer');
-                      setShowFunModal(true);
-                    }}
-                    className={`min-h-[44px] flex items-center px-3 gap-3 hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors ${t.text}`}
-                  >
-                    <Timer className="w-4 h-4 text-emerald-500" />
-                    <span className="text-xs font-medium">Shared Timer</span>
-                  </button>
-                  <button
-                    onClick={() => {
-                      setShowAttachMenu(false);
-                      setFunModalTab('split');
-                      setShowFunModal(true);
-                    }}
-                    className={`min-h-[44px] flex items-center px-3 gap-3 hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors ${t.text}`}
-                  >
-                    <Receipt className="w-4 h-4 text-[var(--cheza-accent,#007BFF)]" />
-                    <span className="text-xs font-medium">Split a bill</span>
-                  </button>
-                  <button
-                    onClick={() => {
-                      setShowAttachMenu(false);
-                      setShowResources(true);
-                    }}
-                    className={`min-h-[44px] flex items-center px-3 gap-3 hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors ${t.text}`}
-                  >
-                    <FolderOpen className="w-4 h-4 text-amber-500" />
-                    <span className="text-xs font-medium">Share resource</span>
-                  </button>
-                </div>
-              )}
-            </div>
-
-            <div
-              className={`${t.input} rounded-2xl flex-1 min-w-0 flex items-end px-3 sm:px-4 py-1 border ${t.border} focus-within:border-[var(--cheza-accent,#007BFF)] transition-colors`}
-            >
-              <textarea
-                ref={textareaRef}
-                rows={1}
-                value={inputText}
-                onChange={(e) => {
-                  setInputText(e.target.value);
-                  sendTypingSignal(true);
-                  if (typingTimeoutRef.current) window.clearTimeout(typingTimeoutRef.current);
-                  typingTimeoutRef.current = window.setTimeout(() => sendTypingSignal(false), 1800);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault();
-                    handleSend();
-                  }
-                }}
-                onPaste={(e) => {
-                  const files = e.clipboardData?.files;
-                  if (files && files.length > 0) {
-                    e.preventDefault();
-                    stageFilesForPreview(files);
-                  }
-                }}
-                placeholder={
-                  editingId
-                    ? 'Edit message...'
-                    : isSpoilerMode
-                      ? 'Write a hidden spoiler message...'
-                      : 'Write a message or /command...'
-                }
-                className={`flex-1 min-w-0 bg-transparent py-2.5 leading-5 outline-none text-sm font-medium placeholder:opacity-50 resize-none overflow-y-hidden max-h-[160px] ${t.text}`}
-              />
-              {inputText.trim() && (
-                <button
-                  type="button"
-                  onClick={handlePolishDraft}
-                  disabled={isPolishing}
-                  aria-label="Polish message with AI"
-                  className="ml-2 mb-0.5 min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[var(--cheza-accent,#007BFF)] hover:bg-blue-500/10 transition-colors disabled:opacity-40 shrink-0"
-                  title="Polish message"
-                >
-                  {isPolishing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-                </button>
-              )}
-            </div>
-
-            {inputText.trim() ? (
-              <div ref={sendOptionsMenuRef} className="relative flex items-center gap-1">
-                {!editingId && showSendOptions && (
-                  <div
-                    role="menu"
-                    aria-label="Message delivery options"
-                    className="absolute right-0 bottom-full z-50 mb-2 w-60 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1.5 shadow-xl"
-                  >
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => handleSend(undefined, 'SILENT')}
-                      className="w-full min-h-[48px] px-3 rounded-xl flex items-center gap-3 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
-                    >
-                      <VolumeX className="w-4 h-4 text-slate-500 shrink-0" />
-                      <span>
-                        <span className="block text-xs font-semibold text-slate-900 dark:text-slate-100">Send silently</span>
-                        <span className="block text-[10px] text-slate-500 dark:text-slate-400">Deliver without an alert sound</span>
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => handleSend(undefined, 'URGENT')}
-                      className="w-full min-h-[48px] px-3 rounded-xl flex items-center gap-3 text-left hover:bg-rose-50 dark:hover:bg-rose-950/30"
-                    >
-                      <Siren className="w-4 h-4 text-rose-500 shrink-0" />
-                      <span>
-                        <span className="block text-xs font-semibold text-slate-900 dark:text-slate-100">Urgent ping</span>
-                        <span className="block text-[10px] text-slate-500 dark:text-slate-400">Bypass Quiet Hours for this message</span>
-                      </span>
-                    </button>
-                  </div>
-                )}
-                {!editingId && (
-                  <button
-                    type="button"
-                    onClick={() => setShowScheduleModal(true)}
-                    aria-label="Schedule message"
-                    title="Schedule message"
-                    className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl ${t.text} opacity-70 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/5`}
-                  >
-                    <Clock className="w-4 h-4" />
-                  </button>
-                )}
-                <motion.button
-                  type="button"
-                  whileTap={{ scale: 0.91 }}
-                  whileHover={{ scale: 1.04 }}
-                  transition={{ type: 'spring', stiffness: 520, damping: 24 }}
-                  aria-label="Send message; hold for delivery options"
-                  title="Send message (hold for options)"
-                  aria-haspopup="menu"
-                  aria-expanded={showSendOptions}
-                  onPointerDown={(event) => {
-                    if (editingId) return;
-                    if (event.pointerType === 'mouse' && event.button !== 0) return;
-                    suppressSendClickRef.current = false;
-                    clearSendHoldTimer();
-                    sendHoldTimerRef.current = window.setTimeout(showSendOptionsFromHold, 500);
-                  }}
-                  onPointerUp={clearSendHoldTimer}
-                  onPointerLeave={clearSendHoldTimer}
-                  onPointerCancel={clearSendHoldTimer}
-                  onContextMenu={(event) => {
-                    event.preventDefault();
-                    if (!editingId) showSendOptionsFromHold(false);
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
-                      event.preventDefault();
-                      if (!editingId) showSendOptionsFromHold(false);
-                    }
-                  }}
-                  className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-2xl text-white transition-opacity hover:opacity-95"
-                  style={{ backgroundColor: effectiveAccentHex || 'var(--cheza-accent, #007BFF)' }}
-                  onClick={() => {
-                    if (suppressSendClickRef.current) {
-                      suppressSendClickRef.current = false;
-                      return;
-                    }
-                    triggerHaptic('light');
-                    handleSend();
-                  }}
-                >
-                  <Send className="w-4 h-4" />
-                </motion.button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onPointerDown={(e) => {
-                  pointerStartXRef.current = e.clientX;
-                  recordSwipeCancelRef.current = false;
-                  setRecordSwipeCancel(false);
-                  holdReleaseArmedRef.current = true;
-                  startVoiceRecording();
-                }}
-                title="Tap to record or hold & slide left to cancel (max 2 min)"
-                aria-label="Record voice note"
-                className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-2xl ${t.surface} border ${t.border} ${t.text} hover:border-[var(--cheza-accent,#007BFF)] transition-colors touch-none`}
-              >
-                <Mic className="w-4 h-4" />
-              </button>
-            )}
-          </div>
-        )}
-      </div>
+      {/* Refactored WhatsApp-style Composer */}
+      <Composer
+        theme={theme}
+        authToken={authToken}
+        effectiveAccentHex={effectiveAccentHex}
+        isMobileViewport={isMobileViewport}
+        roomId={currentRoom?.id}
+        dismissPanelSignal={composerDismissSignal}
+        inputText={inputText}
+        setInputText={setInputText}
+        textareaRef={textareaRef}
+        editingId={editingId}
+        replyTo={replyTo}
+        uploadProgress={uploadProgress}
+        aiError={aiError}
+        activeBots={activeBots}
+        isBotThinking={isBotThinking}
+        mentionSuggestions={mentionSuggestions}
+        slashCommands={slashCommands}
+        isViewOnceMode={isViewOnceMode}
+        ghostSeconds={ghostSeconds}
+        isSpoilerMode={isSpoilerMode}
+        isPolishing={isPolishing}
+        isRecording={isRecording}
+        recordSeconds={recordSeconds}
+        liveWaveform={liveWaveform}
+        recordSwipeCancel={recordSwipeCancel}
+        showSendOptions={showSendOptions}
+        sendOptionsMenuRef={sendOptionsMenuRef}
+        onDismissAiError={() => setAiError(null)}
+        onTriggerBot={handleTriggerBot}
+        onApplyMention={applyMention}
+        onPickSlashCommand={(item) => {
+          if (item.id === 'poll') {
+            setInputText('');
+            setShowPollModal(true);
+          } else if (item.id === 'trivia' || item.id === 'split') {
+            setInputText('');
+            setFunModalTab(item.id);
+            setShowFunModal(true);
+          } else if (item.id === 'duel') {
+            setInputText('');
+            launchDuel();
+          } else {
+            setInputText(item.cmd);
+          }
+        }}
+        onCancelEdit={() => {
+          setEditingId(null);
+          setInputText(currentRoom?.id ? draftsByRoomRef.current[currentRoom.id] || '' : '');
+        }}
+        onCancelReply={() => setReplyTo(null)}
+        onCancelUpload={() => uploadAbortRef.current?.abort()}
+        onSend={handleSend}
+        onTypingSignal={(active) => {
+          sendTypingSignal(active);
+          if (typingTimeoutRef.current) window.clearTimeout(typingTimeoutRef.current);
+          if (active) {
+            typingTimeoutRef.current = window.setTimeout(() => sendTypingSignal(false), 1800);
+          }
+        }}
+        onStageFiles={(files) => stageFilesForPreview(files, undefined, false)}
+        onPolishDraft={handlePolishDraft}
+        onSelectEmoji={() => {}}
+        onSelectGif={handleSelectGif}
+        onSelectSticker={handleSelectSticker}
+        onToggleViewOnce={() => {
+          const enabled = !isViewOnceMode;
+          setIsViewOnceMode(enabled);
+          if (enabled) {
+            setStageSaveToVault(false);
+            setStageAsSpoiler(false);
+            setIsSpoilerMode(false);
+          }
+        }}
+        onCycleGhostTimer={() =>
+          setGhostSeconds((prev) =>
+            prev === 0 ? 60 : prev === 60 ? 600 : prev === 600 ? 3600 : 0
+          )
+        }
+        onClearGhostTimer={() => setGhostSeconds(0)}
+        onToggleSpoiler={() => setIsSpoilerMode((prev) => !prev)}
+        onOpenSchedule={() => setShowScheduleModal(true)}
+        onOpenGames={() => {
+          setFunModalTab('trivia');
+          setShowFunModal(true);
+        }}
+        onLaunchDuel={launchDuel}
+        onOpenPoll={() => setShowPollModal(true)}
+        onOpenVault={() => setShowResources(true)}
+        onSendSoundEffect={(effectId, label) => {
+          if (prefs.soundEnabled) playSoundEffect(effectId);
+          sendSoundEffect(effectId, label);
+          isNearBottomRef.current = true;
+        }}
+        onStartVoiceRecording={startVoiceRecording}
+        onStopVoiceRecording={stopVoiceRecording}
+        onPointerDownVoiceButton={(e) => {
+          pointerStartXRef.current = e.clientX;
+          recordSwipeCancelRef.current = false;
+          setRecordSwipeCancel(false);
+          holdReleaseArmedRef.current = true;
+          startVoiceRecording();
+        }}
+        onSendPointerDown={(event) => {
+          if (editingId) return;
+          if (event.pointerType === 'mouse' && event.button !== 0) return;
+          suppressSendClickRef.current = false;
+          clearSendHoldTimer();
+          sendHoldTimerRef.current = window.setTimeout(showSendOptionsFromHold, 500);
+        }}
+        onSendPointerClear={clearSendHoldTimer}
+        onSendContextMenu={(event) => {
+          event.preventDefault();
+          if (!editingId) showSendOptionsFromHold(false);
+        }}
+        onSendKeyDown={(event) => {
+          if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+            event.preventDefault();
+            if (!editingId) showSendOptionsFromHold(false);
+          }
+        }}
+        onSendClick={() => {
+          if (suppressSendClickRef.current) {
+            suppressSendClickRef.current = false;
+            return;
+          }
+          handleSend();
+        }}
+        formatReplyPreview={formatReplyPreview}
+        formatSeconds={formatSeconds}
+        BotIconComponent={BotIcon}
+      />
 
       {lightboxState && (
         <ImageLightboxModal
@@ -5515,9 +4971,15 @@ export const ChatRoom: React.FC = () => {
             </div>
 
             <div className={`p-3.5 rounded-2xl ${t.surface} border ${t.border} mb-4`}>
-              <p className={`text-xs font-medium line-clamp-3 ${t.text}`}>
-                {formatReplyPreview(messageInfoMsg)}
-              </p>
+              {messageInfoMsg.e2eeError ? (
+                <div className={`flex items-center ${t.muted}`} aria-label="Encrypted message">
+                  <Lock className="w-3.5 h-3.5" />
+                </div>
+              ) : (
+                <p className={`text-xs font-medium line-clamp-3 ${t.text}`}>
+                  {formatReplyPreview(messageInfoMsg)}
+                </p>
+              )}
               <p className={`text-[11px] font-mono tabular-nums mt-1.5 ${t.muted}`}>
                 Sent {new Date(messageInfoMsg.timestamp).toLocaleString()}
               </p>
@@ -5610,7 +5072,13 @@ export const ChatRoom: React.FC = () => {
             </div>
 
             <div className={`p-3 rounded-2xl ${t.surface} border ${t.border} mb-4`}>
-              <p className={`text-xs truncate ${t.muted}`}>{formatReplyPreview(forwardMsg)}</p>
+              {forwardMsg.e2eeError ? (
+                <div className={`flex items-center ${t.muted}`} aria-label="Encrypted message">
+                  <Lock className="w-3.5 h-3.5" />
+                </div>
+              ) : (
+                <p className={`text-xs truncate ${t.muted}`}>{formatReplyPreview(forwardMsg)}</p>
+              )}
             </div>
 
             <div className="space-y-2">
@@ -5791,7 +5259,13 @@ export const ChatRoom: React.FC = () => {
                           })}
                         </span>
                       </div>
-                      <p className={`text-xs line-clamp-2 ${t.muted}`}>{item.content}</p>
+                      {item.e2eeError ? (
+                        <div className={`flex items-center ${t.muted}`} aria-label="Encrypted message">
+                          <Lock className="w-3.5 h-3.5" />
+                        </div>
+                      ) : (
+                        <p className={`text-xs line-clamp-2 ${t.muted}`}>{item.content}</p>
+                      )}
                     </button>
                     <button
                       type="button"
@@ -5821,25 +5295,72 @@ export const ChatRoom: React.FC = () => {
             className={`w-full sm:max-w-md ${t.card} rounded-t-3xl sm:rounded-3xl p-6 border ${t.border} shadow-2xl animate-slide-up space-y-4`}
           >
             <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
                 <div className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
                   <ShieldCheck className="w-5 h-5" />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <h3 className={`text-base font-bold ${t.text}`}>Verify Encryption</h3>
-                  <p className={`text-xs ${t.muted}`}>
+                  <p className={`text-xs truncate ${t.muted}`}>
                     {currentRoom?.directParticipant?.name || currentRoom?.name}
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowSafetyModal(false)}
-                aria-label="Close verification modal"
-                className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-black/5 ${t.text}`}
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {currentRoom?.id && (
+                  <button
+                    type="button"
+                    disabled={syncingSafetyKeys}
+                    onClick={async () => {
+                      if (!currentRoom?.id) return;
+                      setSyncingSafetyKeys(true);
+                      setSafetySyncNote(null);
+                      try {
+                        const synced = await syncDirectRoomKeys(currentRoom.id);
+                        setSafetyModalInfo(synced);
+                        if (!synced) {
+                          setSafetySyncNote({ tone: 'info', text: 'Unable to check keys right now.' });
+                        } else if (synced.needsBackupRestore) {
+                          setSafetySyncNote({
+                            tone: 'warning',
+                            text: 'Device key differs from cloud backup. Restore backup in Settings to read older chats.',
+                          });
+                        } else if (synced.autoEncryptReady && synced.localMatchesServer) {
+                          setSafetySyncNote({
+                            tone: 'success',
+                            text: 'Keys synced & matched. Messages auto-encrypt automatically.',
+                          });
+                        } else {
+                          setSafetySyncNote({
+                            tone: 'info',
+                            text: 'Your key is synced. Waiting for peer device key.',
+                          });
+                        }
+                      } catch (err) {
+                        setSafetySyncNote({
+                          tone: 'warning',
+                          text: err instanceof Error ? err.message : 'Key sync failed',
+                        });
+                      } finally {
+                        setSyncingSafetyKeys(false);
+                      }
+                    }}
+                    aria-label="Sync and compare security keys"
+                    className={`min-h-[36px] px-3 rounded-xl border ${t.border} ${t.surface} ${t.text} hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-60 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors`}
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${syncingSafetyKeys ? 'animate-spin' : ''}`} />
+                    <span>{syncingSafetyKeys ? 'Syncing...' : 'Sync'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowSafetyModal(false)}
+                  aria-label="Close verification modal"
+                  className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-black/5 ${t.text}`}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             {safetyModalInfo?.safetyNumber ? (
@@ -5868,13 +5389,41 @@ export const ChatRoom: React.FC = () => {
                 </div>
               </div>
             ) : (
-              <div className={`p-4 rounded-2xl border ${t.border} ${t.surface} flex items-start gap-2.5`}>
-                <KeyRound className={`w-4 h-4 mt-0.5 shrink-0 ${t.muted}`} />
-                <p className={`text-xs leading-relaxed ${t.muted}`}>
-                  End-to-end encryption activates automatically once both of your devices have opened the app and published an identity key.
-                </p>
+              <div className={`p-4 rounded-2xl border ${t.border} ${t.surface} space-y-2`}>
+                <div className="flex items-start gap-2.5">
+                  <KeyRound className={`w-4 h-4 mt-0.5 shrink-0 ${t.muted}`} />
+                  <p className={`text-xs leading-relaxed ${t.muted}`}>
+                    End-to-end encryption activates automatically once both of your devices have opened the app and synced an identity key.
+                  </p>
+                </div>
+                {safetyModalInfo?.myFingerprint && (
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono pt-1">
+                    <span className={t.muted}>Your key</span>
+                    <span className={t.text}>{formatFingerprintShort(safetyModalInfo.myFingerprint)}</span>
+                  </div>
+                )}
               </div>
             )}
+
+            {safetySyncNote ? (
+              <div
+                className={`flex items-center gap-1.5 text-xs font-medium ${
+                  safetySyncNote.tone === 'success'
+                    ? 'text-emerald-500'
+                    : safetySyncNote.tone === 'warning'
+                      ? 'text-amber-500'
+                      : t.muted
+                }`}
+              >
+                {safetySyncNote.tone === 'success' && <Check className="w-4 h-4 shrink-0" />}
+                <span>{safetySyncNote.text}</span>
+              </div>
+            ) : safetyModalInfo?.autoEncryptReady ? (
+              <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-500">
+                <Check className="w-4 h-4 shrink-0" />
+                <span>Auto-encryption active for this chat</span>
+              </div>
+            ) : null}
           </div>
         </div>
       )}

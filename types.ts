@@ -34,6 +34,15 @@ export interface FriendSummary {
 
 export type MomentAudience = 'FRIENDS' | 'CLOSE_FRIENDS';
 
+export interface MomentViewer {
+  userId: string;
+  userName: string;
+  username?: string;
+  avatarUrl?: string;
+  viewedAt: number;
+  reaction?: string;
+}
+
 export interface Moment {
   id: string;
   userId: string;
@@ -41,14 +50,21 @@ export interface Moment {
   username?: string;
   avatarUrl?: string;
   text: string;
+  bgColor?: string;
   mediaUrl?: string;
   mediaType?: string;
   mediaName?: string;
+  durationSec?: number;
   audience: MomentAudience;
   createdAt: number;
   expiresAt: number;
   reactions: Record<string, number>;
   myReaction?: string;
+  viewedByMe?: boolean;
+  viewCount?: number;
+  repostedFromUserId?: string;
+  repostedFromName?: string;
+  repostedFromUsername?: string;
 }
 
 export interface FriendRequestSummary extends FriendSummary {
@@ -88,6 +104,7 @@ export interface StarredMessageItem {
   timestamp: number;
   starredAt: number;
   meta?: MessageMeta | null;
+  e2eeError?: boolean;
 }
 
 export interface ChatUserProfile {
@@ -323,6 +340,8 @@ export interface Message {
   meta?: MessageMeta | null;
   e2eeEncrypted?: boolean;
   e2eeError?: boolean;
+  e2eeRawContent?: string;
+  e2eeRawMeta?: MessageMeta | null;
 }
 
 export interface ScheduledMessage {
@@ -379,6 +398,8 @@ export interface RoomLastMessageSummary {
   meta?: MessageMeta | null;
   e2eeEncrypted?: boolean;
   e2eeError?: boolean;
+  e2eeRawContent?: string;
+  e2eeRawMeta?: MessageMeta | null;
 }
 
 export interface Room {
@@ -458,3 +479,19 @@ export interface P2PSignal {
   senderId: string;
   senderName: string;
 }
+
+export interface DirectRoomSafetyInfo {
+  myFingerprint: string;
+  serverMyFingerprint?: string;
+  peerFingerprint: string;
+  safetyNumber: string;
+  peerName: string;
+  peerUsername?: string;
+  localPublished: boolean;
+  localMatchesServer: boolean;
+  peerHasKey: boolean;
+  needsBackupRestore: boolean;
+  autoEncryptReady: boolean;
+  syncedAt?: number;
+}
+

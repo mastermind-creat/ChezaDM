@@ -41,6 +41,7 @@ import { useRooms } from '../../hooks/useRooms';
 import { buildSmartPreview, formatConversationTimestamp } from '../../utils/smartPreview';
 import { formatLastSeen } from '@shared/utils/presence';
 import Drawer from '../../components/Drawer';
+import { useTheme } from '../../context/ThemeContext';
 
 const FORTY_EIGHT_H = 48 * 3600 * 1000;
 const ACCENT_COLORS = ['#007BFF', '#10B981', '#F97316', '#E11D48', '#8B5CF6'] as const;
@@ -102,6 +103,7 @@ export default function ChatsScreen() {
   const router = useRouter();
   const { user, logout, token } = useAuth();
   const { rooms } = useRooms();
+  const { theme, accent } = useTheme();
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [activeFilter, setActiveFilter] = useState<Filter>('All');
@@ -149,19 +151,19 @@ export default function ChatsScreen() {
       }`;
     }
 
-    let previewColor = '#64748B';
+    let previewColor = theme.muted;
     let previewFontWeight: '400' | '700' = '400';
     if (preview.tone === 'missed') {
       previewColor = '#E11D48';
       previewFontWeight = isUnread ? '700' : '400';
     } else if (isUnread) {
-      previewColor = '#ffffff';
+      previewColor = theme.text;
       previewFontWeight = '700';
     }
 
     return (
       <TouchableOpacity
-        style={styles.row}
+        style={[styles.row, { backgroundColor: theme.bg }]}
         onPress={() => router.push(`/(room)/${item.id}` as never)}
         activeOpacity={0.75}
       >
@@ -183,21 +185,27 @@ export default function ChatsScreen() {
               <Text style={styles.avatarInitials}>{getInitials(title)}</Text>
             </View>
           )}
-          {peerOnline && <View style={styles.onlineDot} />}
+          {peerOnline && (
+            <View style={[styles.onlineDot, { borderColor: theme.bg }]} />
+          )}
         </View>
 
         {/* Center content */}
         <View style={styles.rowCenter}>
           {/* Row 1: name + pin + timestamp */}
           <View style={styles.row1}>
-            <Text style={[styles.roomName, isUnread && styles.roomNameUnread]} numberOfLines={1}>
+            <Text
+              style={[styles.roomName, { color: theme.text }, isUnread && styles.roomNameUnread]}
+              numberOfLines={1}
+            >
               {title}
               {item.isPinned ? '  📌' : ''}
             </Text>
             <Text
               style={[
                 styles.timestamp,
-                isUnread && { color: '#007BFF', fontWeight: '700' },
+                { color: isUnread ? accent.hex : theme.muted },
+                isUnread && { fontWeight: '700' },
               ]}
             >
               {tsFormatted}
@@ -205,7 +213,7 @@ export default function ChatsScreen() {
           </View>
 
           {/* Row 2: presence subtitle */}
-          <Text style={styles.statusLine} numberOfLines={1}>
+          <Text style={[styles.statusLine, { color: theme.muted }]} numberOfLines={1}>
             {statusLine}
           </Text>
 
@@ -257,7 +265,7 @@ export default function ChatsScreen() {
                 return <Check size={14} color="#64748B" />;
               })()}
               {isUnread && (
-                <View style={styles.badge}>
+                <View style={[styles.badge, { backgroundColor: accent.hex }]}>
                   <Text style={styles.badgeText}>
                     {(item.unreadCount ?? 0) > 99 ? '99+' : item.unreadCount}
                   </Text>
@@ -271,25 +279,25 @@ export default function ChatsScreen() {
   }
 
   return (
-    <View style={[styles.container, { paddingTop: insets.top }]}>
+    <View style={[styles.container, { paddingTop: insets.top, backgroundColor: theme.bg }]}>
       {/* Header */}
-      <View style={styles.header}>
+      <View style={[styles.header, { backgroundColor: theme.bg, borderBottomColor: theme.border }]}>
         <TouchableOpacity onPress={() => setDrawerOpen(true)} hitSlop={8}>
-          <Menu size={24} color="#ffffff" />
+          <Menu size={24} color={theme.text} />
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>ChezaDM</Text>
+        <Text style={[styles.headerTitle, { color: theme.text }]}>ChezaDM</Text>
         <TouchableOpacity hitSlop={8}>
-          <Bell size={22} color="#ffffff" />
+          <Bell size={22} color={theme.text} />
         </TouchableOpacity>
       </View>
 
       {/* Search bar */}
-      <View style={styles.searchBar}>
-        <Search size={16} color="#64748B" />
+      <View style={[styles.searchBar, { backgroundColor: theme.card }]}>
+        <Search size={16} color={theme.muted} />
         <TextInput
-          style={styles.searchInput}
+          style={[styles.searchInput, { color: theme.text }]}
           placeholder="Search conversations…"
-          placeholderTextColor="#64748B"
+          placeholderTextColor={theme.muted}
           value={searchQuery}
           onChangeText={setSearchQuery}
           returnKeyType="search"
@@ -303,18 +311,28 @@ export default function ChatsScreen() {
         style={styles.filterRow}
         contentContainerStyle={styles.filterContent}
       >
-        {FILTERS.map((f) => (
-          <TouchableOpacity
-            key={f}
-            style={[styles.chip, activeFilter === f && styles.chipActive]}
-            onPress={() => setActiveFilter(f)}
-            activeOpacity={0.7}
-          >
-            <Text style={[styles.chipText, activeFilter === f && styles.chipTextActive]}>
-              {f}
-            </Text>
-          </TouchableOpacity>
-        ))}
+        {FILTERS.map((f) => {
+          const isActive = activeFilter === f;
+          return (
+            <TouchableOpacity
+              key={f}
+              style={[
+                styles.chip,
+                {
+                  backgroundColor: isActive ? accent.hex : theme.card,
+                  borderColor: theme.border,
+                  borderWidth: 1,
+                },
+              ]}
+              onPress={() => setActiveFilter(f)}
+              activeOpacity={0.7}
+            >
+              <Text style={[styles.chipText, { color: isActive ? '#ffffff' : theme.muted }]}>
+                {f}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
       </ScrollView>
 
       {/* Room list */}
@@ -322,10 +340,10 @@ export default function ChatsScreen() {
         data={filtered}
         keyExtractor={(item) => item.id}
         renderItem={({ item }) => <RoomRow item={item} />}
-        ItemSeparatorComponent={() => <View style={styles.separator} />}
+        ItemSeparatorComponent={() => <View style={[styles.separator, { backgroundColor: theme.border }]} />}
         ListEmptyComponent={
           <View style={styles.emptyState}>
-            <Text style={styles.emptyText}>No conversations yet</Text>
+            <Text style={[styles.emptyText, { color: theme.muted }]}>No conversations yet</Text>
           </View>
         }
         contentContainerStyle={filtered.length === 0 ? { flexGrow: 1 } : undefined}
@@ -333,7 +351,7 @@ export default function ChatsScreen() {
 
       {/* FAB */}
       <TouchableOpacity
-        style={[styles.fab, { bottom: 20 + insets.bottom }]}
+        style={[styles.fab, { bottom: 20 + insets.bottom, backgroundColor: accent.hex, shadowColor: accent.hex }]}
         onPress={() => router.push('/(tabs)/join')}
         activeOpacity={0.85}
       >
@@ -379,7 +397,6 @@ export default function ChatsScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#0a0f1e',
   },
   header: {
     flexDirection: 'row',
@@ -388,17 +405,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 12,
     borderBottomWidth: 1,
-    borderBottomColor: '#1B273E',
   },
   headerTitle: {
-    color: '#ffffff',
     fontSize: 18,
     fontWeight: '700',
   },
   searchBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#131C2E',
     borderRadius: 20,
     marginHorizontal: 12,
     marginVertical: 8,
@@ -408,7 +422,6 @@ const styles = StyleSheet.create({
   },
   searchInput: {
     flex: 1,
-    color: '#ffffff',
     fontSize: 14,
     padding: 0,
   },
@@ -421,29 +434,20 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   chip: {
-    backgroundColor: '#131C2E',
     borderRadius: 16,
     paddingHorizontal: 14,
     paddingVertical: 6,
     marginRight: 8,
   },
-  chipActive: {
-    backgroundColor: '#007BFF',
-  },
   chipText: {
-    color: '#64748B',
     fontSize: 13,
     fontWeight: '500',
-  },
-  chipTextActive: {
-    color: '#ffffff',
   },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 16,
     paddingVertical: 12,
-    backgroundColor: '#0a0f1e',
   },
   avatarContainer: {
     width: 48,
@@ -469,7 +473,6 @@ const styles = StyleSheet.create({
     borderRadius: 6,
     backgroundColor: '#10B981',
     borderWidth: 2,
-    borderColor: '#0a0f1e',
   },
   rowCenter: {
     flex: 1,
@@ -481,7 +484,6 @@ const styles = StyleSheet.create({
   },
   roomName: {
     flex: 1,
-    color: '#ffffff',
     fontSize: 15,
     fontWeight: '500',
   },
@@ -489,12 +491,10 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   timestamp: {
-    color: '#64748B',
     fontSize: 11,
     marginLeft: 8,
   },
   statusLine: {
-    color: '#64748B',
     fontSize: 11,
     marginBottom: 3,
   },
@@ -530,7 +530,6 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   badge: {
-    backgroundColor: '#007BFF',
     borderRadius: 10,
     paddingHorizontal: 6,
     paddingVertical: 2,
@@ -544,7 +543,6 @@ const styles = StyleSheet.create({
   },
   separator: {
     height: 1,
-    backgroundColor: '#1B273E',
     marginLeft: 76,
   },
   emptyState: {
@@ -554,7 +552,6 @@ const styles = StyleSheet.create({
     paddingTop: 80,
   },
   emptyText: {
-    color: '#64748B',
     fontSize: 15,
     textAlign: 'center',
   },
@@ -564,10 +561,8 @@ const styles = StyleSheet.create({
     width: 56,
     height: 56,
     borderRadius: 28,
-    backgroundColor: '#007BFF',
     alignItems: 'center',
     justifyContent: 'center',
-    shadowColor: '#007BFF',
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.4,
     shadowRadius: 8,

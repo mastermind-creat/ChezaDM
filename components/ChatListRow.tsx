@@ -103,8 +103,8 @@ function buildSmartPreview(
 
   if (last.e2eeError) {
     return {
-      icon: <Lock size={12} className={`shrink-0 ${mutedClass}`} />,
-      text: `${senderPrefix}Encrypted message`,
+      icon: <Lock size={12} className={`shrink-0 ${mutedClass}`} aria-label="Encrypted message" />,
+      text: senderPrefix.trimEnd(),
       tone: 'default',
     };
   }
@@ -677,19 +677,21 @@ export const ChatListRow: React.FC<ChatListRowProps> = ({
                     />
                   )}
                   {preview.icon}
-                  <span
-                    className={`text-[13px] truncate ${
-                      preview.tone === 'missed'
-                        ? isUnread
-                          ? 'text-rose-500 font-bold'
-                          : 'text-rose-500 font-medium'
-                        : isUnread
-                          ? `font-bold ${t.isDark ? 'text-white' : 'text-slate-950'}`
-                          : `font-normal ${t.muted}`
-                    }`}
-                  >
-                    {preview.text}
-                  </span>
+                  {preview.text && (
+                    <span
+                      className={`text-[13px] truncate ${
+                        preview.tone === 'missed'
+                          ? isUnread
+                            ? 'text-rose-500 font-bold'
+                            : 'text-rose-500 font-medium'
+                          : isUnread
+                            ? `font-bold ${t.isDark ? 'text-white' : 'text-slate-950'}`
+                            : `font-normal ${t.muted}`
+                      }`}
+                    >
+                      {preview.text}
+                    </span>
+                  )}
                 </>
               )}
             </div>

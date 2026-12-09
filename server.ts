@@ -95,7 +95,11 @@ import {
   storeViewOnceMedia,
   toggleMomentReaction,
   updateCloseFriends,
+  ALLOWED_MOMENT_MEDIA_MIMES,
   MOMENT_REACTION_EMOJIS,
+  listMomentViewers,
+  recordMomentView,
+  repostMoment,
   togglePinMessage,
   toggleReaction,
   toggleSharedTimer,
@@ -388,7 +392,11 @@ const uploadRateLimit = createRateLimiter({ windowMs: 60 * 1000, max: 30, keyPre
 
 const jsonMiddleware = express.json({ limit: '15mb' });
 app.use((req, res, next) => {
-  if (req.path === '/api/uploads/local' || req.path === '/api/view-once-media') {
+  if (
+    req.path === '/api/uploads/local' ||
+    req.path === '/api/view-once-media' ||
+    req.path === '/api/moments/upload'
+  ) {
     next();
     return;
   }
@@ -1109,12 +1117,13 @@ app.post('/api/moments', requireAuth, async (req: AuthenticatedRequest, res, nex
     }
     const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
     if (text.length > 500) {
-      res.status(400).json({ error: 'Moment text must be 500 characters or less.' });
+      res.status(400).json({ error: 'Status text must be 500 characters or less.' });
       return;
     }
+    const bgColor = typeof req.body?.bgColor === 'string' ? req.body.bgColor.trim() : undefined;
     const activeOwnedMoments = await countActiveMoments(req.auth!.user.id);
     if (activeOwnedMoments >= MAX_ACTIVE_MOMENTS) {
-      res.status(429).json({ error: `You can have up to ${MAX_ACTIVE_MOMENTS} active Moments.` });
+      res.status(429).json({ error: `You can have up to ${MAX_ACTIVE_MOMENTS} active updates.` });
       return;
     }
     const rawAudience = req.body?.audience;
@@ -1129,47 +1138,49 @@ app.post('/api/moments', requireAuth, async (req: AuthenticatedRequest, res, nex
     const audience: MomentAudience =
       rawAudience === 'CLOSE_FRIENDS' ? 'CLOSE_FRIENDS' : 'FRIENDS';
     if (req.body?.mediaDataUrl !== undefined && typeof req.body.mediaDataUrl !== 'string') {
-      res.status(400).json({ error: 'Moment photo data is invalid.' });
+      res.status(400).json({ error: 'Media data is invalid.' });
       return;
     }
     const rawDataUrl = typeof req.body?.mediaDataUrl === 'string' ? req.body.mediaDataUrl : '';
-    let media: { content: Buffer; mimeType: string; name: string } | undefined;
+    let media: { content: Buffer; mimeType: string; name: string; durationSec?: number } | undefined;
     if (rawDataUrl) {
-      const match = /^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/]+={0,2})$/i.exec(rawDataUrl);
+      const match = /^data:(image\/(?:jpeg|png|webp|gif)|video\/(?:mp4|webm|quicktime));base64,([A-Za-z0-9+/]+={0,2})$/i.exec(rawDataUrl);
       if (!match) {
-        res.status(400).json({ error: 'Choose a JPEG, PNG, WebP, or GIF image.' });
+        res.status(400).json({ error: 'Choose a supported photo or short video.' });
         return;
       }
       const mimeType = normalizeAllowedMime(match[1]);
-      if (!ALLOWED_MEDIA_MIME_TYPES.has(mimeType)) {
-        res.status(400).json({ error: 'This image type is not supported.' });
+      if (!ALLOWED_MOMENT_MEDIA_MIMES.has(mimeType)) {
+        res.status(400).json({ error: 'This media type is not supported.' });
         return;
       }
       const content = Buffer.from(match[2], 'base64');
       if (content.length === 0 || content.length > MAX_UPLOAD_BYTES) {
-        res.status(400).json({ error: 'Moment photos must be 10 MB or smaller.' });
+        res.status(400).json({ error: 'Status media must be 10 MB or smaller.' });
         return;
       }
+      const durationSec = typeof req.body?.durationSec === 'number' ? req.body.durationSec : undefined;
       media = {
         content,
         mimeType,
-        name: typeof req.body?.mediaName === 'string' ? req.body.mediaName.slice(0, 120) : 'Moment photo',
+        name: typeof req.body?.mediaName === 'string' ? req.body.mediaName.slice(0, 120) : 'Status media',
+        durationSec,
       };
     }
     if (!text && !media) {
-      res.status(400).json({ error: 'Add text or a photo to your Moment.' });
+      res.status(400).json({ error: 'Add text, a photo, or a short video to post.' });
       return;
     }
-    const moment = await createMoment({ userId: req.auth!.user.id, text, audience, media });
+    const moment = await createMoment({ userId: req.auth!.user.id, text, bgColor, audience, media });
     if (!moment) {
       if ((await countActiveMoments(req.auth!.user.id)) >= MAX_ACTIVE_MOMENTS) {
-        res.status(429).json({ error: `You can have up to ${MAX_ACTIVE_MOMENTS} active Moments.` });
+        res.status(429).json({ error: `You can have up to ${MAX_ACTIVE_MOMENTS} active updates.` });
         return;
       }
       res.status(400).json({
         error: audience === 'CLOSE_FRIENDS'
           ? 'Add someone to Close Friends before posting to that audience.'
-          : 'Could not create this Moment.',
+          : 'Could not publish this update.',
       });
       return;
     }
@@ -1186,23 +1197,227 @@ app.post('/api/moments', requireAuth, async (req: AuthenticatedRequest, res, nex
   }
 });
 
+app.post(
+  '/api/moments/upload',
+  requireAuth,
+  uploadRateLimit,
+  express.raw({ type: () => true, limit: '11mb' }),
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      if (req.auth!.user.isAnonymous) {
+        res.status(403).json({ error: 'Register or sign in to post updates.' });
+        return;
+      }
+      const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const mimeType = normalizeAllowedMime(String(req.headers['x-file-mime'] || ''));
+      if (!ALLOWED_MOMENT_MEDIA_MIMES.has(mimeType)) {
+        res.status(400).json({ error: 'Choose a JPEG, PNG, WebP, GIF, MP4, WebM, or MOV file.' });
+        return;
+      }
+      if (buffer.length === 0 || buffer.length > MAX_UPLOAD_BYTES) {
+        res.status(400).json({ error: 'Status media must be between 1 byte and 10 MB.' });
+        return;
+      }
+      const rawName = String(req.headers['x-file-name'] || 'status-media');
+      let fileName = rawName;
+      try {
+        fileName = decodeURIComponent(rawName);
+      } catch {
+        fileName = rawName;
+      }
+
+      let meta: { text?: string; audience?: MomentAudience; bgColor?: string; durationSec?: number } = {};
+      const rawMeta = String(req.headers['x-moment-meta'] || '');
+      if (rawMeta) {
+        try {
+          const decoded = decodeURIComponent(rawMeta);
+          const parsed = JSON.parse(decoded);
+          if (parsed && typeof parsed === 'object') {
+            meta = parsed;
+          }
+        } catch {
+          res.status(400).json({ error: 'Invalid status metadata.' });
+          return;
+        }
+      }
+
+      const text = typeof meta.text === 'string' ? meta.text.trim() : '';
+      if (text.length > 500) {
+        res.status(400).json({ error: 'Caption must be 500 characters or less.' });
+        return;
+      }
+      const audience: MomentAudience =
+        meta.audience === 'CLOSE_FRIENDS' ? 'CLOSE_FRIENDS' : 'FRIENDS';
+      const activeOwnedMoments = await countActiveMoments(req.auth!.user.id);
+      if (activeOwnedMoments >= MAX_ACTIVE_MOMENTS) {
+        res.status(429).json({ error: `You can have up to ${MAX_ACTIVE_MOMENTS} active updates.` });
+        return;
+      }
+
+      const moment = await createMoment({
+        userId: req.auth!.user.id,
+        text,
+        bgColor: typeof meta.bgColor === 'string' ? meta.bgColor : undefined,
+        audience,
+        media: {
+          content: buffer,
+          mimeType,
+          name: fileName.slice(0, 120),
+          durationSec: typeof meta.durationSec === 'number' ? meta.durationSec : undefined,
+        },
+      });
+      if (!moment) {
+        res.status(400).json({
+          error:
+            audience === 'CLOSE_FRIENDS'
+              ? 'Add someone to Close Friends before posting to that audience.'
+              : 'Could not publish this update.',
+        });
+        return;
+      }
+      const friendIds =
+        audience === 'CLOSE_FRIENDS'
+          ? await listCloseFriends(req.auth!.user.id)
+          : (await listFriends(req.auth!.user.id)).friends.map((friend) => friend.id);
+      for (const friendId of friendIds) {
+        sendToUser(friendId, { type: 'MOMENTS_UPDATED' });
+      }
+      sendToUser(req.auth!.user.id, { type: 'MOMENTS_UPDATED' });
+      res.status(201).json({ moment });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 app.get('/api/moments/:momentId/media', requireAuth, async (req: AuthenticatedRequest, res, next) => {
   try {
     if (req.auth!.user.isAnonymous) {
-      res.status(403).json({ error: 'Register or sign in to view Moments.' });
+      res.status(403).json({ error: 'Register or sign in to view status updates.' });
       return;
     }
     const media = await getMomentMedia(String(req.params.momentId || ''), req.auth!.user.id);
     if (!media) {
-      res.status(404).json({ error: 'Moment media is unavailable.' });
+      res.status(404).json({ error: 'Status media is unavailable.' });
       return;
     }
     res.setHeader('Content-Type', media.mimeType);
+    res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'private, no-store, max-age=0');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+
+    const totalSize = media.content.length;
+    const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : '';
+    const rangeMatch = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+    if (rangeMatch && totalSize > 0) {
+      const start = rangeMatch[1] ? Number(rangeMatch[1]) : 0;
+      const end = rangeMatch[2] ? Math.min(totalSize - 1, Number(rangeMatch[2])) : totalSize - 1;
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= totalSize) {
+        res.status(416).setHeader('Content-Range', `bytes */${totalSize}`).end();
+        return;
+      }
+      const chunk = media.content.subarray(start, end + 1);
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+      res.setHeader('Content-Length', String(chunk.length));
+      res.send(chunk);
+      return;
+    }
+
+    res.setHeader('Content-Length', String(totalSize));
     res.send(media.content);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/moments/:momentId/view', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    if (req.auth!.user.isAnonymous) {
+      res.status(403).json({ error: 'Register or sign in to view updates.' });
+      return;
+    }
+    const result = await recordMomentView(String(req.params.momentId || ''), req.auth!.user.id);
+    if (result.recorded && result.ownerId) {
+      sendToUser(result.ownerId, { type: 'MOMENTS_UPDATED' });
+    }
+    res.json({ ok: true, recorded: result.recorded });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/moments/:momentId/views', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    if (req.auth!.user.isAnonymous) {
+      res.status(403).json({ error: 'Register or sign in to see viewers.' });
+      return;
+    }
+    const viewers = await listMomentViewers(String(req.params.momentId || ''), req.auth!.user.id);
+    if (!viewers) {
+      res.status(404).json({ error: 'Viewer list unavailable.' });
+      return;
+    }
+    res.json({ viewers });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/moments/:momentId/repost', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    if (req.auth!.user.isAnonymous) {
+      res.status(403).json({ error: 'Register or sign in to repost updates.' });
+      return;
+    }
+    const rawAudience = req.body?.audience;
+    if (
+      rawAudience !== undefined &&
+      rawAudience !== 'FRIENDS' &&
+      rawAudience !== 'CLOSE_FRIENDS'
+    ) {
+      res.status(400).json({ error: 'Choose Friends or Close Friends as the audience.' });
+      return;
+    }
+    const audience: MomentAudience =
+      rawAudience === 'CLOSE_FRIENDS' ? 'CLOSE_FRIENDS' : 'FRIENDS';
+    const note = typeof req.body?.note === 'string' ? req.body.note.trim() : undefined;
+    if (note && note.length > 500) {
+      res.status(400).json({ error: 'Caption must be 500 characters or less.' });
+      return;
+    }
+    const activeOwnedMoments = await countActiveMoments(req.auth!.user.id);
+    if (activeOwnedMoments >= MAX_ACTIVE_MOMENTS) {
+      res.status(429).json({ error: `You can have up to ${MAX_ACTIVE_MOMENTS} active updates.` });
+      return;
+    }
+
+    const moment = await repostMoment({
+      momentId: String(req.params.momentId || ''),
+      userId: req.auth!.user.id,
+      audience,
+      note,
+    });
+    if (!moment) {
+      res.status(404).json({
+        error:
+          audience === 'CLOSE_FRIENDS'
+            ? 'Add someone to Close Friends before reposting to that audience.'
+            : 'Could not repost this status update.',
+      });
+      return;
+    }
+    const friendIds =
+      audience === 'CLOSE_FRIENDS'
+        ? await listCloseFriends(req.auth!.user.id)
+        : (await listFriends(req.auth!.user.id)).friends.map((friend) => friend.id);
+    for (const friendId of friendIds) {
+      sendToUser(friendId, { type: 'MOMENTS_UPDATED' });
+    }
+    sendToUser(req.auth!.user.id, { type: 'MOMENTS_UPDATED' });
+    res.status(201).json({ moment });
   } catch (err) {
     next(err);
   }

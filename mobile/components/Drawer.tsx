@@ -27,6 +27,7 @@ import {
   X,
 } from 'lucide-react-native';
 import type { Room, User } from '@shared/types';
+import { useTheme } from '../context/ThemeContext';
 
 interface DrawerProps {
   visible: boolean;
@@ -61,6 +62,7 @@ export default function Drawer({
 }: DrawerProps) {
   const slideAnim = useRef(new Animated.Value(-DRAWER_WIDTH)).current;
   const [quietHours, setQuietHours] = useState(false);
+  const { theme, accent } = useTheme();
 
   useEffect(() => {
     Animated.timing(slideAnim, {
@@ -92,9 +94,9 @@ export default function Drawer({
         activeOpacity={0.7}
       >
         <View style={styles.navIconWrap}>{iconEl}</View>
-        <Text style={styles.navLabel}>{label}</Text>
+        <Text style={[styles.navLabel, { color: theme.text }]}>{label}</Text>
         {badge !== undefined && badge > 0 && (
-          <View style={styles.badgePill}>
+          <View style={[styles.badgePill, { backgroundColor: accent.hex }]}>
             <Text style={styles.badgeText}>{badge > 99 ? '99+' : badge}</Text>
           </View>
         )}
@@ -113,7 +115,7 @@ export default function Drawer({
 
       {/* Sliding panel */}
       <Animated.View
-        style={[styles.panel, { transform: [{ translateX: slideAnim }] }]}
+        style={[styles.panel, { transform: [{ translateX: slideAnim }], backgroundColor: theme.card }]}
       >
         <ScrollView
           style={styles.scrollView}
@@ -122,7 +124,7 @@ export default function Drawer({
         >
           {/* Close button */}
           <TouchableOpacity style={styles.closeBtn} onPress={onClose} hitSlop={8}>
-            <X size={20} color="#ffffff" />
+            <X size={20} color={theme.text} />
           </TouchableOpacity>
 
           {/* User section */}
@@ -138,20 +140,20 @@ export default function Drawer({
                 <Text style={styles.userAvatarInitials}>{getInitials(user.name)}</Text>
               </View>
             )}
-            <Text style={styles.userName}>{user.name}</Text>
+            <Text style={[styles.userName, { color: theme.text }]}>{user.name}</Text>
             {user.username ? (
-              <Text style={styles.userUsername}>@{user.username}</Text>
+              <Text style={[styles.userUsername, { color: theme.muted }]}>@{user.username}</Text>
             ) : null}
             {user.location ? (
               <View style={styles.locationRow}>
-                <MapPin size={12} color="#64748B" />
-                <Text style={styles.locationText}>{user.location}</Text>
+                <MapPin size={12} color={theme.muted} />
+                <Text style={[styles.locationText, { color: theme.muted }]}>{user.location}</Text>
               </View>
             ) : null}
           </View>
 
           {/* Workspace section */}
-          <Text style={styles.sectionLabel}>WORKSPACE</Text>
+          <Text style={[styles.sectionLabel, { color: theme.muted }]}>WORKSPACE</Text>
 
           <NavRow
             iconEl={<MessageCircle size={16} color="#ffffff" />}
@@ -192,7 +194,7 @@ export default function Drawer({
           />
 
           {/* Divider */}
-          <View style={styles.divider} />
+          <View style={[styles.divider, { backgroundColor: theme.border }]} />
 
           {/* Settings rows */}
           <View style={styles.settingsRow}>
@@ -200,12 +202,12 @@ export default function Drawer({
               <View style={[styles.navIconWrap, { backgroundColor: '#1e293b' }]}>
                 <Moon size={16} color="#ffffff" />
               </View>
-              <Text style={styles.navLabel}>Quiet Hours</Text>
+              <Text style={[styles.navLabel, { color: theme.text }]}>Quiet Hours</Text>
             </View>
             <Switch
               value={quietHours}
               onValueChange={setQuietHours}
-              trackColor={{ false: '#1B273E', true: '#007BFF' }}
+              trackColor={{ false: theme.border, true: accent.hex }}
               thumbColor="#ffffff"
             />
           </View>
@@ -218,7 +220,7 @@ export default function Drawer({
             <View style={[styles.navIconWrap, { backgroundColor: '#1e293b' }]}>
               <RefreshCw size={16} color="#ffffff" />
             </View>
-            <Text style={styles.navLabel}>Check for updates</Text>
+            <Text style={[styles.navLabel, { color: theme.text }]}>Check for updates</Text>
           </TouchableOpacity>
 
           <TouchableOpacity
@@ -229,11 +231,11 @@ export default function Drawer({
             <View style={[styles.navIconWrap, { backgroundColor: '#1e293b' }]}>
               <Settings size={16} color="#ffffff" />
             </View>
-            <Text style={styles.navLabel}>Preferences</Text>
+            <Text style={[styles.navLabel, { color: theme.text }]}>Preferences</Text>
           </TouchableOpacity>
 
           {/* Divider */}
-          <View style={styles.divider} />
+          <View style={[styles.divider, { backgroundColor: theme.border }]} />
 
           {/* Logout */}
           <TouchableOpacity
@@ -263,7 +265,6 @@ const styles = StyleSheet.create({
     left: 0,
     bottom: 0,
     width: DRAWER_WIDTH,
-    backgroundColor: '#0B111E',
     shadowColor: '#000',
     shadowOffset: { width: 4, height: 0 },
     shadowOpacity: 0.5,
@@ -303,13 +304,11 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   userName: {
-    color: '#ffffff',
     fontSize: 16,
     fontWeight: '700',
     textAlign: 'center',
   },
   userUsername: {
-    color: '#64748B',
     fontSize: 13,
     marginTop: 2,
     textAlign: 'center',
@@ -321,12 +320,10 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   locationText: {
-    color: '#64748B',
     fontSize: 12,
     marginLeft: 4,
   },
   sectionLabel: {
-    color: '#64748B',
     fontSize: 11,
     fontWeight: '600',
     letterSpacing: 1,
@@ -351,12 +348,10 @@ const styles = StyleSheet.create({
   },
   navLabel: {
     flex: 1,
-    color: '#ffffff',
     fontSize: 14,
     fontWeight: '500',
   },
   badgePill: {
-    backgroundColor: '#007BFF',
     borderRadius: 10,
     paddingHorizontal: 7,
     paddingVertical: 2,
@@ -370,7 +365,6 @@ const styles = StyleSheet.create({
   },
   divider: {
     height: 1,
-    backgroundColor: '#1B273E',
     marginVertical: 8,
     marginHorizontal: 16,
   },
