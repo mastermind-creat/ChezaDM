@@ -1,18 +1,21 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   FlatList,
+  Modal,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
-import { Plus } from 'lucide-react-native';
+import { Plus, Search, X } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { formatLastSeen } from '@shared/utils/presence';
-import type { FriendRequestSummary, FriendSummary } from '@shared/types';
+import type { CommunityUser, FriendRequestSummary, FriendSummary } from '@shared/types';
 import { getApiBase } from '@shared/services/apiClient';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
@@ -102,10 +105,73 @@ export default function FriendsScreen() {
       });
       const data = (await res.json()) as { roomId?: string; error?: string };
       if (!res.ok) throw new Error(data.error ?? 'Failed');
-      if (data.roomId) router.push(`/(room)/${data.roomId}` as never);
+      if (data.roomId) router.push(`/chat/${data.roomId}` as never);
     } catch (err) {
       Alert.alert('Error', err instanceof Error ? err.message : 'Could not open chat.');
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Add-friend modal
+  // ---------------------------------------------------------------------------
+
+  const [addModalVisible, setAddModalVisible] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<CommunityUser[]>([]);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [sentIds, setSentIds] = useState<Set<string>>(new Set());
+
+  async function searchUsers(q: string) {
+    setSearchQuery(q);
+    if (q.trim().length < 2) {
+      setSearchResults([]);
+      return;
+    }
+    if (!token) return;
+    setSearchLoading(true);
+    try {
+      const res = await fetch(
+        `${getApiBase()}/api/users/search?q=${encodeURIComponent(q.trim())}`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      if (!res.ok) return;
+      const data = (await res.json()) as { users: CommunityUser[] } | CommunityUser[];
+      const list = Array.isArray(data) ? data : (data as { users: CommunityUser[] }).users ?? [];
+      setSearchResults(list);
+    } catch {
+      // silent
+    } finally {
+      setSearchLoading(false);
+    }
+  }
+
+  async function sendRequest(userId: string) {
+    if (!token) return;
+    try {
+      const res = await fetch(`${getApiBase()}/api/friends/requests`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ recipientId: userId }),
+      });
+      if (res.ok || res.status === 409) {
+        setSentIds((prev) => new Set([...prev, userId]));
+      } else {
+        const data = (await res.json()) as { error?: string };
+        Alert.alert('Error', data.error ?? 'Could not send request.');
+      }
+    } catch {
+      Alert.alert('Error', 'Could not send friend request.');
+    }
+  }
+
+  function closeAddModal() {
+    setAddModalVisible(false);
+    setSearchQuery('');
+    setSearchResults([]);
+    setSentIds(new Set());
   }
 
   function AvatarOrInitials({
@@ -255,16 +321,135 @@ export default function FriendsScreen() {
       {/* FAB */}
       <TouchableOpacity
         style={[styles.fab, { bottom: 20 + insets.bottom, backgroundColor: accent.hex, shadowColor: accent.hex }]}
-        onPress={() =>
-          Alert.alert(
-            'Add Friend',
-            'Enter a username in the Join tab to send a friend request.'
-          )
-        }
+        onPress={() => setAddModalVisible(true)}
         activeOpacity={0.85}
       >
         <Plus size={28} color="#ffffff" />
       </TouchableOpacity>
+
+      {/* Add Friend Modal */}
+      <Modal
+        visible={addModalVisible}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={closeAddModal}
+      >
+        <View style={[styles.modalContainer, { backgroundColor: theme.bg }]}>
+          {/* Modal header */}
+          <View style={[styles.modalHeader, { borderBottomColor: theme.border }]}>
+            <Text style={[styles.modalTitle, { color: theme.text }]}>Add Friend</Text>
+            <TouchableOpacity onPress={closeAddModal} hitSlop={8}>
+              <X size={22} color={theme.muted} />
+            </TouchableOpacity>
+          </View>
+
+          {/* Search bar */}
+          <View style={[styles.modalSearch, { backgroundColor: theme.card, borderColor: theme.border }]}>
+            <Search size={16} color={theme.muted} />
+            <TextInput
+              style={[styles.modalSearchInput, { color: theme.text }]}
+              placeholder="Search by username or name…"
+              placeholderTextColor={theme.muted}
+              value={searchQuery}
+              onChangeText={searchUsers}
+              autoCapitalize="none"
+              autoCorrect={false}
+              autoFocus
+              returnKeyType="search"
+            />
+            {searchLoading && <ActivityIndicator size="small" color={theme.muted} />}
+          </View>
+
+          {/* Results */}
+          <FlatList
+            data={searchResults}
+            keyExtractor={(item) => item.id}
+            renderItem={({ item }) => {
+              const alreadyFriend = item.relationship === 'FRIEND';
+              const requested =
+                sentIds.has(item.id) || item.relationship === 'OUTGOING_REQUEST';
+              const incoming = item.relationship === 'INCOMING_REQUEST';
+
+              return (
+                <View style={styles.resultRow}>
+                  {item.avatarUrl ? (
+                    <Image
+                      source={{ uri: item.avatarUrl }}
+                      style={styles.resultAvatar}
+                      contentFit="cover"
+                    />
+                  ) : (
+                    <View
+                      style={[
+                        styles.resultAvatar,
+                        {
+                          backgroundColor:
+                            ['#007BFF', '#10B981', '#F97316', '#E11D48', '#8B5CF6'][
+                              (item.id.charCodeAt(0) || 0) % 5
+                            ],
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        },
+                      ]}
+                    >
+                      <Text style={styles.resultAvatarInitials}>
+                        {item.name
+                          .split(' ')
+                          .slice(0, 2)
+                          .map((w) => w[0] ?? '')
+                          .join('')
+                          .toUpperCase()}
+                      </Text>
+                    </View>
+                  )}
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.resultName, { color: theme.text }]}>{item.name}</Text>
+                    <Text style={[styles.resultUsername, { color: theme.muted }]}>@{item.username}</Text>
+                  </View>
+                  {alreadyFriend ? (
+                    <View style={styles.alreadyFriendBadge}>
+                      <Text style={styles.alreadyFriendText}>Friends</Text>
+                    </View>
+                  ) : incoming ? (
+                    <TouchableOpacity
+                      style={styles.acceptBtn}
+                      onPress={() => respondToRequest(item.id, 'accept')}
+                      activeOpacity={0.8}
+                    >
+                      <Text style={styles.acceptBtnText}>Accept</Text>
+                    </TouchableOpacity>
+                  ) : requested ? (
+                    <View style={styles.sentBadge}>
+                      <Text style={styles.sentBadgeText}>Sent</Text>
+                    </View>
+                  ) : (
+                    <TouchableOpacity
+                      style={[styles.addBtn, { backgroundColor: accent.hex }]}
+                      onPress={() => sendRequest(item.id)}
+                      activeOpacity={0.8}
+                    >
+                      <Text style={styles.addBtnText}>Add</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              );
+            }}
+            ListEmptyComponent={
+              searchQuery.trim().length >= 2 && !searchLoading ? (
+                <View style={styles.emptyState}>
+                  <Text style={[styles.emptyText, { color: theme.muted }]}>No users found</Text>
+                </View>
+              ) : searchQuery.trim().length === 0 ? (
+                <View style={styles.emptyState}>
+                  <Text style={[styles.emptyText, { color: theme.muted }]}>
+                    Type a name or username to search
+                  </Text>
+                </View>
+              ) : null
+            }
+          />
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -387,5 +572,93 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.4,
     shadowRadius: 8,
+  },
+  modalContainer: {
+    flex: 1,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    borderBottomWidth: 1,
+  },
+  modalTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+  },
+  modalSearch: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 12,
+    marginHorizontal: 16,
+    marginVertical: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderWidth: 1,
+    gap: 8,
+  },
+  modalSearchInput: {
+    flex: 1,
+    fontSize: 15,
+    padding: 0,
+  },
+  resultRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    gap: 12,
+  },
+  resultAvatar: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+  },
+  resultAvatarInitials: {
+    color: '#ffffff',
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  resultName: {
+    fontSize: 15,
+    fontWeight: '600',
+    marginBottom: 2,
+  },
+  resultUsername: {
+    fontSize: 13,
+  },
+  addBtn: {
+    borderRadius: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+  },
+  addBtnText: {
+    color: '#ffffff',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  sentBadge: {
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    backgroundColor: 'rgba(100,116,139,0.2)',
+  },
+  sentBadgeText: {
+    color: '#64748B',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  alreadyFriendBadge: {
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    backgroundColor: 'rgba(16,185,129,0.15)',
+  },
+  alreadyFriendText: {
+    color: '#10B981',
+    fontSize: 13,
+    fontWeight: '600',
   },
 });
