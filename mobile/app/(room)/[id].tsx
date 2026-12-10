@@ -548,7 +548,9 @@ export default function RoomScreen() {
     const isOwn = message.senderId === user?.id;
     const replyMessage = message.replyTo ? messageMapRef.current.get(message.replyTo) : undefined;
     const reactions = message.reactions ?? {};
-    const hasReactions = Object.keys(reactions).length > 0;
+    const hasReactions = Object.keys(reactions).some(
+      (emoji) => Array.isArray(reactions[emoji]) && (reactions[emoji] as string[]).length > 0
+    );
 
     return (
       <TouchableOpacity
@@ -611,8 +613,9 @@ export default function RoomScreen() {
           {/* Reactions */}
           {hasReactions && (
             <View style={[styles.reactionsRow, isOwn ? styles.ownReactionsRow : styles.otherReactionsRow]}>
-              {Object.entries(reactions).map(([emoji, users]) =>
-                users.length > 0 ? (
+              {Object.entries(reactions).map(([emoji, users]) => {
+                const userList = Array.isArray(users) ? users as string[] : [];
+                return userList.length > 0 ? (
                   <TouchableOpacity
                     key={emoji}
                     style={[styles.reactionPill, { backgroundColor: theme.border }]}
@@ -621,10 +624,10 @@ export default function RoomScreen() {
                     activeOpacity={0.7}
                   >
                     <Text style={styles.reactionEmoji}>{emoji}</Text>
-                    <Text style={[styles.reactionCount, { color: theme.muted }]}>{users.length}</Text>
+                    <Text style={[styles.reactionCount, { color: theme.muted }]}>{userList.length}</Text>
                   </TouchableOpacity>
-                ) : null
-              )}
+                ) : null;
+              })}
             </View>
           )}
         </View>

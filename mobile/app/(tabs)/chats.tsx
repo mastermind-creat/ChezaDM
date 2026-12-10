@@ -436,12 +436,15 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 8,
     gap: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
   },
   chip: {
     borderRadius: 16,
     paddingHorizontal: 14,
     paddingVertical: 6,
     marginRight: 8,
+    alignSelf: 'flex-start',
   },
   chipText: {
     fontSize: 13,

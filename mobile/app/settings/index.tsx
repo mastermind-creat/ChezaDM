@@ -940,6 +940,7 @@ const styles = StyleSheet.create({
   // Fix 1 — Tab bar: alignItems: 'center' and flexDirection: 'row' on content
   tabRow: {
     flexShrink: 0,
+    maxHeight: 52,
     borderBottomWidth: 1,
   },
   tabRowContent: {
@@ -966,9 +967,10 @@ const styles = StyleSheet.create({
   // Body
   body: {
     flex: 1,
+    minHeight: 0,
   },
   bodyContent: {
-    paddingBottom: 32,
+    paddingBottom: 48,
   },
 
   // Section + card
