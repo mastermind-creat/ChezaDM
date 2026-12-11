@@ -20,21 +20,7 @@ import { getApiBase } from '@shared/services/apiClient';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import { useWS } from '../../hooks/useWS';
-
-const ACCENT_COLORS = ['#007BFF', '#10B981', '#F97316', '#E11D48', '#8B5CF6'] as const;
-
-function getAvatarColor(id: string): string {
-  return ACCENT_COLORS[(id.charCodeAt(0) || 0) % ACCENT_COLORS.length];
-}
-
-function getInitials(name: string): string {
-  return name
-    .split(' ')
-    .slice(0, 2)
-    .map((w) => w[0] ?? '')
-    .join('')
-    .toUpperCase();
-}
+import AvatarWithRings from '../../components/AvatarWithRings';
 
 interface FriendsResponse {
   friends: FriendSummary[];
@@ -174,62 +160,6 @@ export default function FriendsScreen() {
     setSentIds(new Set());
   }
 
-  function AvatarOrInitials({
-    name,
-    avatarUrl,
-    id,
-    isOnline,
-    size,
-  }: {
-    name: string;
-    avatarUrl?: string;
-    id: string;
-    isOnline?: boolean;
-    size: number;
-  }) {
-    return (
-      <View style={{ width: size, height: size, marginRight: 12 }}>
-        {avatarUrl ? (
-          <Image
-            source={{ uri: avatarUrl }}
-            style={{ width: size, height: size, borderRadius: size / 2 }}
-            contentFit="cover"
-          />
-        ) : (
-          <View
-            style={{
-              width: size,
-              height: size,
-              borderRadius: size / 2,
-              backgroundColor: getAvatarColor(id),
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          >
-            <Text style={{ color: '#ffffff', fontSize: size * 0.33, fontWeight: '700' }}>
-              {getInitials(name)}
-            </Text>
-          </View>
-        )}
-        {isOnline && (
-          <View
-            style={{
-              position: 'absolute',
-              bottom: 0,
-              right: 0,
-              width: 11,
-              height: 11,
-              borderRadius: 6,
-              backgroundColor: '#10B981',
-              borderWidth: 2,
-              borderColor: theme.bg,
-            }}
-          />
-        )}
-      </View>
-    );
-  }
-
   return (
     <View style={[styles.container, { paddingTop: insets.top, backgroundColor: theme.bg }]}>
       {/* Header */}
@@ -246,11 +176,11 @@ export default function FriendsScreen() {
               <Text style={[styles.sectionLabel, { color: theme.muted }]}>REQUESTS · {incomingRequests.length}</Text>
               {incomingRequests.map((req) => (
                 <View key={req.id} style={styles.requestRow}>
-                  <AvatarOrInitials
+                  <AvatarWithRings
                     name={req.name}
                     avatarUrl={req.avatarUrl}
-                    id={req.id}
-                    size={40}
+                    size="sm"
+                    style={{ marginRight: 12 }}
                   />
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.friendName, { color: theme.text }]}>{req.name}</Text>
@@ -278,12 +208,12 @@ export default function FriendsScreen() {
         }
         renderItem={({ item }) => (
           <View style={styles.friendRow}>
-            <AvatarOrInitials
+            <AvatarWithRings
               name={item.name}
               avatarUrl={item.avatarUrl}
-              id={item.id}
+              size="md"
               isOnline={item.isOnline}
-              size={48}
+              style={{ marginRight: 12 }}
             />
             <View style={{ flex: 1 }}>
               <Text style={[styles.friendName, { color: theme.text }]}>{item.name}</Text>

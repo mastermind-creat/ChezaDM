@@ -1,37 +1,26 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   FlatList,
+  ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
-import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
-import { PhoneIncoming, PhoneMissed, PhoneOutgoing } from 'lucide-react-native';
+import { Phone, PhoneIncoming, PhoneMissed, PhoneOutgoing, Video } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { formatConversationTimestamp } from '../../utils/smartPreview';
-import type { CallLogEntry } from '@shared/types';
+import type { CallLogEntry, FriendSummary } from '@shared/types';
 import { getApiBase } from '@shared/services/apiClient';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import { useWS } from '../../hooks/useWS';
+import { send } from '../../services/wsClient';
+import { generateShortID } from '@shared/utils/id';
+import AvatarWithRings from '../../components/AvatarWithRings';
 
-const ACCENT_COLORS = ['#007BFF', '#10B981', '#F97316', '#E11D48', '#8B5CF6'] as const;
 type CallFilter = 'All' | 'Missed';
-
-function getAvatarColor(id: string): string {
-  return ACCENT_COLORS[(id.charCodeAt(0) || 0) % ACCENT_COLORS.length];
-}
-
-function getInitials(name: string): string {
-  return name
-    .split(' ')
-    .slice(0, 2)
-    .map((w) => w[0] ?? '')
-    .join('')
-    .toUpperCase();
-}
 
 export default function CallsScreen() {
   const insets = useSafeAreaInsets();
@@ -41,6 +30,10 @@ export default function CallsScreen() {
 
   const [entries, setEntries] = useState<CallLogEntry[]>([]);
   const [activeFilter, setActiveFilter] = useState<CallFilter>('All');
+  const [friends, setFriends] = useState<FriendSummary[]>([]);
+  // friendsLoading tracks the initial fetch; unused in render but kept for
+  // potential future loading indicator on the strip.
+  const [friendsLoading, setFriendsLoading] = useState(false); // eslint-disable-line @typescript-eslint/no-unused-vars
 
   const fetchCalls = useCallback(async () => {
     if (!token) return;
@@ -68,12 +61,37 @@ export default function CallsScreen() {
     }
   }
 
+  async function fetchFriends() {
+    if (!token) return;
+    setFriendsLoading(true);
+    try {
+      const res = await fetch(`${getApiBase()}/api/friends`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as FriendSummary[];
+      setFriends(data.slice(0, 8));
+    } catch {
+      // silent
+    } finally {
+      setFriendsLoading(false);
+    }
+  }
+
   useEffect(() => {
     fetchCalls();
     markSeen();
+    fetchFriends();
+  // fetchFriends is defined in the same render scope and doesn't need to be
+  // in deps — it only uses token which is stable for the life of the session.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fetchCalls]);
 
   useWS('CALL_LOGS_UPDATED', fetchCalls);
+
+  function sendCallInvite(targetId: string, kind: 'audio' | 'video') {
+    send({ type: 'CALL_INVITE', callId: generateShortID(), roomId: targetId, kind });
+  }
 
   const filtered =
     activeFilter === 'Missed'
@@ -120,6 +138,51 @@ export default function CallsScreen() {
         ))}
       </View>
 
+      {/* Quick-call friends strip */}
+      {friends.length > 0 && (
+        <View style={{ marginBottom: 8 }}>
+          <Text
+            style={{
+              color: theme.muted,
+              fontSize: 12,
+              fontWeight: '600',
+              paddingHorizontal: 16,
+              paddingVertical: 6,
+              textTransform: 'uppercase',
+              letterSpacing: 0.5,
+            }}
+          >
+            Quick call
+          </Text>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ paddingHorizontal: 12, gap: 12 }}
+          >
+            {friends.map((f) => (
+              <TouchableOpacity
+                key={f.id}
+                onPress={() => sendCallInvite(f.id, 'audio')}
+                style={{ alignItems: 'center', width: 56 }}
+              >
+                <AvatarWithRings
+                  name={f.name}
+                  avatarUrl={f.avatarUrl}
+                  size="md"
+                  isOnline={f.isOnline}
+                />
+                <Text
+                  style={{ color: theme.muted, fontSize: 11, marginTop: 4 }}
+                  numberOfLines={1}
+                >
+                  {f.name.slice(0, 8)}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+        </View>
+      )}
+
       <FlatList
         data={filtered}
         keyExtractor={(item) => item.id}
@@ -139,28 +202,11 @@ export default function CallsScreen() {
             >
               {/* Avatar */}
               <View style={{ marginRight: 12 }}>
-                {item.peer.avatarUrl ? (
-                  <Image
-                    source={{ uri: item.peer.avatarUrl }}
-                    style={styles.avatar}
-                    contentFit="cover"
-                  />
-                ) : (
-                  <View
-                    style={[
-                      styles.avatar,
-                      {
-                        backgroundColor: getAvatarColor(item.peer.id),
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                      },
-                    ]}
-                  >
-                    <Text style={styles.avatarInitials}>
-                      {getInitials(item.peer.name)}
-                    </Text>
-                  </View>
-                )}
+                <AvatarWithRings
+                  name={item.peer.name}
+                  avatarUrl={item.peer.avatarUrl}
+                  size="md"
+                />
               </View>
 
               {/* Center */}
@@ -175,10 +221,36 @@ export default function CallsScreen() {
                 </Text>
               </View>
 
-              {/* Timestamp */}
-              <Text style={[styles.timestamp, { color: theme.muted }]}>
-                {formatConversationTimestamp(item.startedAt)}
-              </Text>
+              {/* Right side: timestamp + call-back buttons */}
+              <View style={styles.rightSide}>
+                <Text style={[styles.timestamp, { color: theme.muted }]}>
+                  {formatConversationTimestamp(item.startedAt)}
+                </Text>
+                <View style={styles.callBtns}>
+                  {/* Audio call-back */}
+                  <TouchableOpacity
+                    style={[styles.callBtn, { backgroundColor: theme.card, borderColor: theme.border }]}
+                    onPress={() =>
+                      send({ type: 'CALL_INVITE', callId: generateShortID(), roomId: item.roomId, kind: 'audio' })
+                    }
+                    hitSlop={4}
+                  >
+                    <Phone size={16} color={accent.hex} />
+                  </TouchableOpacity>
+                  {/* Video call-back — only for video calls */}
+                  {item.kind === 'video' && (
+                    <TouchableOpacity
+                      style={[styles.callBtn, { backgroundColor: theme.card, borderColor: theme.border }]}
+                      onPress={() =>
+                        send({ type: 'CALL_INVITE', callId: generateShortID(), roomId: item.roomId, kind: 'video' })
+                      }
+                      hitSlop={4}
+                    >
+                      <Video size={16} color={accent.hex} />
+                    </TouchableOpacity>
+                  )}
+                </View>
+              </View>
             </TouchableOpacity>
           );
         }}
@@ -251,9 +323,24 @@ const styles = StyleSheet.create({
   callSubtitle: {
     fontSize: 12,
   },
+  rightSide: {
+    alignItems: 'flex-end',
+    gap: 6,
+  },
   timestamp: {
     fontSize: 11,
-    marginLeft: 8,
+  },
+  callBtns: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  callBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
   },
   separator: {
     height: 1,
