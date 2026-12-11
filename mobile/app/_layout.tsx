@@ -1,5 +1,5 @@
 import '../global.css';
-import { useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { Stack, useRouter, useSegments } from 'expo-router';
@@ -8,15 +8,32 @@ import { AuthProvider } from '../context/AuthContext';
 import { useAuth } from '../context/AuthContext';
 import { ThemeProvider } from '../context/ThemeContext';
 import { connect, disconnect } from '../services/wsClient';
+import { useWS } from '../hooks/useWS';
+import CallModal from '../components/CallModal';
 
 // Set API base synchronously at module load time so it is available
 // before any hook runs (avoids race with SecureStore token restore).
 setApiBase(process.env.EXPO_PUBLIC_API_URL ?? '');
 
+interface CallInvitePayload {
+  type: 'CALL_INVITE';
+  callId: string;
+  roomId: string;
+  roomName: string;
+  kind: 'audio' | 'video';
+  callerName: string;
+  callerAvatar?: string;
+}
+
 function AppShell() {
   const { user, token, isLoading } = useAuth();
   const router = useRouter();
   const segments = useSegments();
+
+  const [callModalData, setCallModalData] = useState<{
+    callId: string; roomId: string; roomName: string;
+    kind: 'audio' | 'video'; callerName: string; callerAvatar?: string;
+  } | null>(null);
 
   // Connect/disconnect WS when token changes
   useEffect(() => {
@@ -44,7 +61,36 @@ function AppShell() {
     }
   }, [user, isLoading, segments, router]);
 
-  return <Stack screenOptions={{ headerShown: false }} />;
+  // Global CALL_INVITE listener — fires from any screen.
+  useWS<CallInvitePayload>('CALL_INVITE', useCallback((data) => {
+    setCallModalData({
+      callId: data.callId,
+      roomId: data.roomId,
+      roomName: data.roomName,
+      kind: data.kind,
+      callerName: data.callerName,
+      callerAvatar: data.callerAvatar,
+    });
+  }, []));
+
+  return (
+    <>
+      <Stack screenOptions={{ headerShown: false }} />
+      {callModalData !== null && (
+        <CallModal
+          visible
+          callId={callModalData.callId}
+          roomId={callModalData.roomId}
+          roomName={callModalData.roomName}
+          kind={callModalData.kind}
+          callerName={callModalData.callerName}
+          callerAvatar={callModalData.callerAvatar}
+          isIncoming
+          onClose={() => setCallModalData(null)}
+        />
+      )}
+    </>
+  );
 }
 
 export default function RootLayout() {

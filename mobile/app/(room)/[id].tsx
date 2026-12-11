@@ -16,6 +16,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Image } from 'expo-image';
 import {
+  BarChart3,
   Bell,
   BellOff,
   Check,
@@ -50,6 +51,11 @@ import { useAuth } from '../../context/AuthContext';
 import { useWS, useSendWS } from '../../hooks/useWS';
 import { send } from '../../services/wsClient';
 import { useTheme } from '../../context/ThemeContext';
+import CallModal from '../../components/CallModal';
+import RoomInfoModal from '../../components/RoomInfoModal';
+import ChatProfileModal from '../../components/ChatProfileModal';
+import PollModal from '../../components/PollModal';
+import ResourceVaultModal from '../../components/ResourceVaultModal';
 
 // ---------------------------------------------------------------------------
 // WS payload types
@@ -62,6 +68,7 @@ interface TypingPayload { type: 'TYPING_INDICATOR'; userId: string; userName: st
 interface RoomEndedPayload { type: 'ROOM_ENDED'; roomId: string; }
 interface ReactionPayload { type: 'REACTION'; messageId: string; emoji: string; userId: string; reactions: Record<string, string[]>; }
 interface MessagePinPayload { type: 'MESSAGE_PIN'; message: Message; }
+interface CallInvitePayload { type: 'CALL_INVITE'; callId: string; roomId: string; roomName: string; kind: 'audio' | 'video'; callerName: string; callerAvatar?: string; }
 
 // ---------------------------------------------------------------------------
 // List item union type (messages + date separators)
@@ -209,6 +216,17 @@ export default function RoomScreen() {
   const [members, setMembers] = useState<RoomMemberSummary[]>([]);
   const [membersLoading, setMembersLoading] = useState(false);
 
+  // New modal states
+  const [callModalData, setCallModalData] = useState<{
+    callId: string; roomId: string; roomName: string; kind: 'audio' | 'video';
+    callerName: string; callerAvatar?: string; isIncoming: boolean;
+  } | null>(null);
+  const [showRoomInfoModal, setShowRoomInfoModal] = useState(false);
+  const [roomInfoMembers, setRoomInfoMembers] = useState<RoomMemberSummary[]>([]);
+  const [chatProfileTarget, setChatProfileTarget] = useState<{ roomId: string; userId: string } | null>(null);
+  const [showPollModal, setShowPollModal] = useState(false);
+  const [showResourceVault, setShowResourceVault] = useState(false);
+
   // Scroll-to-bottom FAB
   const [isScrolledUp, setIsScrolledUp] = useState(false);
   const flatListRef = useRef<FlatList<ListItem>>(null);
@@ -316,6 +334,22 @@ export default function RoomScreen() {
   }, [id, router]));
 
   // ---------------------------------------------------------------------------
+  // WS: CALL_INVITE (room-scoped — global is handled in _layout.tsx AppShell)
+  // ---------------------------------------------------------------------------
+  useWS<CallInvitePayload>('CALL_INVITE', useCallback((data) => {
+    if (data.roomId !== id) return;
+    setCallModalData({
+      callId: data.callId,
+      roomId: data.roomId,
+      roomName: data.roomName,
+      kind: data.kind,
+      callerName: data.callerName,
+      callerAvatar: data.callerAvatar,
+      isIncoming: true,
+    });
+  }, [id]));
+
+  // ---------------------------------------------------------------------------
   // Cleanup refs on unmount
   // ---------------------------------------------------------------------------
   useEffect(() => {
@@ -358,6 +392,16 @@ export default function RoomScreen() {
       .catch(() => setMembers([]))
       .finally(() => setMembersLoading(false));
   }, [showMembersSheet, id, token]);
+
+  // Load members for RoomInfoModal on open
+  useEffect(() => {
+    if (!showRoomInfoModal || !token) return;
+    const url = `${process.env.EXPO_PUBLIC_API_URL ?? ''}/api/rooms/${id}/members`;
+    fetch(url, { headers: { Authorization: `Bearer ${token}` } })
+      .then((r) => r.json())
+      .then((data: RoomMemberSummary[]) => setRoomInfoMembers(data))
+      .catch(() => setRoomInfoMembers([]));
+  }, [showRoomInfoModal, id, token]);
 
   // ---------------------------------------------------------------------------
   // Outgoing typing indicator (debounced)
@@ -505,7 +549,50 @@ export default function RoomScreen() {
         );
       }
       // Interactive widget types — TODO: implement interactive widgets
-      case MessageType.POLL:
+      case MessageType.POLL: {
+        let pollData: { question: string; options: string[]; votes: Record<string, string[]> } | null = null;
+        try {
+          pollData = JSON.parse(message.content) as { question: string; options: string[]; votes: Record<string, string[]> };
+        } catch {
+          // fallback below
+        }
+        if (!pollData) {
+          return (
+            <View style={[styles.widgetCard, { borderColor: theme.border }]}>
+              <Text style={[styles.widgetType, { color: theme.muted }]}>POLL</Text>
+              <Text style={[styles.messageText, isOwn ? styles.ownText : null, !isOwn ? { color: theme.text } : null]} numberOfLines={3}>
+                {message.content.slice(0, 80)}
+              </Text>
+            </View>
+          );
+        }
+        const totalVotes = Object.values(pollData.votes ?? {}).reduce((sum, arr) => sum + arr.length, 0);
+        return (
+          <View style={[styles.widgetCard, { borderColor: accent.hex + '44' }]}>
+            <Text style={[styles.widgetType, { color: accent.hex }]}>📊 POLL</Text>
+            <Text style={[styles.messageText, isOwn ? styles.ownText : null, !isOwn ? { color: theme.text } : null, { marginBottom: 8 }]}>
+              {pollData.question}
+            </Text>
+            {pollData.options.map((option) => {
+              const voteList = pollData!.votes[option] ?? [];
+              const count = voteList.length;
+              const pct = totalVotes > 0 ? count / totalVotes : 0;
+              return (
+                <TouchableOpacity
+                  key={option}
+                  style={[styles.pollOptionRow, { borderColor: theme.border }]}
+                  onPress={() => send({ type: 'POLL_VOTE', messageId: message.id, optionId: option })}
+                  activeOpacity={0.7}
+                >
+                  <View style={[styles.pollBar, { backgroundColor: accent.hex + '33', width: `${Math.round(pct * 100)}%` as unknown as number }]} />
+                  <Text style={[styles.pollOptionText, { color: isOwn ? '#ffffff' : theme.text }]}>{option}</Text>
+                  <Text style={[styles.pollVoteCount, { color: theme.muted }]}>{count}</Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        );
+      }
       case MessageType.TRIVIA:
       case MessageType.SPLIT:
       case MessageType.ICEBREAKER:
@@ -562,14 +649,18 @@ export default function RoomScreen() {
         <View style={styles.bubbleWrapper}>
           {/* Sender avatar + name: only for group rooms, others' messages, group-first */}
           {!isDirect && !isOwn && isGroupFirst && (
-            <View style={styles.senderHeaderRow}>
+            <TouchableOpacity
+              style={styles.senderHeaderRow}
+              onPress={() => setChatProfileTarget({ roomId: id, userId: message.senderId })}
+              activeOpacity={0.7}
+            >
               <View style={[styles.miniAvatar, { backgroundColor: avatarColor(message.senderName) }]}>
                 <Text style={styles.miniAvatarText}>{getInitials(message.senderName)}</Text>
               </View>
               <Text style={[styles.senderName, { color: theme.muted }]}>
                 @{message.senderUsername ?? message.senderName}
               </Text>
-            </View>
+            </TouchableOpacity>
           )}
 
           {/* Reply context */}
@@ -672,7 +763,7 @@ export default function RoomScreen() {
             </TouchableOpacity>
           </View>
         ) : (
-          <TouchableOpacity style={styles.headerCenter} onPress={() => setShowRoomInfoSheet(true)} activeOpacity={0.7}>
+          <TouchableOpacity style={styles.headerCenter} onPress={() => setShowRoomInfoModal(true)} activeOpacity={0.7}>
             {isDirect ? (
               <>
                 {room?.directParticipant?.avatarUrl ? (
@@ -886,6 +977,13 @@ export default function RoomScreen() {
           >
             <Film color={theme.muted} size={20} />
           </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => setShowPollModal(true)}
+            hitSlop={6}
+            style={styles.inputIconBtn}
+          >
+            <BarChart3 color={theme.muted} size={20} />
+          </TouchableOpacity>
         </View>
         <TextInput
           style={[styles.input, { color: theme.text, backgroundColor: theme.card }]}
@@ -941,15 +1039,15 @@ export default function RoomScreen() {
           {/* Shared files */}
           <TouchableOpacity
             style={styles.kebabRow}
-            onPress={() => { Alert.alert('Shared files', 'Coming in Phase 4'); setShowKebabMenu(false); }}
+            onPress={() => { setShowResourceVault(true); setShowKebabMenu(false); }}
           >
             <FolderOpen color={theme.muted} size={18} />
             <Text style={[styles.kebabLabel, { color: theme.text }]}>Shared files</Text>
           </TouchableOpacity>
-          {/* Room members */}
+          {/* Room members / info */}
           <TouchableOpacity
             style={styles.kebabRow}
-            onPress={() => { setShowMembersSheet(true); setShowKebabMenu(false); }}
+            onPress={() => { setShowRoomInfoModal(true); setShowKebabMenu(false); }}
           >
             <Users color={theme.muted} size={18} />
             <Text style={[styles.kebabLabel, { color: theme.text }]}>Room members</Text>
@@ -1136,48 +1234,65 @@ export default function RoomScreen() {
         )}
       </Modal>
 
-      {/* Room info sheet — placeholder */}
-      <Modal
-        visible={showRoomInfoSheet}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setShowRoomInfoSheet(false)}
-      >
-        <TouchableOpacity
-          style={styles.modalBackdrop}
-          activeOpacity={1}
-          onPress={() => setShowRoomInfoSheet(false)}
+      {/* ================================================================== */}
+      {/* RoomInfoModal — replaces the old placeholder sheet */}
+      {/* ================================================================== */}
+      {room && (
+        <RoomInfoModal
+          visible={showRoomInfoModal}
+          room={room}
+          members={roomInfoMembers}
+          onClose={() => setShowRoomInfoModal(false)}
+          token={token}
         />
-        <View style={[styles.membersPanel, { paddingBottom: insets.bottom + 8, backgroundColor: theme.card }]}>
-          <View style={[styles.membersPanelHeader, { borderBottomColor: theme.border }]}>
-            <Text style={[styles.membersPanelTitle, { color: theme.text }]}>
-              {isDirect ? (room?.directParticipant?.name ?? 'Profile') : (room?.name ?? 'Room info')}
-            </Text>
-            <TouchableOpacity onPress={() => setShowRoomInfoSheet(false)} hitSlop={8}>
-              <XIcon color={theme.muted} size={22} />
-            </TouchableOpacity>
-          </View>
-          <View style={{ padding: 20, alignItems: 'center' }}>
-            {isDirect && room?.directParticipant?.avatarUrl ? (
-              <Image source={{ uri: room.directParticipant.avatarUrl }} style={styles.roomInfoAvatar} contentFit="cover" />
-            ) : (
-              <View style={[styles.roomInfoAvatar, { backgroundColor: avatarColor(room?.name ?? 'R'), alignItems: 'center', justifyContent: 'center' }]}>
-                <Text style={{ color: '#fff', fontSize: 32, fontWeight: '700' }}>
-                  {getInitials(room?.name ?? 'R')}
-                </Text>
-              </View>
-            )}
-            <Text style={[styles.memberName, { marginTop: 12, fontSize: 18, color: theme.text }]}>
-              {isDirect ? room?.directParticipant?.name : room?.name}
-            </Text>
-            {!isDirect && (
-              <Text style={[styles.memberUsername, { color: theme.muted }]}>
-                {room?.memberCount ?? 0} members · {room?.onlineCount ?? 0} online
-              </Text>
-            )}
-          </View>
-        </View>
-      </Modal>
+      )}
+
+      {/* ================================================================== */}
+      {/* ChatProfileModal */}
+      {/* ================================================================== */}
+      {chatProfileTarget && (
+        <ChatProfileModal
+          visible={chatProfileTarget !== null}
+          roomId={chatProfileTarget.roomId}
+          userId={chatProfileTarget.userId}
+          onClose={() => setChatProfileTarget(null)}
+        />
+      )}
+
+      {/* ================================================================== */}
+      {/* PollModal */}
+      {/* ================================================================== */}
+      <PollModal
+        visible={showPollModal}
+        roomId={id}
+        onClose={() => setShowPollModal(false)}
+      />
+
+      {/* ================================================================== */}
+      {/* ResourceVaultModal */}
+      {/* ================================================================== */}
+      <ResourceVaultModal
+        visible={showResourceVault}
+        roomId={id}
+        onClose={() => setShowResourceVault(false)}
+      />
+
+      {/* ================================================================== */}
+      {/* CallModal */}
+      {/* ================================================================== */}
+      {callModalData !== null && (
+        <CallModal
+          visible
+          callId={callModalData.callId}
+          roomId={callModalData.roomId}
+          roomName={callModalData.roomName}
+          kind={callModalData.kind}
+          callerName={callModalData.callerName}
+          callerAvatar={callModalData.callerAvatar}
+          isIncoming={callModalData.isIncoming}
+          onClose={() => setCallModalData(null)}
+        />
+      )}
     </KeyboardAvoidingView>
   );
 }
@@ -1704,5 +1819,34 @@ const styles = StyleSheet.create({
     width: 80,
     height: 80,
     borderRadius: 40,
+  },
+  // ---- Poll bubble ----
+  pollOptionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderRadius: 8,
+    marginBottom: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    overflow: 'hidden',
+    position: 'relative',
+  },
+  pollBar: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+    borderRadius: 8,
+  },
+  pollOptionText: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '500',
+  },
+  pollVoteCount: {
+    fontSize: 12,
+    fontWeight: '600',
+    marginLeft: 6,
   },
 });

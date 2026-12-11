@@ -1,0 +1,4 @@
+components/GifPicker.tsx(14,25): error TS2307: Cannot find module '../../context/AuthContext' or its corresponding type declarations.
+components/GifPicker.tsx(15,26): error TS2307: Cannot find module '../../context/ThemeContext' or its corresponding type declarations.
+components/VoiceNoteBubble.tsx(3,23): error TS2307: Cannot find module 'expo-av' or its corresponding type declarations.
+components/VoiceNoteBubble.tsx(81,42): error TS7006: Parameter 's' implicitly has an 'any' type.
