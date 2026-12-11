@@ -11,8 +11,8 @@ import {
 } from 'react-native';
 import { Image } from 'expo-image';
 import { Search, X as XIcon } from 'lucide-react-native';
-import { useAuth } from '../../context/AuthContext';
-import { useTheme } from '../../context/ThemeContext';
+import { useAuth } from '../context/AuthContext';
+import { useTheme } from '../context/ThemeContext';
 
 interface GifItem {
   id: string;

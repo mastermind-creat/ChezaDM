@@ -78,7 +78,7 @@ export default function VoiceNoteBubble({
         if (status.isLoaded && status.durationMillis) {
           setDuration(status.durationMillis / 1000);
         }
-        sound.setOnPlaybackStatusUpdate((s) => {
+        sound.setOnPlaybackStatusUpdate((s: import('expo-av').AVPlaybackStatus) => {
           if (!s.isLoaded) return;
           if (s.didJustFinish) {
             setIsPlaying(false);
