@@ -10,7 +10,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { Image } from 'expo-image';
+import { Image as ExpoImage } from 'expo-image';
 import { useRouter } from 'expo-router';
 import { Plus, Search, X } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -303,7 +303,7 @@ export default function FriendsScreen() {
               return (
                 <View style={styles.resultRow}>
                   {item.avatarUrl ? (
-                    <Image
+                    <ExpoImage
                       source={{ uri: item.avatarUrl }}
                       style={styles.resultAvatar}
                       contentFit="cover"

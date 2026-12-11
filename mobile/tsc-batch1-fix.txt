@@ -1,0 +1,2 @@
+components/BotControlSheet.tsx(21,25): error TS2307: Cannot find module '../../context/AuthContext' or its corresponding type declarations.
+components/BotControlSheet.tsx(22,26): error TS2307: Cannot find module '../../context/ThemeContext' or its corresponding type declarations.

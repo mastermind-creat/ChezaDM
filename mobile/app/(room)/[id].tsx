@@ -1,6 +1,7 @@
 import {
   ActivityIndicator,
   Alert,
+  Animated,
   FlatList,
   KeyboardAvoidingView,
   Modal,
@@ -15,6 +16,8 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Image } from 'expo-image';
+import { Audio } from 'expo-av';
+import * as SecureStore from 'expo-secure-store';
 import {
   BarChart3,
   Bell,
@@ -27,16 +30,20 @@ import {
   FileText,
   Film,
   FolderOpen,
+  Forward,
   Mic,
   MoreVertical,
   Paperclip,
   Pencil,
   Phone,
+  Pin,
   Reply,
   Search,
   Send,
   Smile,
   Sparkles,
+  Square,
+  Star,
   Trash2,
   Users,
   Video,
@@ -47,10 +54,12 @@ import type { CallData, Message, Room, RoomMemberSummary } from '@shared/types';
 import { MessageStatus, MessageType, RoomType } from '@shared/types';
 import { formatLastSeen } from '@shared/utils/presence';
 import { generateShortID } from '@shared/utils/id';
+import { getApiBase } from '@shared/services/apiClient';
 import { useAuth } from '../../context/AuthContext';
 import { useWS, useSendWS } from '../../hooks/useWS';
 import { send } from '../../services/wsClient';
 import { useTheme } from '../../context/ThemeContext';
+import { useRooms } from '../../hooks/useRooms';
 import CallModal from '../../components/CallModal';
 import RoomInfoModal from '../../components/RoomInfoModal';
 import ChatProfileModal from '../../components/ChatProfileModal';
@@ -101,6 +110,10 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatRecordingSecs(s: number): string {
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
 function getDayLabel(ts: number): string {
@@ -193,6 +206,7 @@ export default function RoomScreen() {
   const { user, token } = useAuth();
   const sendWS = useSendWS();
   const { theme, accent } = useTheme();
+  const { rooms } = useRooms();
 
   // Core state
   const [room, setRoom] = useState<Room | null>(null);
@@ -239,7 +253,125 @@ export default function RoomScreen() {
   // Reaction picker
   const [reactionPickerMessageId, setReactionPickerMessageId] = useState<string | null>(null);
 
+  // ---------------------------------------------------------------------------
+  // Feature 1 — Voice recording
+  // ---------------------------------------------------------------------------
+  const recordingRef = useRef<Audio.Recording | null>(null);
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingSecs, setRecordingSecs] = useState(0);
+  const recordingIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const recordingPulse = useRef(new Animated.Value(1)).current;
+
+  // Pulsing animation while recording
+  useEffect(() => {
+    if (!isRecording) return;
+    const anim = Animated.loop(
+      Animated.sequence([
+        Animated.timing(recordingPulse, { toValue: 0.3, duration: 500, useNativeDriver: true }),
+        Animated.timing(recordingPulse, { toValue: 1, duration: 500, useNativeDriver: true }),
+      ])
+    );
+    anim.start();
+    return () => anim.stop();
+  }, [isRecording, recordingPulse]);
+
+  const handleStopRecording = useCallback(async () => {
+    if (recordingIntervalRef.current) {
+      clearInterval(recordingIntervalRef.current);
+      recordingIntervalRef.current = null;
+    }
+    const recording = recordingRef.current;
+    if (!recording) return;
+    try {
+      await recording.stopAndUnloadAsync();
+      const uri = recording.getURI();
+      setIsRecording(false);
+      setRecordingSecs(0);
+      recordingRef.current = null;
+      if (!uri) return;
+      const form = new FormData();
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- React Native FormData requires object shape
+      form.append('file', { uri, name: 'voice.m4a', type: 'audio/m4a' } as any);
+      const res = await fetch(`${getApiBase()}/api/uploads/local`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token ?? ''}` },
+        body: form,
+      });
+      if (!res.ok) throw new Error('Upload failed');
+      const data = (await res.json()) as { url: string };
+      send({
+        type: 'CHAT_MESSAGE',
+        messageType: 'AUDIO',
+        content: 'Voice message',
+        meta: { file: { url: data.url, name: 'Voice message', type: 'audio/m4a', size: 0 } },
+        id: generateShortID(),
+      });
+    } catch {
+      Alert.alert('Upload failed', 'Could not send voice message.');
+    }
+  }, [token]);
+
+  const handleStartRecording = useCallback(async () => {
+    const perm = await Audio.requestPermissionsAsync();
+    if (!perm.granted) {
+      Alert.alert('Microphone permission required');
+      return;
+    }
+    await Audio.setAudioModeAsync({ allowsRecordingIOS: true, playsInSilentModeIOS: true });
+    const { recording } = await Audio.Recording.createAsync(Audio.RecordingOptionsPresets.HIGH_QUALITY);
+    recordingRef.current = recording;
+    setIsRecording(true);
+    setRecordingSecs(0);
+    recordingIntervalRef.current = setInterval(() => {
+      setRecordingSecs((s) => s + 1);
+    }, 1000);
+  }, []);
+
+  // ---------------------------------------------------------------------------
+  // Feature 2 — Message starring
+  // ---------------------------------------------------------------------------
+  const [starredIds, setStarredIds] = useState<Set<string>>(new Set());
+  const [showStarred, setShowStarred] = useState(false);
+
+  // Load starred from SecureStore on mount / room change
+  useEffect(() => {
+    setStarredIds(new Set());
+    SecureStore.getItemAsync(`chezadm_starred_${id}`)
+      .then((raw) => {
+        if (!raw) return;
+        const arr = JSON.parse(raw) as string[];
+        setStarredIds(new Set(arr));
+      })
+      .catch(() => { /* ignore */ });
+  }, [id]);
+
+  // Persist starred to SecureStore whenever it changes
+  useEffect(() => {
+    SecureStore.setItemAsync(`chezadm_starred_${id}`, JSON.stringify([...starredIds]))
+      .catch(() => { /* ignore */ });
+  }, [starredIds, id]);
+
+  // ---------------------------------------------------------------------------
+  // Feature 2 — Message forwarding
+  // ---------------------------------------------------------------------------
+  const [forwardingMessage, setForwardingMessage] = useState<Message | null>(null);
+
+  // ---------------------------------------------------------------------------
+  // Feature 3 — Pinned message banner
+  // ---------------------------------------------------------------------------
+  const [dismissedPinnedBanner, setDismissedPinnedBanner] = useState(false);
+
+  // Reset banner dismiss when room changes
+  useEffect(() => {
+    setDismissedPinnedBanner(false);
+  }, [id]);
+
+  // Derived pinned message
+  const pinnedMessage = messages.find((m) => m.isPinned) ?? null;
+
+  // ---------------------------------------------------------------------------
   // Refs
+  // ---------------------------------------------------------------------------
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const typingDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const messageMapRef = useRef<Map<string, Message>>(new Map());
@@ -356,6 +488,13 @@ export default function RoomScreen() {
     return () => {
       if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
       if (typingDebounceRef.current) clearTimeout(typingDebounceRef.current);
+      // Silently stop any active recording
+      if (recordingRef.current) {
+        recordingRef.current.stopAndUnloadAsync().catch(() => { /* ignore */ });
+      }
+      if (recordingIntervalRef.current) {
+        clearInterval(recordingIntervalRef.current);
+      }
     };
   }, []);
 
@@ -839,6 +978,40 @@ export default function RoomScreen() {
       </View>
 
       {/* ------------------------------------------------------------------ */}
+      {/* Feature 3 — Pinned message banner */}
+      {/* ------------------------------------------------------------------ */}
+      {pinnedMessage && !dismissedPinnedBanner && (
+        <TouchableOpacity
+          style={[styles.pinnedBanner, { backgroundColor: theme.card, borderBottomColor: theme.border }]}
+          onPress={() => {
+            const idx = listItems.findIndex(
+              (li) => li.kind === 'message' && li.item.id === pinnedMessage.id
+            );
+            if (idx >= 0) {
+              try {
+                flatListRef.current?.scrollToIndex({ index: idx, animated: true });
+              } catch {
+                // index out of range — ignore silently
+              }
+            }
+          }}
+          activeOpacity={0.7}
+        >
+          <Pin color={accent.hex} size={12} style={{ marginRight: 6 }} />
+          <Text style={[styles.pinnedBannerText, { color: theme.text }]} numberOfLines={1}>
+            {pinnedMessage.content}
+          </Text>
+          <TouchableOpacity
+            onPress={(e) => { e.stopPropagation(); setDismissedPinnedBanner(true); }}
+            hitSlop={8}
+            style={styles.pinnedBannerClose}
+          >
+            <XIcon color={theme.muted} size={14} />
+          </TouchableOpacity>
+        </TouchableOpacity>
+      )}
+
+      {/* ------------------------------------------------------------------ */}
       {/* Messages list */}
       {/* ------------------------------------------------------------------ */}
       <View style={{ flex: 1 }}>
@@ -955,61 +1128,76 @@ export default function RoomScreen() {
       {/* Input bar */}
       {/* ------------------------------------------------------------------ */}
       <View style={[styles.inputBar, { backgroundColor: theme.card, borderTopColor: theme.border }]}>
-        <View style={styles.inputLeftIcons}>
-          <TouchableOpacity
-            onPress={() => Alert.alert('Attachments', 'Media upload coming in Phase 4')}
-            hitSlop={6}
-            style={styles.inputIconBtn}
-          >
-            <Paperclip color={theme.muted} size={20} />
-          </TouchableOpacity>
-          <TouchableOpacity
-            onPress={() => setShowEmojiPicker((v) => !v)}
-            hitSlop={6}
-            style={styles.inputIconBtn}
-          >
-            <Smile color={showEmojiPicker ? '#10B981' : theme.muted} size={20} />
-          </TouchableOpacity>
-          <TouchableOpacity
-            onPress={() => Alert.alert('GIF', 'GIF picker coming in Phase 4')}
-            hitSlop={6}
-            style={styles.inputIconBtn}
-          >
-            <Film color={theme.muted} size={20} />
-          </TouchableOpacity>
-          <TouchableOpacity
-            onPress={() => setShowPollModal(true)}
-            hitSlop={6}
-            style={styles.inputIconBtn}
-          >
-            <BarChart3 color={theme.muted} size={20} />
-          </TouchableOpacity>
-        </View>
-        <TextInput
-          style={[styles.input, { color: theme.text, backgroundColor: theme.card }]}
-          value={inputText}
-          onChangeText={handleInputChange}
-          placeholder="Write a message or /command…"
-          placeholderTextColor={theme.muted}
-          multiline
-          maxLength={2000}
-        />
-        {inputText.trim().length === 0 ? (
-          <TouchableOpacity
-            onPress={() => Alert.alert('Voice note', 'Voice recording coming in Phase 4')}
-            hitSlop={6}
-            style={styles.sendBtn}
-          >
-            <Mic color={theme.muted} size={22} />
-          </TouchableOpacity>
+        {isRecording ? (
+          /* Recording UI */
+          <View style={styles.recordingBar}>
+            <Animated.View style={[styles.recordingDot, { opacity: recordingPulse }]} />
+            <Text style={[styles.recordingTimer, { color: theme.text }]}>
+              {formatRecordingSecs(recordingSecs)}
+            </Text>
+            <TouchableOpacity onPress={handleStopRecording} style={styles.sendBtn} activeOpacity={0.7}>
+              <Square color="#EF4444" size={22} />
+            </TouchableOpacity>
+          </View>
         ) : (
-          <TouchableOpacity
-            onPress={handleSend}
-            style={styles.sendBtn}
-            activeOpacity={0.7}
-          >
-            <Send color="#10B981" size={22} />
-          </TouchableOpacity>
+          <>
+            <View style={styles.inputLeftIcons}>
+              <TouchableOpacity
+                onPress={() => Alert.alert('Attachments', 'Media upload coming in Phase 4')}
+                hitSlop={6}
+                style={styles.inputIconBtn}
+              >
+                <Paperclip color={theme.muted} size={20} />
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => setShowEmojiPicker((v) => !v)}
+                hitSlop={6}
+                style={styles.inputIconBtn}
+              >
+                <Smile color={showEmojiPicker ? '#10B981' : theme.muted} size={20} />
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => Alert.alert('GIF', 'GIF picker coming in Phase 4')}
+                hitSlop={6}
+                style={styles.inputIconBtn}
+              >
+                <Film color={theme.muted} size={20} />
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => setShowPollModal(true)}
+                hitSlop={6}
+                style={styles.inputIconBtn}
+              >
+                <BarChart3 color={theme.muted} size={20} />
+              </TouchableOpacity>
+            </View>
+            <TextInput
+              style={[styles.input, { color: theme.text, backgroundColor: theme.card }]}
+              value={inputText}
+              onChangeText={handleInputChange}
+              placeholder="Write a message or /command…"
+              placeholderTextColor={theme.muted}
+              multiline
+              maxLength={2000}
+            />
+            {inputText.trim().length === 0 ? (
+              <TouchableOpacity
+                onPress={handleStartRecording}
+                hitSlop={6}
+                style={styles.sendBtn}
+              >
+                <Mic color={theme.muted} size={22} />
+              </TouchableOpacity>
+            ) : (
+              <TouchableOpacity
+                onPress={handleSend}
+                style={styles.sendBtn}
+                activeOpacity={0.7}
+              >
+                <Send color="#10B981" size={22} />
+              </TouchableOpacity>
+            )}
+          </>
         )}
       </View>
 
@@ -1051,6 +1239,14 @@ export default function RoomScreen() {
           >
             <Users color={theme.muted} size={18} />
             <Text style={[styles.kebabLabel, { color: theme.text }]}>Room members</Text>
+          </TouchableOpacity>
+          {/* Starred messages */}
+          <TouchableOpacity
+            style={styles.kebabRow}
+            onPress={() => { setShowStarred(true); setShowKebabMenu(false); }}
+          >
+            <Star color={theme.muted} size={18} />
+            <Text style={[styles.kebabLabel, { color: theme.text }]}>Starred Messages</Text>
           </TouchableOpacity>
           {/* AI assistants */}
           <TouchableOpacity
@@ -1194,6 +1390,45 @@ export default function RoomScreen() {
                 <Copy color={theme.muted} size={18} />
                 <Text style={[styles.msgActionLabel, { color: theme.muted }]}>Copy</Text>
               </TouchableOpacity>
+              {/* Star / Unstar */}
+              {starredIds.has(reactionTargetMessage.id) ? (
+                <TouchableOpacity
+                  style={styles.msgActionBtn}
+                  onPress={() => {
+                    setStarredIds((prev) => {
+                      const next = new Set(prev);
+                      next.delete(reactionTargetMessage.id);
+                      return next;
+                    });
+                    setReactionPickerMessageId(null);
+                  }}
+                >
+                  <Star color="#F59E0B" size={18} />
+                  <Text style={[styles.msgActionLabel, { color: '#F59E0B' }]}>Unstar</Text>
+                </TouchableOpacity>
+              ) : (
+                <TouchableOpacity
+                  style={styles.msgActionBtn}
+                  onPress={() => {
+                    setStarredIds((prev) => new Set([...prev, reactionTargetMessage.id]));
+                    setReactionPickerMessageId(null);
+                  }}
+                >
+                  <Star color={theme.muted} size={18} />
+                  <Text style={[styles.msgActionLabel, { color: theme.muted }]}>Star</Text>
+                </TouchableOpacity>
+              )}
+              {/* Forward */}
+              <TouchableOpacity
+                style={styles.msgActionBtn}
+                onPress={() => {
+                  setForwardingMessage(reactionTargetMessage);
+                  setReactionPickerMessageId(null);
+                }}
+              >
+                <Forward color={theme.muted} size={18} />
+                <Text style={[styles.msgActionLabel, { color: theme.muted }]}>Forward</Text>
+              </TouchableOpacity>
               {/* Edit — own non-deleted only */}
               {reactionTargetMessage.senderId === user?.id && !reactionTargetMessage.isDeleted && (
                 <TouchableOpacity
@@ -1232,6 +1467,109 @@ export default function RoomScreen() {
             </View>
           </View>
         )}
+      </Modal>
+
+      {/* ================================================================== */}
+      {/* Starred messages bottom sheet */}
+      {/* ================================================================== */}
+      <Modal
+        visible={showStarred}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setShowStarred(false)}
+      >
+        <TouchableOpacity
+          style={styles.modalBackdrop}
+          activeOpacity={1}
+          onPress={() => setShowStarred(false)}
+        />
+        <View style={[styles.membersPanel, { paddingBottom: insets.bottom + 8, backgroundColor: theme.card }]}>
+          <View style={[styles.membersPanelHeader, { borderBottomColor: theme.border }]}>
+            <Text style={[styles.membersPanelTitle, { color: theme.text }]}>Starred Messages</Text>
+            <TouchableOpacity onPress={() => setShowStarred(false)} hitSlop={8}>
+              <XIcon color={theme.muted} size={22} />
+            </TouchableOpacity>
+          </View>
+          {starredIds.size === 0 ? (
+            <View style={styles.emptyStateContainer}>
+              <Text style={[styles.emptyStateText, { color: theme.muted }]}>No starred messages</Text>
+            </View>
+          ) : (
+            <FlatList
+              data={messages.filter((m) => starredIds.has(m.id))}
+              keyExtractor={(m) => m.id}
+              renderItem={({ item: m }) => (
+                <TouchableOpacity
+                  style={[styles.starredRow, { borderBottomColor: theme.border }]}
+                  onPress={() => setShowStarred(false)}
+                  activeOpacity={0.7}
+                >
+                  <Text style={[styles.starredTimestamp, { color: theme.muted }]}>
+                    {formatTime(m.timestamp)} · {m.senderName}
+                  </Text>
+                  <Text style={[styles.starredContent, { color: theme.text }]} numberOfLines={1}>
+                    {m.content}
+                  </Text>
+                </TouchableOpacity>
+              )}
+            />
+          )}
+        </View>
+      </Modal>
+
+      {/* ================================================================== */}
+      {/* Forward room picker bottom sheet */}
+      {/* ================================================================== */}
+      <Modal
+        visible={forwardingMessage !== null}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setForwardingMessage(null)}
+      >
+        <TouchableOpacity
+          style={styles.modalBackdrop}
+          activeOpacity={1}
+          onPress={() => setForwardingMessage(null)}
+        />
+        <View style={[styles.membersPanel, { paddingBottom: insets.bottom + 8, backgroundColor: theme.card }]}>
+          <View style={[styles.membersPanelHeader, { borderBottomColor: theme.border }]}>
+            <Text style={[styles.membersPanelTitle, { color: theme.text }]}>Forward to…</Text>
+            <TouchableOpacity onPress={() => setForwardingMessage(null)} hitSlop={8}>
+              <XIcon color={theme.muted} size={22} />
+            </TouchableOpacity>
+          </View>
+          <FlatList
+            data={rooms}
+            keyExtractor={(r) => r.id}
+            renderItem={({ item: r }) => (
+              <TouchableOpacity
+                style={styles.memberRow}
+                activeOpacity={0.7}
+                onPress={async () => {
+                  if (!forwardingMessage) return;
+                  try {
+                    const res = await fetch(
+                      `${getApiBase()}/api/rooms/${r.id}/messages/${forwardingMessage.id}/forward`,
+                      { method: 'POST', headers: { Authorization: `Bearer ${token ?? ''}` } }
+                    );
+                    if (!res.ok) throw new Error('Forward failed');
+                    Alert.alert('Forwarded');
+                    setForwardingMessage(null);
+                  } catch {
+                    Alert.alert('Could not forward message.');
+                  }
+                }}
+              >
+                <View style={[styles.memberAvatarWrapper]}>
+                  <View style={[styles.memberAvatar, { backgroundColor: avatarColor(r.name), alignItems: 'center', justifyContent: 'center' }]}>
+                    <Text style={styles.memberAvatarInitials}>{getInitials(r.name)}</Text>
+                  </View>
+                </View>
+                <Text style={[styles.memberName, { color: theme.text }]}>{r.name}</Text>
+              </TouchableOpacity>
+            )}
+          />
+        </View>
       </Modal>
 
       {/* ================================================================== */}
@@ -1371,6 +1709,21 @@ const styles = StyleSheet.create({
   headerIconBtn: {
     padding: 6,
     marginLeft: 2,
+  },
+  // ---- Pinned banner ----
+  pinnedBanner: {
+    height: 36,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 10,
+    borderBottomWidth: 1,
+  },
+  pinnedBannerText: {
+    flex: 1,
+    fontSize: 13,
+  },
+  pinnedBannerClose: {
+    paddingLeft: 8,
   },
   // ---- Search ----
   searchInputWrapper: {
@@ -1664,6 +2017,25 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
+  // ---- Recording bar ----
+  recordingBar: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 8,
+  },
+  recordingDot: {
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    backgroundColor: '#EF4444',
+    marginRight: 10,
+  },
+  recordingTimer: {
+    flex: 1,
+    fontSize: 16,
+    fontWeight: '600',
+  },
   // ---- Scroll to bottom FAB ----
   scrollToBottomFab: {
     position: 'absolute',
@@ -1775,6 +2147,29 @@ const styles = StyleSheet.create({
     fontSize: 12,
     marginTop: 1,
   },
+  // ---- Starred messages ----
+  starredRow: {
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  starredTimestamp: {
+    fontSize: 11,
+    marginBottom: 2,
+  },
+  starredContent: {
+    fontSize: 14,
+  },
+  // ---- Empty state ----
+  emptyStateContainer: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 40,
+  },
+  emptyStateText: {
+    fontSize: 14,
+  },
   // ---- Reaction picker modal ----
   reactionPickerContainer: {
     position: 'absolute',
@@ -1803,6 +2198,7 @@ const styles = StyleSheet.create({
   msgActionsRow: {
     flexDirection: 'row',
     justifyContent: 'space-around',
+    flexWrap: 'wrap',
     borderTopWidth: 1,
     paddingTop: 12,
   },
