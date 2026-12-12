@@ -467,6 +467,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const currentRoomIdRef = useRef<string | null>(null);
   const targetRoomIdRef = useRef<string | null>(null);
   const loadingRoomIdRef = useRef<string | null>(null);
+  const currentUserRef = useRef<User | null>(null);
   const currentUserIdRef = useRef<string | null>(null);
   const authTokenRef = useRef<string | null>(null);
   const communityLoadedRef = useRef(false);
@@ -481,9 +482,13 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const broadcastRoomsRef = useRef<Room[]>([]);
   const e2eeBundleRef = useRef<StoredIdentityBundle | null>(null);
   const e2eeInitPromiseRef = useRef<Promise<StoredIdentityBundle | null> | null>(null);
+  const syncInFlightByRoomRef = useRef<Map<string, Promise<DirectRoomSafetyInfo | null>>>(new Map());
+  const lastAutoSyncAtRef = useRef<Map<string, number>>(new Map());
+  const autoSyncDirectRoomRef = useRef<((roomId: string, force?: boolean) => void) | null>(null);
   const [e2eeFingerprint, setE2eeFingerprint] = useState<string | null>(null);
   const [e2eePublicKey, setE2eePublicKey] = useState<string | null>(null);
   const [e2eeHasBackupToRestore, setE2eeHasBackupToRestore] = useState(false);
+  const e2eeHasBackupToRestoreRef = useRef(false);
   const [e2eeKeyMismatch, setE2eeKeyMismatch] = useState(false);
   const e2eeSupported = useMemo(() => isE2eeSupported(), []);
   const presenceOverridesRef = useRef<
@@ -565,8 +570,13 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   }, [broadcastRooms]);
 
   useEffect(() => {
+    currentUserRef.current = currentUser;
     currentUserIdRef.current = currentUser?.id || null;
-  }, [currentUser?.id]);
+  }, [currentUser]);
+
+  useEffect(() => {
+    e2eeHasBackupToRestoreRef.current = e2eeHasBackupToRestore;
+  }, [e2eeHasBackupToRestore]);
 
   useEffect(() => {
     authTokenRef.current = authToken;
@@ -640,18 +650,34 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   }, []);
 
   const ensureE2eeBundle = useCallback(async (): Promise<StoredIdentityBundle | null> => {
-    if (e2eeBundleRef.current) return e2eeBundleRef.current;
+    const uid = currentUserIdRef.current;
+    if (e2eeBundleRef.current && (!uid || e2eeBundleRef.current.userId === uid)) {
+      return e2eeBundleRef.current;
+    }
     if (e2eeInitPromiseRef.current) {
       const resolved = await e2eeInitPromiseRef.current;
-      if (resolved) return resolved;
+      if (resolved && (!uid || resolved.userId === uid)) return resolved;
     }
-    const uid = currentUserIdRef.current;
     if (!uid || !isE2eeSupported()) return null;
-    const loaded = await loadIdentityBundle(uid);
-    if (loaded && currentUserIdRef.current === uid && !e2eeBundleRef.current) {
-      e2eeBundleRef.current = loaded;
-    }
-    return e2eeBundleRef.current;
+
+    const createTask = (async (): Promise<StoredIdentityBundle | null> => {
+      try {
+        const { bundle } = await getOrCreateIdentityBundle(
+          uid,
+          currentUserRef.current?.e2eeKeyFingerprint
+        );
+        if (currentUserIdRef.current !== uid) return null;
+        e2eeBundleRef.current = bundle;
+        setE2eeFingerprint(bundle.active.fingerprint);
+        setE2eePublicKey(serializePublicJwk(bundle.active.publicKeyJwk));
+        return bundle;
+      } catch {
+        return e2eeBundleRef.current;
+      }
+    })();
+
+    e2eeInitPromiseRef.current = createTask;
+    return createTask;
   }, []);
 
   const decryptMessageItem = useCallback(
@@ -1416,6 +1442,12 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                         )
                       )
                     );
+                    if (enrichedStateRoom.isDirect) {
+                      const hasSyncIssue =
+                        !enrichedStateRoom.directParticipant?.e2eePublicKey ||
+                        incomingMessages.some((m) => Boolean(m.e2eeError));
+                      autoSyncDirectRoomRef.current?.(enrichedStateRoom.id, hasSyncIssue);
+                    }
                   }
                 })
                 .catch(() => {});
@@ -1771,6 +1803,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                 });
               }
             }
+            void reDecryptActiveState();
             break;
           }
           case 'CHAT_MESSAGE': {
@@ -1807,6 +1840,10 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                   }
                   return [...prev, msg];
                 });
+
+                if (msg.e2eeError && currentRoomRef.current?.id === msg.roomId && currentRoomRef.current.isDirect) {
+                  autoSyncDirectRoomRef.current?.(msg.roomId, true);
+                }
 
                 if (!msg.isDeleted) {
                   const summary = toRoomLastMessage(msg);
@@ -2340,6 +2377,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           if (putRes.ok && !cancelled) {
             const putData = await putRes.json().catch(() => ({}));
             if (putData.user) {
+              currentUserRef.current = putData.user;
               setCurrentUser(putData.user);
             }
             setE2eeKeyMismatch(false);
@@ -2369,7 +2407,10 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             });
             if (putRes.ok && !cancelled) {
               const putData = await putRes.json().catch(() => ({}));
-              if (putData.user) setCurrentUser(putData.user);
+              if (putData.user) {
+                currentUserRef.current = putData.user;
+                setCurrentUser(putData.user);
+              }
               setE2eeKeyMismatch(false);
               setE2eeHasBackupToRestore(false);
             }
@@ -2643,6 +2684,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         if (!res.ok || cancelled) return;
         const data = await res.json();
         if (cancelled || !data?.user) return;
+        currentUserRef.current = data.user;
         currentUserIdRef.current = data.user.id;
         setCurrentUser(data.user);
         if (data.theme) setTheme(data.theme);
@@ -2847,6 +2889,12 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       sortRoomsByActivity([nextRoom, ...prev.filter((room) => room.id !== nextRoom.id)])
     );
     sendWs({ type: 'JOIN_ROOM', roomId: nextRoom.id });
+    if (nextRoom.isDirect) {
+      const hasSyncIssue =
+        !nextRoom.directParticipant?.e2eePublicKey ||
+        nextMessages.some((m) => Boolean(m.e2eeError));
+      autoSyncDirectRoomRef.current?.(nextRoom.id, hasSyncIssue);
+    }
   };
 
   const clearPendingPermission = useCallback(() => {
@@ -2872,6 +2920,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         throw new Error(data.error || 'Registration failed');
       }
       authTokenRef.current = data.token || null;
+      currentUserRef.current = data.user;
       currentUserIdRef.current = data.user.id;
       setAuthToken(data.token || null);
       setCurrentUser(data.user);
@@ -2913,6 +2962,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         throw new Error(data.error || 'Invalid username or password');
       }
       authTokenRef.current = data.token || null;
+      currentUserRef.current = data.user;
       currentUserIdRef.current = data.user.id;
       setAuthToken(data.token || null);
       setCurrentUser(data.user);
@@ -2948,6 +2998,8 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       notify({ kind: 'error', title: 'Upgrade failed', body: msg, skipInbox: true });
       throw new Error(msg);
     }
+    currentUserRef.current = data.user;
+    currentUserIdRef.current = data.user.id;
     setCurrentUser(data.user);
     if (data.theme) setTheme(data.theme);
     if (typeof data.chatBg === 'string') setChatBgState(data.chatBg);
@@ -2974,6 +3026,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         throw new Error(data.error || 'Failed to sign in');
       }
       authTokenRef.current = data.token || null;
+      currentUserRef.current = data.user;
       currentUserIdRef.current = data.user.id;
       setAuthToken(data.token || null);
       setCurrentUser(data.user);
@@ -3007,10 +3060,13 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     }
     roomCacheRef.current.clear();
     prefetchInFlightRef.current.clear();
+    syncInFlightByRoomRef.current.clear();
+    lastAutoSyncAtRef.current.clear();
     targetRoomIdRef.current = null;
     setLoadingRoomId(null);
     setJoiningRoomCode(null);
     authTokenRef.current = null;
+    currentUserRef.current = null;
     currentUserIdRef.current = null;
     setAuthToken(null);
     setCurrentUser(null);
@@ -3485,6 +3541,12 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         onlineUsersRef.current = cached.onlineUsers;
         setOnlineUsers(cached.onlineUsers);
         setLoadingRoomId(null);
+        if (knownRoom.isDirect) {
+          const hasSyncIssue =
+            !knownRoom.directParticipant?.e2eePublicKey ||
+            cached.messages.some((m) => Boolean(m.e2eeError));
+          autoSyncDirectRoomRef.current?.(cleanId, hasSyncIssue);
+        }
       } else {
         setMessages([]);
         setReadReceipts([]);
@@ -3595,6 +3657,12 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           return next;
         });
         sendWs({ type: 'JOIN_ROOM', roomId: joinedRoom.id });
+        if (joinedRoom.isDirect) {
+          const hasSyncIssue =
+            !joinedRoom.directParticipant?.e2eePublicKey ||
+            joinedMessages.some((m) => Boolean(m.e2eeError));
+          autoSyncDirectRoomRef.current?.(joinedRoom.id, hasSyncIssue);
+        }
       }
     };
 
@@ -4655,6 +4723,11 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     setRoomMembers(Array.isArray(data.members) ? data.members : []);
     setRecentRooms((prev) => [room, ...prev.filter((r) => r.id !== room.id)]);
     sendWs({ type: 'JOIN_ROOM', roomId: room.id });
+    if (room.isDirect) {
+      const hasSyncIssue =
+        !room.directParticipant?.e2eePublicKey || decMsgs.some((m) => Boolean(m.e2eeError));
+      autoSyncDirectRoomRef.current?.(room.id, hasSyncIssue);
+    }
 
     const callId = generateUUID();
     setActiveCallMinimized(false);
@@ -4908,240 +4981,288 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     });
   };
 
-  const getDirectRoomSafetyInfo = async (roomId: string): Promise<DirectRoomSafetyInfo | null> => {
-    const cleanId = roomId.trim().toUpperCase();
-    const room =
-      (currentRoomRef.current?.id === cleanId ? currentRoomRef.current : undefined) ||
-      recentRoomsRef.current.find((r) => r.id === cleanId) ||
-      roomCacheRef.current.get(cleanId)?.room;
-    const peer = room?.directParticipant;
-    const bundle = (await ensureE2eeBundle()) || e2eeBundleRef.current;
-    const peerKey = peer?.e2eePublicKey || resolvePeerPublicKeyForRoom(cleanId, room);
-    if (!room?.isDirect || !bundle) return null;
+  const getDirectRoomSafetyInfo = useCallback(
+    async (roomId: string): Promise<DirectRoomSafetyInfo | null> => {
+      const cleanId = roomId.trim().toUpperCase();
+      const room =
+        (currentRoomRef.current?.id === cleanId ? currentRoomRef.current : undefined) ||
+        recentRoomsRef.current.find((r) => r.id === cleanId) ||
+        roomCacheRef.current.get(cleanId)?.room;
+      const peer = room?.directParticipant;
+      const bundle = (await ensureE2eeBundle()) || e2eeBundleRef.current;
+      const peerKey = peer?.e2eePublicKey || resolvePeerPublicKeyForRoom(cleanId, room);
+      if (!room?.isDirect || !bundle) return null;
 
-    const serverMyFingerprint = currentUser?.e2eeKeyFingerprint || undefined;
-    const localPublished = Boolean(currentUser?.e2eePublicKey && currentUser?.e2eeKeyFingerprint);
-    const localMatchesServer = Boolean(
-      localPublished && serverMyFingerprint === bundle.active.fingerprint
-    );
-    const peerHasKey = Boolean(peerKey);
-    const safetyNumber = peerKey
-      ? await computeSafetyNumber(bundle.active.publicKeyJwk, peerKey)
-      : '';
-    const peerFingerprint = peerKey
-      ? peer?.e2eeKeyFingerprint || (await computePublicJwkFingerprint(peerKey))
-      : '';
-
-    return {
-      myFingerprint: bundle.active.fingerprint,
-      serverMyFingerprint,
-      peerFingerprint,
-      safetyNumber,
-      peerName: peer?.name || room.name,
-      peerUsername: peer?.username,
-      localPublished,
-      localMatchesServer,
-      peerHasKey,
-      needsBackupRestore: e2eeHasBackupToRestore,
-      autoEncryptReady: Boolean(peerHasKey && bundle),
-    };
-  };
-
-  const syncDirectRoomKeys = async (roomId: string): Promise<DirectRoomSafetyInfo | null> => {
-    if (!currentUser || !isE2eeSupported()) return null;
-    const cleanId = roomId.trim().toUpperCase();
-
-    let bundle = await ensureE2eeBundle();
-    if (!bundle) {
-      const initialized = await getOrCreateIdentityBundle(
-        currentUser.id,
-        currentUser.e2eeKeyFingerprint
+      const userSnap = currentUserRef.current;
+      const serverMyFingerprint = userSnap?.e2eeKeyFingerprint || undefined;
+      const localPublished = Boolean(userSnap?.e2eePublicKey && userSnap?.e2eeKeyFingerprint);
+      const localMatchesServer = Boolean(
+        localPublished && serverMyFingerprint === bundle.active.fingerprint
       );
-      bundle = initialized.bundle;
-      e2eeBundleRef.current = bundle;
-      setE2eeFingerprint(bundle.active.fingerprint);
-      setE2eePublicKey(serializePublicJwk(bundle.active.publicKeyJwk));
-    }
+      const peerHasKey = Boolean(peerKey);
+      const safetyNumber = peerKey
+        ? await computeSafetyNumber(bundle.active.publicKeyJwk, peerKey)
+        : '';
+      const peerFingerprint = peerKey
+        ? peer?.e2eeKeyFingerprint || (await computePublicJwkFingerprint(peerKey))
+        : '';
 
-    const requestStartedAt = Date.now();
-    const [meRes, roomRes] = await Promise.all([
-      fetch('/api/auth/me', {
-        credentials: 'include',
-        headers: buildAuthHeaders(authTokenRef.current),
-      }),
-      fetch(`/api/rooms/${encodeURIComponent(cleanId)}`, {
-        credentials: 'include',
-        headers: buildAuthHeaders(authTokenRef.current),
-      }),
-    ]);
+      return {
+        myFingerprint: bundle.active.fingerprint,
+        serverMyFingerprint,
+        peerFingerprint,
+        safetyNumber,
+        peerName: peer?.name || room.name,
+        peerUsername: peer?.username,
+        localPublished,
+        localMatchesServer,
+        peerHasKey,
+        needsBackupRestore: e2eeHasBackupToRestoreRef.current,
+        autoEncryptReady: Boolean(peerHasKey && bundle),
+      };
+    },
+    [ensureE2eeBundle, resolvePeerPublicKeyForRoom]
+  );
 
-    let activeUser = currentUser;
-    if (meRes.ok) {
-      const meData = await meRes.json().catch(() => ({}));
-      if (meData.user) {
-        activeUser = meData.user as User;
-        setCurrentUser(activeUser);
-      }
-    }
+  const syncDirectRoomKeys = useCallback(
+    async (roomId: string): Promise<DirectRoomSafetyInfo | null> => {
+      const userSnap = currentUserRef.current;
+      if (!userSnap || !isE2eeSupported()) return null;
+      const cleanId = roomId.trim().toUpperCase();
+      if (!cleanId) return null;
 
-    let needsBackupRestore = false;
-    if (!activeUser.e2eePublicKey || !activeUser.e2eeKeyFingerprint) {
-      const pubStr = serializePublicJwk(bundle.active.publicKeyJwk);
-      const putRes = await fetch('/api/users/me/e2ee-key', {
-        method: 'PUT',
-        credentials: 'include',
-        headers: buildAuthHeaders(authTokenRef.current, true),
-        body: JSON.stringify({
-          publicKey: pubStr,
-          fingerprint: bundle.active.fingerprint,
-        }),
-      });
-      if (putRes.ok) {
-        const putData = await putRes.json().catch(() => ({}));
-        if (putData.user) {
-          activeUser = putData.user as User;
-          setCurrentUser(activeUser);
+      const inflight = syncInFlightByRoomRef.current.get(cleanId);
+      if (inflight) return inflight;
+
+      const task = (async (): Promise<DirectRoomSafetyInfo | null> => {
+        let bundle = await ensureE2eeBundle();
+        if (!bundle) {
+          const initialized = await getOrCreateIdentityBundle(
+            userSnap.id,
+            userSnap.e2eeKeyFingerprint
+          );
+          bundle = initialized.bundle;
+          e2eeBundleRef.current = bundle;
+          setE2eeFingerprint(bundle.active.fingerprint);
+          setE2eePublicKey(serializePublicJwk(bundle.active.publicKeyJwk));
         }
-        setE2eeKeyMismatch(false);
-        setE2eeHasBackupToRestore(false);
-      }
-    } else if (activeUser.e2eeKeyFingerprint !== bundle.active.fingerprint) {
-      const backupRes = await fetch('/api/users/me/e2ee-backup', {
-        credentials: 'include',
-        headers: buildAuthHeaders(authTokenRef.current),
-      });
-      const backupData = await backupRes.json().catch(() => ({}));
-      if (backupRes.ok && backupData.e2eeKeyBackup) {
-        needsBackupRestore = true;
-        setE2eeHasBackupToRestore(true);
-        setE2eeKeyMismatch(true);
-      } else {
-        const pubStr = serializePublicJwk(bundle.active.publicKeyJwk);
-        const putRes = await fetch('/api/users/me/e2ee-key', {
-          method: 'PUT',
-          credentials: 'include',
-          headers: buildAuthHeaders(authTokenRef.current, true),
-          body: JSON.stringify({
-            publicKey: pubStr,
-            fingerprint: bundle.active.fingerprint,
+
+        const requestStartedAt = Date.now();
+        const [meRes, roomRes] = await Promise.all([
+          fetch('/api/auth/me', {
+            credentials: 'include',
+            headers: buildAuthHeaders(authTokenRef.current),
           }),
-        });
-        if (putRes.ok) {
-          const putData = await putRes.json().catch(() => ({}));
-          if (putData.user) {
-            activeUser = putData.user as User;
+          fetch(`/api/rooms/${encodeURIComponent(cleanId)}`, {
+            credentials: 'include',
+            headers: buildAuthHeaders(authTokenRef.current),
+          }),
+        ]);
+
+        let activeUser = currentUserRef.current || userSnap;
+        if (meRes.ok) {
+          const meData = await meRes.json().catch(() => ({}));
+          if (meData.user) {
+            activeUser = meData.user as User;
+            currentUserRef.current = activeUser;
             setCurrentUser(activeUser);
           }
+        }
+
+        let needsBackupRestore = false;
+        if (!activeUser.e2eePublicKey || !activeUser.e2eeKeyFingerprint) {
+          const pubStr = serializePublicJwk(bundle.active.publicKeyJwk);
+          const putRes = await fetch('/api/users/me/e2ee-key', {
+            method: 'PUT',
+            credentials: 'include',
+            headers: buildAuthHeaders(authTokenRef.current, true),
+            body: JSON.stringify({
+              publicKey: pubStr,
+              fingerprint: bundle.active.fingerprint,
+            }),
+          });
+          if (putRes.ok) {
+            const putData = await putRes.json().catch(() => ({}));
+            if (putData.user) {
+              activeUser = putData.user as User;
+              currentUserRef.current = activeUser;
+              setCurrentUser(activeUser);
+            }
+            setE2eeKeyMismatch(false);
+            setE2eeHasBackupToRestore(false);
+          }
+        } else if (activeUser.e2eeKeyFingerprint !== bundle.active.fingerprint) {
+          const backupRes = await fetch('/api/users/me/e2ee-backup', {
+            credentials: 'include',
+            headers: buildAuthHeaders(authTokenRef.current),
+          });
+          const backupData = await backupRes.json().catch(() => ({}));
+          if (backupRes.ok && backupData.e2eeKeyBackup) {
+            needsBackupRestore = true;
+            setE2eeHasBackupToRestore(true);
+            setE2eeKeyMismatch(true);
+          } else {
+            const pubStr = serializePublicJwk(bundle.active.publicKeyJwk);
+            const putRes = await fetch('/api/users/me/e2ee-key', {
+              method: 'PUT',
+              credentials: 'include',
+              headers: buildAuthHeaders(authTokenRef.current, true),
+              body: JSON.stringify({
+                publicKey: pubStr,
+                fingerprint: bundle.active.fingerprint,
+              }),
+            });
+            if (putRes.ok) {
+              const putData = await putRes.json().catch(() => ({}));
+              if (putData.user) {
+                activeUser = putData.user as User;
+                currentUserRef.current = activeUser;
+                setCurrentUser(activeUser);
+              }
+              setE2eeKeyMismatch(false);
+              setE2eeHasBackupToRestore(false);
+            }
+          }
+        } else {
           setE2eeKeyMismatch(false);
           setE2eeHasBackupToRestore(false);
         }
-      }
-    } else {
-      setE2eeKeyMismatch(false);
-      setE2eeHasBackupToRestore(false);
-    }
 
-    let freshRoom: Room | undefined;
-    if (roomRes.ok) {
-      const roomData = await roomRes.json().catch(() => ({}));
-      if (roomData.room) {
-        freshRoom = reconcileRoomPresence(roomData.room as Room, requestStartedAt);
-        const rawMsgs: Message[] = Array.isArray(roomData.messages) ? roomData.messages : [];
-        const decMsgs = await decryptMessagesBatch(rawMsgs, cleanId, freshRoom);
-        const latestSummary = getLatestActiveMessage(decMsgs) ?? freshRoom.lastMessage ?? null;
-        const enrichedFreshRoom: Room = {
-          ...freshRoom,
-          lastMessage: latestSummary,
-        };
-        freshRoom = await decryptRoomSummary(enrichedFreshRoom);
+        let freshRoom: Room | undefined;
+        if (roomRes.ok) {
+          const roomData = await roomRes.json().catch(() => ({}));
+          if (roomData.room) {
+            freshRoom = reconcileRoomPresence(roomData.room as Room, requestStartedAt);
+            const rawMsgs: Message[] = Array.isArray(roomData.messages) ? roomData.messages : [];
+            const decMsgs = await decryptMessagesBatch(rawMsgs, cleanId, freshRoom);
+            const latestSummary = getLatestActiveMessage(decMsgs) ?? freshRoom.lastMessage ?? null;
+            const enrichedFreshRoom: Room = {
+              ...freshRoom,
+              lastMessage: latestSummary,
+            };
+            freshRoom = await decryptRoomSummary(enrichedFreshRoom);
 
-        if (freshRoom.directParticipant?.e2eePublicKey) {
-          const peerId = freshRoom.directParticipant.id;
-          const peerPub = freshRoom.directParticipant.e2eePublicKey;
-          const peerFp = freshRoom.directParticipant.e2eeKeyFingerprint;
-          setFriends((prev) =>
-            prev.map((f) =>
-              f.id === peerId
-                ? { ...f, e2eePublicKey: peerPub, e2eeKeyFingerprint: peerFp }
-                : f
-            )
-          );
+            if (freshRoom.directParticipant?.e2eePublicKey) {
+              const peerId = freshRoom.directParticipant.id;
+              const peerPub = freshRoom.directParticipant.e2eePublicKey;
+              const peerFp = freshRoom.directParticipant.e2eeKeyFingerprint;
+              setFriends((prev) =>
+                prev.map((f) =>
+                  f.id === peerId
+                    ? { ...f, e2eePublicKey: peerPub, e2eeKeyFingerprint: peerFp }
+                    : f
+                )
+              );
+            }
+
+            const existingCache = roomCacheRef.current.get(cleanId);
+            roomCacheRef.current.set(cleanId, {
+              room: freshRoom,
+              messages: decMsgs,
+              members: Array.isArray(roomData.members)
+                ? reconcileMembersPresence(roomData.members, requestStartedAt)
+                : existingCache?.members || [],
+              resources: Array.isArray(roomData.resources)
+                ? roomData.resources
+                : existingCache?.resources || [],
+              readReceipts: Array.isArray(roomData.readReceipts)
+                ? roomData.readReceipts
+                : existingCache?.readReceipts || [],
+              joinRequests: Array.isArray(roomData.joinRequests)
+                ? roomData.joinRequests
+                : existingCache?.joinRequests || [],
+              onlineUsers: existingCache?.onlineUsers || onlineUsersRef.current || [],
+              cachedAt: Date.now(),
+            });
+
+            setRecentRooms((prev) =>
+              sortRoomsByActivity(prev.map((r) => (r.id === cleanId ? freshRoom! : r)))
+            );
+
+            if (currentRoomRef.current?.id === cleanId) {
+              currentRoomRef.current = freshRoom;
+              setCurrentRoom(freshRoom);
+              messagesRef.current = decMsgs;
+              setMessages(decMsgs);
+            }
+          }
         }
 
-        const existingCache = roomCacheRef.current.get(cleanId);
-        roomCacheRef.current.set(cleanId, {
-          room: freshRoom,
-          messages: decMsgs,
-          members: Array.isArray(roomData.members)
-            ? reconcileMembersPresence(roomData.members, requestStartedAt)
-            : existingCache?.members || [],
-          resources: Array.isArray(roomData.resources)
-            ? roomData.resources
-            : existingCache?.resources || [],
-          readReceipts: Array.isArray(roomData.readReceipts)
-            ? roomData.readReceipts
-            : existingCache?.readReceipts || [],
-          joinRequests: Array.isArray(roomData.joinRequests)
-            ? roomData.joinRequests
-            : existingCache?.joinRequests || [],
-          onlineUsers: existingCache?.onlineUsers || onlineUsersRef.current || [],
-          cachedAt: Date.now(),
-        });
+        await reDecryptActiveState();
+        await refreshStarredMessages();
 
-        setRecentRooms((prev) =>
-          sortRoomsByActivity(prev.map((r) => (r.id === cleanId ? freshRoom! : r)))
+        const targetRoom =
+          freshRoom ||
+          (currentRoomRef.current?.id === cleanId ? currentRoomRef.current : undefined) ||
+          recentRoomsRef.current.find((r) => r.id === cleanId) ||
+          roomCacheRef.current.get(cleanId)?.room;
+
+        const peer = targetRoom?.directParticipant;
+        const peerKey = peer?.e2eePublicKey || resolvePeerPublicKeyForRoom(cleanId, targetRoom);
+        if (!targetRoom?.isDirect) return null;
+
+        const serverMyFingerprint = activeUser.e2eeKeyFingerprint || undefined;
+        const localPublished = Boolean(activeUser.e2eePublicKey && activeUser.e2eeKeyFingerprint);
+        const localMatchesServer = Boolean(
+          localPublished && serverMyFingerprint === bundle.active.fingerprint
         );
+        const peerHasKey = Boolean(peerKey);
+        const safetyNumber = peerKey
+          ? await computeSafetyNumber(bundle.active.publicKeyJwk, peerKey)
+          : '';
+        const peerFingerprint = peerKey
+          ? peer?.e2eeKeyFingerprint || (await computePublicJwkFingerprint(peerKey))
+          : '';
 
-        if (currentRoomRef.current?.id === cleanId) {
-          currentRoomRef.current = freshRoom;
-          setCurrentRoom(freshRoom);
-          messagesRef.current = decMsgs;
-          setMessages(decMsgs);
-        }
-      }
-    }
+        lastAutoSyncAtRef.current.set(cleanId, Date.now());
+        return {
+          myFingerprint: bundle.active.fingerprint,
+          serverMyFingerprint,
+          peerFingerprint,
+          safetyNumber,
+          peerName: peer?.name || targetRoom.name,
+          peerUsername: peer?.username,
+          localPublished,
+          localMatchesServer,
+          peerHasKey,
+          needsBackupRestore,
+          autoEncryptReady: Boolean(peerHasKey && bundle),
+          syncedAt: Date.now(),
+        };
+      })().finally(() => {
+        syncInFlightByRoomRef.current.delete(cleanId);
+      });
 
-    await reDecryptActiveState();
-    await refreshStarredMessages();
+      syncInFlightByRoomRef.current.set(cleanId, task);
+      return task;
+    },
+    [
+      decryptMessagesBatch,
+      decryptRoomSummary,
+      ensureE2eeBundle,
+      reDecryptActiveState,
+      reconcileMembersPresence,
+      reconcileRoomPresence,
+      refreshStarredMessages,
+      resolvePeerPublicKeyForRoom,
+    ]
+  );
 
-    const targetRoom =
-      freshRoom ||
-      (currentRoomRef.current?.id === cleanId ? currentRoomRef.current : undefined) ||
-      recentRoomsRef.current.find((r) => r.id === cleanId) ||
-      roomCacheRef.current.get(cleanId)?.room;
+  const triggerAutoSyncDirectRoom = useCallback(
+    (roomId: string, force = false) => {
+      const cleanId = roomId.trim().toUpperCase();
+      if (!cleanId || !currentUserIdRef.current || !isE2eeSupported()) return;
+      const lastAt = lastAutoSyncAtRef.current.get(cleanId) || 0;
+      if (!force && Date.now() - lastAt < 15_000) return;
+      lastAutoSyncAtRef.current.set(cleanId, Date.now());
+      void syncDirectRoomKeys(cleanId).catch(() => {});
+    },
+    [syncDirectRoomKeys]
+  );
 
-    const peer = targetRoom?.directParticipant;
-    const peerKey = peer?.e2eePublicKey || resolvePeerPublicKeyForRoom(cleanId, targetRoom);
-    if (!targetRoom?.isDirect) return null;
-
-    const serverMyFingerprint = activeUser.e2eeKeyFingerprint || undefined;
-    const localPublished = Boolean(activeUser.e2eePublicKey && activeUser.e2eeKeyFingerprint);
-    const localMatchesServer = Boolean(
-      localPublished && serverMyFingerprint === bundle.active.fingerprint
-    );
-    const peerHasKey = Boolean(peerKey);
-    const safetyNumber = peerKey
-      ? await computeSafetyNumber(bundle.active.publicKeyJwk, peerKey)
-      : '';
-    const peerFingerprint = peerKey
-      ? peer?.e2eeKeyFingerprint || (await computePublicJwkFingerprint(peerKey))
-      : '';
-
-    return {
-      myFingerprint: bundle.active.fingerprint,
-      serverMyFingerprint,
-      peerFingerprint,
-      safetyNumber,
-      peerName: peer?.name || targetRoom.name,
-      peerUsername: peer?.username,
-      localPublished,
-      localMatchesServer,
-      peerHasKey,
-      needsBackupRestore,
-      autoEncryptReady: Boolean(peerHasKey && bundle),
-      syncedAt: Date.now(),
-    };
-  };
+  useEffect(() => {
+    autoSyncDirectRoomRef.current = triggerAutoSyncDirectRoom;
+  }, [triggerAutoSyncDirectRoom]);
 
   const starredMessageIds = useMemo(
     () => new Set(starredMessages.map((item) => item.messageId)),

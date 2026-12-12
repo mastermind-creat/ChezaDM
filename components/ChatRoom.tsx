@@ -582,6 +582,7 @@ export const ChatRoom: React.FC = () => {
     draftsByRoom,
     setRoomDraft,
     e2eeSupported,
+    e2eeFingerprint,
     getDirectRoomSafetyInfo,
     syncDirectRoomKeys,
   } = useApp();
@@ -657,7 +658,6 @@ export const ChatRoom: React.FC = () => {
   const [safetyModalInfo, setSafetyModalInfo] = useState<DirectRoomSafetyInfo | null>(null);
   const [showSafetyModal, setShowSafetyModal] = useState(false);
   const [syncingSafetyKeys, setSyncingSafetyKeys] = useState(false);
-  const [safetySyncNote, setSafetySyncNote] = useState<{ tone: 'success' | 'warning' | 'info'; text: string } | null>(null);
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
   const [showSearch, setShowSearch] = useState(false);
   const [showScheduleModal, setShowScheduleModal] = useState(false);
@@ -3323,12 +3323,21 @@ export const ChatRoom: React.FC = () => {
                       <button
                         type="button"
                         role="menuitem"
-                        onClick={async () => {
+                        onClick={() => {
                           setHeaderMenuOpen(false);
-                          setSafetySyncNote(null);
-                          const info = await getDirectRoomSafetyInfo(currentRoom.id);
-                          setSafetyModalInfo(info);
                           setShowSafetyModal(true);
+                          getDirectRoomSafetyInfo(currentRoom.id)
+                            .then((info) => {
+                              if (info) setSafetyModalInfo(info);
+                            })
+                            .catch(() => {});
+                          setSyncingSafetyKeys(true);
+                          syncDirectRoomKeys(currentRoom.id)
+                            .then((synced) => {
+                              if (synced) setSafetyModalInfo(synced);
+                            })
+                            .catch(() => {})
+                            .finally(() => setSyncingSafetyKeys(false));
                         }}
                         className={`w-full min-h-[40px] px-2.5 rounded-xl flex items-center gap-2.5 text-left text-xs font-semibold ${t.text} hover:bg-black/5 dark:hover:bg-white/5 transition-colors`}
                       >
@@ -5314,7 +5323,7 @@ export const ChatRoom: React.FC = () => {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className={`w-full sm:max-w-md ${t.card} rounded-t-3xl sm:rounded-3xl p-6 border ${t.border} shadow-2xl animate-slide-up space-y-4`}
+            className={`w-full sm:max-w-sm ${t.card} rounded-t-3xl sm:rounded-3xl p-5 border ${t.border} shadow-2xl animate-slide-up space-y-4`}
           >
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -5322,7 +5331,7 @@ export const ChatRoom: React.FC = () => {
                   <ShieldCheck className="w-5 h-5" />
                 </div>
                 <div className="min-w-0">
-                  <h3 className={`text-base font-bold ${t.text}`}>Verify Encryption</h3>
+                  <h3 className={`text-sm font-bold ${t.text}`}>End-to-End Encryption</h3>
                   <p className={`text-xs truncate ${t.muted}`}>
                     {currentRoom?.directParticipant?.name || currentRoom?.name}
                   </p>
@@ -5334,40 +5343,18 @@ export const ChatRoom: React.FC = () => {
                     type="button"
                     disabled={syncingSafetyKeys}
                     onClick={async () => {
-                      if (!currentRoom?.id) return;
+                      if (!currentRoom?.id || syncingSafetyKeys) return;
                       setSyncingSafetyKeys(true);
-                      setSafetySyncNote(null);
                       try {
                         const synced = await syncDirectRoomKeys(currentRoom.id);
-                        setSafetyModalInfo(synced);
-                        if (!synced) {
-                          setSafetySyncNote({ tone: 'info', text: 'Unable to check keys right now.' });
-                        } else if (synced.needsBackupRestore) {
-                          setSafetySyncNote({
-                            tone: 'warning',
-                            text: 'Device key differs from cloud backup. Restore backup in Settings to read older chats.',
-                          });
-                        } else if (synced.autoEncryptReady && synced.localMatchesServer) {
-                          setSafetySyncNote({
-                            tone: 'success',
-                            text: 'Keys synced & matched. Messages auto-encrypt automatically.',
-                          });
-                        } else {
-                          setSafetySyncNote({
-                            tone: 'info',
-                            text: 'Your key is synced. Waiting for peer device key.',
-                          });
-                        }
-                      } catch (err) {
-                        setSafetySyncNote({
-                          tone: 'warning',
-                          text: err instanceof Error ? err.message : 'Key sync failed',
-                        });
+                        if (synced) setSafetyModalInfo(synced);
+                      } catch {
+                        // ignore transient error
                       } finally {
                         setSyncingSafetyKeys(false);
                       }
                     }}
-                    aria-label="Sync and compare security keys"
+                    aria-label="Sync security key"
                     className={`min-h-[36px] px-3 rounded-xl border ${t.border} ${t.surface} ${t.text} hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-60 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors`}
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${syncingSafetyKeys ? 'animate-spin' : ''}`} />
@@ -5385,67 +5372,14 @@ export const ChatRoom: React.FC = () => {
               </div>
             </div>
 
-            {safetyModalInfo?.safetyNumber ? (
-              <div className="space-y-3">
-                <p className={`text-xs leading-relaxed ${t.muted}`}>
-                  Messages, voice notes, photos, and files in this direct chat are end-to-end encrypted. Compare this 60-digit safety number with your friend to verify there is no interception.
-                </p>
-                <div
-                  className={`p-4 rounded-2xl border ${t.border} ${t.surface} font-mono text-sm leading-relaxed tracking-widest text-center font-semibold ${t.text}`}
-                >
-                  {safetyModalInfo.safetyNumber}
-                </div>
-                <div className={`p-3 rounded-xl border ${t.border} ${t.surface} space-y-1.5 text-[11px] font-mono`}>
-                  {safetyModalInfo.myFingerprint && (
-                    <div className="flex items-center justify-between gap-2">
-                      <span className={t.muted}>Your key</span>
-                      <span className={t.text}>{formatFingerprintShort(safetyModalInfo.myFingerprint)}</span>
-                    </div>
-                  )}
-                  {safetyModalInfo.peerFingerprint && (
-                    <div className="flex items-center justify-between gap-2">
-                      <span className={t.muted}>Peer key</span>
-                      <span className={t.text}>{formatFingerprintShort(safetyModalInfo.peerFingerprint)}</span>
-                    </div>
-                  )}
-                </div>
-              </div>
-            ) : (
-              <div className={`p-4 rounded-2xl border ${t.border} ${t.surface} space-y-2`}>
-                <div className="flex items-start gap-2.5">
-                  <KeyRound className={`w-4 h-4 mt-0.5 shrink-0 ${t.muted}`} />
-                  <p className={`text-xs leading-relaxed ${t.muted}`}>
-                    End-to-end encryption activates automatically once both of your devices have opened the app and synced an identity key.
-                  </p>
-                </div>
-                {safetyModalInfo?.myFingerprint && (
-                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono pt-1">
-                    <span className={t.muted}>Your key</span>
-                    <span className={t.text}>{formatFingerprintShort(safetyModalInfo.myFingerprint)}</span>
-                  </div>
-                )}
+            {(safetyModalInfo?.myFingerprint || e2eeFingerprint) && (
+              <div className={`p-3.5 rounded-2xl border ${t.border} ${t.surface} flex items-center justify-between gap-2 text-xs font-mono`}>
+                <span className={t.muted}>Your key</span>
+                <span className={t.text}>
+                  {formatFingerprintShort(safetyModalInfo?.myFingerprint || e2eeFingerprint)}
+                </span>
               </div>
             )}
-
-            {safetySyncNote ? (
-              <div
-                className={`flex items-center gap-1.5 text-xs font-medium ${
-                  safetySyncNote.tone === 'success'
-                    ? 'text-emerald-500'
-                    : safetySyncNote.tone === 'warning'
-                      ? 'text-amber-500'
-                      : t.muted
-                }`}
-              >
-                {safetySyncNote.tone === 'success' && <Check className="w-4 h-4 shrink-0" />}
-                <span>{safetySyncNote.text}</span>
-              </div>
-            ) : safetyModalInfo?.autoEncryptReady ? (
-              <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-500">
-                <Check className="w-4 h-4 shrink-0" />
-                <span>Auto-encryption active for this chat</span>
-              </div>
-            ) : null}
           </div>
         </div>
       )}
