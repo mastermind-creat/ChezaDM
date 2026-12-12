@@ -161,6 +161,20 @@ interface AppContextType {
   removeFriend: (friendId: string) => Promise<void>;
   openFriendChat: (friendId: string) => Promise<void>;
   getChatProfile: (roomId: string, userId: string) => Promise<ChatUserProfile>;
+  getUserProfile: (userId: string, roomId?: string) => Promise<ChatUserProfile>;
+  blockedUserIds: string[];
+  blockUser: (userId: string) => Promise<void>;
+  unblockUser: (userId: string) => Promise<void>;
+  clearChatHistory: (roomId: string) => Promise<void>;
+  reportUser: (input: {
+    userId: string;
+    reason: string;
+    details?: string;
+    roomId?: string;
+    alsoBlock?: boolean;
+    alsoClearChat?: boolean;
+  }) => Promise<void>;
+  createGroupWithUser: (groupName: string, targetUserId: string) => Promise<Room | undefined>;
   readReceipts: RoomReadReceipt[];
   roomMembers: RoomMemberSummary[];
   markRoomRead: () => void;
@@ -183,7 +197,7 @@ interface AppContextType {
   login: (name: string, avatarUrl?: string) => Promise<void>;
   logout: () => Promise<void>;
   updateUser: (updates: Partial<User>) => Promise<void>;
-  createRoom: (type: RoomType, options?: CreateRoomOptions) => Promise<void>;
+  createRoom: (type: RoomType, options?: CreateRoomOptions) => Promise<Room | undefined>;
   joinRoom: (roomId: string) => Promise<void>;
   requestJoinRoom: (roomId: string, message?: string) => Promise<void>;
   respondJoinRequest: (roomId: string, requestId: string, action: 'approve' | 'reject') => Promise<void>;
@@ -403,6 +417,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const [currentRoom, setCurrentRoom] = useState<Room | null>(null);
   const [recentRooms, setRecentRooms] = useState<Room[]>([]);
   const [friends, setFriends] = useState<FriendSummary[]>([]);
+  const [blockedUserIds, setBlockedUserIds] = useState<string[]>([]);
   const [incomingFriendRequests, setIncomingFriendRequests] = useState<FriendRequestSummary[]>([]);
   const [outgoingFriendRequests, setOutgoingFriendRequests] = useState<FriendRequestSummary[]>([]);
   const [communityUsers, setCommunityUsers] = useState<CommunityUser[]>([]);
@@ -1235,15 +1250,32 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     }
   }, []);
 
-  const getChatProfile = useCallback(
-    async (roomId: string, userId: string): Promise<ChatUserProfile> => {
-      const res = await fetch(
-        `/api/rooms/${encodeURIComponent(roomId)}/members/${encodeURIComponent(userId)}/profile`,
-        {
-          credentials: 'include',
-          headers: buildAuthHeaders(authToken),
-        }
-      );
+  const refreshBlockedUsers = useCallback(async () => {
+    if (!currentUserIdRef.current) return;
+    try {
+      const res = await fetch('/api/users/blocked', {
+        credentials: 'include',
+        headers: buildAuthHeaders(authTokenRef.current),
+      });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => ({}));
+      if (Array.isArray(data.blockedUserIds)) {
+        setBlockedUserIds(data.blockedUserIds);
+      }
+    } catch {
+      // ignore transient errors
+    }
+  }, []);
+
+  const getUserProfile = useCallback(
+    async (userId: string, roomId?: string): Promise<ChatUserProfile> => {
+      const endpoint = roomId
+        ? `/api/rooms/${encodeURIComponent(roomId)}/members/${encodeURIComponent(userId)}/profile`
+        : `/api/users/${encodeURIComponent(userId)}/profile`;
+      const res = await fetch(endpoint, {
+        credentials: 'include',
+        headers: buildAuthHeaders(authTokenRef.current),
+      });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(data.error || 'Could not load this profile');
@@ -1253,7 +1285,14 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       }
       return data.profile as ChatUserProfile;
     },
-    [authToken]
+    []
+  );
+
+  const getChatProfile = useCallback(
+    async (roomId: string, userId: string): Promise<ChatUserProfile> => {
+      return getUserProfile(userId, roomId);
+    },
+    [getUserProfile]
   );
 
   const connectWebSocket = useCallback(
@@ -1621,6 +1660,12 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                 skipInbox: true,
               });
             });
+            break;
+          }
+          case 'BLOCK_LIST_UPDATED': {
+            if (Array.isArray(data.blockedUserIds)) {
+              setBlockedUserIds(data.blockedUserIds);
+            }
             break;
           }
           case 'MOMENTS_UPDATED': {
@@ -2452,12 +2497,14 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         clientPongTimeoutRef.current = null;
       }
       setWsConnected(false);
+      setBlockedUserIds([]);
       return;
     }
 
     connectWebSocket(uid, authToken);
     refreshCalls();
     refreshStarredMessages();
+    refreshBlockedUsers();
     if (!currentUser.isAnonymous) {
       refreshFriends().catch(() => {});
     }
@@ -2530,7 +2577,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         wsRef.current = null;
       }
     };
-  }, [currentUser?.id, authToken, connectWebSocket, refreshCalls]);
+  }, [currentUser?.id, authToken, connectWebSocket, refreshCalls, refreshBlockedUsers]);
 
   useEffect(() => {
     const hasExpiring = messages.some((m) => typeof m.expiresAt === 'number');
@@ -3073,6 +3120,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     setCurrentRoom(null);
     setRecentRooms([]);
     setFriends([]);
+    setBlockedUserIds([]);
     setIncomingFriendRequests([]);
     setOutgoingFriendRequests([]);
     setCommunityUsers([]);
@@ -3446,8 +3494,161 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     };
   };
 
-  const createRoom = async (type: RoomType, options?: CreateRoomOptions) => {
-    if (!currentUser) return;
+  const applyLocalRoomClear = useCallback((cleanId: string) => {
+    if (currentRoomIdRef.current === cleanId) {
+      messagesRef.current = [];
+      setMessages([]);
+    }
+    const cached = roomCacheRef.current.get(cleanId);
+    if (cached) {
+      roomCacheRef.current.set(cleanId, {
+        ...cached,
+        messages: [],
+        room: { ...cached.room, lastMessage: null, unreadCount: 0 },
+        cachedAt: Date.now(),
+      });
+    }
+    setUnreadByRoom((prev) => {
+      if (!prev[cleanId]) return prev;
+      const next = { ...prev };
+      delete next[cleanId];
+      return next;
+    });
+    setCurrentRoom((prev) =>
+      prev && prev.id === cleanId ? { ...prev, lastMessage: null, unreadCount: 0 } : prev
+    );
+    setRecentRooms((prev) =>
+      prev.map((r) => (r.id === cleanId ? { ...r, lastMessage: null, unreadCount: 0 } : r))
+    );
+  }, []);
+
+  const blockUser = useCallback(
+    async (userId: string) => {
+      const targetId = userId.trim();
+      if (!targetId) return;
+      const res = await fetch(`/api/users/${encodeURIComponent(targetId)}/block`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildAuthHeaders(authTokenRef.current, true),
+        body: JSON.stringify({}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not block user');
+      }
+      if (Array.isArray(data.blockedUserIds)) {
+        setBlockedUserIds(data.blockedUserIds);
+      } else {
+        setBlockedUserIds((prev) => (prev.includes(targetId) ? prev : [...prev, targetId]));
+      }
+      notify({
+        kind: 'info',
+        title: 'User blocked',
+        body: 'They can no longer message, call, or send you requests.',
+        skipInbox: true,
+      });
+    },
+    [notify]
+  );
+
+  const unblockUser = useCallback(
+    async (userId: string) => {
+      const targetId = userId.trim();
+      if (!targetId) return;
+      const res = await fetch(`/api/users/${encodeURIComponent(targetId)}/block`, {
+        method: 'DELETE',
+        credentials: 'include',
+        headers: buildAuthHeaders(authTokenRef.current),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not unblock user');
+      }
+      if (Array.isArray(data.blockedUserIds)) {
+        setBlockedUserIds(data.blockedUserIds);
+      } else {
+        setBlockedUserIds((prev) => prev.filter((id) => id !== targetId));
+      }
+      notify({
+        kind: 'success',
+        title: 'User unblocked',
+        body: 'Messaging and calls are restored.',
+        skipInbox: true,
+      });
+    },
+    [notify]
+  );
+
+  const clearChatHistory = useCallback(
+    async (roomId: string) => {
+      const cleanId = roomId.trim().toUpperCase();
+      if (!cleanId) return;
+      const res = await fetch(`/api/rooms/${encodeURIComponent(cleanId)}/clear`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildAuthHeaders(authTokenRef.current, true),
+        body: JSON.stringify({}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not clear chat history');
+      }
+      applyLocalRoomClear(cleanId);
+      notify({
+        kind: 'info',
+        title: 'Chat cleared',
+        body: 'Messages in this conversation were cleared for you.',
+        skipInbox: true,
+      });
+    },
+    [applyLocalRoomClear, notify]
+  );
+
+  const reportUser = useCallback(
+    async (input: {
+      userId: string;
+      reason: string;
+      details?: string;
+      roomId?: string;
+      alsoBlock?: boolean;
+      alsoClearChat?: boolean;
+    }) => {
+      const targetId = input.userId.trim();
+      if (!targetId) return;
+      const res = await fetch(`/api/users/${encodeURIComponent(targetId)}/report`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildAuthHeaders(authTokenRef.current, true),
+        body: JSON.stringify({
+          reason: input.reason,
+          details: input.details || '',
+          roomId: input.roomId,
+          alsoBlock: Boolean(input.alsoBlock),
+          alsoClearChat: Boolean(input.alsoClearChat),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not submit report');
+      }
+      if (Array.isArray(data.blockedUserIds)) {
+        setBlockedUserIds(data.blockedUserIds);
+      }
+      if (input.alsoClearChat && input.roomId && data.clearedAt) {
+        applyLocalRoomClear(input.roomId.trim().toUpperCase());
+      }
+      notify({
+        kind: 'success',
+        title: 'Report submitted',
+        body: input.alsoBlock ? 'Report saved and user blocked.' : 'Thank you. Your report has been recorded.',
+        skipInbox: true,
+      });
+    },
+    [applyLocalRoomClear, notify]
+  );
+
+  const createRoom = async (type: RoomType, options?: CreateRoomOptions): Promise<Room | undefined> => {
+    if (!currentUser) return undefined;
     setIsConnecting(true);
     setConnectionError(null);
     try {
@@ -3492,10 +3693,12 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         roomId: data.room.id,
         skipInbox: true,
       });
+      return data.room as Room;
     } catch (err: any) {
       const msg = err?.message || 'Could not create room';
       setConnectionError(msg);
       notify({ kind: 'error', title: 'Room error', body: msg });
+      return undefined;
     } finally {
       setIsConnecting(false);
     }
@@ -3864,6 +4067,20 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       body: `${data.addedUser?.username ? `@${data.addedUser.username}` : data.addedUser?.name || 'User'} can now chat in this room.`,
       skipInbox: true,
     });
+  };
+
+  const createGroupWithUser = async (
+    groupName: string,
+    targetUserId: string
+  ): Promise<Room | undefined> => {
+    const cleanName = groupName.trim();
+    if (!cleanName) throw new Error('Enter a group name.');
+    const created = await createRoom(RoomType.GROUP, { name: cleanName });
+    if (!created) {
+      throw new Error('Could not create group');
+    }
+    await addMemberToRoom(created.id, { userId: targetUserId });
+    return created;
   };
 
   const endRoomSession = async (roomId?: string) => {
@@ -5309,6 +5526,13 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         removeFriend,
         openFriendChat,
         getChatProfile,
+        getUserProfile,
+        blockedUserIds,
+        blockUser,
+        unblockUser,
+        clearChatHistory,
+        reportUser,
+        createGroupWithUser,
         unreadByRoom,
         starredMessages,
         starredMessageIds,

@@ -1,63 +1,194 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Loader2, Lock, MapPin, RefreshCw, ShieldCheck, UserPlus, UserRoundCheck, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Ban,
+  Bell,
+  BellOff,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Download,
+  ExternalLink,
+  FileText,
+  Film,
+  Flag,
+  FolderPlus,
+  Image as ImageIcon,
+  Link2,
+  Loader2,
+  Lock,
+  MapPin,
+  MessageCircle,
+  Mic,
+  Phone,
+  Pin,
+  PinOff,
+  Plus,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
+  Star,
+  Trash2,
+  UserPlus,
+  UserRoundCheck,
+  Users,
+  Video,
+  X,
+} from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import type { ChatUserProfile, DirectRoomSafetyInfo } from '../types';
+import {
+  ChatUserProfile,
+  DirectRoomSafetyInfo,
+  Message,
+  MessageType,
+} from '../types';
 import { THEMES } from '../constants';
 import { getDefaultAvatarUrl } from '../utils/avatar';
 import { formatLastSeen } from '../utils/presence';
 import { formatFingerprintShort } from '../utils/e2ee';
 
 interface ChatProfileModalProps {
-  roomId: string;
+  roomId?: string;
   userId: string;
   onClose: () => void;
+  onJumpToSearch?: () => void;
+  onOpenStarred?: () => void;
 }
 
-export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({ roomId, userId, onClose }) => {
+type ProfileTab = 'info' | 'media' | 'files' | 'links' | 'groups';
+
+const REPORT_REASONS = [
+  'Spam',
+  'Harassment or abuse',
+  'Scam or fraud',
+  'Impersonation',
+  'Inappropriate content',
+];
+
+function formatBytes(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatMemberSince(ts?: number): string {
+  if (!ts) return '';
+  try {
+    return new Date(ts).toLocaleDateString(undefined, { month: 'short', year: 'numeric' });
+  } catch {
+    return '';
+  }
+}
+
+function extractUrls(text: string): string[] {
+  if (!text) return [];
+  const matches = text.match(/https?:\/\/[^\s<>"')]+/gi);
+  return matches ? Array.from(new Set(matches)) : [];
+}
+
+export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({
+  roomId,
+  userId,
+  onClose,
+  onJumpToSearch,
+  onOpenStarred,
+}) => {
   const {
     currentUser,
     currentRoom,
+    recentRooms,
     roomMembers,
-    getChatProfile,
+    messages,
+    starredMessages,
+    getUserProfile,
     friends,
+    blockedUserIds,
     incomingFriendRequests,
     outgoingFriendRequests,
     sendFriendRequest,
     respondToFriendRequest,
     cancelFriendRequest,
     removeFriend,
+    openFriendChat,
+    joinRoom,
+    addMemberToRoom,
+    createGroupWithUser,
+    toggleMuteRoom,
+    togglePinRoom,
+    blockUser,
+    unblockUser,
+    clearChatHistory,
+    reportUser,
+    startCall,
+    startDirectCall,
     e2eeSupported,
     e2eeFingerprint,
     getDirectRoomSafetyInfo,
     syncDirectRoomKeys,
     theme,
   } = useApp();
+
   const [profile, setProfile] = useState<ChatUserProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [working, setWorking] = useState(false);
-  const [confirmRemove, setConfirmRemove] = useState(false);
   const [error, setError] = useState('');
+  const [activeTab, setActiveTab] = useState<ProfileTab>('info');
+
+  // Interactive panels & confirmations
+  const [avatarZoomed, setAvatarZoomed] = useState(false);
+  const [previewMedia, setPreviewMedia] = useState<{ url: string; kind: 'image' | 'video'; name?: string } | null>(null);
+  const [copiedUsername, setCopiedUsername] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const [confirmBlock, setConfirmBlock] = useState(false);
+  const [confirmClearChat, setConfirmClearChat] = useState(false);
+
+  // Close friend state
+  const [isCloseFriend, setIsCloseFriend] = useState(false);
+  const [togglingCloseFriend, setTogglingCloseFriend] = useState(false);
+
+  // Add to group state
+  const [showAddGroupPanel, setShowAddGroupPanel] = useState(false);
+  const [addedGroupIds, setAddedGroupIds] = useState<Record<string, boolean>>({});
+  const [addingGroupId, setAddingGroupId] = useState<string | null>(null);
+  const [newGroupName, setNewGroupName] = useState('');
+  const [creatingGroup, setCreatingGroup] = useState(false);
+
+  // Report flow state
+  const [showReportPanel, setShowReportPanel] = useState(false);
+  const [reportReason, setReportReason] = useState(REPORT_REASONS[0]);
+  const [reportDetails, setReportDetails] = useState('');
+  const [reportAlsoBlock, setReportAlsoBlock] = useState(true);
+  const [reportAlsoClear, setReportAlsoClear] = useState(false);
+  const [submittingReport, setSubmittingReport] = useState(false);
+
+  // E2EE safety info
   const [safetyInfo, setSafetyInfo] = useState<DirectRoomSafetyInfo | null>(null);
   const [syncingKeys, setSyncingKeys] = useState(false);
+
   const t = THEMES[theme];
 
-  // Keep latest context callbacks in refs so modal effect never loops on re-renders
-  const getChatProfileRef = useRef(getChatProfile);
+  // Refs to keep modal initialization effect stable and prevent re-fetch loops
+  const getUserProfileRef = useRef(getUserProfile);
   const getDirectRoomSafetyInfoRef = useRef(getDirectRoomSafetyInfo);
   const syncDirectRoomKeysRef = useRef(syncDirectRoomKeys);
+  const syncedSafetyRoomRef = useRef<string | null>(null);
   const isDirectRoomRef = useRef(
     Boolean(
-      currentRoom?.id === roomId &&
+      roomId &&
+        currentRoom?.id === roomId &&
         currentRoom.isDirect &&
         currentRoom.directParticipant?.id === userId
     )
   );
 
-  getChatProfileRef.current = getChatProfile;
+  getUserProfileRef.current = getUserProfile;
   getDirectRoomSafetyInfoRef.current = getDirectRoomSafetyInfo;
   syncDirectRoomKeysRef.current = syncDirectRoomKeys;
   isDirectRoomRef.current = Boolean(
-    currentRoom?.id === roomId &&
+    roomId &&
+      currentRoom?.id === roomId &&
       currentRoom.isDirect &&
       currentRoom.directParticipant?.id === userId
   );
@@ -67,14 +198,23 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({ roomId, user
     setProfile(null);
     setLoading(true);
     setError('');
+    setActiveTab('info');
     setConfirmRemove(false);
+    setConfirmBlock(false);
+    setConfirmClearChat(false);
+    setShowAddGroupPanel(false);
+    setShowReportPanel(false);
+    setAddedGroupIds({});
     setSafetyInfo(null);
     setSyncingKeys(false);
+    syncedSafetyRoomRef.current = null;
 
-    getChatProfileRef
-      .current(roomId, userId)
+    getUserProfileRef
+      .current(userId, roomId)
       .then((loadedProfile) => {
-        if (active) setProfile(loadedProfile);
+        if (!active) return;
+        setProfile(loadedProfile);
+        setIsCloseFriend(Boolean(loadedProfile.isCloseFriend));
       })
       .catch((err: unknown) => {
         if (active) setError(err instanceof Error ? err.message : 'Could not load this profile');
@@ -83,7 +223,8 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({ roomId, user
         if (active) setLoading(false);
       });
 
-    if (e2eeSupported && isDirectRoomRef.current) {
+    if (roomId && e2eeSupported && isDirectRoomRef.current) {
+      syncedSafetyRoomRef.current = roomId;
       getDirectRoomSafetyInfoRef
         .current(roomId)
         .then((info) => {
@@ -108,24 +249,280 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({ roomId, user
     };
   }, [roomId, userId, e2eeSupported]);
 
+  // If opened from a group chat or Home directory and user already has a DM room, load E2EE key info once
+  useEffect(() => {
+    const dmId = profile?.directRoomId;
+    if (!dmId || !e2eeSupported || syncedSafetyRoomRef.current === dmId) return;
+    if (profile?.id === currentUser?.id) return;
+    let active = true;
+    syncedSafetyRoomRef.current = dmId;
+
+    getDirectRoomSafetyInfoRef
+      .current(dmId)
+      .then((info) => {
+        if (active && info) setSafetyInfo(info);
+      })
+      .catch(() => {});
+
+    setSyncingKeys(true);
+    syncDirectRoomKeysRef
+      .current(dmId)
+      .then((synced) => {
+        if (active && synced) setSafetyInfo(synced);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setSyncingKeys(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [profile?.directRoomId, profile?.id, currentUser?.id, e2eeSupported]);
+
   const isSelf = profile?.id === currentUser?.id;
   const matchedFriend = friends.find((friend) => friend.id === (profile?.id || userId));
   const matchedMember = roomMembers.find((member) => member.id === (profile?.id || userId));
   const matchedDirect =
+    roomId &&
     currentRoom?.id === roomId &&
     currentRoom.isDirect &&
     currentRoom.directParticipant?.id === (profile?.id || userId)
       ? currentRoom.directParticipant
       : undefined;
+
   const liveIsOnline =
-    matchedDirect?.isOnline ?? matchedMember?.isOnline ?? matchedFriend?.isOnline ?? profile?.isOnline ?? false;
+    matchedDirect?.isOnline ??
+    matchedMember?.isOnline ??
+    matchedFriend?.isOnline ??
+    profile?.isOnline ??
+    false;
   const liveLastSeen = liveIsOnline
     ? undefined
     : (matchedDirect?.lastSeen ?? matchedMember?.lastSeen ?? matchedFriend?.lastSeen ?? profile?.lastSeen);
+
   const isFriend = Boolean(matchedFriend);
   const hasIncomingRequest = incomingFriendRequests.some((request) => request.id === profile?.id);
   const hasOutgoingRequest = outgoingFriendRequests.some((request) => request.id === profile?.id);
   const canSendRequest = Boolean(currentUser && !currentUser.isAnonymous && profile?.username);
+
+  const isBlockedByMe = Boolean(
+    profile ? blockedUserIds.includes(profile.id) || profile.isBlockedByMe : blockedUserIds.includes(userId)
+  );
+  const hasBlockedMe = Boolean(profile?.hasBlockedMe);
+
+  const directRoomId =
+    profile?.directRoomId ||
+    (roomId && currentRoom?.id === roomId && currentRoom.isDirect && currentRoom.directParticipant?.id === userId
+      ? roomId
+      : undefined);
+
+  const liveDirectRoom = directRoomId
+    ? recentRooms.find((r) => r.id === directRoomId) || (currentRoom?.id === directRoomId ? currentRoom : undefined)
+    : undefined;
+
+  const directRoomMuted = liveDirectRoom?.isMuted ?? profile?.directRoomMuted ?? false;
+  const directRoomPinned = liveDirectRoom?.isPinned ?? profile?.directRoomPinned ?? false;
+
+  const clearTargetRoomId =
+    directRoomId || (roomId && currentRoom?.id === roomId && currentRoom.isDirect ? roomId : undefined);
+
+  const isViewingInActiveRoom = Boolean(roomId && currentRoom?.id === roomId);
+
+  // Derive shared Media, Files, Links from active room messages
+  const { mediaItems, fileItems, linkItems, roomStarredCount } = useMemo(() => {
+    const media: Array<{
+      id: string;
+      url: string;
+      kind: 'image' | 'video';
+      name?: string;
+      timestamp: number;
+    }> = [];
+    const files: Array<{
+      id: string;
+      url: string;
+      name: string;
+      size?: number;
+      isAudio: boolean;
+      durationSec?: number;
+      timestamp: number;
+    }> = [];
+    const links: Array<{
+      id: string;
+      url: string;
+      title?: string;
+      domain: string;
+      timestamp: number;
+    }> = [];
+
+    if (isViewingInActiveRoom && profile) {
+      const filterBySender = !currentRoom?.isDirect;
+      const now = Date.now();
+      const sorted = [...messages].sort((a, b) => b.timestamp - a.timestamp);
+      for (const m of sorted) {
+        if (m.isDeleted || m.e2eeError) continue;
+        if (m.expiresAt && m.expiresAt <= now) continue;
+        if (filterBySender && m.senderId !== profile.id) continue;
+
+        if (m.type === MessageType.IMAGE || m.type === MessageType.GIF) {
+          const url = m.meta?.file?.url || m.meta?.gif?.url || (m.content.startsWith('http') || m.content.startsWith('data:') || m.content.startsWith('/uploads/') ? m.content : '');
+          if (url) {
+            media.push({
+              id: m.id,
+              url,
+              kind: 'image',
+              name: m.meta?.file?.name || m.meta?.gif?.title,
+              timestamp: m.timestamp,
+            });
+          }
+        } else if (m.type === MessageType.VIDEO) {
+          const url = m.meta?.file?.url || m.content;
+          if (url) {
+            media.push({
+              id: m.id,
+              url,
+              kind: 'video',
+              name: m.meta?.file?.name,
+              timestamp: m.timestamp,
+            });
+          }
+        } else if (m.type === MessageType.FILE || m.type === MessageType.AUDIO) {
+          const url = m.meta?.file?.url || '';
+          if (url) {
+            files.push({
+              id: m.id,
+              url,
+              name: m.meta?.file?.name || (m.type === MessageType.AUDIO ? 'Voice note' : 'Attachment'),
+              size: m.meta?.file?.size,
+              isAudio: m.type === MessageType.AUDIO,
+              durationSec: m.meta?.file?.durationSec,
+              timestamp: m.timestamp,
+            });
+          }
+        }
+
+        if (m.meta?.linkPreview?.url) {
+          links.push({
+            id: `${m.id}-lp`,
+            url: m.meta.linkPreview.url,
+            title: m.meta.linkPreview.title,
+            domain: m.meta.linkPreview.domain,
+            timestamp: m.timestamp,
+          });
+        } else if (m.type === MessageType.TEXT && m.content) {
+          for (const url of extractUrls(m.content)) {
+            try {
+              const parsed = new URL(url);
+              links.push({
+                id: `${m.id}-${url}`,
+                url,
+                domain: parsed.hostname.replace(/^www\./, ''),
+                timestamp: m.timestamp,
+              });
+            } catch {
+              // ignore malformed URL
+            }
+          }
+        }
+      }
+    }
+
+    const starCount = clearTargetRoomId
+      ? starredMessages.filter((s) => s.roomId === clearTargetRoomId).length
+      : 0;
+
+    return {
+      mediaItems: media,
+      fileItems: files,
+      linkItems: links,
+      roomStarredCount: starCount,
+    };
+  }, [isViewingInActiveRoom, profile, currentRoom?.isDirect, messages, starredMessages, clearTargetRoomId]);
+
+  const mutualGroups = profile?.mutualGroups || [];
+  const eligibleGroups = profile?.eligibleAddGroups || [];
+  const displayAvatar = profile
+    ? profile.avatarUrl ||
+      getDefaultAvatarUrl(profile.username || profile.id || profile.name || 'guest')
+    : '';
+  const displayUserKey = safetyInfo?.myFingerprint || e2eeFingerprint || '';
+
+  const handleCopyUsername = async () => {
+    if (!profile?.username) return;
+    try {
+      await navigator.clipboard.writeText(`@${profile.username}`);
+      setCopiedUsername(true);
+      window.setTimeout(() => setCopiedUsername(false), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handleOpenMessage = async () => {
+    if (!profile || isBlockedByMe || hasBlockedMe) return;
+    if (isViewingInActiveRoom && currentRoom?.isDirect && currentRoom.directParticipant?.id === profile.id) {
+      onClose();
+      return;
+    }
+    setWorking(true);
+    setError('');
+    try {
+      await openFriendChat(profile.id);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not open direct message');
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const handleStartVoiceOrVideo = async (kind: 'audio' | 'video') => {
+    if (!profile || isBlockedByMe || hasBlockedMe) return;
+    setWorking(true);
+    setError('');
+    try {
+      if (isViewingInActiveRoom && currentRoom?.isDirect && currentRoom.directParticipant?.id === profile.id) {
+        onClose();
+        startCall(kind);
+      } else {
+        await startDirectCall(profile.id, kind);
+        onClose();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Could not start ${kind} call`);
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const handleToggleCloseFriend = async () => {
+    if (!profile || !isFriend || togglingCloseFriend) return;
+    setTogglingCloseFriend(true);
+    setError('');
+    try {
+      const listRes = await fetch('/api/close-friends', { credentials: 'include' });
+      const listData = await listRes.json().catch(() => ({}));
+      if (!listRes.ok) throw new Error(listData.error || 'Could not update Close Friends');
+      const currentIds: string[] = Array.isArray(listData.friendIds) ? listData.friendIds : [];
+      const nextIds = isCloseFriend
+        ? currentIds.filter((id) => id !== profile.id)
+        : Array.from(new Set([...currentIds, profile.id]));
+
+      const putRes = await fetch('/api/close-friends', {
+        method: 'PUT',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ friendIds: nextIds }),
+      });
+      const putData = await putRes.json().catch(() => ({}));
+      if (!putRes.ok) throw new Error(putData.error || 'Could not update Close Friends');
+      setIsCloseFriend(!isCloseFriend);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update Close Friends');
+    } finally {
+      setTogglingCloseFriend(false);
+    }
+  };
 
   const handleSendRequest = async () => {
     if (!profile?.username || !canSendRequest) return;
@@ -172,6 +569,7 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({ roomId, user
     setError('');
     try {
       await removeFriend(profile.id);
+      setIsCloseFriend(false);
       setConfirmRemove(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not remove friend');
@@ -181,10 +579,11 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({ roomId, user
   };
 
   const handleSyncKeys = async () => {
-    if (syncingKeys) return;
+    const targetRoomId = directRoomId || roomId;
+    if (syncingKeys || !targetRoomId) return;
     setSyncingKeys(true);
     try {
-      const synced = await syncDirectRoomKeys(roomId);
+      const synced = await syncDirectRoomKeys(targetRoomId);
       if (synced) setSafetyInfo(synced);
     } catch {
       // ignore transient sync failure
@@ -193,222 +592,1126 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({ roomId, user
     }
   };
 
-  const displayUserKey = safetyInfo?.myFingerprint || e2eeFingerprint || '';
+  const handleAddToGroup = async (groupId: string) => {
+    if (!profile || addingGroupId) return;
+    setAddingGroupId(groupId);
+    setError('');
+    try {
+      await addMemberToRoom(groupId, { userId: profile.id });
+      setAddedGroupIds((prev) => ({ ...prev, [groupId]: true }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not add to group');
+    } finally {
+      setAddingGroupId(null);
+    }
+  };
+
+  const handleCreateGroupWithUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile || creatingGroup) return;
+    const trimmed = newGroupName.trim();
+    if (!trimmed) return;
+    setCreatingGroup(true);
+    setError('');
+    try {
+      const created = await createGroupWithUser(trimmed, profile.id);
+      if (created) {
+        onClose();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not create group');
+    } finally {
+      setCreatingGroup(false);
+    }
+  };
+
+  const handleBlockToggle = async () => {
+    if (!profile || working) return;
+    setWorking(true);
+    setError('');
+    try {
+      if (isBlockedByMe) {
+        await unblockUser(profile.id);
+      } else {
+        await blockUser(profile.id);
+        setConfirmBlock(false);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update block status');
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const handleClearChat = async () => {
+    if (!clearTargetRoomId || working) return;
+    setWorking(true);
+    setError('');
+    try {
+      await clearChatHistory(clearTargetRoomId);
+      setConfirmClearChat(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not clear chat');
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const handleSubmitReport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile || submittingReport) return;
+    setSubmittingReport(true);
+    setError('');
+    try {
+      await reportUser({
+        userId: profile.id,
+        reason: reportReason,
+        details: reportDetails.trim(),
+        roomId: clearTargetRoomId,
+        alsoBlock: reportAlsoBlock,
+        alsoClearChat: reportAlsoClear && Boolean(clearTargetRoomId),
+      });
+      setShowReportPanel(false);
+      setReportDetails('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not submit report');
+    } finally {
+      setSubmittingReport(false);
+    }
+  };
+
+  const firstName = (profile?.name || 'User').split(' ')[0];
+  const memberSinceLabel = formatMemberSince(profile?.createdAt);
 
   return (
-    <div
-      className="fixed inset-0 z-[230] bg-black/55 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
-      onClick={onClose}
-    >
-      <section
-        role="dialog"
-        aria-modal="true"
-        aria-label="Chat participant profile"
-        onClick={(event) => event.stopPropagation()}
-        className={`w-full sm:max-w-sm ${t.card} rounded-t-3xl sm:rounded-3xl border ${t.border} shadow-2xl overflow-hidden animate-slide-up`}
+    <>
+      <div
+        className="fixed inset-0 z-[230] bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
+        onClick={onClose}
       >
-        <div className={`flex justify-end px-3 pt-3 ${t.surface}`}>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close profile"
-            className={`min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center ${t.muted} hover:bg-black/5`}
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
+        <section
+          role="dialog"
+          aria-modal="true"
+          aria-label="User profile"
+          onClick={(event) => event.stopPropagation()}
+          className={`w-full sm:max-w-[440px] max-h-[90dvh] flex flex-col ${t.card} rounded-t-3xl sm:rounded-3xl border ${t.border} shadow-2xl overflow-hidden animate-slide-up`}
+        >
+          {/* Sticky top bar */}
+          <div className={`flex items-center justify-between px-4 py-2.5 border-b ${t.border} ${t.surface} shrink-0`}>
+            <span className={`text-xs font-semibold ${t.muted}`}>
+              {isSelf ? 'Your Profile' : 'Contact Info'}
+            </span>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close profile"
+              className={`min-w-[44px] min-h-[44px] -mr-2 rounded-xl flex items-center justify-center ${t.muted} hover:bg-black/5 dark:hover:bg-white/5`}
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
 
-        <div className="px-6 pb-6 text-center">
-          {loading && !profile ? (
-            <div className="py-6 flex justify-center">
-              <Loader2 className={`w-6 h-6 animate-spin ${t.muted}`} />
-            </div>
-          ) : error && !profile ? (
-            <p className="py-6 text-sm text-rose-500">{error}</p>
-          ) : profile ? (
-            <>
-              <div className="relative inline-block mx-auto">
-                <img
-                  src={
-                    profile.avatarUrl ||
-                    getDefaultAvatarUrl(profile.username || profile.id || profile.name || 'guest')
-                  }
-                  width={80}
-                  height={80}
-                  alt={profile.name}
-                  className="w-20 h-20 rounded-full object-cover border-4 border-white/70 dark:border-slate-800 shadow-md bg-slate-200"
-                />
-                {!isSelf && (
-                  <span
-                    title={liveIsOnline ? 'Online' : formatLastSeen(liveLastSeen)}
-                    className={`absolute bottom-1 right-1 w-4 h-4 rounded-full ring-2 ${
-                      t.isDark ? 'ring-[#0F172A]' : 'ring-white'
-                    } ${liveIsOnline ? 'bg-emerald-500' : 'bg-slate-400'}`}
-                  />
-                )}
+          {/* Scrollable Body */}
+          <div className="flex-1 overflow-y-auto">
+            {loading && !profile ? (
+              <div className="py-16 flex justify-center">
+                <Loader2 className={`w-6 h-6 animate-spin ${t.muted}`} />
               </div>
-              <p className={`mt-4 text-lg font-bold ${t.text}`}>{profile.name}</p>
-              {profile.username && (
-                <p className="text-sm font-semibold text-[var(--cheza-accent,#007BFF)]">@{profile.username}</p>
-              )}
-              {!isSelf && (
-                <p className={`mt-1 text-xs tabular-nums ${liveIsOnline ? 'text-emerald-500 font-medium' : t.muted}`}>
-                  {liveIsOnline ? 'Online' : formatLastSeen(liveLastSeen)}
-                </p>
-              )}
-              {profile.vibe && <p className={`mt-2 text-sm ${t.muted}`}>{profile.vibe}</p>}
-              {profile.bio && <p className={`mt-4 text-sm leading-relaxed ${t.text}`}>{profile.bio}</p>}
-              {profile.location && (
-                <p className={`mt-3 inline-flex items-center gap-1.5 text-xs ${t.muted}`}>
-                  <MapPin className="w-3.5 h-3.5" />
-                  {profile.location}
-                </p>
-              )}
+            ) : error && !profile ? (
+              <p className="py-12 px-6 text-center text-sm text-rose-500">{error}</p>
+            ) : profile ? (
+              <div>
+                {/* Hero Header */}
+                <div className="px-6 pt-5 pb-4 text-center">
+                  <button
+                    type="button"
+                    onClick={() => setAvatarZoomed(true)}
+                    aria-label="View profile photo full screen"
+                    className="relative inline-block mx-auto group focus:outline-none"
+                  >
+                    <img
+                      src={displayAvatar}
+                      width={92}
+                      height={92}
+                      alt={profile.name}
+                      className="w-[92px] h-[92px] rounded-full object-cover border-4 border-white/80 dark:border-slate-800 shadow-lg bg-slate-200 transition-transform group-hover:scale-[1.03]"
+                    />
+                    {!isSelf && (
+                      <span
+                        title={liveIsOnline ? 'Online' : formatLastSeen(liveLastSeen)}
+                        className={`absolute bottom-1 right-1 w-4 h-4 rounded-full ring-2 ${
+                          t.isDark ? 'ring-[#0F172A]' : 'ring-white'
+                        } ${liveIsOnline ? 'bg-emerald-500' : 'bg-slate-400'}`}
+                      />
+                    )}
+                  </button>
 
-              {!isSelf &&
-                e2eeSupported &&
-                ((currentRoom?.id === roomId &&
-                  currentRoom.isDirect &&
-                  currentRoom.directParticipant?.id === profile.id) ||
-                  Boolean(safetyInfo)) && (
-                  <div className={`mt-5 p-3.5 rounded-2xl border ${t.border} ${t.surface} text-left space-y-2.5`}>
-                    <div className="flex items-center justify-between gap-2">
-                      <div
-                        className={`flex items-center gap-2 text-xs font-bold ${
-                          safetyInfo?.autoEncryptReady ? 'text-emerald-500' : t.text
-                        }`}
-                      >
-                        {safetyInfo?.autoEncryptReady ? (
-                          <ShieldCheck className="w-4 h-4 shrink-0" />
-                        ) : (
-                          <Lock className={`w-4 h-4 shrink-0 ${t.muted}`} />
-                        )}
-                        <span>End-to-End Encrypted DM</span>
-                      </div>
+                  <h2 className={`mt-3 text-xl font-bold tracking-tight ${t.text}`}>
+                    {profile.name}
+                  </h2>
+
+                  {profile.username && (
+                    <button
+                      type="button"
+                      onClick={handleCopyUsername}
+                      className="mt-0.5 inline-flex items-center gap-1.5 min-h-[32px] px-2 rounded-lg text-sm font-semibold text-[var(--cheza-accent,#007BFF)] hover:bg-[var(--cheza-accent-soft)] transition-colors"
+                      title="Copy username"
+                    >
+                      <span>@{profile.username}</span>
+                      {copiedUsername ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-500" />
+                      ) : (
+                        <Copy className="w-3 h-3 opacity-60" />
+                      )}
+                    </button>
+                  )}
+
+                  {/* Unboxed inline metadata row */}
+                  {!isSelf && (
+                    <p className={`mt-1 text-xs tabular-nums ${t.muted} flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5`}>
+                      <span className={liveIsOnline ? 'text-emerald-500 font-medium' : undefined}>
+                        {liveIsOnline ? 'Online' : formatLastSeen(liveLastSeen)}
+                      </span>
+                      {profile.location && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="inline-flex items-center gap-1">
+                            <MapPin className="w-3 h-3" />
+                            {profile.location}
+                          </span>
+                        </>
+                      )}
+                      {memberSinceLabel && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>Joined {memberSinceLabel}</span>
+                        </>
+                      )}
+                    </p>
+                  )}
+
+                  {profile.vibe && (
+                    <p className={`mt-2 text-xs ${t.muted}`}>{profile.vibe}</p>
+                  )}
+
+                  {isBlockedByMe && (
+                    <p className="mt-3 text-xs font-medium text-rose-500">
+                      You blocked this user. Unblock to message or call.
+                    </p>
+                  )}
+                  {!isBlockedByMe && hasBlockedMe && (
+                    <p className={`mt-3 text-xs ${t.muted}`}>
+                      Messaging and calls are unavailable with this user.
+                    </p>
+                  )}
+
+                  {/* Quick Action Strip (Telegram / WhatsApp style) */}
+                  {!isSelf && (
+                    <div className="mt-4 grid grid-cols-4 gap-2">
                       <button
                         type="button"
-                        onClick={handleSyncKeys}
-                        disabled={syncingKeys}
-                        aria-label="Sync security key"
-                        className={`min-h-[34px] px-3 rounded-lg border ${t.border} ${t.card} ${t.text} hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-60 text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors shrink-0`}
+                        disabled={working || isBlockedByMe || hasBlockedMe}
+                        onClick={handleOpenMessage}
+                        className={`min-h-[54px] rounded-2xl border ${t.border} ${t.surface} hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-45 flex flex-col items-center justify-center gap-1 transition-colors`}
                       >
-                        <RefreshCw className={`w-3.5 h-3.5 ${syncingKeys ? 'animate-spin' : ''}`} />
-                        <span>{syncingKeys ? 'Syncing...' : 'Sync'}</span>
+                        <MessageCircle className="w-4 h-4 text-[var(--cheza-accent,#007BFF)]" />
+                        <span className={`text-[11px] font-medium ${t.text}`}>Message</span>
                       </button>
-                    </div>
 
-                    {displayUserKey && (
-                      <div className={`text-[11px] font-mono ${t.muted} flex items-center justify-between gap-2`}>
-                        <span>Your key</span>
-                        <span className={t.text}>{formatFingerprintShort(displayUserKey)}</span>
+                      <button
+                        type="button"
+                        disabled={working || isBlockedByMe || hasBlockedMe}
+                        onClick={() => handleStartVoiceOrVideo('audio')}
+                        className={`min-h-[54px] rounded-2xl border ${t.border} ${t.surface} hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-45 flex flex-col items-center justify-center gap-1 transition-colors`}
+                      >
+                        <Phone className="w-4 h-4 text-emerald-500" />
+                        <span className={`text-[11px] font-medium ${t.text}`}>Audio</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={working || isBlockedByMe || hasBlockedMe}
+                        onClick={() => handleStartVoiceOrVideo('video')}
+                        className={`min-h-[54px] rounded-2xl border ${t.border} ${t.surface} hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-45 flex flex-col items-center justify-center gap-1 transition-colors`}
+                      >
+                        <Video className="w-4 h-4 text-violet-500" />
+                        <span className={`text-[11px] font-medium ${t.text}`}>Video</span>
+                      </button>
+
+                      {directRoomId ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void toggleMuteRoom(directRoomId);
+                          }}
+                          className={`min-h-[54px] rounded-2xl border ${t.border} ${t.surface} hover:bg-black/5 dark:hover:bg-white/5 flex flex-col items-center justify-center gap-1 transition-colors`}
+                        >
+                          {directRoomMuted ? (
+                            <BellOff className="w-4 h-4 text-amber-500" />
+                          ) : (
+                            <Bell className={`w-4 h-4 ${t.text}`} />
+                          )}
+                          <span className={`text-[11px] font-medium ${t.text}`}>
+                            {directRoomMuted ? 'Unmute' : 'Mute'}
+                          </span>
+                        </button>
+                      ) : onJumpToSearch ? (
+                        <button
+                          type="button"
+                          onClick={onJumpToSearch}
+                          className={`min-h-[54px] rounded-2xl border ${t.border} ${t.surface} hover:bg-black/5 dark:hover:bg-white/5 flex flex-col items-center justify-center gap-1 transition-colors`}
+                        >
+                          <Search className={`w-4 h-4 ${t.text}`} />
+                          <span className={`text-[11px] font-medium ${t.text}`}>Search</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setShowAddGroupPanel((v) => !v)}
+                          className={`min-h-[54px] rounded-2xl border ${t.border} ${t.surface} hover:bg-black/5 dark:hover:bg-white/5 flex flex-col items-center justify-center gap-1 transition-colors`}
+                        >
+                          <Users className={`w-4 h-4 ${t.text}`} />
+                          <span className={`text-[11px] font-medium ${t.text}`}>Group</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Segmented Tabs */}
+                {!isSelf && (
+                  <div className={`sticky top-0 z-10 flex border-b ${t.border} ${t.card} px-2`}>
+                    {(
+                      [
+                        { id: 'info', label: 'Info' },
+                        { id: 'media', label: 'Media', count: mediaItems.length },
+                        { id: 'files', label: 'Files', count: fileItems.length },
+                        { id: 'links', label: 'Links', count: linkItems.length },
+                        { id: 'groups', label: 'Groups', count: mutualGroups.length },
+                      ] as Array<{ id: ProfileTab; label: string; count?: number }>
+                    ).map((tab) => {
+                      const active = activeTab === tab.id;
+                      return (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setActiveTab(tab.id)}
+                          className={`flex-1 min-h-[44px] px-1.5 text-xs font-semibold border-b-2 transition-colors flex items-center justify-center gap-1 ${
+                            active
+                              ? 'border-[var(--cheza-accent,#007BFF)] text-[var(--cheza-accent,#007BFF)]'
+                              : `border-transparent ${t.muted} hover:${t.text}`
+                          }`}
+                        >
+                          <span>{tab.label}</span>
+                          {typeof tab.count === 'number' && tab.count > 0 && (
+                            <span className="text-[10px] opacity-75 tabular-nums">{tab.count}</span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* TAB: INFO */}
+                {(isSelf || activeTab === 'info') && (
+                  <div className="p-5 space-y-5">
+                    {/* Bio & About */}
+                    {profile.bio && (
+                      <div>
+                        <p className={`text-[11px] font-semibold uppercase tracking-wider ${t.muted} mb-1.5`}>
+                          About
+                        </p>
+                        <p className={`text-sm leading-relaxed ${t.text}`}>{profile.bio}</p>
+                      </div>
+                    )}
+
+                    {/* Friend Connection & Close Friends */}
+                    {!isSelf && (
+                      <div className="space-y-2.5">
+                        {isFriend ? (
+                          confirmRemove ? (
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={working}
+                                onClick={() => setConfirmRemove(false)}
+                                className={`flex-1 min-h-[44px] rounded-xl border ${t.border} ${t.surface} ${t.text} font-semibold text-xs whitespace-nowrap`}
+                              >
+                                Keep friend
+                              </button>
+                              <button
+                                type="button"
+                                disabled={working}
+                                onClick={handleRemoveFriend}
+                                className="flex-1 min-h-[44px] rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-semibold text-xs flex items-center justify-center gap-1.5 disabled:opacity-60 whitespace-nowrap"
+                              >
+                                {working && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                                <span>Remove friend</span>
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-2">
+                              <div className={`flex-1 min-h-[44px] rounded-xl border ${t.border} ${t.surface} ${t.text} font-semibold text-sm flex items-center justify-center gap-2`}>
+                                <UserRoundCheck className="w-4 h-4 text-emerald-500" />
+                                <span>Friends</span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmRemove(true)}
+                                className={`min-h-[44px] px-3.5 rounded-xl border ${t.border} ${t.surface} text-rose-500 hover:bg-rose-500/10 font-semibold text-xs whitespace-nowrap transition-colors`}
+                              >
+                                Remove
+                              </button>
+                            </div>
+                          )
+                        ) : hasOutgoingRequest ? (
+                          <div className="flex items-center gap-2">
+                            <div className={`flex-1 min-h-[44px] rounded-xl border ${t.border} ${t.surface} ${t.muted} font-semibold text-sm flex items-center justify-center`}>
+                              <span>Request sent</span>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={working}
+                              onClick={handleCancelOutgoing}
+                              className={`min-h-[44px] px-3.5 rounded-xl border ${t.border} ${t.surface} text-rose-500 hover:bg-rose-500/10 font-semibold text-xs whitespace-nowrap transition-colors disabled:opacity-60`}
+                            >
+                              {working ? 'Cancelling...' : 'Cancel'}
+                            </button>
+                          </div>
+                        ) : hasIncomingRequest ? (
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              disabled={working}
+                              onClick={() => handleRespond('accept')}
+                              className="min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center transition-colors whitespace-nowrap"
+                            >
+                              {working ? 'Saving...' : 'Accept'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={working}
+                              onClick={() => handleRespond('decline')}
+                              className={`min-h-[44px] rounded-xl border ${t.border} ${t.surface} text-rose-500 hover:bg-rose-500/10 disabled:opacity-60 font-semibold text-sm flex items-center justify-center transition-colors whitespace-nowrap`}
+                            >
+                              Reject
+                            </button>
+                          </div>
+                        ) : canSendRequest && !isBlockedByMe && !hasBlockedMe ? (
+                          <button
+                            type="button"
+                            onClick={handleSendRequest}
+                            disabled={working}
+                            className="w-full min-h-[46px] rounded-xl bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
+                          >
+                            {working ? (
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                            ) : (
+                              <UserPlus className="w-4 h-4" />
+                            )}
+                            <span>Add friend</span>
+                          </button>
+                        ) : null}
+
+                        {/* Close Friend toggle */}
+                        {isFriend && !currentUser?.isAnonymous && (
+                          <button
+                            type="button"
+                            disabled={togglingCloseFriend}
+                            onClick={handleToggleCloseFriend}
+                            className={`w-full min-h-[46px] px-3.5 rounded-xl border ${t.border} ${t.surface} hover:bg-black/5 dark:hover:bg-white/5 flex items-center justify-between transition-colors`}
+                          >
+                            <div className="flex items-center gap-3">
+                              <Star
+                                className={`w-4 h-4 ${
+                                  isCloseFriend ? 'text-emerald-500 fill-emerald-500' : t.muted
+                                }`}
+                              />
+                              <div className="text-left">
+                                <p className={`text-sm font-medium ${t.text}`}>Close Friend</p>
+                                <p className={`text-[11px] ${t.muted}`}>
+                                  {isCloseFriend ? 'Sees your Close Friends Moments' : 'Add to your Close Friends list'}
+                                </p>
+                              </div>
+                            </div>
+                            {togglingCloseFriend ? (
+                              <Loader2 className={`w-4 h-4 animate-spin ${t.muted}`} />
+                            ) : (
+                              <span
+                                className={`text-xs font-semibold ${
+                                  isCloseFriend ? 'text-emerald-500' : 'text-[var(--cheza-accent,#007BFF)]'
+                                }`}
+                              >
+                                {isCloseFriend ? 'Added' : 'Add'}
+                              </span>
+                            )}
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {/* E2EE Key Verification (clean minimal layout) */}
+                    {!isSelf && e2eeSupported && (directRoomId || safetyInfo) && (
+                      <div className={`p-3.5 rounded-2xl border ${t.border} ${t.surface} space-y-2.5`}>
+                        <div className="flex items-center justify-between gap-2">
+                          <div
+                            className={`flex items-center gap-2 text-xs font-bold ${
+                              safetyInfo?.autoEncryptReady ? 'text-emerald-500' : t.text
+                            }`}
+                          >
+                            {safetyInfo?.autoEncryptReady ? (
+                              <ShieldCheck className="w-4 h-4 shrink-0" />
+                            ) : (
+                              <Lock className={`w-4 h-4 shrink-0 ${t.muted}`} />
+                            )}
+                            <span>End-to-End Encrypted DM</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleSyncKeys}
+                            disabled={syncingKeys}
+                            aria-label="Sync security key"
+                            className={`min-h-[36px] px-3 rounded-lg border ${t.border} ${t.card} ${t.text} hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-60 text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors shrink-0`}
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 ${syncingKeys ? 'animate-spin' : ''}`} />
+                            <span>{syncingKeys ? 'Syncing...' : 'Sync'}</span>
+                          </button>
+                        </div>
+
+                        {displayUserKey && (
+                          <div className={`text-[11px] font-mono ${t.muted} flex items-center justify-between gap-2`}>
+                            <span>Your key</span>
+                            <span className={t.text}>{formatFingerprintShort(displayUserKey)}</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Conversation Controls & Group Actions */}
+                    {!isSelf && (
+                      <div className={`rounded-2xl border ${t.border} ${t.surface} divide-y ${t.border} overflow-hidden`}>
+                        {directRoomId && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void togglePinRoom(directRoomId);
+                              }}
+                              className="w-full min-h-[48px] px-3.5 flex items-center justify-between hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+                            >
+                              <div className="flex items-center gap-3">
+                                {directRoomPinned ? (
+                                  <PinOff className="w-4 h-4 text-[var(--cheza-accent,#007BFF)]" />
+                                ) : (
+                                  <Pin className={`w-4 h-4 ${t.muted}`} />
+                                )}
+                                <span className={`text-sm font-medium ${t.text}`}>
+                                  {directRoomPinned ? 'Unpin conversation' : 'Pin conversation'}
+                                </span>
+                              </div>
+                              <ChevronRight className={`w-4 h-4 ${t.muted}`} />
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void toggleMuteRoom(directRoomId);
+                              }}
+                              className="w-full min-h-[48px] px-3.5 flex items-center justify-between hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+                            >
+                              <div className="flex items-center gap-3">
+                                {directRoomMuted ? (
+                                  <BellOff className="w-4 h-4 text-amber-500" />
+                                ) : (
+                                  <Bell className={`w-4 h-4 ${t.muted}`} />
+                                )}
+                                <span className={`text-sm font-medium ${t.text}`}>
+                                  {directRoomMuted ? 'Unmute notifications' : 'Mute notifications'}
+                                </span>
+                              </div>
+                              <span className={`text-xs ${directRoomMuted ? 'text-amber-500 font-semibold' : t.muted}`}>
+                                {directRoomMuted ? 'Muted' : 'On'}
+                              </span>
+                            </button>
+                          </>
+                        )}
+
+                        {onJumpToSearch && isViewingInActiveRoom && (
+                          <button
+                            type="button"
+                            onClick={onJumpToSearch}
+                            className="w-full min-h-[48px] px-3.5 flex items-center justify-between hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+                          >
+                            <div className="flex items-center gap-3">
+                              <Search className={`w-4 h-4 ${t.muted}`} />
+                              <span className={`text-sm font-medium ${t.text}`}>Search in conversation</span>
+                            </div>
+                            <ChevronRight className={`w-4 h-4 ${t.muted}`} />
+                          </button>
+                        )}
+
+                        {onOpenStarred && isViewingInActiveRoom && (
+                          <button
+                            type="button"
+                            onClick={onOpenStarred}
+                            className="w-full min-h-[48px] px-3.5 flex items-center justify-between hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+                          >
+                            <div className="flex items-center gap-3">
+                              <Star className="w-4 h-4 text-amber-500" />
+                              <span className={`text-sm font-medium ${t.text}`}>Starred messages</span>
+                            </div>
+                            <span className={`text-xs tabular-nums ${t.muted}`}>
+                              {roomStarredCount > 0 ? roomStarredCount : ''}
+                            </span>
+                          </button>
+                        )}
+
+                        {/* Add to a Group */}
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() => setShowAddGroupPanel((v) => !v)}
+                            className="w-full min-h-[48px] px-3.5 flex items-center justify-between hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+                          >
+                            <div className="flex items-center gap-3">
+                              <FolderPlus className="w-4 h-4 text-[var(--cheza-accent,#007BFF)]" />
+                              <span className={`text-sm font-medium ${t.text}`}>Add {firstName} to a group</span>
+                            </div>
+                            <ChevronDown
+                              className={`w-4 h-4 ${t.muted} transition-transform ${
+                                showAddGroupPanel ? 'rotate-180' : ''
+                              }`}
+                            />
+                          </button>
+
+                          {showAddGroupPanel && (
+                            <div className={`px-3.5 pb-3.5 pt-2 border-t ${t.border} space-y-3`}>
+                              {eligibleGroups.length > 0 && (
+                                <div className="space-y-1.5 max-h-44 overflow-y-auto">
+                                  {eligibleGroups.map((g) => {
+                                    const isMember = g.alreadyMember || Boolean(addedGroupIds[g.id]);
+                                    return (
+                                      <div
+                                        key={g.id}
+                                        className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl ${t.card} border ${t.border}`}
+                                      >
+                                        <div className="min-w-0">
+                                          <p className={`text-xs font-semibold truncate ${t.text}`}>{g.name}</p>
+                                          <p className={`text-[11px] ${t.muted} tabular-nums`}>
+                                            {g.memberCount} {g.memberCount === 1 ? 'member' : 'members'}
+                                          </p>
+                                        </div>
+                                        {isMember ? (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              void joinRoom(g.id);
+                                              onClose();
+                                            }}
+                                            className={`min-h-[34px] px-3 rounded-lg border ${t.border} text-xs font-semibold text-emerald-500 shrink-0`}
+                                          >
+                                            Open
+                                          </button>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            disabled={addingGroupId === g.id || isBlockedByMe || hasBlockedMe}
+                                            onClick={() => handleAddToGroup(g.id)}
+                                            className="min-h-[34px] px-3 rounded-lg bg-[var(--cheza-accent,#007BFF)] text-white text-xs font-semibold disabled:opacity-50 shrink-0 inline-flex items-center gap-1"
+                                          >
+                                            {addingGroupId === g.id ? (
+                                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                            ) : (
+                                              <Plus className="w-3.5 h-3.5" />
+                                            )}
+                                            <span>Add</span>
+                                          </button>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+
+                              <form onSubmit={handleCreateGroupWithUser} className="flex items-center gap-2">
+                                <input
+                                  type="text"
+                                  value={newGroupName}
+                                  onChange={(e) => setNewGroupName(e.target.value)}
+                                  placeholder={`New group with ${firstName}...`}
+                                  maxLength={48}
+                                  disabled={isBlockedByMe || hasBlockedMe}
+                                  className={`flex-1 min-h-[40px] px-3 rounded-xl border ${t.border} ${t.card} ${t.text} text-xs focus:outline-none focus:ring-2 focus:ring-[var(--cheza-accent,#007BFF)]`}
+                                />
+                                <button
+                                  type="submit"
+                                  disabled={!newGroupName.trim() || creatingGroup || isBlockedByMe || hasBlockedMe}
+                                  className="min-h-[40px] px-3 rounded-xl bg-[var(--cheza-accent,#007BFF)] text-white text-xs font-semibold disabled:opacity-50 shrink-0"
+                                >
+                                  {creatingGroup ? 'Creating...' : 'Create'}
+                                </button>
+                              </form>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Danger Zone: Clear Chat, Block / Unblock, Report */}
+                    {!isSelf && (
+                      <div className={`rounded-2xl border ${t.border} ${t.surface} divide-y ${t.border} overflow-hidden`}>
+                        {clearTargetRoomId && (
+                          <div>
+                            {confirmClearChat ? (
+                              <div className="p-3 flex items-center justify-between gap-2">
+                                <span className={`text-xs font-medium ${t.text}`}>
+                                  Clear chat messages for you?
+                                </span>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    disabled={working}
+                                    onClick={() => setConfirmClearChat(false)}
+                                    className={`min-h-[36px] px-3 rounded-lg border ${t.border} ${t.card} ${t.text} text-xs font-semibold`}
+                                  >
+                                    Cancel
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={working}
+                                    onClick={handleClearChat}
+                                    className="min-h-[36px] px-3 rounded-lg bg-rose-600 text-white text-xs font-semibold disabled:opacity-60"
+                                  >
+                                    Clear
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmClearChat(true)}
+                                className="w-full min-h-[48px] px-3.5 flex items-center gap-3 text-left text-rose-500 hover:bg-rose-500/10 transition-colors"
+                              >
+                                <Trash2 className="w-4 h-4 shrink-0" />
+                                <span className="text-sm font-medium">Clear chat</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+
+                        <div>
+                          {isBlockedByMe ? (
+                            <button
+                              type="button"
+                              disabled={working}
+                              onClick={handleBlockToggle}
+                              className="w-full min-h-[48px] px-3.5 flex items-center gap-3 text-left text-emerald-500 hover:bg-emerald-500/10 transition-colors"
+                            >
+                              <ShieldCheck className="w-4 h-4 shrink-0" />
+                              <span className="text-sm font-medium">Unblock {firstName}</span>
+                            </button>
+                          ) : confirmBlock ? (
+                            <div className="p-3 space-y-2">
+                              <p className={`text-xs ${t.muted}`}>
+                                Blocked contacts can&apos;t call you, add you to groups, or send you messages.
+                              </p>
+                              <div className="flex items-center justify-end gap-2">
+                                <button
+                                  type="button"
+                                  disabled={working}
+                                  onClick={() => setConfirmBlock(false)}
+                                  className={`min-h-[36px] px-3 rounded-lg border ${t.border} ${t.card} ${t.text} text-xs font-semibold`}
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={working}
+                                  onClick={handleBlockToggle}
+                                  className="min-h-[36px] px-3.5 rounded-lg bg-rose-600 text-white text-xs font-semibold disabled:opacity-60"
+                                >
+                                  Block user
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmBlock(true)}
+                              className="w-full min-h-[48px] px-3.5 flex items-center gap-3 text-left text-rose-500 hover:bg-rose-500/10 transition-colors"
+                            >
+                              <Ban className="w-4 h-4 shrink-0" />
+                              <span className="text-sm font-medium">Block {firstName}</span>
+                            </button>
+                          )}
+                        </div>
+
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() => setShowReportPanel((v) => !v)}
+                            className="w-full min-h-[48px] px-3.5 flex items-center justify-between text-left text-rose-500 hover:bg-rose-500/10 transition-colors"
+                          >
+                            <div className="flex items-center gap-3">
+                              <Flag className="w-4 h-4 shrink-0" />
+                              <span className="text-sm font-medium">Report {firstName}</span>
+                            </div>
+                            <ChevronDown
+                              className={`w-4 h-4 transition-transform ${showReportPanel ? 'rotate-180' : ''}`}
+                            />
+                          </button>
+
+                          {showReportPanel && (
+                            <form onSubmit={handleSubmitReport} className={`p-3.5 border-t ${t.border} space-y-3`}>
+                              <div className="flex flex-wrap gap-1.5">
+                                {REPORT_REASONS.map((r) => (
+                                  <button
+                                    key={r}
+                                    type="button"
+                                    onClick={() => setReportReason(r)}
+                                    className={`min-h-[34px] px-2.5 rounded-lg text-xs font-medium border transition-colors ${
+                                      reportReason === r
+                                        ? 'border-rose-500 bg-rose-500/15 text-rose-500'
+                                        : `${t.border} ${t.card} ${t.muted}`
+                                    }`}
+                                  >
+                                    {r}
+                                  </button>
+                                ))}
+                              </div>
+                              <textarea
+                                value={reportDetails}
+                                onChange={(e) => setReportDetails(e.target.value)}
+                                rows={2}
+                                maxLength={400}
+                                placeholder="Optional details..."
+                                className={`w-full px-3 py-2 rounded-xl border ${t.border} ${t.card} ${t.text} text-xs resize-none focus:outline-none focus:ring-2 focus:ring-rose-500`}
+                              />
+                              <label className={`flex items-center gap-2 text-xs ${t.text} cursor-pointer`}>
+                                <input
+                                  type="checkbox"
+                                  checked={reportAlsoBlock}
+                                  onChange={(e) => setReportAlsoBlock(e.target.checked)}
+                                  className="rounded"
+                                />
+                                <span>Also block {firstName}</span>
+                              </label>
+                              {clearTargetRoomId && (
+                                <label className={`flex items-center gap-2 text-xs ${t.text} cursor-pointer`}>
+                                  <input
+                                    type="checkbox"
+                                    checked={reportAlsoClear}
+                                    onChange={(e) => setReportAlsoClear(e.target.checked)}
+                                    className="rounded"
+                                  />
+                                  <span>Also clear chat history</span>
+                                </label>
+                              )}
+                              <div className="flex justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setShowReportPanel(false)}
+                                  className={`min-h-[38px] px-3 rounded-lg border ${t.border} ${t.card} ${t.text} text-xs font-semibold`}
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="submit"
+                                  disabled={submittingReport}
+                                  className="min-h-[38px] px-3.5 rounded-lg bg-rose-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60"
+                                >
+                                  <ShieldAlert className="w-3.5 h-3.5" />
+                                  <span>{submittingReport ? 'Sending...' : 'Submit report'}</span>
+                                </button>
+                              </div>
+                            </form>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {error && (
+                      <p role="alert" className="text-xs text-center text-rose-500">
+                        {error}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {/* TAB: MEDIA */}
+                {!isSelf && activeTab === 'media' && (
+                  <div className="p-4">
+                    {!isViewingInActiveRoom ? (
+                      <div className="py-10 text-center space-y-3">
+                        <ImageIcon className={`w-8 h-8 mx-auto ${t.muted} opacity-50`} />
+                        <p className={`text-xs ${t.muted}`}>
+                          Open the conversation to browse shared photos and videos.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={handleOpenMessage}
+                          disabled={isBlockedByMe || hasBlockedMe}
+                          className="min-h-[40px] px-4 rounded-xl bg-[var(--cheza-accent,#007BFF)] text-white text-xs font-semibold disabled:opacity-50"
+                        >
+                          Open Chat
+                        </button>
+                      </div>
+                    ) : mediaItems.length === 0 ? (
+                      <div className="py-12 text-center">
+                        <ImageIcon className={`w-8 h-8 mx-auto ${t.muted} opacity-40`} />
+                        <p className={`mt-2 text-xs ${t.muted}`}>No shared photos or videos yet.</p>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {mediaItems.map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => setPreviewMedia({ url: item.url, kind: item.kind, name: item.name })}
+                            className="relative aspect-square rounded-xl overflow-hidden bg-black/20 group focus:outline-none"
+                          >
+                            {item.kind === 'video' ? (
+                              <>
+                                <video
+                                  src={item.url}
+                                  muted
+                                  playsInline
+                                  preload="metadata"
+                                  className="w-full h-full object-cover"
+                                />
+                                <span className="absolute inset-0 flex items-center justify-center bg-black/25">
+                                  <Film className="w-5 h-5 text-white drop-shadow" />
+                                </span>
+                              </>
+                            ) : (
+                              <img
+                                src={item.url}
+                                alt={item.name || 'Shared media'}
+                                loading="lazy"
+                                className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                              />
+                            )}
+                          </button>
+                        ))}
                       </div>
                     )}
                   </div>
                 )}
 
-              {!isSelf && (
-                <div className="mt-6 space-y-2.5">
-                  {isFriend ? (
-                    confirmRemove ? (
-                      <div className="flex items-center gap-2">
+                {/* TAB: FILES */}
+                {!isSelf && activeTab === 'files' && (
+                  <div className="p-4">
+                    {!isViewingInActiveRoom ? (
+                      <div className="py-10 text-center space-y-3">
+                        <FileText className={`w-8 h-8 mx-auto ${t.muted} opacity-50`} />
+                        <p className={`text-xs ${t.muted}`}>
+                          Open the conversation to view shared documents and voice notes.
+                        </p>
+                      </div>
+                    ) : fileItems.length === 0 ? (
+                      <div className="py-12 text-center">
+                        <FileText className={`w-8 h-8 mx-auto ${t.muted} opacity-40`} />
+                        <p className={`mt-2 text-xs ${t.muted}`}>No shared files or voice notes yet.</p>
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {fileItems.map((f) => (
+                          <a
+                            key={f.id}
+                            href={f.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            download={f.name}
+                            className={`flex items-center justify-between gap-3 p-3 rounded-2xl border ${t.border} ${t.surface} hover:bg-black/5 dark:hover:bg-white/5 transition-colors`}
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div className={`w-10 h-10 rounded-xl ${t.card} border ${t.border} flex items-center justify-center shrink-0`}>
+                                {f.isAudio ? (
+                                  <Mic className="w-4 h-4 text-[var(--cheza-accent,#007BFF)]" />
+                                ) : (
+                                  <FileText className="w-4 h-4 text-[var(--cheza-accent,#007BFF)]" />
+                                )}
+                              </div>
+                              <div className="min-w-0">
+                                <p className={`text-xs font-semibold truncate ${t.text}`}>{f.name}</p>
+                                <p className={`text-[11px] ${t.muted} tabular-nums`}>
+                                  {f.durationSec
+                                    ? `${Math.round(f.durationSec)}s · `
+                                    : f.size
+                                      ? `${formatBytes(f.size)} · `
+                                      : ''}
+                                  {new Date(f.timestamp).toLocaleDateString()}
+                                </p>
+                              </div>
+                            </div>
+                            <Download className={`w-4 h-4 ${t.muted} shrink-0`} />
+                          </a>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* TAB: LINKS */}
+                {!isSelf && activeTab === 'links' && (
+                  <div className="p-4">
+                    {!isViewingInActiveRoom ? (
+                      <div className="py-10 text-center space-y-3">
+                        <Link2 className={`w-8 h-8 mx-auto ${t.muted} opacity-50`} />
+                        <p className={`text-xs ${t.muted}`}>
+                          Open the conversation to browse shared links.
+                        </p>
+                      </div>
+                    ) : linkItems.length === 0 ? (
+                      <div className="py-12 text-center">
+                        <Link2 className={`w-8 h-8 mx-auto ${t.muted} opacity-40`} />
+                        <p className={`mt-2 text-xs ${t.muted}`}>No shared links yet.</p>
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {linkItems.map((link) => (
+                          <a
+                            key={link.id}
+                            href={link.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className={`flex items-center justify-between gap-3 p-3 rounded-2xl border ${t.border} ${t.surface} hover:bg-black/5 dark:hover:bg-white/5 transition-colors`}
+                          >
+                            <div className="min-w-0">
+                              <p className={`text-xs font-semibold truncate ${t.text}`}>
+                                {link.title || link.domain}
+                              </p>
+                              <p className="text-[11px] text-[var(--cheza-accent,#007BFF)] truncate">
+                                {link.url}
+                              </p>
+                            </div>
+                            <ExternalLink className={`w-4 h-4 ${t.muted} shrink-0`} />
+                          </a>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* TAB: MUTUAL GROUPS */}
+                {!isSelf && activeTab === 'groups' && (
+                  <div className="p-4 space-y-2">
+                    {mutualGroups.length === 0 ? (
+                      <div className="py-12 text-center space-y-3">
+                        <Users className={`w-8 h-8 mx-auto ${t.muted} opacity-40`} />
+                        <p className={`text-xs ${t.muted}`}>
+                          No groups in common with {firstName} yet.
+                        </p>
                         <button
                           type="button"
-                          disabled={working}
-                          onClick={() => setConfirmRemove(false)}
-                          className={`flex-1 min-h-[44px] rounded-xl border ${t.border} ${t.surface} ${t.text} font-semibold text-xs whitespace-nowrap`}
+                          onClick={() => {
+                            setActiveTab('info');
+                            setShowAddGroupPanel(true);
+                          }}
+                          className="min-h-[40px] px-4 rounded-xl bg-[var(--cheza-accent,#007BFF)] text-white text-xs font-semibold"
                         >
-                          Keep friend
-                        </button>
-                        <button
-                          type="button"
-                          disabled={working}
-                          onClick={handleRemoveFriend}
-                          className="flex-1 min-h-[44px] rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-semibold text-xs flex items-center justify-center gap-1.5 disabled:opacity-60 whitespace-nowrap"
-                        >
-                          {working && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                          <span>Remove friend</span>
+                          Add to a group
                         </button>
                       </div>
                     ) : (
-                      <div className="flex items-center gap-2">
-                        <div className={`flex-1 min-h-[44px] rounded-xl border ${t.border} ${t.surface} ${t.text} font-semibold text-sm flex items-center justify-center gap-2`}>
-                          <UserRoundCheck className="w-4 h-4 text-emerald-500" />
-                          <span>Friends</span>
-                        </div>
+                      mutualGroups.map((group) => (
                         <button
+                          key={group.id}
                           type="button"
-                          onClick={() => setConfirmRemove(true)}
-                          className={`min-h-[44px] px-3.5 rounded-xl border ${t.border} ${t.surface} text-rose-500 hover:bg-rose-500/10 font-semibold text-xs whitespace-nowrap transition-colors`}
+                          onClick={() => {
+                            void joinRoom(group.id);
+                            onClose();
+                          }}
+                          className={`w-full min-h-[56px] px-3.5 py-2.5 rounded-2xl border ${t.border} ${t.surface} hover:bg-black/5 dark:hover:bg-white/5 flex items-center justify-between gap-3 text-left transition-colors`}
                         >
-                          Remove
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className={`w-10 h-10 rounded-full ${t.card} border ${t.border} flex items-center justify-center shrink-0`}>
+                              <Users className="w-4 h-4 text-[var(--cheza-accent,#007BFF)]" />
+                            </div>
+                            <div className="min-w-0">
+                              <p className={`text-sm font-semibold truncate ${t.text}`}>{group.name}</p>
+                              <p className={`text-[11px] ${t.muted} tabular-nums`}>
+                                {group.memberCount} {group.memberCount === 1 ? 'member' : 'members'}
+                                {group.isBroadcast ? ' · Live' : ''}
+                              </p>
+                            </div>
+                          </div>
+                          <ChevronRight className={`w-4 h-4 ${t.muted} shrink-0`} />
                         </button>
-                      </div>
-                    )
-                  ) : hasOutgoingRequest ? (
-                    <div className="flex items-center gap-2">
-                      <div className={`flex-1 min-h-[44px] rounded-xl border ${t.border} ${t.surface} ${t.muted} font-semibold text-sm flex items-center justify-center`}>
-                        <span>Request sent</span>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={working}
-                        onClick={handleCancelOutgoing}
-                        className={`min-h-[44px] px-3.5 rounded-xl border ${t.border} ${t.surface} text-rose-500 hover:bg-rose-500/10 font-semibold text-xs whitespace-nowrap transition-colors disabled:opacity-60`}
-                      >
-                        {working ? 'Cancelling...' : 'Cancel'}
-                      </button>
-                    </div>
-                  ) : hasIncomingRequest ? (
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        disabled={working}
-                        onClick={() => handleRespond('accept')}
-                        className="min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center transition-colors whitespace-nowrap"
-                      >
-                        {working ? 'Saving...' : 'Accept'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={working}
-                        onClick={() => handleRespond('decline')}
-                        className={`min-h-[44px] rounded-xl border ${t.border} ${t.surface} text-rose-500 hover:bg-rose-500/10 disabled:opacity-60 font-semibold text-sm flex items-center justify-center transition-colors whitespace-nowrap`}
-                      >
-                        Reject
-                      </button>
-                    </div>
-                  ) : canSendRequest ? (
-                    <button
-                      type="button"
-                      onClick={handleSendRequest}
-                      disabled={working}
-                      className="w-full min-h-[46px] rounded-xl bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
-                    >
-                      {working ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <UserPlus className="w-4 h-4" />
-                      )}
-                      <span>Add friend</span>
-                    </button>
-                  ) : null}
-                  {!isFriend &&
-                    !hasIncomingRequest &&
-                    !hasOutgoingRequest &&
-                    !canSendRequest && (
-                      <p className={`mt-3 text-xs ${t.muted}`}>
-                        Friend requests require a registered account and username.
-                      </p>
+                      ))
                     )}
-                </div>
-              )}
-              {error && <p role="alert" className="mt-3 text-xs text-rose-500">{error}</p>}
-            </>
-          ) : (
-            <p className="py-6 text-sm text-rose-500">{error || 'Profile unavailable'}</p>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <p className="py-10 text-center text-sm text-rose-500">
+                {error || 'Profile unavailable'}
+              </p>
+            )}
+          </div>
+        </section>
+      </div>
+
+      {/* Avatar Fullscreen Zoom Lightbox */}
+      {avatarZoomed && profile && (
+        <div
+          className="fixed inset-0 z-[260] bg-black/95 flex flex-col items-center justify-center p-4"
+          onClick={() => setAvatarZoomed(false)}
+        >
+          <button
+            type="button"
+            onClick={() => setAvatarZoomed(false)}
+            aria-label="Close photo"
+            className="absolute top-4 right-4 min-w-[44px] min-h-[44px] rounded-full bg-white/10 text-white flex items-center justify-center"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          <img
+            src={displayAvatar}
+            alt={profile.name}
+            onClick={(e) => e.stopPropagation()}
+            className="max-w-full max-h-[75dvh] rounded-3xl object-contain shadow-2xl"
+          />
+          <p className="mt-4 text-base font-bold text-white">{profile.name}</p>
+          {profile.username && (
+            <p className="text-sm text-white/70">@{profile.username}</p>
           )}
         </div>
-      </section>
-    </div>
+      )}
+
+      {/* Shared Media Lightbox */}
+      {previewMedia && (
+        <div
+          className="fixed inset-0 z-[260] bg-black/95 flex flex-col items-center justify-center p-4"
+          onClick={() => setPreviewMedia(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setPreviewMedia(null)}
+            aria-label="Close media preview"
+            className="absolute top-4 right-4 min-w-[44px] min-h-[44px] rounded-full bg-white/10 text-white flex items-center justify-center"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          {previewMedia.kind === 'video' ? (
+            <video
+              src={previewMedia.url}
+              controls
+              autoPlay
+              playsInline
+              onClick={(e) => e.stopPropagation()}
+              className="max-w-full max-h-[82dvh] rounded-2xl"
+            />
+          ) : (
+            <img
+              src={previewMedia.url}
+              alt={previewMedia.name || 'Shared media'}
+              onClick={(e) => e.stopPropagation()}
+              className="max-w-full max-h-[82dvh] rounded-2xl object-contain"
+            />
+          )}
+        </div>
+      )}
+    </>
   );
 };

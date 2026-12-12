@@ -586,6 +586,8 @@ export const ChatRoom: React.FC = () => {
     e2eeFingerprint,
     getDirectRoomSafetyInfo,
     syncDirectRoomKeys,
+    blockedUserIds,
+    unblockUser,
   } = useApp();
   const { unreadCount, prefs, notify } = useNotifications();
   const prefersReducedMotion = useReducedMotion();
@@ -4513,7 +4515,35 @@ export const ChatRoom: React.FC = () => {
         </div>
       )}
 
-      {/* Refactored WhatsApp-style Composer */}
+      {/* Refactored WhatsApp-style Composer or Blocked Banner */}
+      {currentRoom?.isDirect &&
+      currentRoom.directParticipant?.id &&
+      blockedUserIds.includes(currentRoom.directParticipant.id) ? (
+        <div
+          className={`px-4 py-3 border-t ${t.border} ${t.surface} flex items-center justify-between gap-3 shrink-0`}
+        >
+          <p className={`text-xs sm:text-sm ${t.muted}`}>
+            You blocked{' '}
+            <span className={`font-semibold ${t.text}`}>
+              {currentRoom.directParticipant.username
+                ? `@${currentRoom.directParticipant.username}`
+                : currentRoom.directParticipant.name}
+            </span>
+            . Unblock to send messages.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              if (currentRoom.directParticipant?.id) {
+                void unblockUser(currentRoom.directParticipant.id);
+              }
+            }}
+            className="min-h-[40px] px-4 rounded-xl bg-[var(--cheza-accent,#007BFF)] text-white text-xs font-semibold shrink-0 hover:brightness-110 transition-colors"
+          >
+            Unblock
+          </button>
+        </div>
+      ) : (
       <Composer
         theme={theme}
         authToken={authToken}
@@ -4646,6 +4676,7 @@ export const ChatRoom: React.FC = () => {
         formatSeconds={formatSeconds}
         BotIconComponent={BotIcon}
       />
+      )}
 
       {lightboxState && (
         <ImageLightboxModal
@@ -5007,6 +5038,14 @@ export const ChatRoom: React.FC = () => {
         <ChatProfileModal
           roomId={currentRoom.id}
           userId={selectedProfileId}
+          onJumpToSearch={() => {
+            setSelectedProfileId(null);
+            setShowSearch(true);
+          }}
+          onOpenStarred={() => {
+            setSelectedProfileId(null);
+            setShowRoomStarred(true);
+          }}
           onClose={() => setSelectedProfileId(null)}
         />
       )}

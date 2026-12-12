@@ -12,8 +12,11 @@ import {
   areUsersFriends,
   attemptJoinRoom,
   authenticateUser,
+  blockUser,
   cancelFriendRequest,
   cancelScheduledMessage,
+  checkDirectRoomBlockStatus,
+  clearRoomHistory,
   countActiveMoments,
   countUnseenMissedCalls,
   checkDbConnection,
@@ -52,6 +55,7 @@ import {
   getRoomWithMessages,
   getUserByToken,
   getUserE2eeBackup,
+  getUserProfileDetailed,
   getUserSummaryById,
   initDb,
   isPostgresMode,
@@ -59,6 +63,7 @@ import {
   failScheduledMessage,
   listScheduledMessages,
   listActiveBroadcastTracking,
+  listBlockedUserIds,
   listBroadcastRooms,
   listCommunityUsers,
   listRoomJoinRequests,
@@ -87,6 +92,7 @@ import {
   registerUserAccount,
   removeFriend,
   removePushSubscription,
+  reportUser,
   retryScheduledMessage,
   renameRoom,
   respondToJoinRequest,
@@ -96,6 +102,7 @@ import {
   setBroadcastEmptySince,
   storeViewOnceMedia,
   toggleMomentReaction,
+  unblockUser,
   updateCloseFriends,
   ALLOWED_CHAT_THEME_VIDEO_MIMES,
   ALLOWED_MOMENT_MEDIA_MIMES,
@@ -402,7 +409,8 @@ app.use((req, res, next) => {
     req.path === '/api/uploads/local' ||
     req.path === '/api/view-once-media' ||
     req.path === '/api/moments/upload' ||
-    req.path === '/api/chat-theme-videos/upload'
+    req.path === '/api/chat-theme-videos/upload' ||
+    req.path === '/api/chat-theme-videos/upload/chunk'
   ) {
     next();
     return;
@@ -979,10 +987,10 @@ app.get(
   requireAuth,
   async (req: AuthenticatedRequest, res, next) => {
     try {
-      const profile = await getRoomMemberProfile(
-        String(req.params.roomId || ''),
+      const profile = await getUserProfileDetailed(
+        req.auth!.user.id,
         String(req.params.userId || ''),
-        req.auth!.user.id
+        String(req.params.roomId || '')
       );
       if (!profile) {
         res.status(404).json({ error: 'Profile not found in this room' });
@@ -1001,6 +1009,111 @@ app.get(
     }
   }
 );
+
+app.get('/api/users/blocked', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const blockedUserIds = await listBlockedUserIds(req.auth!.user.id);
+    res.json({ blockedUserIds });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/users/:userId/profile', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const profile = await getUserProfileDetailed(
+      req.auth!.user.id,
+      String(req.params.userId || '')
+    );
+    if (!profile) {
+      res.status(404).json({ error: 'User profile not found' });
+      return;
+    }
+    const peerOnline = hasOpenUserSocket(profile.id);
+    res.json({
+      profile: {
+        ...profile,
+        isOnline: peerOnline,
+        lastSeen: peerOnline ? undefined : profile.lastSeen,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/users/:userId/block', requireAuth, socialRateLimit, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const targetId = String(req.params.userId || '').trim();
+    if (!targetId || targetId === req.auth!.user.id) {
+      res.status(400).json({ error: 'Invalid user to block.' });
+      return;
+    }
+    const ok = await blockUser(req.auth!.user.id, targetId);
+    if (!ok) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+    const blockedUserIds = await listBlockedUserIds(req.auth!.user.id);
+    sendToUser(req.auth!.user.id, { type: 'BLOCK_LIST_UPDATED', blockedUserIds });
+    res.json({ ok: true, blockedUserIds });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/users/:userId/block', requireAuth, socialRateLimit, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const targetId = String(req.params.userId || '').trim();
+    await unblockUser(req.auth!.user.id, targetId);
+    const blockedUserIds = await listBlockedUserIds(req.auth!.user.id);
+    sendToUser(req.auth!.user.id, { type: 'BLOCK_LIST_UPDATED', blockedUserIds });
+    res.json({ ok: true, blockedUserIds });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/users/:userId/report', requireAuth, socialRateLimit, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const targetId = String(req.params.userId || '').trim();
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+    const details = typeof req.body?.details === 'string' ? req.body.details.trim() : '';
+    const roomId = typeof req.body?.roomId === 'string' ? req.body.roomId.trim().toUpperCase() : undefined;
+    const alsoBlock = Boolean(req.body?.alsoBlock);
+    const alsoClearChat = Boolean(req.body?.alsoClearChat);
+
+    if (!reason) {
+      res.status(400).json({ error: 'Select a reason for this report.' });
+      return;
+    }
+    const saved = await reportUser({
+      reporterId: req.auth!.user.id,
+      reportedId: targetId,
+      roomId,
+      reason,
+      details,
+    });
+    if (!saved) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+    let blockedUserIds: string[] | undefined;
+    if (alsoBlock) {
+      await blockUser(req.auth!.user.id, targetId);
+      blockedUserIds = await listBlockedUserIds(req.auth!.user.id);
+      sendToUser(req.auth!.user.id, { type: 'BLOCK_LIST_UPDATED', blockedUserIds });
+    }
+    let clearedAt: number | undefined;
+    if (alsoClearChat && roomId) {
+      const cleared = await clearRoomHistory(roomId, req.auth!.user.id);
+      if (cleared) clearedAt = cleared.clearedAt;
+    }
+    res.status(201).json({ ok: true, reportId: saved.id, blockedUserIds, clearedAt });
+  } catch (err) {
+    next(err);
+  }
+});
 
 app.get('/api/users/directory', requireAuth, async (req: AuthenticatedRequest, res, next) => {
   try {
@@ -1497,6 +1610,7 @@ app.post('/api/friends/requests', requireAuth, socialRateLimit, async (req: Auth
         ALREADY_FRIENDS: { status: 409, error: 'You are already friends.' },
         ALREADY_PENDING: { status: 409, error: 'A friend request is already pending.' },
         INCOMING_REQUEST: { status: 409, error: 'They already sent you a request. Accept it from Incoming requests.' },
+        BLOCKED: { status: 403, error: 'Unable to send a friend request because one of you has blocked the other.' },
       };
       const response = responses[result.status];
       res.status(response.status).json({ error: response.error });
@@ -1973,6 +2087,7 @@ app.post('/api/rooms/:roomId/members', requireAuth, async (req: AuthenticatedReq
         INVALID_TARGET: { status: 400, error: 'Enter a valid username to add.' },
         USER_NOT_FOUND: { status: 404, error: 'No registered user found with that username.' },
         ALREADY_MEMBER: { status: 409, error: 'That user is already in this room.' },
+        BLOCKED: { status: 403, error: 'Cannot add this user because one of you has blocked the other.' },
       };
       const mapped = errMap[result.reason] || { status: 400, error: 'Unable to add user' };
       res.status(mapped.status).json({ error: mapped.error });
@@ -2263,6 +2378,20 @@ app.post('/api/rooms/:roomId/mark-unread', requireAuth, async (req: Authenticate
   }
 });
 
+app.post('/api/rooms/:roomId/clear', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const roomId = String(req.params.roomId || '').trim().toUpperCase();
+    const result = await clearRoomHistory(roomId, req.auth!.user.id);
+    if (!result) {
+      res.status(403).json({ error: 'Only room members can clear chat history' });
+      return;
+    }
+    res.json({ ok: true, roomId, clearedAt: result.clearedAt });
+  } catch (err) {
+    next(err);
+  }
+});
+
 app.get('/api/starred', requireAuth, async (req: AuthenticatedRequest, res, next) => {
   try {
     const roomId = typeof req.query?.roomId === 'string' ? req.query.roomId : undefined;
@@ -2395,6 +2524,16 @@ app.post('/api/rooms/:roomId/messages', requireAuth, async (req: AuthenticatedRe
 
     if (!content.trim() && !meta?.gif && !meta?.file) {
       res.status(400).json({ error: 'Message content is required' });
+      return;
+    }
+
+    const blockStatus = await checkDirectRoomBlockStatus(roomId, req.auth!.user.id);
+    if (blockStatus.blockedByMe) {
+      res.status(403).json({ error: 'You blocked this user. Unblock them to send messages.' });
+      return;
+    }
+    if (blockStatus.blockedByPeer) {
+      res.status(403).json({ error: 'You cannot send messages to this user.' });
       return;
     }
 
@@ -2859,11 +2998,171 @@ app.get('/api/uploads/files/:id', async (req, res, next) => {
   }
 });
 
+interface PendingChunkedThemeUpload {
+  id: string;
+  userId: string;
+  mimeType: string;
+  durationSec: number;
+  totalBytes: number;
+  totalChunks: number;
+  chunks: Array<Buffer | null>;
+  receivedBytes: number;
+  expiresAt: number;
+}
+
+const pendingThemeUploads = new Map<string, PendingChunkedThemeUpload>();
+const themeChunkSweep = setInterval(() => {
+  const now = Date.now();
+  for (const [id, item] of pendingThemeUploads.entries()) {
+    if (item.expiresAt <= now) {
+      pendingThemeUploads.delete(id);
+    }
+  }
+}, 60_000);
+themeChunkSweep.unref();
+
+app.post('/api/chat-theme-videos/upload/init', requireAuth, uploadRateLimit, (req: AuthenticatedRequest, res) => {
+  const mimeType = normalizeAllowedMime(String(req.body?.mimeType || ''));
+  const totalBytes = Number(req.body?.totalBytes);
+  const totalChunks = Number(req.body?.totalChunks);
+  const durationSec = Math.round(Number(req.body?.durationSec));
+
+  if (!ALLOWED_CHAT_THEME_VIDEO_MIMES.has(mimeType)) {
+    res.status(400).json({ error: 'Choose an MP4, WebM, or MOV video for your chat theme.' });
+    return;
+  }
+  if (!Number.isFinite(totalBytes) || totalBytes < 1 || totalBytes > MAX_UPLOAD_BYTES) {
+    res.status(400).json({ error: 'Theme video must be between 1 byte and 10 MB.' });
+    return;
+  }
+  if (!Number.isInteger(totalChunks) || totalChunks < 1 || totalChunks > 64) {
+    res.status(400).json({ error: 'Invalid upload chunk count.' });
+    return;
+  }
+  if (!Number.isFinite(durationSec) || durationSec < 1 || durationSec > MAX_CHAT_THEME_VIDEO_SECONDS) {
+    res.status(400).json({
+      error: `Chat theme videos must be between 1 and ${MAX_CHAT_THEME_VIDEO_SECONDS} seconds long.`,
+    });
+    return;
+  }
+
+  // Keep at most 2 pending chunk sessions per user
+  const userSessions = Array.from(pendingThemeUploads.values()).filter((u) => u.userId === req.auth!.user.id);
+  if (userSessions.length >= 2) {
+    userSessions.sort((a, b) => a.expiresAt - b.expiresAt);
+    pendingThemeUploads.delete(userSessions[0].id);
+  }
+
+  const uploadId = crypto.randomUUID();
+  pendingThemeUploads.set(uploadId, {
+    id: uploadId,
+    userId: req.auth!.user.id,
+    mimeType,
+    durationSec,
+    totalBytes,
+    totalChunks,
+    chunks: Array.from({ length: totalChunks }, () => null),
+    receivedBytes: 0,
+    expiresAt: Date.now() + 5 * 60_000,
+  });
+  res.status(201).json({ uploadId });
+});
+
+app.post(
+  '/api/chat-theme-videos/upload/chunk',
+  requireAuth,
+  express.raw({ type: () => true, limit: '2mb' }),
+  (req: AuthenticatedRequest, res) => {
+    const uploadId = String(req.headers['x-upload-id'] || '').trim();
+    const chunkIndex = Number(req.headers['x-chunk-index']);
+    const session = pendingThemeUploads.get(uploadId);
+
+    if (!session || session.userId !== req.auth!.user.id) {
+      res.status(404).json({ error: 'Upload session expired. Please try again.' });
+      return;
+    }
+    if (!Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex >= session.totalChunks) {
+      res.status(400).json({ error: 'Invalid chunk index.' });
+      return;
+    }
+
+    const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    if (buffer.length === 0) {
+      res.status(400).json({ error: 'Empty upload chunk.' });
+      return;
+    }
+
+    const existing = session.chunks[chunkIndex];
+    const nextReceived = session.receivedBytes - (existing?.length || 0) + buffer.length;
+    if (nextReceived > MAX_UPLOAD_BYTES) {
+      pendingThemeUploads.delete(uploadId);
+      res.status(400).json({ error: 'Theme video exceeds the 10 MB limit.' });
+      return;
+    }
+
+    session.chunks[chunkIndex] = buffer;
+    session.receivedBytes = nextReceived;
+    session.expiresAt = Date.now() + 5 * 60_000;
+    res.json({ ok: true, chunkIndex });
+  }
+);
+
+app.post('/api/chat-theme-videos/upload/complete', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const uploadId = typeof req.body?.uploadId === 'string' ? req.body.uploadId.trim() : '';
+    const session = pendingThemeUploads.get(uploadId);
+    if (!session || session.userId !== req.auth!.user.id) {
+      res.status(404).json({ error: 'Upload session not found or expired. Please try again.' });
+      return;
+    }
+    if (session.chunks.some((chunk) => !chunk)) {
+      res.status(400).json({ error: 'Some video chunks are missing. Please try uploading again.' });
+      return;
+    }
+
+    pendingThemeUploads.delete(uploadId);
+    const buffer = Buffer.concat(session.chunks as Buffer[]);
+    if (buffer.length === 0 || buffer.length > MAX_UPLOAD_BYTES) {
+      res.status(400).json({ error: 'Theme video must be between 1 byte and 10 MB.' });
+      return;
+    }
+    if (!verifyFileMagicBytes(buffer, session.mimeType, false)) {
+      res.status(400).json({ error: 'Uploaded file does not match a valid video format.' });
+      return;
+    }
+
+    const saved = await createChatThemeVideo({
+      userId: req.auth!.user.id,
+      content: buffer,
+      mimeType: session.mimeType,
+      durationSec: session.durationSec,
+    });
+    if (!saved) {
+      res.status(400).json({ error: 'Could not save this video chat theme.' });
+      return;
+    }
+
+    const sig = signUploadFileId(`chat-theme:${saved.id}`);
+    const url = `/api/chat-theme-videos/${encodeURIComponent(saved.id)}?s=${sig}`;
+    res.status(201).json({
+      video: {
+        id: saved.id,
+        url,
+        themeValue: `video:${url}`,
+        mimeType: saved.mimeType,
+        durationSec: saved.durationSec,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 app.post(
   '/api/chat-theme-videos/upload',
   requireAuth,
   uploadRateLimit,
-  express.raw({ type: () => true, limit: '11mb' }),
+  express.raw({ type: () => true, limit: '15mb' }),
   async (req: AuthenticatedRequest, res, next) => {
     try {
       const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
@@ -3962,6 +4261,17 @@ wss.on('connection', (ws, req) => {
             }
           }
 
+          const blockStatus = await checkDirectRoomBlockStatus(roomId, session.userId);
+          if (blockStatus.blockedByMe || blockStatus.blockedByPeer) {
+            sendJson(ws, {
+              type: 'ERROR',
+              error: blockStatus.blockedByMe
+                ? 'You blocked this user. Unblock them to send messages.'
+                : 'You cannot send messages to this user.',
+            });
+            return;
+          }
+
           const saved = await createMessage({
             id: clientMessageId,
             roomId,
@@ -4186,6 +4496,25 @@ wss.on('connection', (ws, req) => {
           if (!callId) return;
           const room = await getRoomById(roomId);
           if (!room) return;
+          if (room.isDirect) {
+            const callBlock = await checkDirectRoomBlockStatus(roomId, session.userId);
+            if (callBlock.blockedByMe || callBlock.blockedByPeer) {
+              sendJson(ws, {
+                type: 'CALL_END',
+                callId,
+                roomId,
+                endedBy: 'system',
+                endedByName: callBlock.blockedByMe ? 'Blocked user' : 'Unavailable',
+              });
+              sendJson(ws, {
+                type: 'ERROR',
+                error: callBlock.blockedByMe
+                  ? 'You blocked this user. Unblock them to start a call.'
+                  : 'This call could not be placed.',
+              });
+              return;
+            }
+          }
           const memberIds = await getRoomMemberIds(roomId);
           const calleeIds = memberIds.filter((id) => id !== session.userId);
           const displayRoomName = room.isDirect ? session.userName : room.name;
