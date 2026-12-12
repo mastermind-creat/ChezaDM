@@ -527,7 +527,7 @@ export function verifyUploadSignature(storedId: string, providedSig: string): bo
   return crypto.timingSafeEqual(Buffer.from(expected, 'utf8'), Buffer.from(providedSig.toLowerCase(), 'utf8'));
 }
 
-function verifyFileMagicBytes(buffer: Buffer, cleanMime: string, isEncrypted: boolean): boolean {
+export function verifyFileMagicBytes(buffer: Buffer, cleanMime: string, isEncrypted: boolean): boolean {
   if (isEncrypted) {
     // Encrypted payloads upload as application/octet-stream (minimum GCM tag length 16 bytes)
     return cleanMime === 'application/octet-stream' && buffer.byteLength >= 16;

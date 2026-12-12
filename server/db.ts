@@ -284,6 +284,16 @@ export async function initDb(): Promise<void> {
           FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         );
 
+        CREATE TABLE IF NOT EXISTS chat_theme_videos (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          media_content BYTEA NOT NULL,
+          media_mime TEXT NOT NULL,
+          duration_sec INTEGER NOT NULL,
+          created_at BIGINT NOT NULL,
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
         CREATE TABLE IF NOT EXISTS rooms (
           id TEXT PRIMARY KEY,
           name TEXT NOT NULL,
@@ -551,6 +561,7 @@ export async function initDb(): Promise<void> {
         CREATE INDEX IF NOT EXISTS idx_call_logs_room_time ON call_logs(room_id, started_at);
         CREATE INDEX IF NOT EXISTS idx_call_log_participants_user ON call_log_participants(user_id, seen);
         CREATE INDEX IF NOT EXISTS idx_starred_messages_user ON starred_messages(user_id, starred_at);
+        CREATE INDEX IF NOT EXISTS idx_chat_theme_videos_user ON chat_theme_videos(user_id, created_at);
       `);
           console.info(
             `PostgreSQL startup schema initialized in ${Date.now() - schemaStartedAt}ms (attempt ${attempt + 1}).`
@@ -700,6 +711,16 @@ export async function initDb(): Promise<void> {
         viewed_at BIGINT NOT NULL,
         PRIMARY KEY (moment_id, user_id),
         FOREIGN KEY (moment_id) REFERENCES moments(id) ON DELETE CASCADE,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS chat_theme_videos (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        media_content BLOB NOT NULL,
+        media_mime TEXT NOT NULL,
+        duration_sec INTEGER NOT NULL,
+        created_at BIGINT NOT NULL,
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
       );
 
@@ -930,6 +951,7 @@ export async function initDb(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_call_logs_room_time ON call_logs(room_id, started_at);
       CREATE INDEX IF NOT EXISTS idx_call_log_participants_user ON call_log_participants(user_id, seen);
       CREATE INDEX IF NOT EXISTS idx_starred_messages_user ON starred_messages(user_id, starred_at);
+      CREATE INDEX IF NOT EXISTS idx_chat_theme_videos_user ON chat_theme_videos(user_id, created_at);
     `);
 
     const userCols = sqliteDb.prepare("PRAGMA table_info('users')").all() as Array<{ name: string }>;
@@ -1779,10 +1801,12 @@ export async function updateUserProfile(
       ? updates.theme
       : existing.theme;
 
+  const sanitizedChatBg = sanitizePrefWallpaper(updates.chatBg);
   const nextChatBg =
-    typeof updates.chatBg === 'string' &&
-    (updates.chatBg === '' || updates.chatBg.startsWith('https://') || updates.chatBg.startsWith('pattern:'))
-      ? updates.chatBg
+    typeof sanitizedChatBg === 'string'
+      ? sanitizedChatBg === 'none'
+        ? ''
+        : sanitizedChatBg
       : existing.chat_bg;
 
   const nextWaEnabled =
@@ -2248,6 +2272,110 @@ export async function getMomentMedia(
       : Buffer.from(row.media_content),
     mimeType: row.media_mime,
     name: row.media_name,
+  };
+}
+
+export const ALLOWED_CHAT_THEME_VIDEO_MIMES = new Set([
+  'video/mp4',
+  'video/webm',
+  'video/quicktime',
+]);
+
+export const MAX_CHAT_THEME_VIDEO_SECONDS = 30;
+
+export async function createChatThemeVideo(params: {
+  userId: string;
+  content: Buffer;
+  mimeType: string;
+  durationSec: number;
+}): Promise<{ id: string; mimeType: string; durationSec: number; createdAt: number } | null> {
+  await initDb();
+  const safeDuration = Math.round(Number(params.durationSec));
+  if (
+    !params.userId ||
+    !Buffer.isBuffer(params.content) ||
+    params.content.length === 0 ||
+    params.content.length > 10 * 1024 * 1024 ||
+    !ALLOWED_CHAT_THEME_VIDEO_MIMES.has(params.mimeType) ||
+    !Number.isFinite(safeDuration) ||
+    safeDuration < 1 ||
+    safeDuration > MAX_CHAT_THEME_VIDEO_SECONDS
+  ) {
+    return null;
+  }
+
+  const id = crypto.randomUUID();
+  const now = Date.now();
+  return withTransaction(async (exec) => {
+    const user = await exec.get<{ id: string }>('SELECT id FROM users WHERE id = ?', [params.userId]);
+    if (!user) return null;
+
+    await exec.run(
+      `INSERT INTO chat_theme_videos (id, user_id, media_content, media_mime, duration_sec, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [id, params.userId, params.content, params.mimeType, safeDuration, now]
+    );
+
+    // Keep storage tidy: retain the 4 newest theme videos per user plus any still actively referenced
+    const rows = await exec.all<{ id: string }>(
+      `SELECT id FROM chat_theme_videos
+       WHERE user_id = ?
+       ORDER BY created_at DESC`,
+      [params.userId]
+    );
+    if (rows.length > 4) {
+      const staleCandidates = rows.slice(4);
+      const userBgRow = await exec.get<{ chat_bg: string }>(
+        'SELECT chat_bg FROM users WHERE id = ?',
+        [params.userId]
+      );
+      const prefRows = await exec.all<{ wallpaper: string }>(
+        `SELECT wallpaper FROM user_room_prefs WHERE user_id = ? AND wallpaper LIKE 'video:%'`,
+        [params.userId]
+      );
+      const activeRefs = [
+        String(userBgRow?.chat_bg || ''),
+        ...prefRows.map((p) => String(p.wallpaper || '')),
+      ];
+      for (const candidate of staleCandidates) {
+        const isReferenced = activeRefs.some((ref) => ref.includes(candidate.id));
+        if (!isReferenced) {
+          await exec.run('DELETE FROM chat_theme_videos WHERE id = ?', [candidate.id]);
+        }
+      }
+    }
+
+    return {
+      id,
+      mimeType: params.mimeType,
+      durationSec: safeDuration,
+      createdAt: now,
+    };
+  });
+}
+
+export async function getChatThemeVideo(
+  id: string
+): Promise<{ content: Buffer; mimeType: string; durationSec: number } | null> {
+  await initDb();
+  const cleanId = String(id || '').trim();
+  if (!/^[a-f0-9-]{8,64}$/i.test(cleanId)) return null;
+  const exec = getDefaultExecutor();
+  const row = await exec.get<{
+    media_content: Buffer;
+    media_mime: string;
+    duration_sec: number;
+  }>(
+    'SELECT media_content, media_mime, duration_sec FROM chat_theme_videos WHERE id = ?',
+    [cleanId]
+  );
+  if (!row) return null;
+  return {
+    content: Buffer.isBuffer(row.media_content)
+      ? row.media_content
+      : Buffer.from(row.media_content),
+    mimeType: row.media_mime,
+    durationSec: Number(row.duration_sec || 0),
   };
 }
 
@@ -3357,8 +3485,18 @@ function sanitizePrefWallpaper(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
   if (!trimmed) return '';
+  if (trimmed === 'none') return 'none';
   if (trimmed.startsWith('pattern:') && trimmed.length <= 48) return trimmed;
   if (trimmed.startsWith('https://') && trimmed.length <= 1024) return trimmed;
+  if (trimmed.startsWith('video:')) {
+    const inner = trimmed.slice('video:'.length).trim();
+    if (/^\/api\/chat-theme-videos\/[a-f0-9-]+(?:\?s=[a-f0-9]{32})?$/i.test(inner)) {
+      return `video:${inner}`;
+    }
+    if (inner.startsWith('https://') && inner.length <= 1000) {
+      return `video:${inner}`;
+    }
+  }
   return undefined;
 }
 

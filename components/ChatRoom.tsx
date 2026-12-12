@@ -87,7 +87,7 @@ import {
   RoomType,
   DirectRoomSafetyInfo,
 } from '../types';
-import { THEMES, BOTS, getChatBgStyle, resolveAccentHex } from '../constants';
+import { THEMES, BOTS, getChatBgStyle, extractVideoChatBgUrl, resolveAccentHex } from '../constants';
 import { playSoundEffect } from '../utils/soundEffects';
 import { getDefaultAvatarUrl } from '../utils/avatar';
 import { formatLastSeen } from '../utils/presence';
@@ -2953,6 +2953,7 @@ export const ChatRoom: React.FC = () => {
   const activeBots = (currentRoom?.activeBots || []).filter((b) => b !== BotType.MODERATOR);
   const rawWallpaper = currentRoom?.wallpaper;
   const effectiveWallpaper = rawWallpaper === 'none' ? '' : rawWallpaper || chatBg;
+  const videoBgUrl = extractVideoChatBgUrl(effectiveWallpaper);
   const bgStyle = getChatBgStyle(effectiveWallpaper);
   const effectiveAccentHex = currentRoom?.accentColor
     ? resolveAccentHex(currentRoom.accentColor, theme)
@@ -2997,10 +2998,31 @@ export const ChatRoom: React.FC = () => {
         }
       }}
     >
-      {theme === 'matrix' && <MatrixBackground />}
+      {theme === 'matrix' && !videoBgUrl && <MatrixBackground />}
       {theme === 'midnight' && !effectiveWallpaper && <StarfieldBackground />}
 
-      {bgStyle && <div className="absolute inset-0 pointer-events-none z-0" style={bgStyle} />}
+      {videoBgUrl ? (
+        <>
+          <video
+            key={videoBgUrl}
+            src={videoBgUrl}
+            autoPlay={!prefersReducedMotion}
+            loop
+            muted
+            playsInline
+            preload="metadata"
+            aria-hidden="true"
+            className="absolute inset-0 w-full h-full object-cover pointer-events-none z-0"
+          />
+          <div
+            className={`absolute inset-0 pointer-events-none z-0 ${
+              t.isDark ? 'bg-slate-950/45' : 'bg-white/25'
+            }`}
+          />
+        </>
+      ) : (
+        bgStyle && <div className="absolute inset-0 pointer-events-none z-0" style={bgStyle} />
+      )}
 
       {isDraggingFiles && (
         <div className="absolute inset-0 z-[150] bg-[var(--cheza-accent-soft)] backdrop-blur-sm border-2 border-dashed border-[var(--cheza-accent,#007BFF)] m-3 rounded-3xl flex flex-col items-center justify-center pointer-events-none">

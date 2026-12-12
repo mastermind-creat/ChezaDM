@@ -18,6 +18,7 @@ import {
   countUnseenMissedCalls,
   checkDbConnection,
   consumeViewOnceMedia,
+  createChatThemeVideo,
   createMoment,
   createCallLog,
   createJoinRequest,
@@ -40,6 +41,7 @@ import {
   completeScheduledMessage,
   claimScheduledMessages,
   getCachedLinkPreview,
+  getChatThemeVideo,
   getPushSubscriptionsForUsers,
   getRoomMemberProfile,
   getOrCreateFriendRoom,
@@ -95,7 +97,9 @@ import {
   storeViewOnceMedia,
   toggleMomentReaction,
   updateCloseFriends,
+  ALLOWED_CHAT_THEME_VIDEO_MIMES,
   ALLOWED_MOMENT_MEDIA_MIMES,
+  MAX_CHAT_THEME_VIDEO_SECONDS,
   MOMENT_REACTION_EMOJIS,
   listMomentViewers,
   recordMomentView,
@@ -142,7 +146,9 @@ import {
   saveLocalMediaUpload,
   sendWebPushBatch,
   signCloudinaryUploadParams,
+  signUploadFileId,
   validatePublicHttpUrl,
+  verifyFileMagicBytes,
   verifyUploadSignature,
 } from './server/mediaAndPush.ts';
 import { isPaystackCheckoutUrl } from './utils/safeUrl.ts';
@@ -395,7 +401,8 @@ app.use((req, res, next) => {
   if (
     req.path === '/api/uploads/local' ||
     req.path === '/api/view-once-media' ||
-    req.path === '/api/moments/upload'
+    req.path === '/api/moments/upload' ||
+    req.path === '/api/chat-theme-videos/upload'
   ) {
     next();
     return;
@@ -2847,6 +2854,117 @@ app.get('/api/uploads/files/:id', async (req, res, next) => {
       res.setHeader('Content-Disposition', `attachment; filename="${safeDownloadName}"`);
     }
     res.sendFile(asset.filePath);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post(
+  '/api/chat-theme-videos/upload',
+  requireAuth,
+  uploadRateLimit,
+  express.raw({ type: () => true, limit: '11mb' }),
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const mimeType = normalizeAllowedMime(String(req.headers['x-file-mime'] || ''));
+      if (!ALLOWED_CHAT_THEME_VIDEO_MIMES.has(mimeType)) {
+        res.status(400).json({ error: 'Choose an MP4, WebM, or MOV video for your chat theme.' });
+        return;
+      }
+      if (buffer.length === 0 || buffer.length > MAX_UPLOAD_BYTES) {
+        res.status(400).json({ error: 'Theme video must be between 1 byte and 10 MB.' });
+        return;
+      }
+      if (!verifyFileMagicBytes(buffer, mimeType, false)) {
+        res.status(400).json({ error: 'Uploaded file does not match a valid video format.' });
+        return;
+      }
+
+      const rawDuration = Number(req.headers['x-video-duration']);
+      const durationSec = Number.isFinite(rawDuration) ? Math.round(rawDuration) : 0;
+      if (durationSec < 1 || durationSec > MAX_CHAT_THEME_VIDEO_SECONDS) {
+        res.status(400).json({
+          error: `Chat theme videos must be between 1 and ${MAX_CHAT_THEME_VIDEO_SECONDS} seconds long.`,
+        });
+        return;
+      }
+
+      const saved = await createChatThemeVideo({
+        userId: req.auth!.user.id,
+        content: buffer,
+        mimeType,
+        durationSec,
+      });
+      if (!saved) {
+        res.status(400).json({ error: 'Could not save this video chat theme.' });
+        return;
+      }
+
+      const sig = signUploadFileId(`chat-theme:${saved.id}`);
+      const url = `/api/chat-theme-videos/${encodeURIComponent(saved.id)}?s=${sig}`;
+      res.status(201).json({
+        video: {
+          id: saved.id,
+          url,
+          themeValue: `video:${url}`,
+          mimeType: saved.mimeType,
+          durationSec: saved.durationSec,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+app.get('/api/chat-theme-videos/:id', async (req, res, next) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const sig = typeof req.query.s === 'string' ? req.query.s.trim() : '';
+    const token = extractBearerToken(req) || parseCookieToken(req.headers.cookie);
+    const hasValidSig = Boolean(sig && verifyUploadSignature(`chat-theme:${id}`, sig));
+    let hasValidUser = false;
+    if (!hasValidSig && token) {
+      hasValidUser = Boolean(await getUserByToken(token));
+    }
+    if (!hasValidSig && !hasValidUser) {
+      res.status(401).json({ error: 'Authentication required to stream chat theme video.' });
+      return;
+    }
+
+    const video = await getChatThemeVideo(id);
+    if (!video) {
+      res.status(404).json({ error: 'Chat theme video not found.' });
+      return;
+    }
+
+    res.setHeader('Content-Type', video.mimeType);
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, max-age=86400');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+
+    const totalSize = video.content.length;
+    const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : '';
+    const rangeMatch = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+    if (rangeMatch && totalSize > 0) {
+      const start = rangeMatch[1] ? Number(rangeMatch[1]) : 0;
+      const end = rangeMatch[2] ? Math.min(totalSize - 1, Number(rangeMatch[2])) : totalSize - 1;
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= totalSize) {
+        res.status(416).setHeader('Content-Range', `bytes */${totalSize}`).end();
+        return;
+      }
+      const chunk = video.content.subarray(start, end + 1);
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+      res.setHeader('Content-Length', String(chunk.length));
+      res.send(chunk);
+      return;
+    }
+
+    res.setHeader('Content-Length', String(totalSize));
+    res.send(video.content);
   } catch (err) {
     next(err);
   }

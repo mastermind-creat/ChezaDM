@@ -10,6 +10,7 @@ import {
   Download,
   Eye,
   EyeOff,
+  Film,
   FolderOpen,
   HardDrive,
   KeyRound,
@@ -32,6 +33,7 @@ import {
   ShieldCheck,
   Smartphone,
   Sparkles,
+  Trash2,
   User,
   Users,
   Volume2,
@@ -40,10 +42,11 @@ import {
 import { useApp } from '../context/AppContext';
 import { useNotifications } from '../context/NotificationContext';
 import { FriendSummary, ThemeType } from '../types';
-import { THEMES, CHAT_BGS, ACCENT_THEMES } from '../constants';
+import { THEMES, CHAT_BGS, ACCENT_THEMES, extractVideoChatBgUrl } from '../constants';
 import { VIBE_PRESETS } from '../data/funPrompts';
 import { ThemeIcon } from './Icons';
 import { PWAInstallButton } from './PWAInstallButton';
+import { VideoThemePickerModal } from './VideoThemePickerModal';
 import { getDefaultAvatarUrl } from '../utils/avatar';
 import { setShowBubbleExpiryTimer, useShowBubbleExpiryTimer } from '../utils/chatPreferences';
 import { formatFingerprintShort } from '../utils/e2ee';
@@ -223,6 +226,8 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
   const [copiedId, setCopiedId] = useState(false);
   const avatarInputRef = useRef<HTMLInputElement>(null);
   const showBubbleExpiryTimer = useShowBubbleExpiryTimer();
+  const [showVideoThemeModal, setShowVideoThemeModal] = useState(false);
+  const activeVideoThemeUrl = extractVideoChatBgUrl(chatBg);
 
   // Close Friends state (for Moments)
   const [closeFriendIds, setCloseFriendIds] = useState<string[]>([]);
@@ -1997,6 +2002,71 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                       </button>
                     ))}
                   </div>
+
+                  {/* Custom Video Chat Theme (max 30s) */}
+                  <div className={`mt-3 p-3 rounded-2xl border ${t.border} ${t.card} flex items-center justify-between gap-3 flex-wrap`}>
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      {activeVideoThemeUrl ? (
+                        <div className="w-16 h-11 rounded-xl overflow-hidden bg-black shrink-0 border border-white/10">
+                          <video
+                            key={activeVideoThemeUrl}
+                            src={activeVideoThemeUrl}
+                            autoPlay
+                            loop
+                            muted
+                            playsInline
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+                      ) : (
+                        <div
+                          className="w-11 h-11 rounded-xl flex items-center justify-center text-white shrink-0"
+                          style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
+                        >
+                          <Film className="w-5 h-5" />
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <p className={`text-xs font-bold truncate ${t.text}`}>
+                          {activeVideoThemeUrl ? 'Custom Video Theme Active' : 'Video Chat Theme'}
+                        </p>
+                        <p className={`text-[11px] truncate ${t.muted}`}>
+                          {activeVideoThemeUrl
+                            ? 'Looping in your chats (up to 30s)'
+                            : 'Use a looping short video (max 30s)'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic('selection');
+                          setShowVideoThemeModal(true);
+                        }}
+                        className="min-h-[40px] px-3.5 rounded-xl text-xs font-semibold text-white flex items-center gap-1.5"
+                        style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
+                      >
+                        <Film className="w-3.5 h-3.5" />
+                        <span>{activeVideoThemeUrl ? 'Replace' : 'Upload Video'}</span>
+                      </button>
+                      {activeVideoThemeUrl && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            triggerHaptic('light');
+                            setChatBg('');
+                          }}
+                          aria-label="Remove video chat theme"
+                          className={`min-h-[40px] px-3 rounded-xl border ${t.border} ${t.surface} text-rose-500 text-xs font-semibold flex items-center gap-1`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Remove</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 </div>
               </section>
 
@@ -2139,6 +2209,16 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
           )}
         </div>
       </div>
+
+      <VideoThemePickerModal
+        isOpen={showVideoThemeModal}
+        onClose={() => setShowVideoThemeModal(false)}
+        onSelect={(videoThemeValue) => setChatBg(videoThemeValue)}
+        authToken={authToken}
+        theme={theme}
+        title="Global Video Chat Theme"
+        subtitle="Loops across your chats unless overridden per chat (max 30s)."
+      />
     </div>
   );
 };
