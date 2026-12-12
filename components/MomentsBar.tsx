@@ -36,6 +36,7 @@ import {
 } from '../utils/videoTrim';
 import { useApp } from '../context/AppContext';
 import { useNotifications } from '../context/NotificationContext';
+import { CircularUploadProgress } from './CircularUploadProgress';
 
 const MOMENT_REACTIONS = ['❤️', '😂', '😮', '🙌', '🔥'];
 const ALLOWED_VIDEO_MIMES = new Set(['video/mp4', 'video/webm', 'video/quicktime']);
@@ -144,11 +145,13 @@ export const MomentsBar: React.FC = () => {
   const [draftMediaFile, setDraftMediaFile] = useState<File | null>(null);
   const [draftMediaKind, setDraftMediaKind] = useState<'image' | 'video' | null>(null);
   const [draftMediaPreviewUrl, setDraftMediaPreviewUrl] = useState('');
+  const [draftVideoPlayable, setDraftVideoPlayable] = useState(true);
   const [videoDurationSec, setVideoDurationSec] = useState(0);
   const [trimStartSec, setTrimStartSec] = useState(0);
   const [trimEndSec, setTrimEndSec] = useState(0);
   const [autoTrimNotice, setAutoTrimNotice] = useState('');
   const [trimProgressPct, setTrimProgressPct] = useState<number | null>(null);
+  const [uploadProgressPct, setUploadProgressPct] = useState<number | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Viewer state
@@ -499,18 +502,20 @@ export const MomentsBar: React.FC = () => {
     setDraftMediaFile(null);
     setDraftMediaKind(null);
     setDraftMediaPreviewUrl('');
+    setDraftVideoPlayable(true);
     setVideoDurationSec(0);
     setTrimStartSec(0);
     setTrimEndSec(0);
     setAutoTrimNotice('');
     setTrimProgressPct(null);
+    setUploadProgressPct(null);
     setDraftAudience('FRIENDS');
     setShowComposer(false);
   };
 
   const handleMediaSelect = async (file?: File) => {
     if (!file) return;
-    const mime = normalizeMediaMime(file.type);
+    const mime = normalizeMediaMime(file.type || '', file.name);
     if (ALLOWED_IMAGE_MIMES.has(mime)) {
       try {
         const compressed = await compressImageFile(file);
@@ -519,6 +524,7 @@ export const MomentsBar: React.FC = () => {
         }
         setDraftMediaFile(compressed);
         setDraftMediaKind('image');
+        setDraftVideoPlayable(true);
         setDraftMediaPreviewUrl(URL.createObjectURL(compressed));
         setVideoDurationSec(0);
         setTrimStartSec(0);
@@ -538,16 +544,26 @@ export const MomentsBar: React.FC = () => {
     if (ALLOWED_VIDEO_MIMES.has(mime)) {
       try {
         const meta = await probeVideoMetadata(file);
-        const duration = meta.durationSec > 0 ? meta.durationSec : MAX_MOMENT_VIDEO_SECONDS;
+        const duration =
+          meta.durationSec > 0
+            ? meta.durationSec
+            : file.size <= MAX_MEDIA_UPLOAD_BYTES
+              ? 15
+              : MAX_MOMENT_VIDEO_SECONDS;
         const defaultEnd = Math.min(duration, MAX_MOMENT_VIDEO_SECONDS);
         setDraftMediaFile(file);
         setDraftMediaKind('video');
+        setDraftVideoPlayable(meta.playableInBrowser);
         setDraftMediaPreviewUrl(URL.createObjectURL(file));
         setVideoDurationSec(duration);
         setTrimStartSec(0);
         setTrimEndSec(defaultEnd);
 
-        if (duration > MAX_MOMENT_VIDEO_SECONDS) {
+        if (!meta.playableInBrowser && (duration > MAX_MOMENT_VIDEO_SECONDS || file.size > MAX_MEDIA_UPLOAD_BYTES)) {
+          setAutoTrimNotice(
+            `This MP4 codec cannot be trimmed in your browser. Choose a clip ${MAX_MOMENT_VIDEO_SECONDS}s or shorter under 10 MB, or convert to H.264 MP4.`
+          );
+        } else if (duration > MAX_MOMENT_VIDEO_SECONDS) {
           setAutoTrimNotice(
             `Video is ${Math.ceil(duration)}s — automatically trimmed to ${MAX_MOMENT_VIDEO_SECONDS}s (adjust below).`
           );
@@ -555,6 +571,8 @@ export const MomentsBar: React.FC = () => {
           setAutoTrimNotice(
             `Video is ${formatFileSize(file.size)} — it will be trimmed & compressed below 10 MB when posted.`
           );
+        } else if (!meta.playableInBrowser) {
+          setAutoTrimNotice('Preview codec is unsupported in this browser, but the MP4 file is ready to upload.');
         } else {
           setAutoTrimNotice('');
         }
@@ -593,13 +611,14 @@ export const MomentsBar: React.FC = () => {
   const needsVideoTrim = useMemo(() => {
     if (draftMediaKind !== 'video' || !draftMediaFile) return false;
     const editedWindow =
-      trimStartSec > 0.25 || trimEndSec < Math.max(0, videoDurationSec - 0.25);
+      draftVideoPlayable &&
+      (trimStartSec > 0.25 || trimEndSec < Math.max(0, videoDurationSec - 0.25));
     return (
       videoDurationSec > MAX_MOMENT_VIDEO_SECONDS ||
       draftMediaFile.size > MAX_MEDIA_UPLOAD_BYTES ||
       editedWindow
     );
-  }, [draftMediaFile, draftMediaKind, trimEndSec, trimStartSec, videoDurationSec]);
+  }, [draftMediaFile, draftMediaKind, draftVideoPlayable, trimEndSec, trimStartSec, videoDurationSec]);
 
   const publishMoment = async () => {
     if (isSubmitting || (!draftText.trim() && !draftMediaFile)) return;
@@ -627,32 +646,77 @@ export const MomentsBar: React.FC = () => {
         }
         mediaToUpload = trimmed.file;
         durationSec = trimmed.durationSec;
+        setTrimProgressPct(null);
       } else if (mediaToUpload && mediaToUpload.size > MAX_MEDIA_UPLOAD_BYTES) {
         throw new Error('Media must be 10 MB or smaller.');
       }
 
-      let response: Response;
+      let createdMoment: Moment | null = null;
       if (mediaToUpload) {
+        const uploadController = new AbortController();
+        trimAbortRef.current = uploadController;
+        setUploadProgressPct(4);
         const metaPayload = JSON.stringify({
           text: draftText.trim(),
           audience: draftAudience,
           bgColor: draftBgColor,
           durationSec,
         });
-        response = await fetch('/api/moments/upload', {
-          method: 'POST',
-          credentials: 'include',
-          headers: {
-            ...headers(false),
-            'Content-Type': 'application/octet-stream',
-            'X-File-Mime': normalizeMediaMime(mediaToUpload.type || 'application/octet-stream'),
-            'X-File-Name': encodeURIComponent(mediaToUpload.name || 'status-media'),
-            'X-Moment-Meta': encodeURIComponent(metaPayload),
-          },
-          body: mediaToUpload,
+        const fileToSend = mediaToUpload;
+        const data = await new Promise<any>((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open('POST', '/api/moments/upload');
+          xhr.withCredentials = true;
+          xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+          xhr.setRequestHeader('X-Requested-With', 'ChezaDM');
+          xhr.setRequestHeader(
+            'X-File-Mime',
+            normalizeMediaMime(fileToSend.type || 'application/octet-stream', fileToSend.name)
+          );
+          xhr.setRequestHeader('X-File-Name', encodeURIComponent(fileToSend.name || 'status-media'));
+          xhr.setRequestHeader('X-Moment-Meta', encodeURIComponent(metaPayload));
+          if (authToken) {
+            xhr.setRequestHeader('Authorization', `Bearer ${authToken}`);
+          }
+
+          const onAbort = () => {
+            xhr.abort();
+            reject(new DOMException('Upload cancelled', 'AbortError'));
+          };
+          uploadController.signal.addEventListener('abort', onAbort, { once: true });
+
+          xhr.upload.onprogress = (ev) => {
+            if (ev.lengthComputable && ev.total > 0) {
+              setUploadProgressPct(Math.min(99, Math.max(6, Math.round((ev.loaded / ev.total) * 100))));
+            }
+          };
+
+          xhr.onload = () => {
+            uploadController.signal.removeEventListener('abort', onAbort);
+            try {
+              const parsed = JSON.parse(xhr.responseText || '{}');
+              if (xhr.status >= 200 && xhr.status < 300 && parsed.moment) {
+                setUploadProgressPct(100);
+                resolve(parsed);
+              } else {
+                reject(new Error(parsed?.error || 'Could not publish status update.'));
+              }
+            } catch {
+              reject(new Error('Invalid upload response.'));
+            }
+          };
+
+          xhr.onerror = () => {
+            uploadController.signal.removeEventListener('abort', onAbort);
+            reject(new Error('Network error while uploading status media.'));
+          };
+
+          xhr.send(fileToSend);
         });
+        trimAbortRef.current = null;
+        createdMoment = data.moment as Moment;
       } else {
-        response = await fetch('/api/moments', {
+        const response = await fetch('/api/moments', {
           method: 'POST',
           credentials: 'include',
           headers: headers(true),
@@ -662,12 +726,15 @@ export const MomentsBar: React.FC = () => {
             audience: draftAudience,
           }),
         });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || 'Could not publish status update.');
+        createdMoment = data.moment as Moment;
       }
 
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.error || 'Could not publish status update.');
       if (activeAccountIdRef.current !== requestedAccountId) return;
-      setMoments((prev) => [data.moment as Moment, ...prev]);
+      if (createdMoment) {
+        setMoments((prev) => [createdMoment!, ...prev]);
+      }
       resetComposer();
       notify({
         kind: 'success',
@@ -687,6 +754,7 @@ export const MomentsBar: React.FC = () => {
     } finally {
       trimAbortRef.current = null;
       setTrimProgressPct(null);
+      setUploadProgressPct(null);
       setIsSubmitting(false);
     }
   };
@@ -1104,8 +1172,8 @@ export const MomentsBar: React.FC = () => {
 
             {draftMediaPreviewUrl && (
               <>
-                <div className="relative max-h-64 rounded-2xl overflow-hidden bg-black flex items-center justify-center">
-                  {draftMediaKind === 'video' ? (
+                <div className="relative max-h-64 min-h-[160px] rounded-2xl overflow-hidden bg-black flex items-center justify-center">
+                  {draftMediaKind === 'video' && draftVideoPlayable ? (
                     <video
                       ref={composerVideoRef}
                       src={draftMediaPreviewUrl}
@@ -1113,8 +1181,21 @@ export const MomentsBar: React.FC = () => {
                       playsInline
                       muted
                       loop
+                      onError={() => setDraftVideoPlayable(false)}
                       className="w-full max-h-64 object-contain"
                     />
+                  ) : draftMediaKind === 'video' ? (
+                    <div className="py-8 px-5 flex flex-col items-center justify-center text-center text-white">
+                      <div className="w-12 h-12 rounded-2xl bg-white/10 flex items-center justify-center mb-2">
+                        <Film className="w-6 h-6 text-[var(--cheza-accent,#007BFF)]" />
+                      </div>
+                      <p className="text-xs font-semibold max-w-[220px] truncate">
+                        {draftMediaFile?.name || 'Video selected'}
+                      </p>
+                      <p className="text-[11px] text-white/70 font-mono tabular-nums mt-1">
+                        {formatFileSize(draftMediaFile?.size || 0)}
+                      </p>
+                    </div>
                   ) : (
                     <img
                       src={draftMediaPreviewUrl}
@@ -1124,23 +1205,42 @@ export const MomentsBar: React.FC = () => {
                   )}
                   <button
                     type="button"
+                    disabled={isSubmitting}
                     onClick={() => {
                       setDraftMediaFile(null);
                       setDraftMediaKind(null);
                       setDraftMediaPreviewUrl('');
+                      setDraftVideoPlayable(true);
                       setVideoDurationSec(0);
                       setTrimStartSec(0);
                       setTrimEndSec(0);
                       setAutoTrimNotice('');
                     }}
                     aria-label="Remove media"
-                    className="absolute top-2 right-2 w-9 h-9 rounded-full bg-black/75 text-white flex items-center justify-center"
+                    className="absolute top-2 right-2 w-9 h-9 rounded-full bg-black/75 text-white flex items-center justify-center disabled:opacity-40"
                   >
                     <X className="w-4 h-4" />
                   </button>
+
+                  {(trimProgressPct !== null || uploadProgressPct !== null) && (
+                    <CircularUploadProgress
+                      variant="overlay"
+                      theme={theme}
+                      percent={uploadProgressPct ?? trimProgressPct ?? 0}
+                      label={
+                        uploadProgressPct !== null
+                          ? draftMediaKind === 'video'
+                            ? 'Uploading video...'
+                            : 'Uploading photo...'
+                          : 'Trimming & preparing clip...'
+                      }
+                      sublabel={draftMediaFile?.name}
+                      onCancel={() => trimAbortRef.current?.abort()}
+                    />
+                  )}
                 </div>
 
-                {draftMediaKind === 'video' && videoDurationSec > 0 && (
+                {draftMediaKind === 'video' && draftVideoPlayable && videoDurationSec > 0 && (
                   <div className={`p-3 rounded-2xl ${t.surface} border ${t.border} space-y-2`}>
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <span className={`font-semibold flex items-center gap-1.5 ${t.text}`}>
@@ -1166,6 +1266,7 @@ export const MomentsBar: React.FC = () => {
                           max={Math.max(0, videoDurationSec - 1)}
                           step={0.5}
                           value={trimStartSec}
+                          disabled={isSubmitting}
                           onChange={(ev) => {
                             const nextStart = Number(ev.target.value);
                             setTrimStartSec(nextStart);
@@ -1189,6 +1290,7 @@ export const MomentsBar: React.FC = () => {
                           max={Math.min(videoDurationSec, trimStartSec + MAX_MOMENT_VIDEO_SECONDS)}
                           step={0.5}
                           value={trimEndSec}
+                          disabled={isSubmitting}
                           onChange={(ev) => {
                             const nextEnd = Number(ev.target.value);
                             setTrimEndSec(Math.max(trimStartSec + 1, Math.min(nextEnd, trimStartSec + MAX_MOMENT_VIDEO_SECONDS)));
@@ -1198,6 +1300,10 @@ export const MomentsBar: React.FC = () => {
                       </label>
                     </div>
                   </div>
+                )}
+
+                {draftMediaKind === 'video' && !draftVideoPlayable && autoTrimNotice && (
+                  <p className="text-[11px] text-amber-500 font-medium">{autoTrimNotice}</p>
                 )}
 
                 <textarea
@@ -1218,7 +1324,7 @@ export const MomentsBar: React.FC = () => {
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime"
+              accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime,.mp4,.m4v,.mov,.webm"
               className="hidden"
               onChange={(event) => {
                 void handleMediaSelect(event.target.files?.[0]);
@@ -1229,16 +1335,18 @@ export const MomentsBar: React.FC = () => {
             <div className="flex items-center gap-2">
               <button
                 type="button"
+                disabled={isSubmitting}
                 onClick={() => fileInputRef.current?.click()}
-                className={`min-h-[44px] px-3 rounded-xl ${t.surface} border ${t.border} ${t.text} text-xs font-semibold flex items-center gap-2 shrink-0`}
+                className={`min-h-[44px] px-3 rounded-xl ${t.surface} border ${t.border} ${t.text} text-xs font-semibold flex items-center gap-2 shrink-0 disabled:opacity-50`}
               >
                 {draftMediaKind === 'video' ? <Film className="w-4 h-4" /> : <ImagePlus className="w-4 h-4" />}
                 {draftMediaFile ? 'Change media' : 'Photo / Video'}
               </button>
               <select
                 value={draftAudience}
+                disabled={isSubmitting}
                 onChange={(event) => setDraftAudience(event.target.value as MomentAudience)}
-                className={`min-h-[44px] flex-1 min-w-0 px-2.5 rounded-xl ${t.input} border ${t.border} ${t.text} text-xs`}
+                className={`min-h-[44px] flex-1 min-w-0 px-2.5 rounded-xl ${t.input} border ${t.border} ${t.text} text-xs disabled:opacity-50`}
                 aria-label="Status audience"
               >
                 <option value="FRIENDS">All friends</option>
@@ -1253,21 +1361,6 @@ export const MomentsBar: React.FC = () => {
               </p>
             )}
 
-            {trimProgressPct !== null && (
-              <div className="space-y-1">
-                <div className="flex justify-between text-[11px] font-medium text-[var(--cheza-accent,#007BFF)]">
-                  <span>Trimming & preparing clip…</span>
-                  <span className="tabular-nums">{trimProgressPct}%</span>
-                </div>
-                <div className="h-1.5 w-full rounded-full bg-black/10 dark:bg-white/10 overflow-hidden">
-                  <div
-                    className="h-full bg-[var(--cheza-accent,#007BFF)] transition-all duration-150"
-                    style={{ width: `${trimProgressPct}%` }}
-                  />
-                </div>
-              </div>
-            )}
-
             <button
               type="button"
               onClick={publishMoment}
@@ -1279,7 +1372,11 @@ export const MomentsBar: React.FC = () => {
               className="w-full min-h-[44px] rounded-xl bg-[var(--cheza-accent,#007BFF)] text-white font-semibold text-sm flex items-center justify-center gap-2 disabled:opacity-50"
             >
               {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-              {trimProgressPct !== null ? 'Trimming video…' : 'Post Status'}
+              {uploadProgressPct !== null
+                ? `Uploading (${uploadProgressPct}%)…`
+                : trimProgressPct !== null
+                  ? `Trimming (${trimProgressPct}%)…`
+                  : 'Post Status'}
             </button>
           </div>
         </div>

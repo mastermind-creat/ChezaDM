@@ -118,6 +118,7 @@ import { Composer } from './composer/Composer';
 import { StickerItem, stickerToImageFile } from './composer/stickerData';
 import { LinkPreviewCard } from './LinkPreviewCard';
 import { ImageLightboxModal, LightboxMediaItem } from './ImageLightboxModal';
+import { CircularUploadProgress } from './CircularUploadProgress';
 import { VoiceNoteBubble } from './VoiceNoteBubble';
 import { ViewOnceMediaBubble } from './ViewOnceMediaBubble';
 import { ScheduledMessageModal } from './ScheduledMessageModal';
@@ -282,7 +283,7 @@ interface StagedAttachment {
 
 function inferAttachmentType(file: File, forcedType?: MessageType): MessageType {
   if (forcedType) return forcedType;
-  const mime = normalizeMediaMime(file.type || '');
+  const mime = normalizeMediaMime(file.type || '', file.name);
   if (mime.startsWith('image/')) return MessageType.IMAGE;
   if (mime.startsWith('video/')) return MessageType.VIDEO;
   if (mime.startsWith('audio/')) return MessageType.AUDIO;
@@ -685,6 +686,7 @@ export const ChatRoom: React.FC = () => {
   const [stageSaveToVault, setStageSaveToVault] = useState(false);
   const [isViewOnceMode, setIsViewOnceMode] = useState(false);
   const [isSendingStaged, setIsSendingStaged] = useState(false);
+  const [unplayableStagedIds, setUnplayableStagedIds] = useState<Set<string>>(() => new Set());
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const dragDepthRef = useRef(0);
   const stageAddInputRef = useRef<HTMLInputElement | null>(null);
@@ -1782,7 +1784,7 @@ export const ChatRoom: React.FC = () => {
       const nextItems: StagedAttachment[] = [];
 
       for (const file of files) {
-        const mime = normalizeMediaMime(file.type || '');
+        const mime = normalizeMediaMime(file.type || '', file.name);
         if (!ALLOWED_CLIENT_MEDIA_MIMES.has(mime)) {
           rejected.push(`${file.name} (unsupported format)`);
           continue;
@@ -1850,6 +1852,7 @@ export const ChatRoom: React.FC = () => {
       }
       return [];
     });
+    setUnplayableStagedIds(new Set());
     setActiveStagedIdx(0);
     setStageSaveToVault(false);
   }, []);
@@ -4737,7 +4740,7 @@ export const ChatRoom: React.FC = () => {
                     ref={stageAddInputRef}
                     type="file"
                     multiple
-                    accept="image/*,video/*,.pdf,.txt,.csv,.json,.zip,.docx,.xlsx,.pptx"
+                    accept="image/*,video/*,.mp4,.m4v,.mov,.webm,.pdf,.txt,.csv,.json,.zip,.docx,.xlsx,.pptx"
                     className="hidden"
                     onChange={(e) => {
                       if (e.target.files && e.target.files.length > 0) {
@@ -4766,14 +4769,29 @@ export const ChatRoom: React.FC = () => {
                     alt={currentStaged.file.name}
                     className="w-full h-full max-h-[44dvh] object-contain"
                   />
-                ) : currentStaged.messageType === MessageType.VIDEO && currentStaged.previewUrl ? (
+                ) : currentStaged.messageType === MessageType.VIDEO &&
+                  currentStaged.previewUrl &&
+                  !unplayableStagedIds.has(currentStaged.id) ? (
                   <video
                     key={currentStaged.id}
                     src={currentStaged.previewUrl}
                     controls
                     playsInline
+                    onError={() =>
+                      setUnplayableStagedIds((prev) => new Set(prev).add(currentStaged.id))
+                    }
                     className="w-full h-full max-h-[44dvh] object-contain"
                   />
+                ) : currentStaged.messageType === MessageType.VIDEO ? (
+                  <div className="py-10 px-6 flex flex-col items-center text-center text-white">
+                    <div className="w-14 h-14 rounded-2xl bg-white/10 flex items-center justify-center mb-3">
+                      <Film className="w-7 h-7 text-[var(--cheza-accent,#007BFF)]" />
+                    </div>
+                    <p className="text-sm font-semibold max-w-xs truncate">{currentStaged.file.name}</p>
+                    <p className="text-xs text-white/70 font-mono mt-1">
+                      {formatFileSize(currentStaged.file.size)} · Ready to send
+                    </p>
+                  </div>
                 ) : (
                   <div className="py-10 px-6 flex flex-col items-center text-center text-white">
                     <div className="w-14 h-14 rounded-2xl bg-white/10 flex items-center justify-center mb-3">
@@ -4784,6 +4802,23 @@ export const ChatRoom: React.FC = () => {
                       {formatFileSize(currentStaged.file.size)}
                     </p>
                   </div>
+                )}
+
+                {isSendingStaged && uploadProgress && (
+                  <CircularUploadProgress
+                    variant="overlay"
+                    theme={theme}
+                    percent={uploadProgress.percent}
+                    label={
+                      currentStaged.messageType === MessageType.VIDEO
+                        ? 'Uploading video...'
+                        : currentStaged.messageType === MessageType.IMAGE
+                          ? 'Uploading photo...'
+                          : 'Uploading file...'
+                    }
+                    sublabel={uploadProgress.name}
+                    onCancel={() => uploadAbortRef.current?.abort()}
+                  />
                 )}
               </div>
 

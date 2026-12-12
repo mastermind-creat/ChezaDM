@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Film, Loader2, Scissors, Sparkles, Upload, X } from 'lucide-react';
+import { Film, Scissors, Sparkles, Upload, X } from 'lucide-react';
 import { THEMES } from '../constants';
 import { ThemeType } from '../types';
 import { useBackHandler } from '../utils/backNavigation';
@@ -11,6 +11,7 @@ import {
   probeVideoMetadata,
   trimVideoClip,
 } from '../utils/videoTrim';
+import { CircularUploadProgress } from './CircularUploadProgress';
 
 const ALLOWED_THEME_VIDEO_MIMES = new Set([
   'video/mp4',
@@ -44,6 +45,7 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string>('');
+  const [isPlayablePreview, setIsPlayablePreview] = useState<boolean>(true);
   const [videoDurationSec, setVideoDurationSec] = useState<number>(0);
   const [trimStartSec, setTrimStartSec] = useState<number>(0);
   const [trimEndSec, setTrimEndSec] = useState<number>(MAX_MOMENT_VIDEO_SECONDS);
@@ -62,6 +64,7 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
     }
     setSelectedFile(null);
     setPreviewUrl('');
+    setIsPlayablePreview(true);
     setVideoDurationSec(0);
     setTrimStartSec(0);
     setTrimEndSec(MAX_MOMENT_VIDEO_SECONDS);
@@ -110,7 +113,7 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
   const handlePickFile = async (file: File | null) => {
     if (!file) return;
     setError(null);
-    const mime = normalizeMediaMime(file.type || '');
+    const mime = normalizeMediaMime(file.type || '', file.name);
     if (!ALLOWED_THEME_VIDEO_MIMES.has(mime)) {
       setError('Please choose an MP4, WebM, or MOV video file.');
       return;
@@ -118,17 +121,27 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
 
     try {
       const meta = await probeVideoMetadata(file);
-      const duration = meta.durationSec > 0 ? meta.durationSec : MAX_MOMENT_VIDEO_SECONDS;
+      const duration =
+        meta.durationSec > 0
+          ? meta.durationSec
+          : file.size <= MAX_MEDIA_UPLOAD_BYTES
+            ? 15
+            : MAX_MOMENT_VIDEO_SECONDS;
       const clampedEnd = Math.min(duration, MAX_MOMENT_VIDEO_SECONDS);
 
       if (previewUrl) URL.revokeObjectURL(previewUrl);
       setSelectedFile(file);
+      setIsPlayablePreview(meta.playableInBrowser);
       setPreviewUrl(URL.createObjectURL(file));
       setVideoDurationSec(duration);
       setTrimStartSec(0);
       setTrimEndSec(clampedEnd);
 
-      if (duration > MAX_MOMENT_VIDEO_SECONDS) {
+      if (!meta.playableInBrowser && (duration > MAX_MOMENT_VIDEO_SECONDS || file.size > MAX_MEDIA_UPLOAD_BYTES)) {
+        setNotice(
+          `This MP4 codec cannot be trimmed in your browser. Choose a clip ${MAX_MOMENT_VIDEO_SECONDS}s or shorter under 10 MB, or convert to H.264 MP4.`
+        );
+      } else if (duration > MAX_MOMENT_VIDEO_SECONDS) {
         setNotice(
           `Video is ${Math.ceil(duration)}s — automatically clipped to ${MAX_MOMENT_VIDEO_SECONDS}s max. Adjust sliders below.`
         );
@@ -136,6 +149,8 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
         setNotice(
           `Video is ${formatFileSize(file.size)} — it will be compressed under 10 MB when applied.`
         );
+      } else if (!meta.playableInBrowser) {
+        setNotice('Preview codec is unsupported in this browser, but the MP4 file is valid and ready to upload.');
       } else {
         setNotice('');
       }
@@ -147,13 +162,14 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
   const needsVideoTrim = useMemo(() => {
     if (!selectedFile) return false;
     const editedWindow =
-      trimStartSec > 0.25 || trimEndSec < Math.max(0, videoDurationSec - 0.25);
+      isPlayablePreview &&
+      (trimStartSec > 0.25 || trimEndSec < Math.max(0, videoDurationSec - 0.25));
     return (
       videoDurationSec > MAX_MOMENT_VIDEO_SECONDS ||
       selectedFile.size > MAX_MEDIA_UPLOAD_BYTES ||
       editedWindow
     );
-  }, [selectedFile, trimEndSec, trimStartSec, videoDurationSec]);
+  }, [isPlayablePreview, selectedFile, trimEndSec, trimStartSec, videoDurationSec]);
 
   const selectedClipDuration = Math.max(1, Math.round(trimEndSec - trimStartSec));
 
@@ -166,7 +182,7 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
       xhr.setRequestHeader('X-Requested-With', 'ChezaDM');
       xhr.setRequestHeader(
         'X-File-Mime',
-        normalizeMediaMime(file.type || 'video/mp4')
+        normalizeMediaMime(file.type || 'video/mp4', file.name)
       );
       xhr.setRequestHeader('X-Video-Duration', String(durationSec));
       if (authToken) {
@@ -299,7 +315,7 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
           <input
             ref={fileInputRef}
             type="file"
-            accept="video/mp4,video/webm,video/quicktime"
+            accept="video/mp4,video/webm,video/quicktime,.mp4,.m4v,.mov,.webm"
             className="hidden"
             onChange={(e) => {
               const file = e.target.files?.[0] || null;
@@ -331,15 +347,30 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
             <>
               {/* Live Chat Backdrop Preview */}
               <div className="relative rounded-2xl overflow-hidden aspect-[9/11] max-h-64 w-full bg-slate-950 border border-white/10 shadow-inner">
-                <video
-                  ref={previewVideoRef}
-                  src={previewUrl}
-                  autoPlay
-                  loop
-                  muted
-                  playsInline
-                  className="w-full h-full object-cover"
-                />
+                {isPlayablePreview ? (
+                  <video
+                    ref={previewVideoRef}
+                    src={previewUrl}
+                    autoPlay
+                    loop
+                    muted
+                    playsInline
+                    onError={() => setIsPlayablePreview(false)}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <div className="w-full h-full flex flex-col items-center justify-center px-6 text-center text-white bg-gradient-to-br from-slate-900 via-slate-950 to-slate-900">
+                    <div className="w-12 h-12 rounded-2xl bg-white/10 flex items-center justify-center mb-2.5">
+                      <Film className="w-6 h-6 text-[var(--cheza-accent,#007BFF)]" />
+                    </div>
+                    <p className="text-xs font-semibold max-w-[220px] truncate">
+                      {selectedFile?.name || 'Video selected'}
+                    </p>
+                    <p className="text-[11px] text-white/70 font-mono tabular-nums mt-1">
+                      {formatFileSize(selectedFile?.size || 0)} · {selectedClipDuration}s
+                    </p>
+                  </div>
+                )}
                 <div
                   className={`absolute inset-0 pointer-events-none ${
                     t.isDark ? 'bg-slate-950/45' : 'bg-slate-950/25'
@@ -376,6 +407,25 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
                     Change video
                   </button>
                 </div>
+
+                {phase !== 'idle' && (
+                  <CircularUploadProgress
+                    variant="overlay"
+                    theme={theme}
+                    percent={progressPct}
+                    label={
+                      phase === 'trimming'
+                        ? 'Trimming clip to 30s...'
+                        : 'Uploading video theme...'
+                    }
+                    sublabel={selectedFile?.name}
+                    onCancel={() => {
+                      abortRef.current?.abort();
+                      setPhase('idle');
+                      setProgressPct(0);
+                    }}
+                  />
+                )}
               </div>
 
               {notice && (
@@ -386,7 +436,7 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
               )}
 
               {/* Trim Sliders */}
-              {videoDurationSec > 1 && (
+              {isPlayablePreview && videoDurationSec > 1 && (
                 <div className={`p-3.5 rounded-2xl ${t.surface} border ${t.border} space-y-2.5`}>
                   <div className="flex items-center justify-between text-xs font-semibold">
                     <span className={t.text}>Trim loop window</span>
@@ -439,27 +489,6 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
                 </div>
               )}
             </>
-          )}
-
-          {phase !== 'idle' && (
-            <div className={`p-3 rounded-2xl ${t.surface} border ${t.border} space-y-1.5`}>
-              <div className="flex items-center justify-between text-xs font-semibold">
-                <span className={`flex items-center gap-1.5 ${t.text}`}>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  {phase === 'trimming' ? 'Trimming clip to 30s...' : 'Uploading video theme...'}
-                </span>
-                <span className={t.muted}>{progressPct}%</span>
-              </div>
-              <div className="w-full h-1.5 rounded-full bg-black/15 dark:bg-white/10 overflow-hidden">
-                <div
-                  className="h-full transition-all duration-150 rounded-full"
-                  style={{
-                    width: `${progressPct}%`,
-                    backgroundColor: 'var(--cheza-accent, #007BFF)',
-                  }}
-                />
-              </div>
-            </div>
           )}
 
           {error && (
