@@ -683,6 +683,7 @@ export const ChatRoom: React.FC = () => {
   } | null>(null);
   const [uploadProgress, setUploadProgress] = useState<{ name: string; percent: number } | null>(null);
   const uploadAbortRef = useRef<AbortController | null>(null);
+  const bgVideoRef = useRef<HTMLVideoElement | null>(null);
   const [stagedAttachments, setStagedAttachments] = useState<StagedAttachment[]>([]);
   const [activeStagedIdx, setActiveStagedIdx] = useState(0);
   const [stageAsSpoiler, setStageAsSpoiler] = useState(false);
@@ -3010,13 +3011,19 @@ export const ChatRoom: React.FC = () => {
       {videoBgUrl ? (
         <>
           <video
+            ref={bgVideoRef}
             key={videoBgUrl}
             src={videoBgUrl}
             autoPlay={!prefersReducedMotion}
             loop
             muted
             playsInline
-            preload="metadata"
+            preload="auto"
+            onCanPlay={() => {
+              if (!prefersReducedMotion) {
+                bgVideoRef.current?.play().catch(() => {});
+              }
+            }}
             aria-hidden="true"
             className="absolute inset-0 w-full h-full object-cover pointer-events-none z-0"
           />

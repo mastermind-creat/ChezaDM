@@ -285,7 +285,7 @@ interface AppContextType {
   accentColor: string;
   setAccentTheme: (accent: string) => void;
   chatBg: string;
-  setChatBg: (url: string) => void;
+  setChatBg: (url: string) => Promise<void>;
   togglePinRoom: (roomId: string) => Promise<void>;
   toggleMuteRoom: (roomId: string) => Promise<void>;
   extendRoomExpiry: (roomId: string) => Promise<void>;
@@ -3206,15 +3206,34 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     }
   };
 
-  const setChatBg = (url: string) => {
+  const setChatBg = async (url: string) => {
+    const previousBg = chatBg;
     setChatBgState(url);
-    if (currentUser) {
-      fetch('/api/users/me', {
-        method: 'PATCH',
-        credentials: 'include',
-        headers: buildAuthHeaders(authToken, true),
-        body: JSON.stringify({ chatBg: url }),
-      }).catch(() => {});
+    setCurrentUser((prev) => (prev ? { ...prev, chatBg: url } : prev));
+    if (!currentUser) return;
+
+    const res = await fetch('/api/users/me', {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: buildAuthHeaders(authTokenRef.current, true),
+      body: JSON.stringify({ chatBg: url }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setChatBgState(previousBg);
+      setCurrentUser((prev) => (prev ? { ...prev, chatBg: previousBg } : prev));
+      throw new Error(data.error || 'Could not update chat theme');
+    }
+    const persistedBg = typeof data.chatBg === 'string' ? data.chatBg : url;
+    setChatBgState(persistedBg);
+    setCurrentUser((prev) => (prev ? { ...prev, chatBg: persistedBg } : prev));
+    if (persistedBg.startsWith('video:')) {
+      notify({
+        kind: 'success',
+        title: 'Video chat theme active',
+        body: 'Applied to your chats (unless a chat has its own wallpaper).',
+        skipInbox: true,
+      });
     }
   };
 
@@ -3264,6 +3283,13 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       });
       setRecentRooms((prev) => prev.map((r) => (r.id === cleanId ? syncServerPrefs(r) : r)));
       setCurrentRoom((prev) => (prev && prev.id === cleanId ? syncServerPrefs(prev) : prev));
+      const nextCached = roomCacheRef.current.get(cleanId);
+      if (nextCached) {
+        roomCacheRef.current.set(cleanId, {
+          ...nextCached,
+          room: syncServerPrefs(nextCached.room),
+        });
+      }
     }
   };
 

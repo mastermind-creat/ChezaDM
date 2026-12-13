@@ -248,11 +248,11 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+      if (event.key === 'Escape' && !showVideoThemeModal) onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
+  }, [onClose, showVideoThemeModal]);
 
   const refreshPermissions = useCallback(async () => {
     const snap = await getPermissionsSnapshot();
@@ -630,13 +630,14 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
   const iconInputCls = `w-full pl-9 pr-3.5 py-2.5 rounded-xl font-medium text-xs border outline-none focus:border-[var(--cheza-accent,#007BFF)] transition-colors ${t.border} ${t.input} ${t.text}`;
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Settings and preferences"
-      className="fixed inset-0 z-[200] bg-black/60 backdrop-blur-sm flex items-stretch sm:items-center justify-center sm:p-4"
-      onClick={onClose}
-    >
+    <>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Settings and preferences"
+        className="fixed inset-0 z-[200] bg-black/60 backdrop-blur-sm flex items-stretch sm:items-center justify-center sm:p-4"
+        onClick={onClose}
+      >
       <div
         onClick={(e) => e.stopPropagation()}
         className={`w-full h-full sm:h-auto sm:max-h-[90dvh] sm:max-w-2xl ${t.card} sm:rounded-3xl shadow-2xl animate-slide-up flex flex-col overflow-hidden sm:border ${t.border}`}
@@ -1985,7 +1986,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                         type="button"
                         onClick={() => {
                           triggerHaptic('selection');
-                          setChatBg(bg.url);
+                          void setChatBg(bg.url).catch(() => {});
                         }}
                         className={`h-16 rounded-xl border-2 transition-all relative overflow-hidden ${
                           chatBg === bg.url ? '' : `${t.border} opacity-80 hover:opacity-100`
@@ -2056,7 +2057,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                           type="button"
                           onClick={() => {
                             triggerHaptic('light');
-                            setChatBg('');
+                            void setChatBg('').catch(() => {});
                           }}
                           aria-label="Remove video chat theme"
                           className={`min-h-[40px] px-3 rounded-xl border ${t.border} ${t.surface} text-rose-500 text-xs font-semibold flex items-center gap-1`}
@@ -2209,16 +2210,19 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
           )}
         </div>
       </div>
+    </div>
 
       <VideoThemePickerModal
         isOpen={showVideoThemeModal}
         onClose={() => setShowVideoThemeModal(false)}
-        onSelect={(videoThemeValue) => setChatBg(videoThemeValue)}
+        onSelect={async (videoThemeValue) => {
+          await setChatBg(videoThemeValue);
+        }}
         authToken={authToken}
         theme={theme}
         title="Global Video Chat Theme"
         subtitle="Loops across your chats unless overridden per chat (max 30s)."
       />
-    </div>
+    </>
   );
 };
