@@ -315,15 +315,22 @@ export async function probeVideoMetadata(file: File): Promise<VideoMetadataInfo>
   throw new Error('Could not read the selected video file.');
 }
 
-function pickSupportedRecorderMime(): string {
+function pickSupportedRecorderMime(hasAudio: boolean): string {
   if (typeof MediaRecorder === 'undefined') return '';
-  const candidates = [
-    'video/webm;codecs=vp9,opus',
-    'video/webm;codecs=vp8,opus',
-    'video/webm;codecs=vp8',
-    'video/webm',
-    'video/mp4',
-  ];
+  const candidates = hasAudio
+    ? [
+        'video/webm;codecs=vp9,opus',
+        'video/webm;codecs=vp8,opus',
+        'video/webm;codecs=vp8',
+        'video/webm',
+        'video/mp4',
+      ]
+    : [
+        'video/webm;codecs=vp9',
+        'video/webm;codecs=vp8',
+        'video/webm',
+        'video/mp4',
+      ];
   for (const mime of candidates) {
     if (typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(mime)) {
       return mime;
@@ -337,18 +344,14 @@ export async function trimVideoClip(options: {
   startSec: number;
   endSec: number;
   maxBytes?: number;
+  muteAudio?: boolean;
   onProgress?: (percent: number) => void;
   signal?: AbortSignal;
 }): Promise<{ file: File; durationSec: number }> {
-  const { file, maxBytes = MAX_MOMENT_VIDEO_BYTES - 512 * 1024, onProgress, signal } = options;
+  const { file, maxBytes = MAX_MOMENT_VIDEO_BYTES - 512 * 1024, muteAudio = false, onProgress, signal } = options;
 
   if (typeof MediaRecorder === 'undefined') {
     throw new Error('Video trimming is not supported in this browser. Choose a clip under 30 seconds and 10 MB.');
-  }
-
-  const recorderMime = pickSupportedRecorderMime();
-  if (!recorderMime) {
-    throw new Error('This browser cannot encode trimmed video clips. Choose a shorter MP4 or WebM clip.');
   }
 
   const objectUrl = URL.createObjectURL(file);
@@ -356,13 +359,17 @@ export async function trimVideoClip(options: {
   video.preload = 'auto';
   video.playsInline = true;
   video.crossOrigin = 'anonymous';
-  video.muted = false;
+  video.muted = muteAudio;
 
   let audioCtx: AudioContext | null = null;
   let rafId = 0;
+  let pollTimer = 0;
+  let safetyTimer = 0;
 
   const cleanup = () => {
     if (rafId) cancelAnimationFrame(rafId);
+    if (pollTimer) window.clearInterval(pollTimer);
+    if (safetyTimer) window.clearTimeout(safetyTimer);
     try {
       video.pause();
     } catch {
@@ -379,11 +386,13 @@ export async function trimVideoClip(options: {
   try {
     await new Promise<void>((resolve, reject) => {
       const onLoaded = () => {
+        video.removeEventListener('loadeddata', onLoaded);
         video.removeEventListener('loadedmetadata', onLoaded);
         video.removeEventListener('error', onErr);
         resolve();
       };
       const onErr = () => {
+        video.removeEventListener('loadeddata', onLoaded);
         video.removeEventListener('loadedmetadata', onLoaded);
         video.removeEventListener('error', onErr);
         reject(
@@ -392,6 +401,7 @@ export async function trimVideoClip(options: {
           )
         );
       };
+      video.addEventListener('loadeddata', onLoaded);
       video.addEventListener('loadedmetadata', onLoaded);
       video.addEventListener('error', onErr);
       video.src = objectUrl;
@@ -419,48 +429,73 @@ export async function trimVideoClip(options: {
       throw new Error('Could not initialize video frame processor.');
     }
 
-    // Seek cleanly to startSec
-    await new Promise<void>((resolve) => {
-      const onSeeked = () => {
-        video.removeEventListener('seeked', onSeeked);
-        resolve();
-      };
-      video.addEventListener('seeked', onSeeked);
-      video.currentTime = startSec;
-      window.setTimeout(resolve, 400);
-    });
+    // Seek cleanly to startSec (only wait for seeked if needed)
+    if (Math.abs(video.currentTime - startSec) > 0.08 || video.readyState < 2) {
+      await new Promise<void>((resolve) => {
+        let done = false;
+        const finishSeek = () => {
+          if (done) return;
+          done = true;
+          video.removeEventListener('seeked', finishSeek);
+          resolve();
+        };
+        video.addEventListener('seeked', finishSeek);
+        video.currentTime = startSec;
+        window.setTimeout(finishSeek, 450);
+      });
+    }
 
     ctx.drawImage(video, 0, 0, outW, outH);
 
     const canvasStream = canvas.captureStream(30);
     const tracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
+    let hasAudioTrack = false;
 
-    // Route video audio into MediaStreamDestination without playing aloud during trim
-    try {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (AudioCtx) {
-        audioCtx = new AudioCtx();
-        const source = audioCtx.createMediaElementSource(video);
-        const destination = audioCtx.createMediaStreamDestination();
-        source.connect(destination);
-        for (const audioTrack of destination.stream.getAudioTracks()) {
-          tracks.push(audioTrack);
+    // Route video audio into MediaStreamDestination unless muted (e.g. muted chat theme loops)
+    if (!muteAudio) {
+      try {
+        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx) {
+          audioCtx = new AudioCtx();
+          if (audioCtx.state === 'suspended') {
+            await audioCtx.resume().catch(() => {});
+          }
+          const source = audioCtx.createMediaElementSource(video);
+          const destination = audioCtx.createMediaStreamDestination();
+          source.connect(destination);
+          const audioTracks = destination.stream.getAudioTracks();
+          if (audioTracks.length > 0) {
+            hasAudioTrack = true;
+            for (const audioTrack of audioTracks) {
+              tracks.push(audioTrack);
+            }
+          }
         }
+      } catch {
+        video.muted = true;
       }
-    } catch {
-      video.muted = true;
+    }
+
+    const recorderMime = pickSupportedRecorderMime(hasAudioTrack) || pickSupportedRecorderMime(false);
+    if (!recorderMime) {
+      throw new Error('This browser cannot encode trimmed video clips. Choose a shorter MP4 or WebM clip.');
     }
 
     const combinedStream = new MediaStream(tracks);
-    // Reserve ~128kbps for audio + container overhead, fit within maxBytes
+    // Fit comfortably within maxBytes
     const targetTotalBps = Math.floor((maxBytes * 8 * 0.78) / clipDuration);
-    const videoBitsPerSecond = Math.max(260_000, Math.min(1_900_000, targetTotalBps - 96_000));
+    const audioReserve = hasAudioTrack ? 96_000 : 0;
+    const videoBitsPerSecond = Math.max(260_000, Math.min(1_900_000, targetTotalBps - audioReserve));
 
-    const recorder = new MediaRecorder(combinedStream, {
+    const recorderOptions: MediaRecorderOptions = {
       mimeType: recorderMime,
       videoBitsPerSecond,
-      audioBitsPerSecond: 96_000,
-    });
+    };
+    if (hasAudioTrack) {
+      recorderOptions.audioBitsPerSecond = 96_000;
+    }
+
+    const recorder = new MediaRecorder(combinedStream, recorderOptions);
 
     const chunks: BlobPart[] = [];
     recorder.ondataavailable = (ev) => {
@@ -471,8 +506,22 @@ export async function trimVideoClip(options: {
 
     const recordedBlob = await new Promise<Blob>((resolve, reject) => {
       let settled = false;
+      let stopped = false;
       const finishRecording = () => {
-        if (settled) return;
+        if (settled || stopped) return;
+        stopped = true;
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        if (pollTimer) {
+          window.clearInterval(pollTimer);
+          pollTimer = 0;
+        }
+        if (safetyTimer) {
+          window.clearTimeout(safetyTimer);
+          safetyTimer = 0;
+        }
         if (recorder.state !== 'inactive') {
           try {
             recorder.stop();
@@ -514,32 +563,49 @@ export async function trimVideoClip(options: {
       recorder.start(250);
       onProgress?.(4);
 
-      const drawStep = () => {
-        if (settled) return;
-        if (video.paused || video.ended || video.currentTime >= clampedEnd) {
+      const checkStopOrDraw = () => {
+        if (settled || stopped) return false;
+        if (video.ended || video.currentTime >= clampedEnd) {
           onProgress?.(98);
           finishRecording();
-          return;
+          return false;
         }
-        ctx.drawImage(video, 0, 0, outW, outH);
-        const pct = Math.min(96, Math.max(4, Math.round(((video.currentTime - startSec) / clipDuration) * 94) + 4));
-        onProgress?.(pct);
+        if (!video.paused) {
+          ctx.drawImage(video, 0, 0, outW, outH);
+          const pct = Math.min(96, Math.max(4, Math.round(((video.currentTime - startSec) / clipDuration) * 94) + 4));
+          onProgress?.(pct);
+        }
+        return true;
+      };
+
+      const drawStep = () => {
+        if (!checkStopOrDraw()) return;
+        rafId = requestAnimationFrame(drawStep);
+      };
+
+      pollTimer = window.setInterval(() => {
+        checkStopOrDraw();
+      }, 120);
+
+      safetyTimer = window.setTimeout(() => {
+        finishRecording();
+      }, Math.ceil((clipDuration + 10) * 1000));
+
+      video.addEventListener('ended', finishRecording, { once: true });
+
+      const startPlaybackLoop = () => {
         rafId = requestAnimationFrame(drawStep);
       };
 
       video
         .play()
-        .then(() => {
-          rafId = requestAnimationFrame(drawStep);
-        })
+        .then(startPlaybackLoop)
         .catch(() => {
           // Retry muted if browser blocked unmuted autoplay
           video.muted = true;
           video
             .play()
-            .then(() => {
-              rafId = requestAnimationFrame(drawStep);
-            })
+            .then(startPlaybackLoop)
             .catch((err) => {
               settled = true;
               finishRecording();

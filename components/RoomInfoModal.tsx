@@ -273,10 +273,11 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
   const invitableFriends = friends.filter((f) => !memberIdSet.has(f.id));
 
   return (
-    <div
-      className="fixed inset-0 z-[210] bg-black/55 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
-      onClick={onClose}
-    >
+    <>
+      <div
+        className="fixed inset-0 z-[210] bg-black/55 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
+        onClick={onClose}
+      >
       <div
         onClick={(e) => e.stopPropagation()}
         className={`w-full sm:max-w-md ${t.card} rounded-t-3xl sm:rounded-3xl p-6 border ${t.border} shadow-2xl animate-slide-up max-h-[85vh] overflow-y-auto`}
@@ -978,6 +979,7 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
           )}
         </div>
       </div>
+    </div>
 
       <VideoThemePickerModal
         isOpen={showVideoThemeModal}
@@ -990,6 +992,6 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
         title="Chat Video Wallpaper"
         subtitle={`Custom 30s looping video backdrop for ${currentRoom.name}.`}
       />
-    </div>
+    </>
   );
 };
