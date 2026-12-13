@@ -545,14 +545,21 @@ export async function decryptEnvelope(params: {
       myRecord = (env.rp ? myBundle.history[env.rp] : undefined) || myBundle.active;
     }
 
-    // Choose peer public key (prefer inline sender key when receiving; try embedded recipient key + current peer key when sending)
+    // Choose peer public key (prefer direction-matched key first, then fall back to any embedded key in envelope)
     const candidatePeerKeys: string[] = [];
+    const pushCandidate = (candidate?: string) => {
+      if (candidate && !candidatePeerKeys.includes(candidate)) {
+        candidatePeerKeys.push(candidate);
+      }
+    };
     if (iAmSender) {
-      if (peerPublicKey) candidatePeerKeys.push(peerPublicKey);
-      if (env.rpk && env.rpk !== peerPublicKey) candidatePeerKeys.push(env.rpk);
+      pushCandidate(peerPublicKey);
+      pushCandidate(env.rpk);
+      pushCandidate(env.pk);
     } else {
-      if (env.pk) candidatePeerKeys.push(env.pk);
-      if (peerPublicKey && peerPublicKey !== env.pk) candidatePeerKeys.push(peerPublicKey);
+      pushCandidate(env.pk);
+      pushCandidate(peerPublicKey);
+      pushCandidate(env.rpk);
     }
 
     const myCandidates: StoredKeyRecord[] = [

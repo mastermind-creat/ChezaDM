@@ -414,7 +414,23 @@ export const ALLOWED_MEDIA_MIME_TYPES = new Set([
 ]);
 
 export function normalizeAllowedMime(rawMime: string): string {
-  return rawMime.split(';')[0].trim().toLowerCase();
+  const base = rawMime.split(';')[0].trim().toLowerCase();
+  if (base === 'image/jpg' || base === 'image/pjpeg') return 'image/jpeg';
+  if (
+    base === 'video/x-mp4' ||
+    base === 'video/mpeg4' ||
+    base === 'video/mp4v-es' ||
+    base === 'application/mp4' ||
+    base === 'video/x-m4v' ||
+    base === 'video/m4v'
+  ) {
+    return 'video/mp4';
+  }
+  if (base === 'video/x-quicktime') return 'video/quicktime';
+  if (base === 'video/x-webm') return 'video/webm';
+  if (base === 'audio/x-m4a' || base === 'audio/m4a') return 'audio/mp4';
+  if (base === 'audio/mp3' || base === 'audio/x-mp3') return 'audio/mpeg';
+  return base;
 }
 
 export function getCloudinaryConfig() {
@@ -527,7 +543,7 @@ export function verifyUploadSignature(storedId: string, providedSig: string): bo
   return crypto.timingSafeEqual(Buffer.from(expected, 'utf8'), Buffer.from(providedSig.toLowerCase(), 'utf8'));
 }
 
-function verifyFileMagicBytes(buffer: Buffer, cleanMime: string, isEncrypted: boolean): boolean {
+export function verifyFileMagicBytes(buffer: Buffer, cleanMime: string, isEncrypted: boolean): boolean {
   if (isEncrypted) {
     // Encrypted payloads upload as application/octet-stream (minimum GCM tag length 16 bytes)
     return cleanMime === 'application/octet-stream' && buffer.byteLength >= 16;
@@ -558,8 +574,22 @@ function verifyFileMagicBytes(buffer: Buffer, cleanMime: string, isEncrypted: bo
       );
     case 'video/mp4':
     case 'video/quicktime':
-    case 'audio/mp4':
-      return buffer.byteLength >= 12 && buffer.subarray(4, 8).toString('ascii') === 'ftyp';
+    case 'audio/mp4': {
+      if (buffer.byteLength < 12) return false;
+      const topAtom = buffer.subarray(4, 8).toString('ascii');
+      if (
+        topAtom === 'ftyp' ||
+        topAtom === 'moov' ||
+        topAtom === 'mdat' ||
+        topAtom === 'free' ||
+        topAtom === 'wide' ||
+        topAtom === 'skip' ||
+        topAtom === 'pnot'
+      ) {
+        return true;
+      }
+      return buffer.subarray(0, Math.min(4096, buffer.byteLength)).includes(Buffer.from('ftyp', 'ascii'));
+    }
     case 'video/webm':
     case 'audio/webm':
       return (

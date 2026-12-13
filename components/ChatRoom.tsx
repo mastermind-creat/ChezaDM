@@ -87,7 +87,7 @@ import {
   RoomType,
   DirectRoomSafetyInfo,
 } from '../types';
-import { THEMES, BOTS, getChatBgStyle, resolveAccentHex } from '../constants';
+import { THEMES, BOTS, getChatBgStyle, extractVideoChatBgUrl, resolveAccentHex } from '../constants';
 import { playSoundEffect } from '../utils/soundEffects';
 import { getDefaultAvatarUrl } from '../utils/avatar';
 import { formatLastSeen } from '../utils/presence';
@@ -118,6 +118,7 @@ import { Composer } from './composer/Composer';
 import { StickerItem, stickerToImageFile } from './composer/stickerData';
 import { LinkPreviewCard } from './LinkPreviewCard';
 import { ImageLightboxModal, LightboxMediaItem } from './ImageLightboxModal';
+import { CircularUploadProgress } from './CircularUploadProgress';
 import { VoiceNoteBubble } from './VoiceNoteBubble';
 import { ViewOnceMediaBubble } from './ViewOnceMediaBubble';
 import { ScheduledMessageModal } from './ScheduledMessageModal';
@@ -282,7 +283,7 @@ interface StagedAttachment {
 
 function inferAttachmentType(file: File, forcedType?: MessageType): MessageType {
   if (forcedType) return forcedType;
-  const mime = normalizeMediaMime(file.type || '');
+  const mime = normalizeMediaMime(file.type || '', file.name);
   if (mime.startsWith('image/')) return MessageType.IMAGE;
   if (mime.startsWith('video/')) return MessageType.VIDEO;
   if (mime.startsWith('audio/')) return MessageType.AUDIO;
@@ -582,8 +583,11 @@ export const ChatRoom: React.FC = () => {
     draftsByRoom,
     setRoomDraft,
     e2eeSupported,
+    e2eeFingerprint,
     getDirectRoomSafetyInfo,
     syncDirectRoomKeys,
+    blockedUserIds,
+    unblockUser,
   } = useApp();
   const { unreadCount, prefs, notify } = useNotifications();
   const prefersReducedMotion = useReducedMotion();
@@ -685,6 +689,7 @@ export const ChatRoom: React.FC = () => {
   const [stageSaveToVault, setStageSaveToVault] = useState(false);
   const [isViewOnceMode, setIsViewOnceMode] = useState(false);
   const [isSendingStaged, setIsSendingStaged] = useState(false);
+  const [unplayableStagedIds, setUnplayableStagedIds] = useState<Set<string>>(() => new Set());
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const dragDepthRef = useRef(0);
   const stageAddInputRef = useRef<HTMLInputElement | null>(null);
@@ -1782,7 +1787,7 @@ export const ChatRoom: React.FC = () => {
       const nextItems: StagedAttachment[] = [];
 
       for (const file of files) {
-        const mime = normalizeMediaMime(file.type || '');
+        const mime = normalizeMediaMime(file.type || '', file.name);
         if (!ALLOWED_CLIENT_MEDIA_MIMES.has(mime)) {
           rejected.push(`${file.name} (unsupported format)`);
           continue;
@@ -1850,6 +1855,7 @@ export const ChatRoom: React.FC = () => {
       }
       return [];
     });
+    setUnplayableStagedIds(new Set());
     setActiveStagedIdx(0);
     setStageSaveToVault(false);
   }, []);
@@ -2953,6 +2959,7 @@ export const ChatRoom: React.FC = () => {
   const activeBots = (currentRoom?.activeBots || []).filter((b) => b !== BotType.MODERATOR);
   const rawWallpaper = currentRoom?.wallpaper;
   const effectiveWallpaper = rawWallpaper === 'none' ? '' : rawWallpaper || chatBg;
+  const videoBgUrl = extractVideoChatBgUrl(effectiveWallpaper);
   const bgStyle = getChatBgStyle(effectiveWallpaper);
   const effectiveAccentHex = currentRoom?.accentColor
     ? resolveAccentHex(currentRoom.accentColor, theme)
@@ -2997,10 +3004,31 @@ export const ChatRoom: React.FC = () => {
         }
       }}
     >
-      {theme === 'matrix' && <MatrixBackground />}
+      {theme === 'matrix' && !videoBgUrl && <MatrixBackground />}
       {theme === 'midnight' && !effectiveWallpaper && <StarfieldBackground />}
 
-      {bgStyle && <div className="absolute inset-0 pointer-events-none z-0" style={bgStyle} />}
+      {videoBgUrl ? (
+        <>
+          <video
+            key={videoBgUrl}
+            src={videoBgUrl}
+            autoPlay={!prefersReducedMotion}
+            loop
+            muted
+            playsInline
+            preload="metadata"
+            aria-hidden="true"
+            className="absolute inset-0 w-full h-full object-cover pointer-events-none z-0"
+          />
+          <div
+            className={`absolute inset-0 pointer-events-none z-0 ${
+              t.isDark ? 'bg-slate-950/45' : 'bg-white/25'
+            }`}
+          />
+        </>
+      ) : (
+        bgStyle && <div className="absolute inset-0 pointer-events-none z-0" style={bgStyle} />
+      )}
 
       {isDraggingFiles && (
         <div className="absolute inset-0 z-[150] bg-[var(--cheza-accent-soft)] backdrop-blur-sm border-2 border-dashed border-[var(--cheza-accent,#007BFF)] m-3 rounded-3xl flex flex-col items-center justify-center pointer-events-none">
@@ -3301,12 +3329,23 @@ export const ChatRoom: React.FC = () => {
                       <button
                         type="button"
                         role="menuitem"
-                        onClick={async () => {
+                        onClick={() => {
                           setHeaderMenuOpen(false);
                           setSafetySyncNote(null);
-                          const info = await getDirectRoomSafetyInfo(currentRoom.id);
-                          setSafetyModalInfo(info);
+                          setSafetyModalInfo(null);
                           setShowSafetyModal(true);
+                          getDirectRoomSafetyInfo(currentRoom.id)
+                            .then((info) => {
+                              if (info) setSafetyModalInfo(info);
+                            })
+                            .catch(() => {});
+                          setSyncingSafetyKeys(true);
+                          syncDirectRoomKeys(currentRoom.id)
+                            .then((synced) => {
+                              if (synced) setSafetyModalInfo(synced);
+                            })
+                            .catch(() => {})
+                            .finally(() => setSyncingSafetyKeys(false));
                         }}
                         className={`w-full min-h-[40px] px-2.5 rounded-xl flex items-center gap-2.5 text-left text-xs font-semibold ${t.text} hover:bg-black/5 dark:hover:bg-white/5 transition-colors`}
                       >
@@ -4479,7 +4518,35 @@ export const ChatRoom: React.FC = () => {
         </div>
       )}
 
-      {/* Refactored WhatsApp-style Composer */}
+      {/* Refactored WhatsApp-style Composer or Blocked Banner */}
+      {currentRoom?.isDirect &&
+      currentRoom.directParticipant?.id &&
+      blockedUserIds.includes(currentRoom.directParticipant.id) ? (
+        <div
+          className={`px-4 py-3 border-t ${t.border} ${t.surface} flex items-center justify-between gap-3 shrink-0`}
+        >
+          <p className={`text-xs sm:text-sm ${t.muted}`}>
+            You blocked{' '}
+            <span className={`font-semibold ${t.text}`}>
+              {currentRoom.directParticipant.username
+                ? `@${currentRoom.directParticipant.username}`
+                : currentRoom.directParticipant.name}
+            </span>
+            . Unblock to send messages.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              if (currentRoom.directParticipant?.id) {
+                void unblockUser(currentRoom.directParticipant.id);
+              }
+            }}
+            className="min-h-[40px] px-4 rounded-xl bg-[var(--cheza-accent,#007BFF)] text-white text-xs font-semibold shrink-0 hover:brightness-110 transition-colors"
+          >
+            Unblock
+          </button>
+        </div>
+      ) : (
       <Composer
         theme={theme}
         authToken={authToken}
@@ -4612,6 +4679,7 @@ export const ChatRoom: React.FC = () => {
         formatSeconds={formatSeconds}
         BotIconComponent={BotIcon}
       />
+      )}
 
       {lightboxState && (
         <ImageLightboxModal
@@ -4706,7 +4774,7 @@ export const ChatRoom: React.FC = () => {
                     ref={stageAddInputRef}
                     type="file"
                     multiple
-                    accept="image/*,video/*,.pdf,.txt,.csv,.json,.zip,.docx,.xlsx,.pptx"
+                    accept="image/*,video/*,.mp4,.m4v,.mov,.webm,.pdf,.txt,.csv,.json,.zip,.docx,.xlsx,.pptx"
                     className="hidden"
                     onChange={(e) => {
                       if (e.target.files && e.target.files.length > 0) {
@@ -4735,14 +4803,29 @@ export const ChatRoom: React.FC = () => {
                     alt={currentStaged.file.name}
                     className="w-full h-full max-h-[44dvh] object-contain"
                   />
-                ) : currentStaged.messageType === MessageType.VIDEO && currentStaged.previewUrl ? (
+                ) : currentStaged.messageType === MessageType.VIDEO &&
+                  currentStaged.previewUrl &&
+                  !unplayableStagedIds.has(currentStaged.id) ? (
                   <video
                     key={currentStaged.id}
                     src={currentStaged.previewUrl}
                     controls
                     playsInline
+                    onError={() =>
+                      setUnplayableStagedIds((prev) => new Set(prev).add(currentStaged.id))
+                    }
                     className="w-full h-full max-h-[44dvh] object-contain"
                   />
+                ) : currentStaged.messageType === MessageType.VIDEO ? (
+                  <div className="py-10 px-6 flex flex-col items-center text-center text-white">
+                    <div className="w-14 h-14 rounded-2xl bg-white/10 flex items-center justify-center mb-3">
+                      <Film className="w-7 h-7 text-[var(--cheza-accent,#007BFF)]" />
+                    </div>
+                    <p className="text-sm font-semibold max-w-xs truncate">{currentStaged.file.name}</p>
+                    <p className="text-xs text-white/70 font-mono mt-1">
+                      {formatFileSize(currentStaged.file.size)} · Ready to send
+                    </p>
+                  </div>
                 ) : (
                   <div className="py-10 px-6 flex flex-col items-center text-center text-white">
                     <div className="w-14 h-14 rounded-2xl bg-white/10 flex items-center justify-center mb-3">
@@ -4753,6 +4836,23 @@ export const ChatRoom: React.FC = () => {
                       {formatFileSize(currentStaged.file.size)}
                     </p>
                   </div>
+                )}
+
+                {isSendingStaged && uploadProgress && (
+                  <CircularUploadProgress
+                    variant="overlay"
+                    theme={theme}
+                    percent={uploadProgress.percent}
+                    label={
+                      currentStaged.messageType === MessageType.VIDEO
+                        ? 'Uploading video...'
+                        : currentStaged.messageType === MessageType.IMAGE
+                          ? 'Uploading photo...'
+                          : 'Uploading file...'
+                    }
+                    sublabel={uploadProgress.name}
+                    onCancel={() => uploadAbortRef.current?.abort()}
+                  />
                 )}
               </div>
 
@@ -4941,6 +5041,14 @@ export const ChatRoom: React.FC = () => {
         <ChatProfileModal
           roomId={currentRoom.id}
           userId={selectedProfileId}
+          onJumpToSearch={() => {
+            setSelectedProfileId(null);
+            setShowSearch(true);
+          }}
+          onOpenStarred={() => {
+            setSelectedProfileId(null);
+            setShowRoomStarred(true);
+          }}
           onClose={() => setSelectedProfileId(null)}
         />
       )}
@@ -5292,7 +5400,7 @@ export const ChatRoom: React.FC = () => {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className={`w-full sm:max-w-md ${t.card} rounded-t-3xl sm:rounded-3xl p-6 border ${t.border} shadow-2xl animate-slide-up space-y-4`}
+            className={`w-full sm:max-w-sm ${t.card} rounded-t-3xl sm:rounded-3xl p-5 border ${t.border} shadow-2xl animate-slide-up space-y-4`}
           >
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -5396,10 +5504,12 @@ export const ChatRoom: React.FC = () => {
                     End-to-end encryption activates automatically once both of your devices have opened the app and synced an identity key.
                   </p>
                 </div>
-                {safetyModalInfo?.myFingerprint && (
+                {(safetyModalInfo?.myFingerprint || e2eeFingerprint) && (
                   <div className="flex items-center justify-between gap-2 text-[11px] font-mono pt-1">
                     <span className={t.muted}>Your key</span>
-                    <span className={t.text}>{formatFingerprintShort(safetyModalInfo.myFingerprint)}</span>
+                    <span className={t.text}>
+                      {formatFingerprintShort(safetyModalInfo?.myFingerprint || e2eeFingerprint)}
+                    </span>
                   </div>
                 )}
               </div>

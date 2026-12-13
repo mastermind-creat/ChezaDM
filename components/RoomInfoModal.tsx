@@ -5,6 +5,7 @@ import {
   Check,
   Clock,
   Copy,
+  Film,
   LogOut,
   Palette,
   Pencil,
@@ -20,11 +21,12 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { ACCENT_THEMES, CHAT_BGS, THEMES } from '../constants';
+import { ACCENT_THEMES, CHAT_BGS, THEMES, extractVideoChatBgUrl } from '../constants';
 import { getDefaultAvatarUrl } from '../utils/avatar';
 import { formatLastSeen } from '../utils/presence';
 import { triggerHaptic } from '../utils/haptics';
 import { MessageType, RoomType, TriviaData } from '../types';
+import { VideoThemePickerModal } from './VideoThemePickerModal';
 
 interface RoomInfoModalProps {
   onClose: () => void;
@@ -33,6 +35,7 @@ interface RoomInfoModalProps {
 export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
   const {
     currentUser,
+    authToken,
     currentRoom,
     onlineUsers,
     roomMembers,
@@ -78,8 +81,10 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
   const [savingBroadcast, setSavingBroadcast] = useState(false);
   const [handlingRequestId, setHandlingRequestId] = useState<string | null>(null);
   const [droppingOut, setDroppingOut] = useState(false);
+  const [showVideoThemeModal, setShowVideoThemeModal] = useState(false);
 
   const t = THEMES[theme];
+  const activeRoomVideoUrl = extractVideoChatBgUrl(currentRoom?.wallpaper);
 
   useEffect(() => {
     if (!currentRoom) return;
@@ -458,6 +463,65 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
                     </button>
                   );
                 })}
+              </div>
+
+              <div className={`mt-2.5 p-2.5 rounded-xl border ${t.border} ${t.card} flex items-center justify-between gap-2.5 flex-wrap`}>
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                  {activeRoomVideoUrl ? (
+                    <div className="w-12 h-9 rounded-lg overflow-hidden bg-black shrink-0 border border-white/10">
+                      <video
+                        key={activeRoomVideoUrl}
+                        src={activeRoomVideoUrl}
+                        autoPlay
+                        loop
+                        muted
+                        playsInline
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                  ) : (
+                    <div
+                      className="w-9 h-9 rounded-lg flex items-center justify-center text-white shrink-0"
+                      style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
+                    >
+                      <Film className="w-4 h-4" />
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <p className={`text-[11px] font-bold truncate ${t.text}`}>
+                      {activeRoomVideoUrl ? 'Video wallpaper active' : 'Video theme (max 30s)'}
+                    </p>
+                    <p className={`text-[10px] truncate ${t.muted}`}>
+                      {activeRoomVideoUrl ? 'Custom loop for this chat' : 'Set a looping clip here'}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('selection');
+                      setShowVideoThemeModal(true);
+                    }}
+                    className="min-h-[36px] px-3 rounded-lg text-[11px] font-semibold text-white flex items-center gap-1"
+                    style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
+                  >
+                    <Film className="w-3 h-3" />
+                    <span>{activeRoomVideoUrl ? 'Change' : 'Set Video'}</span>
+                  </button>
+                  {activeRoomVideoUrl && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('light');
+                        updateRoomAppearance(currentRoom.id, { wallpaper: '' });
+                      }}
+                      className={`min-h-[36px] px-2.5 rounded-lg border ${t.border} ${t.surface} text-rose-500 text-[11px] font-semibold`}
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           </div>
@@ -914,6 +978,18 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
           )}
         </div>
       </div>
+
+      <VideoThemePickerModal
+        isOpen={showVideoThemeModal}
+        onClose={() => setShowVideoThemeModal(false)}
+        onSelect={(videoThemeValue) =>
+          updateRoomAppearance(currentRoom.id, { wallpaper: videoThemeValue })
+        }
+        authToken={authToken}
+        theme={theme}
+        title="Chat Video Wallpaper"
+        subtitle={`Custom 30s looping video backdrop for ${currentRoom.name}.`}
+      />
     </div>
   );
 };

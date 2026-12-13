@@ -26,10 +26,61 @@ export const ALLOWED_CLIENT_MEDIA_MIMES = new Set([
   'application/vnd.openxmlformats-officedocument.presentationml.presentation',
 ]);
 
-export function normalizeMediaMime(raw: string): string {
+const MIME_ALIASES: Record<string, string> = {
+  'image/jpg': 'image/jpeg',
+  'image/pjpeg': 'image/jpeg',
+  'video/x-mp4': 'video/mp4',
+  'video/mpeg4': 'video/mp4',
+  'video/mp4v-es': 'video/mp4',
+  'application/mp4': 'video/mp4',
+  'video/x-m4v': 'video/mp4',
+  'video/m4v': 'video/mp4',
+  'video/x-quicktime': 'video/quicktime',
+  'video/x-webm': 'video/webm',
+  'audio/x-m4a': 'audio/mp4',
+  'audio/m4a': 'audio/mp4',
+  'audio/mp3': 'audio/mpeg',
+  'audio/x-mp3': 'audio/mpeg',
+};
+
+const EXT_TO_MIME: Record<string, string> = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  mp4: 'video/mp4',
+  m4v: 'video/mp4',
+  mov: 'video/quicktime',
+  webm: 'video/webm',
+  m4a: 'audio/mp4',
+  mp3: 'audio/mpeg',
+  ogg: 'audio/ogg',
+  wav: 'audio/wav',
+  pdf: 'application/pdf',
+  txt: 'text/plain',
+  csv: 'text/csv',
+  json: 'application/json',
+  zip: 'application/zip',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+};
+
+export function normalizeMediaMime(raw: string, fileName?: string): string {
   const base = raw.split(';')[0].trim().toLowerCase();
-  if (base === 'image/jpg') return 'image/jpeg';
-  return base;
+  const aliased = MIME_ALIASES[base] || base;
+  if ((!aliased || aliased === 'application/octet-stream') && fileName) {
+    const extMatch = fileName.trim().toLowerCase().match(/\.([a-z0-9]+)$/);
+    if (extMatch && EXT_TO_MIME[extMatch[1]]) {
+      return EXT_TO_MIME[extMatch[1]];
+    }
+  }
+  return aliased;
+}
+
+export function inferFileMime(file: Pick<File, 'type' | 'name'>): string {
+  return normalizeMediaMime(file.type || '', file.name || '');
 }
 
 export function formatFileSize(bytes: number): string {
@@ -182,12 +233,15 @@ export async function uploadMediaFile(options: UploadMediaOptions): Promise<Medi
   const { authToken, kind, encryptForE2ee, onProgress, signal } = options;
   let candidate = options.file;
 
-  const initialMime = normalizeMediaMime(candidate.type || 'application/octet-stream');
+  const initialMime = normalizeMediaMime(candidate.type || 'application/octet-stream', candidate.name);
   if (initialMime.startsWith('image/') && initialMime !== 'image/gif') {
     candidate = await compressImageFile(candidate);
   }
 
-  const finalMime = normalizeMediaMime(candidate.type || initialMime || 'application/octet-stream');
+  const finalMime = normalizeMediaMime(
+    candidate.type || initialMime || 'application/octet-stream',
+    candidate.name
+  );
   if (!ALLOWED_CLIENT_MEDIA_MIMES.has(finalMime)) {
     throw new Error('This file type is not supported.');
   }
@@ -206,6 +260,7 @@ export async function uploadMediaFile(options: UploadMediaOptions): Promise<Medi
     if (signal?.aborted) {
       throw new DOMException('Upload cancelled', 'AbortError');
     }
+    onProgress?.(8);
     const localUploaded = await uploadLocalBlob({
       blob: encryptedPkg.encryptedFile,
       mimeType: 'application/octet-stream',
@@ -218,7 +273,7 @@ export async function uploadMediaFile(options: UploadMediaOptions): Promise<Medi
     return {
       name: encryptedPkg.originalName,
       size: encryptedPkg.originalSize,
-      mimeType: encryptedPkg.originalMimeType,
+      mimeType: encryptedPkg.originalMimeType || finalMime,
       url: String(localUploaded.url),
       publicId: localUploaded.id ? String(localUploaded.id) : undefined,
       resourceType: kind,
@@ -344,12 +399,15 @@ export async function uploadViewOnceMediaFile(
 ): Promise<MediaFileData> {
   const { authToken, onProgress, signal, roomId } = options;
   let candidate = options.file;
-  const initialMime = normalizeMediaMime(candidate.type || 'application/octet-stream');
+  const initialMime = normalizeMediaMime(candidate.type || 'application/octet-stream', candidate.name);
   if (initialMime.startsWith('image/') && initialMime !== 'image/gif') {
     candidate = await compressImageFile(candidate);
   }
 
-  const mimeType = normalizeMediaMime(candidate.type || initialMime || 'application/octet-stream');
+  const mimeType = normalizeMediaMime(
+    candidate.type || initialMime || 'application/octet-stream',
+    candidate.name
+  );
   if (
     !ALLOWED_CLIENT_MEDIA_MIMES.has(mimeType) ||
     (!mimeType.startsWith('image/') && !mimeType.startsWith('video/') && !mimeType.startsWith('audio/'))

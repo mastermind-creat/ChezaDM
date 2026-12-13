@@ -107,6 +107,21 @@ export interface StarredMessageItem {
   e2eeError?: boolean;
 }
 
+export interface MutualGroupSummary {
+  id: string;
+  name: string;
+  memberCount: number;
+  isBroadcast?: boolean;
+  expiresAt?: number;
+}
+
+export interface EligibleAddGroupSummary {
+  id: string;
+  name: string;
+  memberCount: number;
+  alreadyMember: boolean;
+}
+
 export interface ChatUserProfile {
   id: string;
   name: string;
@@ -118,8 +133,17 @@ export interface ChatUserProfile {
   isAnonymous: boolean;
   isOnline?: boolean;
   lastSeen?: number;
+  createdAt?: number;
   e2eePublicKey?: string;
   e2eeKeyFingerprint?: string;
+  isBlockedByMe?: boolean;
+  hasBlockedMe?: boolean;
+  isCloseFriend?: boolean;
+  directRoomId?: string;
+  directRoomMuted?: boolean;
+  directRoomPinned?: boolean;
+  mutualGroups?: MutualGroupSummary[];
+  eligibleAddGroups?: EligibleAddGroupSummary[];
 }
 
 export interface RoomReadReceipt {

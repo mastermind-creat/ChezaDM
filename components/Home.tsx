@@ -58,6 +58,7 @@ import { ChatListRow } from './ChatListRow';
 import { ChatPeekOverlay } from './ChatPeekOverlay';
 import { TipModal, TipTarget } from './TipModal';
 import { MomentsBar } from './MomentsBar';
+import { ChatProfileModal } from './ChatProfileModal';
 import { getDefaultAvatarUrl, resolveAvatarUrl } from '../utils/avatar';
 import { formatLastSeen } from '../utils/presence';
 import { triggerHaptic } from '../utils/haptics';
@@ -237,8 +238,10 @@ export const Home: React.FC = () => {
 
   const [avatarUrl, setAvatarUrl] = useState(() => getDefaultAvatar('guest'));
   const [customAvatar, setCustomAvatar] = useState(false);
+  const [selectedHomeProfileId, setSelectedHomeProfileId] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
   const fileInputRef = useRef<HTMLInputElement>(null);
+  useBackHandler(Boolean(selectedHomeProfileId), () => setSelectedHomeProfileId(null));
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowTick(Date.now()), 15_000);
@@ -2589,58 +2592,67 @@ export const Home: React.FC = () => {
 
                                 return (
                                   <div key={person.id} className="p-3 sm:p-4 flex items-center gap-3">
-                                    <div className="relative shrink-0">
-                                      <img
-                                        src={
-                                          person.avatarUrl ||
-                                          getDefaultAvatar(person.username || person.name)
-                                        }
-                                        width={44}
-                                        height={44}
-                                        alt=""
-                                        className="w-11 h-11 rounded-full object-cover"
-                                      />
-                                      {person.isOnline && (
-                                        <span
-                                          title="Online"
-                                          className={`absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 ring-2 ${
-                                            theme === 'amoled'
-                                              ? 'ring-black'
-                                              : t.isDark
-                                                ? 'ring-[#0B111E]'
-                                                : 'ring-white'
-                                          }`}
-                                        />
-                                      )}
-                                    </div>
-
-                                    <div className="flex-1 min-w-0">
-                                      <div className="flex items-baseline gap-1.5 min-w-0">
-                                        <p className={`text-sm font-semibold truncate ${t.text}`}>
-                                          {person.name}
-                                        </p>
-                                        <span className="text-xs font-medium text-[var(--cheza-accent,#007BFF)] truncate shrink-0">
-                                          @{person.username}
-                                        </span>
-                                      </div>
-                                      <p className={`text-xs truncate mt-0.5 ${t.muted} tabular-nums`}>
-                                        <span
-                                          className={
-                                            person.isOnline ? 'text-emerald-500 font-medium' : undefined
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        triggerHaptic('light');
+                                        setSelectedHomeProfileId(person.id);
+                                      }}
+                                      className="flex-1 min-w-0 flex items-center gap-3 text-left rounded-xl hover:opacity-90 focus:outline-none"
+                                    >
+                                      <div className="relative shrink-0">
+                                        <img
+                                          src={
+                                            person.avatarUrl ||
+                                            getDefaultAvatar(person.username || person.name)
                                           }
-                                        >
-                                          {person.isOnline
-                                            ? 'Online'
-                                            : formatLastSeen(person.lastSeen, nowTick)}
-                                        </span>
-                                        {metaParts.length > 0 && ` · ${metaParts.join(' · ')}`}
-                                      </p>
-                                      {person.bio && (
-                                        <p className={`text-xs truncate mt-0.5 ${t.muted} opacity-85`}>
-                                          {person.bio}
+                                          width={44}
+                                          height={44}
+                                          alt=""
+                                          className="w-11 h-11 rounded-full object-cover"
+                                        />
+                                        {person.isOnline && (
+                                          <span
+                                            title="Online"
+                                            className={`absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 ring-2 ${
+                                              theme === 'amoled'
+                                                ? 'ring-black'
+                                                : t.isDark
+                                                  ? 'ring-[#0B111E]'
+                                                  : 'ring-white'
+                                            }`}
+                                          />
+                                        )}
+                                      </div>
+
+                                      <div className="flex-1 min-w-0">
+                                        <div className="flex items-baseline gap-1.5 min-w-0">
+                                          <p className={`text-sm font-semibold truncate ${t.text}`}>
+                                            {person.name}
+                                          </p>
+                                          <span className="text-xs font-medium text-[var(--cheza-accent,#007BFF)] truncate shrink-0">
+                                            @{person.username}
+                                          </span>
+                                        </div>
+                                        <p className={`text-xs truncate mt-0.5 ${t.muted} tabular-nums`}>
+                                          <span
+                                            className={
+                                              person.isOnline ? 'text-emerald-500 font-medium' : undefined
+                                            }
+                                          >
+                                            {person.isOnline
+                                              ? 'Online'
+                                              : formatLastSeen(person.lastSeen, nowTick)}
+                                          </span>
+                                          {metaParts.length > 0 && ` · ${metaParts.join(' · ')}`}
                                         </p>
-                                      )}
-                                    </div>
+                                        {person.bio && (
+                                          <p className={`text-xs truncate mt-0.5 ${t.muted} opacity-85`}>
+                                            {person.bio}
+                                          </p>
+                                        )}
+                                      </div>
+                                    </button>
 
                                     <div className="flex items-center gap-1.5 shrink-0">
                                       {person.relationship === 'FRIEND' ? (
@@ -2837,38 +2849,47 @@ export const Home: React.FC = () => {
                           >
                             {friends.map((friend) => (
                               <div key={friend.id} className="p-3 sm:p-4 flex items-center gap-3">
-                                <div className="relative shrink-0">
-                                  <img
-                                    src={friend.avatarUrl || getDefaultAvatar(friend.username || friend.name)}
-                                    width={40}
-                                    height={40}
-                                    alt=""
-                                    className="w-10 h-10 rounded-full object-cover"
-                                  />
-                                  {friend.isOnline && (
-                                    <span
-                                      title="Online"
-                                      className={`absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 ring-2 ${
-                                        theme === 'amoled' ? 'ring-black' : t.isDark ? 'ring-[#0B111E]' : 'ring-white'
-                                      }`}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    triggerHaptic('light');
+                                    setSelectedHomeProfileId(friend.id);
+                                  }}
+                                  className="flex-1 min-w-0 flex items-center gap-3 text-left rounded-xl hover:opacity-90 focus:outline-none"
+                                >
+                                  <div className="relative shrink-0">
+                                    <img
+                                      src={friend.avatarUrl || getDefaultAvatar(friend.username || friend.name)}
+                                      width={40}
+                                      height={40}
+                                      alt=""
+                                      className="w-10 h-10 rounded-full object-cover"
                                     />
-                                  )}
-                                </div>
-                                <div className="flex-1 min-w-0">
-                                  <p className={`text-sm font-semibold truncate ${t.text}`}>{friend.name}</p>
-                                  <p className={`text-xs truncate ${t.muted} flex items-center gap-1.5 tabular-nums`}>
-                                    <span className={friend.isOnline ? 'text-emerald-500 font-medium' : undefined}>
-                                      {friend.isOnline
-                                        ? 'Online'
-                                        : formatLastSeen(friend.lastSeen, nowTick)}
-                                    </span>
-                                    <span aria-hidden="true">·</span>
-                                    <span className="truncate">
-                                      @{friend.username}
-                                      {friend.vibe ? ` · ${friend.vibe}` : ''}
-                                    </span>
-                                  </p>
-                                </div>
+                                    {friend.isOnline && (
+                                      <span
+                                        title="Online"
+                                        className={`absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 ring-2 ${
+                                          theme === 'amoled' ? 'ring-black' : t.isDark ? 'ring-[#0B111E]' : 'ring-white'
+                                        }`}
+                                      />
+                                    )}
+                                  </div>
+                                  <div className="flex-1 min-w-0">
+                                    <p className={`text-sm font-semibold truncate ${t.text}`}>{friend.name}</p>
+                                    <p className={`text-xs truncate ${t.muted} flex items-center gap-1.5 tabular-nums`}>
+                                      <span className={friend.isOnline ? 'text-emerald-500 font-medium' : undefined}>
+                                        {friend.isOnline
+                                          ? 'Online'
+                                          : formatLastSeen(friend.lastSeen, nowTick)}
+                                      </span>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="truncate">
+                                        @{friend.username}
+                                        {friend.vibe ? ` · ${friend.vibe}` : ''}
+                                      </span>
+                                    </p>
+                                  </div>
+                                </button>
                                 {confirmRemoveFriendId === friend.id ? (
                                   <div className="flex items-center gap-1.5 shrink-0">
                                     <button
@@ -3662,6 +3683,13 @@ export const Home: React.FC = () => {
           />
         )}
       </AnimatePresence>
+
+      {selectedHomeProfileId && (
+        <ChatProfileModal
+          userId={selectedHomeProfileId}
+          onClose={() => setSelectedHomeProfileId(null)}
+        />
+      )}
 
       {/* Starred Messages Drawer / Modal */}
       <AnimatePresence>

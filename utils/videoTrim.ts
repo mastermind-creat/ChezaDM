@@ -5,6 +5,7 @@ export interface VideoMetadataInfo {
   durationSec: number;
   width: number;
   height: number;
+  playableInBrowser: boolean;
 }
 
 export const MOMENT_BG_PRESETS = [
@@ -28,35 +29,290 @@ export function formatClipTimestamp(seconds: number): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
-export function probeVideoMetadata(file: File): Promise<VideoMetadataInfo> {
+function readAscii(view: DataView, offset: number, len: number): string {
+  let out = '';
+  for (let i = 0; i < len && offset + i < view.byteLength; i += 1) {
+    out += String.fromCharCode(view.getUint8(offset + i));
+  }
+  return out;
+}
+
+function parseIsoBmffBoxes(
+  view: DataView,
+  start: number,
+  end: number,
+  depth: number,
+  acc: { hasFtyp: boolean; durationSec: number; width: number; height: number }
+) {
+  if (depth > 4) return;
+  let offset = start;
+  while (offset + 8 <= end) {
+    const size32 = view.getUint32(offset, false);
+    const type = readAscii(view, offset + 4, 4);
+    let boxSize = size32;
+    let headerSize = 8;
+    if (size32 === 1 && offset + 16 <= end) {
+      const high = view.getUint32(offset + 8, false);
+      const low = view.getUint32(offset + 12, false);
+      boxSize = high * 0x100000000 + low;
+      headerSize = 16;
+    } else if (size32 === 0) {
+      boxSize = end - offset;
+    }
+    if (!Number.isFinite(boxSize) || boxSize < headerSize) break;
+    const boxEnd = Math.min(end, offset + boxSize);
+    const bodyStart = offset + headerSize;
+
+    if (type === 'ftyp') {
+      acc.hasFtyp = true;
+    } else if (type === 'mvhd' && bodyStart + 24 <= boxEnd) {
+      const version = view.getUint8(bodyStart);
+      if (version === 0 && bodyStart + 20 <= boxEnd) {
+        const timescale = view.getUint32(bodyStart + 12, false);
+        const duration = view.getUint32(bodyStart + 16, false);
+        if (timescale > 0 && duration > 0) {
+          acc.durationSec = duration / timescale;
+        }
+      } else if (version === 1 && bodyStart + 32 <= boxEnd) {
+        const timescale = view.getUint32(bodyStart + 20, false);
+        const hi = view.getUint32(bodyStart + 24, false);
+        const lo = view.getUint32(bodyStart + 28, false);
+        const duration = hi * 0x100000000 + lo;
+        if (timescale > 0 && duration > 0) {
+          acc.durationSec = duration / timescale;
+        }
+      }
+    } else if (type === 'tkhd' && bodyStart + 84 <= boxEnd) {
+      const version = view.getUint8(bodyStart);
+      const wOff = version === 1 ? bodyStart + 88 : bodyStart + 76;
+      const hOff = version === 1 ? bodyStart + 92 : bodyStart + 80;
+      if (hOff + 4 <= boxEnd) {
+        const w = view.getUint32(wOff, false) >>> 16;
+        const h = view.getUint32(hOff, false) >>> 16;
+        if (w > 0 && h > 0 && w * h >= acc.width * acc.height) {
+          acc.width = w;
+          acc.height = h;
+        }
+      }
+    } else if (type === 'moov' || type === 'trak') {
+      parseIsoBmffBoxes(view, bodyStart, boxEnd, depth + 1, acc);
+    }
+
+    if (boxEnd <= offset) break;
+    offset = boxEnd;
+  }
+}
+
+function scanChunkForMoovAtoms(
+  view: DataView,
+  acc: { hasFtyp: boolean; durationSec: number; width: number; height: number }
+) {
+  const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+  for (let i = 4; i + 4 <= bytes.length; i += 1) {
+    // 'mvhd' = 0x6d 0x76 0x68 0x64
+    if (
+      bytes[i] === 0x6d &&
+      bytes[i + 1] === 0x76 &&
+      bytes[i + 2] === 0x68 &&
+      bytes[i + 3] === 0x64
+    ) {
+      const boxStart = i - 4;
+      const boxSize = view.getUint32(boxStart, false);
+      if (boxSize >= 32 && boxStart + boxSize <= bytes.length) {
+        parseIsoBmffBoxes(view, boxStart, boxStart + boxSize, 1, acc);
+      }
+    }
+    // 'tkhd' = 0x74 0x6b 0x68 0x64
+    if (
+      bytes[i] === 0x74 &&
+      bytes[i + 1] === 0x6b &&
+      bytes[i + 2] === 0x68 &&
+      bytes[i + 3] === 0x64
+    ) {
+      const boxStart = i - 4;
+      const boxSize = view.getUint32(boxStart, false);
+      if (boxSize >= 92 && boxStart + boxSize <= bytes.length) {
+        parseIsoBmffBoxes(view, boxStart, boxStart + boxSize, 1, acc);
+      }
+    }
+  }
+}
+
+async function inspectVideoContainer(
+  file: File
+): Promise<{ valid: boolean; durationSec: number; width: number; height: number }> {
+  const acc = { hasFtyp: false, durationSec: 0, width: 0, height: 0 };
+  if (!file || file.size < 12) {
+    return { valid: false, durationSec: 0, width: 0, height: 0 };
+  }
+
+  try {
+    const readFull = file.size <= 16 * 1024 * 1024;
+    const headBuf = await (readFull ? file : file.slice(0, 2 * 1024 * 1024)).arrayBuffer();
+    const headView = new DataView(headBuf);
+
+    // WebM / Matroska EBML header (1A 45 DF A3)
+    if (
+      headView.byteLength >= 4 &&
+      headView.getUint8(0) === 0x1a &&
+      headView.getUint8(1) === 0x45 &&
+      headView.getUint8(2) === 0xdf &&
+      headView.getUint8(3) === 0xa3
+    ) {
+      return { valid: true, durationSec: 0, width: 0, height: 0 };
+    }
+
+    const firstAtom = readAscii(headView, 4, 4);
+    const isoTopLevelAtoms = new Set(['ftyp', 'moov', 'mdat', 'free', 'wide', 'skip', 'pnot', 'uuid']);
+    if (isoTopLevelAtoms.has(firstAtom)) {
+      acc.hasFtyp = true;
+    }
+
+    if (readFull) {
+      parseIsoBmffBoxes(headView, 0, headView.byteLength, 0, acc);
+      if (acc.durationSec <= 0) {
+        scanChunkForMoovAtoms(headView, acc);
+      }
+    } else {
+      parseIsoBmffBoxes(headView, 0, headView.byteLength, 0, acc);
+      if (acc.durationSec <= 0) {
+        scanChunkForMoovAtoms(headView, acc);
+      }
+      if (acc.durationSec <= 0 && file.size > 2 * 1024 * 1024) {
+        const tailStart = Math.max(0, file.size - 2 * 1024 * 1024);
+        const tailBuf = await file.slice(tailStart, file.size).arrayBuffer();
+        scanChunkForMoovAtoms(new DataView(tailBuf), acc);
+      }
+    }
+
+    const ext = file.name.trim().toLowerCase();
+    const looksLikeIsoBmff =
+      acc.hasFtyp ||
+      acc.durationSec > 0 ||
+      ((ext.endsWith('.mp4') || ext.endsWith('.m4v') || ext.endsWith('.mov')) &&
+        isoTopLevelAtoms.has(firstAtom));
+
+    return {
+      valid: looksLikeIsoBmff,
+      durationSec: acc.durationSec,
+      width: acc.width,
+      height: acc.height,
+    };
+  } catch {
+    return { valid: false, durationSec: 0, width: 0, height: 0 };
+  }
+}
+
+function inferVideoMimeFromFile(file: File): string {
+  const raw = (file.type || '').split(';')[0].trim().toLowerCase();
+  if (raw === 'video/mp4' || raw === 'video/webm' || raw === 'video/quicktime') return raw;
+  if (raw === 'video/x-mp4' || raw === 'video/mpeg4' || raw === 'application/mp4' || raw === 'video/x-m4v') {
+    return 'video/mp4';
+  }
+  const lower = file.name.trim().toLowerCase();
+  if (lower.endsWith('.webm')) return 'video/webm';
+  if (lower.endsWith('.mov')) return 'video/quicktime';
+  return 'video/mp4';
+}
+
+function probeViaVideoElement(blob: Blob): Promise<{ durationSec: number; width: number; height: number }> {
   return new Promise((resolve, reject) => {
-    const objectUrl = URL.createObjectURL(file);
+    const objectUrl = URL.createObjectURL(blob);
     const video = document.createElement('video');
     video.preload = 'metadata';
     video.playsInline = true;
     video.muted = true;
 
+    let settled = false;
+    const timeoutId = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error('Timed out reading video metadata.'));
+    }, 4500);
+
     const cleanup = () => {
+      window.clearTimeout(timeoutId);
       video.onloadedmetadata = null;
+      video.oncanplay = null;
       video.onerror = null;
+      video.removeAttribute('src');
+      try {
+        video.load();
+      } catch {
+        // ignore
+      }
       URL.revokeObjectURL(objectUrl);
     };
 
-    video.onloadedmetadata = () => {
+    const resolveReady = () => {
+      if (settled) return;
       const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
-      const width = video.videoWidth || 720;
-      const height = video.videoHeight || 1280;
+      const width = video.videoWidth || 0;
+      const height = video.videoHeight || 0;
+      if (duration <= 0 && width <= 0) return;
+      settled = true;
       cleanup();
       resolve({ durationSec: duration, width, height });
     };
 
+    video.onloadedmetadata = resolveReady;
+    video.oncanplay = resolveReady;
+
     video.onerror = () => {
+      if (settled) return;
+      settled = true;
       cleanup();
-      reject(new Error('Could not read the selected video file.'));
+      reject(new Error('Browser video element could not decode file.'));
     };
 
     video.src = objectUrl;
+    try {
+      video.load();
+    } catch {
+      // ignore
+    }
   });
+}
+
+export async function probeVideoMetadata(file: File): Promise<VideoMetadataInfo> {
+  const containerPromise = inspectVideoContainer(file);
+
+  let elementResult: { durationSec: number; width: number; height: number } | null = null;
+  try {
+    elementResult = await probeViaVideoElement(file);
+  } catch {
+    const inferredMime = inferVideoMimeFromFile(file);
+    if (file.type !== inferredMime) {
+      try {
+        elementResult = await probeViaVideoElement(new Blob([file], { type: inferredMime }));
+      } catch {
+        elementResult = null;
+      }
+    }
+  }
+
+  const containerInfo = await containerPromise;
+
+  if (elementResult) {
+    return {
+      durationSec: elementResult.durationSec > 0 ? elementResult.durationSec : containerInfo.durationSec,
+      width: elementResult.width || containerInfo.width || 720,
+      height: elementResult.height || containerInfo.height || 1280,
+      playableInBrowser: true,
+    };
+  }
+
+  if (containerInfo.valid) {
+    return {
+      durationSec: containerInfo.durationSec,
+      width: containerInfo.width || 720,
+      height: containerInfo.height || 1280,
+      playableInBrowser: false,
+    };
+  }
+
+  throw new Error('Could not read the selected video file.');
 }
 
 function pickSupportedRecorderMime(): string {
@@ -130,7 +386,11 @@ export async function trimVideoClip(options: {
       const onErr = () => {
         video.removeEventListener('loadedmetadata', onLoaded);
         video.removeEventListener('error', onErr);
-        reject(new Error('Could not load video for trimming.'));
+        reject(
+          new Error(
+            'This MP4 codec cannot be trimmed in your browser. Choose a clip under 30 seconds and 10 MB, or convert to H.264 MP4.'
+          )
+        );
       };
       video.addEventListener('loadedmetadata', onLoaded);
       video.addEventListener('error', onErr);

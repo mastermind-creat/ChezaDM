@@ -11,6 +11,7 @@ import type {
   ChatUserProfile,
   CommunityUser,
   DuelData,
+  EligibleAddGroupSummary,
   FriendRelationshipStatus,
   IcebreakerData,
   LinkPreviewData,
@@ -21,6 +22,7 @@ import type {
   Moment,
   MomentAudience,
   MomentViewer,
+  MutualGroupSummary,
   FriendRequestSummary,
   FriendSummary,
   PollData,
@@ -61,7 +63,8 @@ export type FriendRequestCreationStatus =
   | 'ANONYMOUS'
   | 'ALREADY_FRIENDS'
   | 'ALREADY_PENDING'
-  | 'INCOMING_REQUEST';
+  | 'INCOMING_REQUEST'
+  | 'BLOCKED';
 
 interface SqlExecutor {
   get<T = any>(sql: string, params?: unknown[]): Promise<T | undefined>;
@@ -284,6 +287,16 @@ export async function initDb(): Promise<void> {
           FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         );
 
+        CREATE TABLE IF NOT EXISTS chat_theme_videos (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          media_content BYTEA NOT NULL,
+          media_mime TEXT NOT NULL,
+          duration_sec INTEGER NOT NULL,
+          created_at BIGINT NOT NULL,
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
         CREATE TABLE IF NOT EXISTS rooms (
           id TEXT PRIMARY KEY,
           name TEXT NOT NULL,
@@ -489,6 +502,27 @@ export async function initDb(): Promise<void> {
           FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE
         );
 
+        CREATE TABLE IF NOT EXISTS blocked_users (
+          blocker_id TEXT NOT NULL,
+          blocked_id TEXT NOT NULL,
+          created_at BIGINT NOT NULL,
+          PRIMARY KEY (blocker_id, blocked_id),
+          FOREIGN KEY (blocker_id) REFERENCES users(id) ON DELETE CASCADE,
+          FOREIGN KEY (blocked_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS user_reports (
+          id TEXT PRIMARY KEY,
+          reporter_id TEXT NOT NULL,
+          reported_id TEXT NOT NULL,
+          room_id TEXT,
+          reason TEXT NOT NULL,
+          details TEXT NOT NULL DEFAULT '',
+          created_at BIGINT NOT NULL,
+          FOREIGN KEY (reporter_id) REFERENCES users(id) ON DELETE CASCADE,
+          FOREIGN KEY (reported_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
         ALTER TABLE users ADD COLUMN IF NOT EXISTS vibe TEXT NOT NULL DEFAULT '';
         ALTER TABLE users ADD COLUMN IF NOT EXISTS username TEXT;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS username_lower TEXT;
@@ -524,6 +558,7 @@ export async function initDb(): Promise<void> {
         ALTER TABLE moments ADD COLUMN IF NOT EXISTS reposted_from_user_id TEXT;
         ALTER TABLE moments ADD COLUMN IF NOT EXISTS reposted_from_name TEXT;
         ALTER TABLE moments ADD COLUMN IF NOT EXISTS reposted_from_username TEXT;
+        ALTER TABLE user_room_prefs ADD COLUMN IF NOT EXISTS cleared_at BIGINT NOT NULL DEFAULT 0;
 
         CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users(username_lower);
         CREATE INDEX IF NOT EXISTS idx_friendships_user_a ON friendships(user_a_id, status);
@@ -551,6 +586,9 @@ export async function initDb(): Promise<void> {
         CREATE INDEX IF NOT EXISTS idx_call_logs_room_time ON call_logs(room_id, started_at);
         CREATE INDEX IF NOT EXISTS idx_call_log_participants_user ON call_log_participants(user_id, seen);
         CREATE INDEX IF NOT EXISTS idx_starred_messages_user ON starred_messages(user_id, starred_at);
+        CREATE INDEX IF NOT EXISTS idx_chat_theme_videos_user ON chat_theme_videos(user_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_blocked_users_blocked ON blocked_users(blocked_id);
+        CREATE INDEX IF NOT EXISTS idx_user_reports_reported ON user_reports(reported_id, created_at);
       `);
           console.info(
             `PostgreSQL startup schema initialized in ${Date.now() - schemaStartedAt}ms (attempt ${attempt + 1}).`
@@ -703,6 +741,16 @@ export async function initDb(): Promise<void> {
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
       );
 
+      CREATE TABLE IF NOT EXISTS chat_theme_videos (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        media_content BLOB NOT NULL,
+        media_mime TEXT NOT NULL,
+        duration_sec INTEGER NOT NULL,
+        created_at BIGINT NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+
       CREATE TABLE IF NOT EXISTS rooms (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -739,6 +787,7 @@ export async function initDb(): Promise<void> {
         is_muted INTEGER NOT NULL DEFAULT 0,
         accent_color TEXT NOT NULL DEFAULT '',
         wallpaper TEXT NOT NULL DEFAULT '',
+        cleared_at BIGINT NOT NULL DEFAULT 0,
         updated_at BIGINT NOT NULL,
         PRIMARY KEY (user_id, room_id),
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
@@ -908,6 +957,27 @@ export async function initDb(): Promise<void> {
         FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE
       );
 
+      CREATE TABLE IF NOT EXISTS blocked_users (
+        blocker_id TEXT NOT NULL,
+        blocked_id TEXT NOT NULL,
+        created_at BIGINT NOT NULL,
+        PRIMARY KEY (blocker_id, blocked_id),
+        FOREIGN KEY (blocker_id) REFERENCES users(id) ON DELETE CASCADE,
+        FOREIGN KEY (blocked_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS user_reports (
+        id TEXT PRIMARY KEY,
+        reporter_id TEXT NOT NULL,
+        reported_id TEXT NOT NULL,
+        room_id TEXT,
+        reason TEXT NOT NULL,
+        details TEXT NOT NULL DEFAULT '',
+        created_at BIGINT NOT NULL,
+        FOREIGN KEY (reporter_id) REFERENCES users(id) ON DELETE CASCADE,
+        FOREIGN KEY (reported_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+
       CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id);
       CREATE INDEX IF NOT EXISTS idx_friendships_user_a ON friendships(user_a_id, status);
       CREATE INDEX IF NOT EXISTS idx_friendships_user_b ON friendships(user_b_id, status);
@@ -930,6 +1000,9 @@ export async function initDb(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_call_logs_room_time ON call_logs(room_id, started_at);
       CREATE INDEX IF NOT EXISTS idx_call_log_participants_user ON call_log_participants(user_id, seen);
       CREATE INDEX IF NOT EXISTS idx_starred_messages_user ON starred_messages(user_id, starred_at);
+      CREATE INDEX IF NOT EXISTS idx_chat_theme_videos_user ON chat_theme_videos(user_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_blocked_users_blocked ON blocked_users(blocked_id);
+      CREATE INDEX IF NOT EXISTS idx_user_reports_reported ON user_reports(reported_id, created_at);
     `);
 
     const userCols = sqliteDb.prepare("PRAGMA table_info('users')").all() as Array<{ name: string }>;
@@ -1048,6 +1121,11 @@ export async function initDb(): Promise<void> {
     }
     if (!momentCols.some((c) => c.name === 'reposted_from_username')) {
       sqliteDb.exec('ALTER TABLE moments ADD COLUMN reposted_from_username TEXT');
+    }
+
+    const prefCols = sqliteDb.prepare("PRAGMA table_info('user_room_prefs')").all() as Array<{ name: string }>;
+    if (!prefCols.some((c) => c.name === 'cleared_at')) {
+      sqliteDb.exec('ALTER TABLE user_room_prefs ADD COLUMN cleared_at BIGINT NOT NULL DEFAULT 0');
     }
   })();
   return initPromise;
@@ -1779,10 +1857,12 @@ export async function updateUserProfile(
       ? updates.theme
       : existing.theme;
 
+  const sanitizedChatBg = sanitizePrefWallpaper(updates.chatBg);
   const nextChatBg =
-    typeof updates.chatBg === 'string' &&
-    (updates.chatBg === '' || updates.chatBg.startsWith('https://') || updates.chatBg.startsWith('pattern:'))
-      ? updates.chatBg
+    typeof sanitizedChatBg === 'string'
+      ? sanitizedChatBg === 'none'
+        ? ''
+        : sanitizedChatBg
       : existing.chat_bg;
 
   const nextWaEnabled =
@@ -2251,6 +2331,110 @@ export async function getMomentMedia(
   };
 }
 
+export const ALLOWED_CHAT_THEME_VIDEO_MIMES = new Set([
+  'video/mp4',
+  'video/webm',
+  'video/quicktime',
+]);
+
+export const MAX_CHAT_THEME_VIDEO_SECONDS = 30;
+
+export async function createChatThemeVideo(params: {
+  userId: string;
+  content: Buffer;
+  mimeType: string;
+  durationSec: number;
+}): Promise<{ id: string; mimeType: string; durationSec: number; createdAt: number } | null> {
+  await initDb();
+  const safeDuration = Math.round(Number(params.durationSec));
+  if (
+    !params.userId ||
+    !Buffer.isBuffer(params.content) ||
+    params.content.length === 0 ||
+    params.content.length > 10 * 1024 * 1024 ||
+    !ALLOWED_CHAT_THEME_VIDEO_MIMES.has(params.mimeType) ||
+    !Number.isFinite(safeDuration) ||
+    safeDuration < 1 ||
+    safeDuration > MAX_CHAT_THEME_VIDEO_SECONDS
+  ) {
+    return null;
+  }
+
+  const id = crypto.randomUUID();
+  const now = Date.now();
+  return withTransaction(async (exec) => {
+    const user = await exec.get<{ id: string }>('SELECT id FROM users WHERE id = ?', [params.userId]);
+    if (!user) return null;
+
+    await exec.run(
+      `INSERT INTO chat_theme_videos (id, user_id, media_content, media_mime, duration_sec, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [id, params.userId, params.content, params.mimeType, safeDuration, now]
+    );
+
+    // Keep storage tidy: retain the 4 newest theme videos per user plus any still actively referenced
+    const rows = await exec.all<{ id: string }>(
+      `SELECT id FROM chat_theme_videos
+       WHERE user_id = ?
+       ORDER BY created_at DESC`,
+      [params.userId]
+    );
+    if (rows.length > 4) {
+      const staleCandidates = rows.slice(4);
+      const userBgRow = await exec.get<{ chat_bg: string }>(
+        'SELECT chat_bg FROM users WHERE id = ?',
+        [params.userId]
+      );
+      const prefRows = await exec.all<{ wallpaper: string }>(
+        `SELECT wallpaper FROM user_room_prefs WHERE user_id = ? AND wallpaper LIKE 'video:%'`,
+        [params.userId]
+      );
+      const activeRefs = [
+        String(userBgRow?.chat_bg || ''),
+        ...prefRows.map((p) => String(p.wallpaper || '')),
+      ];
+      for (const candidate of staleCandidates) {
+        const isReferenced = activeRefs.some((ref) => ref.includes(candidate.id));
+        if (!isReferenced) {
+          await exec.run('DELETE FROM chat_theme_videos WHERE id = ?', [candidate.id]);
+        }
+      }
+    }
+
+    return {
+      id,
+      mimeType: params.mimeType,
+      durationSec: safeDuration,
+      createdAt: now,
+    };
+  });
+}
+
+export async function getChatThemeVideo(
+  id: string
+): Promise<{ content: Buffer; mimeType: string; durationSec: number } | null> {
+  await initDb();
+  const cleanId = String(id || '').trim();
+  if (!/^[a-f0-9-]{8,64}$/i.test(cleanId)) return null;
+  const exec = getDefaultExecutor();
+  const row = await exec.get<{
+    media_content: Buffer;
+    media_mime: string;
+    duration_sec: number;
+  }>(
+    'SELECT media_content, media_mime, duration_sec FROM chat_theme_videos WHERE id = ?',
+    [cleanId]
+  );
+  if (!row) return null;
+  return {
+    content: Buffer.isBuffer(row.media_content)
+      ? row.media_content
+      : Buffer.from(row.media_content),
+    mimeType: row.media_mime,
+    durationSec: Number(row.duration_sec || 0),
+  };
+}
+
 export async function toggleMomentReaction(
   momentId: string,
   userId: string,
@@ -2506,6 +2690,14 @@ export async function sendFriendRequest(
     if (target.id === userId) return { status: 'SELF' };
     if (Boolean(target.is_anonymous)) return { status: 'ANONYMOUS' };
 
+    const blockRow = await exec.get<{ blocker_id: string }>(
+      `SELECT blocker_id FROM blocked_users
+       WHERE (blocker_id = ? AND blocked_id = ?) OR (blocker_id = ? AND blocked_id = ?)
+       LIMIT 1`,
+      [userId, target.id, target.id, userId]
+    );
+    if (blockRow) return { status: 'BLOCKED', targetId: target.id };
+
     const [userA, userB] = [userId, target.id].sort();
     const existing = await exec.get<{ requested_by: string; status: string }>(
       'SELECT requested_by, status FROM friendships WHERE user_a_id = ? AND user_b_id = ?',
@@ -2634,13 +2826,19 @@ export async function getOrCreateFriendRoom(
     );
     if (!roomRow) throw new Error('Could not load the friend chat.');
 
+    const clearedRow = await exec.get<{ cleared_at: number | string }>(
+      'SELECT cleared_at FROM user_room_prefs WHERE user_id = ? AND room_id = ?',
+      [userId, directRoom.id]
+    );
+    const clearedAt = Number(clearedRow?.cleared_at || 0);
+
     const messageRows = await exec.all(
       `SELECT m.*, COALESCE(NULLIF(m.sender_username, ''), u.username, '') AS resolved_sender_username
        FROM messages m
        LEFT JOIN users u ON u.id = m.sender_id
-       WHERE m.room_id = ? AND (m.expires_at IS NULL OR m.expires_at > ?)
+       WHERE m.room_id = ? AND m.timestamp > ? AND (m.expires_at IS NULL OR m.expires_at > ?)
        ORDER BY m.timestamp ASC LIMIT 250`,
-      [directRoom.id, now]
+      [directRoom.id, clearedAt, now]
     );
     const resourceRows = await exec.all(
       'SELECT * FROM room_resources WHERE room_id = ? ORDER BY created_at DESC LIMIT 100',
@@ -3114,6 +3312,7 @@ export async function getRoomWithMessages(
               up.is_muted AS pref_is_muted,
               up.accent_color AS pref_accent_color,
               up.wallpaper AS pref_wallpaper,
+              COALESCE(up.cleared_at, 0) AS pref_cleared_at,
               CASE WHEN r.direct_user_a = ? THEN direct_b.id ELSE direct_a.id END AS direct_user_id,
               CASE WHEN r.direct_user_a = ? THEN direct_b.name ELSE direct_a.name END AS direct_name,
               CASE WHEN r.direct_user_a = ? THEN direct_b.username ELSE direct_a.username END AS direct_username,
@@ -3133,14 +3332,15 @@ export async function getRoomWithMessages(
   ]);
   if (!member || !roomRow) return null;
   const now = Date.now();
+  const clearedAt = Number(roomRow?.pref_cleared_at || 0);
   const [messageRows, resourceRows] = await Promise.all([
     exec.all(
       `SELECT m.*, COALESCE(NULLIF(m.sender_username, ''), u.username, '') AS resolved_sender_username
        FROM messages m
        LEFT JOIN users u ON u.id = m.sender_id
-       WHERE m.room_id = ? AND (m.expires_at IS NULL OR m.expires_at > ?)
+       WHERE m.room_id = ? AND m.timestamp > ? AND (m.expires_at IS NULL OR m.expires_at > ?)
        ORDER BY m.timestamp ASC LIMIT 250`,
-      [cleanId, now]
+      [cleanId, clearedAt, now]
     ),
     exec.all(
       'SELECT * FROM room_resources WHERE room_id = ? ORDER BY created_at DESC LIMIT 100',
@@ -3192,6 +3392,7 @@ export async function listUserRooms(userId: string): Promise<Room[]> {
                 FROM messages m_act
                 WHERE m_act.room_id = r.id
                   AND m_act.is_deleted = 0
+                  AND m_act.timestamp > COALESCE(up.cleared_at, 0)
                   AND (m_act.expires_at IS NULL OR m_act.expires_at > ?)
               ), r.created_at) AS last_activity_at
      FROM rooms r
@@ -3222,18 +3423,21 @@ export async function listUserRooms(userId: string): Promise<Room[]> {
                 ROW_NUMBER() OVER (PARTITION BY m.room_id ORDER BY m.timestamp DESC) AS rn
          FROM messages m
          LEFT JOIN users u ON u.id = m.sender_id
+         LEFT JOIN user_room_prefs up ON up.room_id = m.room_id AND up.user_id = ?
          WHERE m.room_id IN (${placeholders})
            AND m.is_deleted = 0
+           AND m.timestamp > COALESCE(up.cleared_at, 0)
            AND (m.expires_at IS NULL OR m.expires_at > ?)
        ) t
        WHERE t.rn = 1`,
-      [...roomIds, now]
+      [userId, ...roomIds, now]
     ),
     exec.all<{ room_id: string; unread_count: number | string }>(
       `SELECT m.room_id, COUNT(*) AS unread_count
        FROM messages m
        INNER JOIN room_members rm ON rm.room_id = m.room_id AND rm.user_id = ?
        LEFT JOIN room_read_receipts rr ON rr.room_id = m.room_id AND rr.user_id = ?
+       LEFT JOIN user_room_prefs up ON up.room_id = m.room_id AND up.user_id = ?
        WHERE m.room_id IN (${placeholders})
          AND m.is_deleted = 0
          AND (m.expires_at IS NULL OR m.expires_at > ?)
@@ -3241,12 +3445,16 @@ export async function listUserRooms(userId: string): Promise<Room[]> {
          AND m.type <> 'SYSTEM'
          AND m.timestamp > (
            CASE
-             WHEN COALESCE(rr.last_read_at, 0) >= COALESCE(rm.joined_at, 0) THEN COALESCE(rr.last_read_at, 0)
+             WHEN COALESCE(rr.last_read_at, 0) >= COALESCE(rm.joined_at, 0)
+              AND COALESCE(rr.last_read_at, 0) >= COALESCE(up.cleared_at, 0)
+               THEN COALESCE(rr.last_read_at, 0)
+             WHEN COALESCE(up.cleared_at, 0) >= COALESCE(rm.joined_at, 0)
+               THEN COALESCE(up.cleared_at, 0)
              ELSE COALESCE(rm.joined_at, 0)
            END
          )
        GROUP BY m.room_id`,
-      [userId, userId, ...roomIds, now, userId]
+      [userId, userId, userId, ...roomIds, now, userId]
     ),
     exec.all<{
       room_id: string;
@@ -3357,8 +3565,18 @@ function sanitizePrefWallpaper(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
   if (!trimmed) return '';
+  if (trimmed === 'none') return 'none';
   if (trimmed.startsWith('pattern:') && trimmed.length <= 48) return trimmed;
   if (trimmed.startsWith('https://') && trimmed.length <= 1024) return trimmed;
+  if (trimmed.startsWith('video:')) {
+    const inner = trimmed.slice('video:'.length).trim();
+    if (/^\/api\/chat-theme-videos\/[a-f0-9-]+(?:\?s=[a-f0-9]{32})?$/i.test(inner)) {
+      return `video:${inner}`;
+    }
+    if (inner.startsWith('https://') && inner.length <= 1000) {
+      return `video:${inner}`;
+    }
+  }
   return undefined;
 }
 
@@ -3806,7 +4024,8 @@ export async function addUserToRoomByCreator(
         | 'DIRECT_CHAT'
         | 'INVALID_TARGET'
         | 'USER_NOT_FOUND'
-        | 'ALREADY_MEMBER';
+        | 'ALREADY_MEMBER'
+        | 'BLOCKED';
     }
 > {
   const cleanId = roomId.trim().toUpperCase();
@@ -3830,6 +4049,14 @@ export async function addUserToRoomByCreator(
 
     if (!targetRow) return { ok: false, reason: 'USER_NOT_FOUND' };
     if (targetRow.id === creatorId) return { ok: false, reason: 'ALREADY_MEMBER' };
+
+    const blockRow = await exec.get<{ blocker_id: string }>(
+      `SELECT blocker_id FROM blocked_users
+       WHERE (blocker_id = ? AND blocked_id = ?) OR (blocker_id = ? AND blocked_id = ?)
+       LIMIT 1`,
+      [creatorId, targetRow.id, targetRow.id, creatorId]
+    );
+    if (blockRow) return { ok: false, reason: 'BLOCKED' };
 
     const existingMember = await exec.get(
       'SELECT 1 FROM room_members WHERE room_id = ? AND user_id = ?',
@@ -4007,11 +4234,25 @@ export async function createMessage(params: {
   const boundedContent = typeof params.content === 'string' ? params.content.slice(0, 64_000) : '';
   if (!boundedContent) return null;
 
-  const room = await exec.get<{ is_direct: number }>(
-    'SELECT is_direct FROM rooms WHERE id = ?',
+  const room = await exec.get<{
+    is_direct: number;
+    direct_user_a: string | null;
+    direct_user_b: string | null;
+  }>(
+    'SELECT is_direct, direct_user_a, direct_user_b FROM rooms WHERE id = ?',
     [cleanRoomId]
   );
   if (!room) return null;
+
+  if (room.is_direct && !params.isBot && room.direct_user_a && room.direct_user_b) {
+    const blockedRow = await exec.get<{ blocker_id: string }>(
+      `SELECT blocker_id FROM blocked_users
+       WHERE (blocker_id = ? AND blocked_id = ?) OR (blocker_id = ? AND blocked_id = ?)
+       LIMIT 1`,
+      [room.direct_user_a, room.direct_user_b, room.direct_user_b, room.direct_user_a]
+    );
+    if (blockedRow) return null;
+  }
 
   const safeType = params.type && VALID_MSG_TYPES.has(params.type) ? params.type : 'TEXT';
   const viewOnceId = params.meta?.file?.viewOnceId;
@@ -5838,5 +6079,284 @@ export async function listStarredMessages(
   });
 }
 
+export async function blockUser(blockerId: string, targetUserId: string): Promise<boolean> {
+  await initDb();
+  const cleanTarget = targetUserId.trim();
+  if (!cleanTarget || blockerId === cleanTarget) return false;
+  const exec = getDefaultExecutor();
+  const target = await exec.get<{ id: string }>('SELECT id FROM users WHERE id = ?', [cleanTarget]);
+  if (!target) return false;
+  const now = Date.now();
+  await exec.run(
+    `INSERT INTO blocked_users (blocker_id, blocked_id, created_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT (blocker_id, blocked_id) DO NOTHING`,
+    [blockerId, cleanTarget, now]
+  );
+  return true;
+}
 
+export async function unblockUser(blockerId: string, targetUserId: string): Promise<boolean> {
+  await initDb();
+  const cleanTarget = targetUserId.trim();
+  if (!cleanTarget || blockerId === cleanTarget) return false;
+  const exec = getDefaultExecutor();
+  const result = await exec.run(
+    'DELETE FROM blocked_users WHERE blocker_id = ? AND blocked_id = ?',
+    [blockerId, cleanTarget]
+  );
+  return result.changes > 0;
+}
+
+export async function listBlockedUserIds(blockerId: string): Promise<string[]> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const rows = await exec.all<{ blocked_id: string }>(
+    'SELECT blocked_id FROM blocked_users WHERE blocker_id = ? ORDER BY created_at DESC',
+    [blockerId]
+  );
+  return rows.map((r) => String(r.blocked_id));
+}
+
+export async function getBlockStatusBetween(
+  userAId: string,
+  userBId: string
+): Promise<{ aBlockedB: boolean; bBlockedA: boolean }> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const rows = await exec.all<{ blocker_id: string; blocked_id: string }>(
+    `SELECT blocker_id, blocked_id FROM blocked_users
+     WHERE (blocker_id = ? AND blocked_id = ?) OR (blocker_id = ? AND blocked_id = ?)`,
+    [userAId, userBId, userBId, userAId]
+  );
+  return {
+    aBlockedB: rows.some((r) => r.blocker_id === userAId && r.blocked_id === userBId),
+    bBlockedA: rows.some((r) => r.blocker_id === userBId && r.blocked_id === userAId),
+  };
+}
+
+export async function checkDirectRoomBlockStatus(
+  roomId: string,
+  senderId: string
+): Promise<{ blockedByMe: boolean; blockedByPeer: boolean; peerId?: string }> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const cleanId = roomId.trim().toUpperCase();
+  const room = await exec.get<{
+    is_direct: number;
+    direct_user_a: string | null;
+    direct_user_b: string | null;
+  }>('SELECT is_direct, direct_user_a, direct_user_b FROM rooms WHERE id = ?', [cleanId]);
+  if (!room || !room.is_direct || !room.direct_user_a || !room.direct_user_b) {
+    return { blockedByMe: false, blockedByPeer: false };
+  }
+  const peerId = room.direct_user_a === senderId ? room.direct_user_b : room.direct_user_a;
+  const status = await getBlockStatusBetween(senderId, peerId);
+  return {
+    blockedByMe: status.aBlockedB,
+    blockedByPeer: status.bBlockedA,
+    peerId,
+  };
+}
+
+export async function clearRoomHistory(
+  roomId: string,
+  userId: string
+): Promise<{ clearedAt: number } | null> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const cleanId = roomId.trim().toUpperCase();
+  if (!(await isRoomMember(cleanId, userId))) return null;
+  const now = Date.now();
+  await exec.run(
+    `INSERT INTO user_room_prefs (user_id, room_id, is_pinned, is_muted, accent_color, wallpaper, cleared_at, updated_at)
+     VALUES (?, ?, 0, 0, '', '', ?, ?)
+     ON CONFLICT (user_id, room_id) DO UPDATE SET
+       cleared_at = excluded.cleared_at,
+       updated_at = excluded.updated_at`,
+    [userId, cleanId, now, now]
+  );
+  await exec.run(
+    `INSERT INTO room_read_receipts (room_id, user_id, last_read_at, last_delivered_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT (room_id, user_id) DO UPDATE SET
+       last_read_at = CASE WHEN excluded.last_read_at > room_read_receipts.last_read_at THEN excluded.last_read_at ELSE room_read_receipts.last_read_at END,
+       last_delivered_at = CASE WHEN excluded.last_delivered_at > room_read_receipts.last_delivered_at THEN excluded.last_delivered_at ELSE room_read_receipts.last_delivered_at END`,
+    [cleanId, userId, now, now]
+  );
+  return { clearedAt: now };
+}
+
+export async function reportUser(params: {
+  reporterId: string;
+  reportedId: string;
+  roomId?: string;
+  reason: string;
+  details?: string;
+}): Promise<{ id: string } | null> {
+  await initDb();
+  const cleanTarget = params.reportedId.trim();
+  if (!cleanTarget || params.reporterId === cleanTarget) return null;
+  const exec = getDefaultExecutor();
+  const target = await exec.get<{ id: string }>('SELECT id FROM users WHERE id = ?', [cleanTarget]);
+  if (!target) return null;
+  const id = crypto.randomUUID();
+  const reason = params.reason.trim().slice(0, 64) || 'Other';
+  const details = (params.details || '').trim().slice(0, 500);
+  const cleanRoomId = params.roomId ? params.roomId.trim().toUpperCase() : null;
+  await exec.run(
+    `INSERT INTO user_reports (id, reporter_id, reported_id, room_id, reason, details, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [id, params.reporterId, cleanTarget, cleanRoomId, reason, details, Date.now()]
+  );
+  return { id };
+}
+
+export async function getUserProfileDetailed(
+  viewerId: string,
+  targetUserId: string,
+  roomId?: string
+): Promise<ChatUserProfile | null> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const cleanTargetId = targetUserId.trim();
+  if (!cleanTargetId) return null;
+
+  if (roomId) {
+    const cleanRoomId = roomId.trim().toUpperCase();
+    const memberCheck = await exec.get(
+      `SELECT 1
+       FROM room_members viewer_member
+       INNER JOIN room_members target_member
+         ON target_member.room_id = viewer_member.room_id AND target_member.user_id = ?
+       WHERE viewer_member.room_id = ? AND viewer_member.user_id = ?`,
+      [cleanTargetId, cleanRoomId, viewerId]
+    );
+    if (!memberCheck) return null;
+  }
+
+  const userRow = await exec.get<{
+    id: string;
+    name: string;
+    username: string | null;
+    avatar_url: string | null;
+    bio: string | null;
+    location: string | null;
+    vibe: string | null;
+    is_anonymous: number;
+    last_seen: number | string | null;
+    created_at: number | string | null;
+    e2ee_public_key: string | null;
+    e2ee_key_fingerprint: string | null;
+  }>(
+    `SELECT id, name, username, avatar_url, bio, location, vibe, is_anonymous,
+            last_seen, created_at, e2ee_public_key, e2ee_key_fingerprint
+     FROM users
+     WHERE id = ?`,
+    [cleanTargetId]
+  );
+  if (!userRow) return null;
+
+  const [userA, userB] = [viewerId, cleanTargetId].sort();
+  const [
+    blockStatus,
+    closeFriendRow,
+    directRoomRow,
+    mutualGroupRows,
+    viewerOwnedGroups,
+  ] = await Promise.all([
+    getBlockStatusBetween(viewerId, cleanTargetId),
+    exec.get(
+      'SELECT 1 FROM close_friends WHERE user_id = ? AND friend_id = ?',
+      [viewerId, cleanTargetId]
+    ),
+    exec.get<{
+      id: string;
+      is_muted: number | null;
+      is_pinned: number | null;
+    }>(
+      `SELECT r.id, up.is_muted, up.is_pinned
+       FROM rooms r
+       LEFT JOIN user_room_prefs up ON up.room_id = r.id AND up.user_id = ?
+       WHERE r.is_direct = 1 AND r.direct_user_a = ? AND r.direct_user_b = ?`,
+      [viewerId, userA, userB]
+    ),
+    viewerId === cleanTargetId
+      ? Promise.resolve([])
+      : exec.all<{
+          id: string;
+          name: string;
+          is_broadcast: number;
+          expires_at: number | string | null;
+          member_count: number | string;
+        }>(
+          `SELECT r.id, r.name, r.is_broadcast, r.expires_at,
+                  (SELECT COUNT(*) FROM room_members rm_cnt WHERE rm_cnt.room_id = r.id) AS member_count
+           FROM rooms r
+           INNER JOIN room_members rm_v ON rm_v.room_id = r.id AND rm_v.user_id = ?
+           INNER JOIN room_members rm_t ON rm_t.room_id = r.id AND rm_t.user_id = ?
+           WHERE r.is_direct = 0
+           ORDER BY r.created_at DESC
+           LIMIT 30`,
+          [viewerId, cleanTargetId]
+        ),
+    viewerId === cleanTargetId
+      ? Promise.resolve([])
+      : exec.all<{
+          id: string;
+          name: string;
+          member_count: number | string;
+          already_member: number | string;
+        }>(
+          `SELECT r.id, r.name,
+                  (SELECT COUNT(*) FROM room_members rm_cnt WHERE rm_cnt.room_id = r.id) AS member_count,
+                  EXISTS(
+                    SELECT 1 FROM room_members rm_t WHERE rm_t.room_id = r.id AND rm_t.user_id = ?
+                  ) AS already_member
+           FROM rooms r
+           WHERE r.created_by = ? AND r.is_direct = 0
+           ORDER BY r.created_at DESC
+           LIMIT 30`,
+          [cleanTargetId, viewerId]
+        ),
+  ]);
+
+  const mutualGroups: MutualGroupSummary[] = mutualGroupRows.map((row) => ({
+    id: String(row.id),
+    name: String(row.name || 'Chat room'),
+    memberCount: Number(row.member_count || 0),
+    isBroadcast: Boolean(row.is_broadcast),
+    expiresAt: row.expires_at ? Number(row.expires_at) : undefined,
+  }));
+
+  const eligibleAddGroups: EligibleAddGroupSummary[] = viewerOwnedGroups.map((row) => ({
+    id: String(row.id),
+    name: String(row.name || 'Group'),
+    memberCount: Number(row.member_count || 0),
+    alreadyMember: Boolean(Number(row.already_member)),
+  }));
+
+  return {
+    id: String(userRow.id),
+    name: String(userRow.name),
+    username: userRow.username || undefined,
+    avatarUrl: userRow.avatar_url || undefined,
+    bio: userRow.bio || undefined,
+    location: userRow.location || undefined,
+    vibe: userRow.vibe || undefined,
+    isAnonymous: Boolean(userRow.is_anonymous),
+    lastSeen: userRow.last_seen ? Number(userRow.last_seen) : undefined,
+    createdAt: userRow.created_at ? Number(userRow.created_at) : undefined,
+    e2eePublicKey: userRow.e2ee_public_key || undefined,
+    e2eeKeyFingerprint: userRow.e2ee_key_fingerprint || undefined,
+    isBlockedByMe: blockStatus.aBlockedB,
+    hasBlockedMe: blockStatus.bBlockedA,
+    isCloseFriend: Boolean(closeFriendRow),
+    directRoomId: directRoomRow?.id ? String(directRoomRow.id) : undefined,
+    directRoomMuted: Boolean(directRoomRow?.is_muted),
+    directRoomPinned: Boolean(directRoomRow?.is_pinned),
+    mutualGroups,
+    eligibleAddGroups,
+  };
+}
 

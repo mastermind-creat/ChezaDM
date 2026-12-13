@@ -24,6 +24,7 @@ import { ComposerTray } from './ComposerTray';
 import { EmojiPanel, EmojiPanelTab } from './EmojiPanel';
 import { removeLastGraphemeBeforeCursor } from './emojiData';
 import { StickerItem } from './stickerData';
+import { CircularUploadProgress } from '../CircularUploadProgress';
 
 export type ComposerPanelState = 'none' | 'emoji' | 'tray';
 
@@ -385,7 +386,7 @@ export const Composer: React.FC<ComposerProps> = ({
         ref={generalAttachInputRef}
         type="file"
         multiple
-        accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime,.pdf,.txt,.csv,.json,.zip,.docx,.xlsx,.pptx"
+        accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime,.mp4,.m4v,.mov,.webm,.pdf,.txt,.csv,.json,.zip,.docx,.xlsx,.pptx"
         className="hidden"
         onChange={handleFileInputChange}
       />
@@ -401,7 +402,7 @@ export const Composer: React.FC<ComposerProps> = ({
         ref={videoInputRef}
         type="file"
         multiple
-        accept="video/mp4,video/webm,video/quicktime"
+        accept="video/mp4,video/webm,video/quicktime,.mp4,.m4v,.mov,.webm"
         className="hidden"
         onChange={handleFileInputChange}
       />
@@ -534,33 +535,15 @@ export const Composer: React.FC<ComposerProps> = ({
       )}
 
       {uploadProgress && (
-        <div
-          className={`mb-2 px-3 py-2 rounded-xl ${t.surface} border ${t.border} flex items-center gap-3`}
-        >
-          <div className="flex-1 min-w-0 space-y-1.5">
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <span className={`font-semibold truncate ${t.text}`}>
-                Uploading {uploadProgress.name}
-              </span>
-              <span className="font-mono tabular-nums text-[var(--cheza-accent,#007BFF)] shrink-0">
-                {uploadProgress.percent}%
-              </span>
-            </div>
-            <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-              <div
-                className="h-full bg-[var(--cheza-accent,#007BFF)] transition-all duration-150"
-                style={{ width: `${uploadProgress.percent}%` }}
-              />
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onCancelUpload}
-            aria-label="Cancel upload"
-            className={`min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg hover:bg-black/5 ${t.muted}`}
-          >
-            <X className="w-4 h-4" />
-          </button>
+        <div className="mb-2">
+          <CircularUploadProgress
+            variant="inline"
+            theme={theme}
+            percent={uploadProgress.percent}
+            label={`Uploading ${uploadProgress.name}`}
+            sublabel="Sending media attachment..."
+            onCancel={onCancelUpload}
+          />
         </div>
       )}
 

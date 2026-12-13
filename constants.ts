@@ -247,8 +247,23 @@ export const CHAT_BGS: ChatBgOption[] = [
   },
 ];
 
+export function extractVideoChatBgUrl(bgKey?: string): string | null {
+  if (!bgKey || typeof bgKey !== 'string') return null;
+  const trimmed = bgKey.trim();
+  if (!trimmed.startsWith('video:')) return null;
+  const rawUrl = trimmed.slice('video:'.length).trim();
+  if (!rawUrl) return null;
+  if (/^\/api\/chat-theme-videos\/[a-f0-9-]+(?:\?s=[a-f0-9]{32})?$/i.test(rawUrl)) {
+    return rawUrl;
+  }
+  if (rawUrl.startsWith('https://') && rawUrl.length <= 1000) {
+    return rawUrl;
+  }
+  return null;
+}
+
 export function getChatBgStyle(bgKey: string): CSSProperties | undefined {
-  if (!bgKey) return undefined;
+  if (!bgKey || bgKey.startsWith('video:')) return undefined;
   switch (bgKey) {
     case 'pattern:savanna':
       return {
