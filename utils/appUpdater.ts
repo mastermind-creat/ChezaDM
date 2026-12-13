@@ -58,7 +58,10 @@ const CURRENT_VERSION =
 
 const CHANGELOG_SEEN_ID_KEY = 'chezadm:seen-changelog-id';
 const CHANGELOG_PENDING_FROM_KEY = 'chezadm:pending-changelog-from';
-const BOOTED_BEFORE_KEY = 'chezadm:booted-before';
+
+function userChangelogStorageKey(userId: string): string {
+  return `${CHANGELOG_SEEN_ID_KEY}:${userId}`;
+}
 
 let state: AppUpdateSnapshot = {
   currentBuildId: CURRENT_BUILD_ID,
@@ -89,7 +92,8 @@ let updateSWFn: ((reloadPage?: boolean) => Promise<void>) | null = null;
 let swNeedRefresh = false;
 let activeCheckPromise: Promise<boolean> | null = null;
 let reloadPending = false;
-let changelogEvaluated = false;
+let evaluatedUserId: string | null = null;
+let changelogDismissedThisSession = false;
 
 function emit(patch: Partial<AppUpdateSnapshot>) {
   state = { ...state, ...patch };
@@ -137,58 +141,100 @@ export function dismissUpdateBanner(): void {
   emit({ bannerDismissed: true });
 }
 
-export function evaluatePostUpdateChangelog(hasExistingSession: boolean): void {
-  if (typeof window === 'undefined' || changelogEvaluated) return;
-  changelogEvaluated = true;
+export interface EvaluateChangelogOptions {
+  userId?: string | null;
+  serverSeenId?: string | null;
+  onPersistSeenId?: (seenId: string) => void;
+}
 
-  const pendingFrom = safeGetStorage(CHANGELOG_PENDING_FROM_KEY);
-  const seenId = safeGetStorage(CHANGELOG_SEEN_ID_KEY);
-  const bootedBefore = safeGetStorage(BOOTED_BEFORE_KEY) === '1';
-  const hasExistingPrefs = Boolean(
-    safeGetStorage('cheza_theme') ||
-      safeGetStorage('cheza_accent_theme') ||
-      safeGetStorage('cheza_notif_prefs')
-  );
-
-  safeSetStorage(BOOTED_BEFORE_KEY, '1');
-
-  if (pendingFrom) {
-    const entries =
-      pendingFrom === '__updated__'
-        ? [CHANGELOG_ENTRIES[0]]
-        : getUnseenChangelogEntries(pendingFrom);
-    emit({
-      changelogOpen: true,
-      changelogEntries: entries,
-    });
-    return;
+function persistSeenChangelogLocally(changelogId: string, userId?: string | null): void {
+  safeSetStorage(CHANGELOG_SEEN_ID_KEY, changelogId);
+  if (userId) {
+    safeSetStorage(userChangelogStorageKey(userId), changelogId);
   }
+  safeRemoveStorage(CHANGELOG_PENDING_FROM_KEY);
+}
 
-  if (seenId && seenId !== LATEST_CHANGELOG_ID) {
-    emit({
-      changelogOpen: true,
-      changelogEntries: getUnseenChangelogEntries(seenId),
-    });
-    return;
-  }
-
-  if (!seenId && (bootedBefore || hasExistingSession || hasExistingPrefs)) {
-    emit({
-      changelogOpen: true,
-      changelogEntries: [CHANGELOG_ENTRIES[0]],
-    });
-    return;
-  }
-
-  if (!seenId) {
-    safeSetStorage(CHANGELOG_SEEN_ID_KEY, LATEST_CHANGELOG_ID);
+export function resetChangelogSessionEvaluation(): void {
+  evaluatedUserId = null;
+  changelogDismissedThisSession = false;
+  if (state.changelogOpen) {
+    emit({ changelogOpen: false });
   }
 }
 
-export function markChangelogSeen(): void {
-  safeSetStorage(CHANGELOG_SEEN_ID_KEY, LATEST_CHANGELOG_ID);
+export function evaluatePostUpdateChangelog(options?: EvaluateChangelogOptions | boolean): void {
+  if (typeof window === 'undefined' || changelogDismissedThisSession) return;
+
+  const opts: EvaluateChangelogOptions =
+    typeof options === 'boolean' ? {} : options || {};
+  const userId = typeof opts.userId === 'string' && opts.userId.trim() ? opts.userId.trim() : null;
+  if (!userId) return;
+  if (evaluatedUserId === userId) return;
+  evaluatedUserId = userId;
+
+  const pendingFrom = safeGetStorage(CHANGELOG_PENDING_FROM_KEY);
   safeRemoveStorage(CHANGELOG_PENDING_FROM_KEY);
-  safeSetStorage(BOOTED_BEFORE_KEY, '1');
+
+  const serverSeen = typeof opts.serverSeenId === 'string' ? opts.serverSeenId.trim() : '';
+  const userLocalSeen = safeGetStorage(userChangelogStorageKey(userId)) || '';
+  const globalLocalSeen = safeGetStorage(CHANGELOG_SEEN_ID_KEY) || '';
+
+  // If the user has already seen the latest changelog in the DB or local storage, never auto-open on reload.
+  if (
+    serverSeen === LATEST_CHANGELOG_ID ||
+    userLocalSeen === LATEST_CHANGELOG_ID ||
+    globalLocalSeen === LATEST_CHANGELOG_ID
+  ) {
+    persistSeenChangelogLocally(LATEST_CHANGELOG_ID, userId);
+    if (serverSeen !== LATEST_CHANGELOG_ID) {
+      opts.onPersistSeenId?.(LATEST_CHANGELOG_ID);
+    }
+    return;
+  }
+
+  const knownPriorId =
+    serverSeen ||
+    userLocalSeen ||
+    globalLocalSeen ||
+    (pendingFrom && pendingFrom !== '__updated__' ? pendingFrom : '');
+
+  // Fresh browser/device or legacy account without a prior seen marker: baseline silently without popping up.
+  if (!knownPriorId) {
+    persistSeenChangelogLocally(LATEST_CHANGELOG_ID, userId);
+    opts.onPersistSeenId?.(LATEST_CHANGELOG_ID);
+    return;
+  }
+
+  const unseenEntries = getUnseenChangelogEntries(knownPriorId);
+  if (unseenEntries.length === 0) {
+    persistSeenChangelogLocally(LATEST_CHANGELOG_ID, userId);
+    if (serverSeen !== LATEST_CHANGELOG_ID) {
+      opts.onPersistSeenId?.(LATEST_CHANGELOG_ID);
+    }
+    return;
+  }
+
+  // Record latest as delivered right away so reloading the page never shows the same popup again.
+  persistSeenChangelogLocally(LATEST_CHANGELOG_ID, userId);
+  opts.onPersistSeenId?.(LATEST_CHANGELOG_ID);
+
+  emit({
+    changelogOpen: true,
+    changelogEntries: unseenEntries,
+  });
+}
+
+export function markChangelogSeen(options?: {
+  userId?: string | null;
+  onPersistSeenId?: (seenId: string) => void;
+}): void {
+  changelogDismissedThisSession = true;
+  if (options?.userId) {
+    evaluatedUserId = options.userId;
+  }
+  persistSeenChangelogLocally(LATEST_CHANGELOG_ID, options?.userId);
+  options?.onPersistSeenId?.(LATEST_CHANGELOG_ID);
   emit({ changelogOpen: false });
 }
 
@@ -308,7 +354,11 @@ export async function applyAppUpdate(): Promise<void> {
   emit({ isUpdating: true, error: null, statusMessage: 'Installing update...' });
 
   const prevSeenId = safeGetStorage(CHANGELOG_SEEN_ID_KEY);
-  safeSetStorage(CHANGELOG_PENDING_FROM_KEY, prevSeenId || '__updated__');
+  if (prevSeenId && prevSeenId !== LATEST_CHANGELOG_ID) {
+    safeSetStorage(CHANGELOG_PENDING_FROM_KEY, prevSeenId);
+  } else {
+    safeRemoveStorage(CHANGELOG_PENDING_FROM_KEY);
+  }
 
   try {
     // 1. Refresh Service Worker and ask waiting SW to take over immediately

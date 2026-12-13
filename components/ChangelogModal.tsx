@@ -28,7 +28,7 @@ function categoryBadge(category: ChangelogCategory, isDark: boolean) {
 }
 
 export const ChangelogModal: React.FC = () => {
-  const { currentUser, isRestoringSession, welcomeUser, theme } = useApp();
+  const { currentUser, isRestoringSession, welcomeUser, theme, markChangelogSeenOnServer } = useApp();
   const {
     changelogOpen,
     changelogEntries,
@@ -39,12 +39,30 @@ export const ChangelogModal: React.FC = () => {
   const prefersReducedMotion = useReducedMotion();
   const [showEarlier, setShowEarlier] = useState(false);
 
-  // Evaluate once session restoration settles so returning/updated users see What's New
-  // right away while first-time onboarding and the registration welcome stay unobstructed.
+  const handleDismiss = () => {
+    triggerHaptic('light');
+    markChangelogSeen({
+      userId: currentUser?.id,
+      onPersistSeenId: markChangelogSeenOnServer,
+    });
+  };
+
+  // Evaluate only after auth/session settles and only open when newer changelog entries exist.
   useEffect(() => {
-    if (isRestoringSession || welcomeUser) return;
-    evaluatePostUpdateChangelog(Boolean(currentUser));
-  }, [isRestoringSession, welcomeUser, currentUser, evaluatePostUpdateChangelog]);
+    if (isRestoringSession || welcomeUser || !currentUser) return;
+    evaluatePostUpdateChangelog({
+      userId: currentUser.id,
+      serverSeenId: currentUser.seenChangelogId,
+      onPersistSeenId: markChangelogSeenOnServer,
+    });
+  }, [
+    isRestoringSession,
+    welcomeUser,
+    currentUser?.id,
+    currentUser?.seenChangelogId,
+    markChangelogSeenOnServer,
+    evaluatePostUpdateChangelog,
+  ]);
 
   useEffect(() => {
     if (!changelogOpen) {
@@ -53,25 +71,28 @@ export const ChangelogModal: React.FC = () => {
     }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        markChangelogSeen();
+        markChangelogSeen({
+          userId: currentUser?.id,
+          onPersistSeenId: markChangelogSeenOnServer,
+        });
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [changelogOpen, markChangelogSeen]);
+  }, [changelogOpen, currentUser?.id, markChangelogSeenOnServer, markChangelogSeen]);
 
-  useBackHandler(changelogOpen && Boolean(currentUser) && !welcomeUser, markChangelogSeen);
+  useBackHandler(changelogOpen && Boolean(currentUser) && !welcomeUser, () => {
+    markChangelogSeen({
+      userId: currentUser?.id,
+      onPersistSeenId: markChangelogSeenOnServer,
+    });
+  });
 
   if (!currentUser || welcomeUser) return null;
 
   const t = THEMES[theme] || THEMES.dark;
   const displayedIds = new Set(changelogEntries.map((entry) => entry.id));
   const earlierEntries = changelogAllEntries.filter((entry) => !displayedIds.has(entry.id));
-
-  const handleDismiss = () => {
-    triggerHaptic('light');
-    markChangelogSeen();
-  };
 
   return (
     <AnimatePresence>

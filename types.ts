@@ -18,6 +18,7 @@ export interface User {
   e2eePublicKey?: string;
   e2eeKeyFingerprint?: string;
   e2eeKeyUpdatedAt?: number;
+  seenChangelogId?: string;
 }
 
 export interface FriendSummary {

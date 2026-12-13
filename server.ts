@@ -858,6 +858,7 @@ app.patch('/api/users/me', requireAuth, async (req: AuthenticatedRequest, res, n
       vibe: body.vibe,
       theme: body.theme,
       chatBg: body.chatBg,
+      seenChangelogId: body.seenChangelogId,
       whatsappBot: body.whatsappBot,
     });
 

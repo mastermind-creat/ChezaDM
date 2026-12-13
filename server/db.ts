@@ -4,6 +4,7 @@ import path from 'node:path';
 import { Pool } from 'pg';
 import type { PoolClient } from 'pg';
 import { validatePublicHttpUrl } from './mediaAndPush.ts';
+import { LATEST_CHANGELOG_ID } from '../changelog.ts';
 import type {
   BotType,
   CallDirection,
@@ -214,6 +215,7 @@ export async function initDb(): Promise<void> {
           e2ee_key_fingerprint TEXT NOT NULL DEFAULT '',
           e2ee_key_backup TEXT NOT NULL DEFAULT '',
           e2ee_key_updated_at BIGINT NOT NULL DEFAULT 0,
+          seen_changelog_id TEXT NOT NULL DEFAULT '',
           token_hash TEXT UNIQUE,
           last_seen BIGINT NOT NULL DEFAULT 0,
           created_at BIGINT NOT NULL,
@@ -536,6 +538,7 @@ export async function initDb(): Promise<void> {
         ALTER TABLE users ADD COLUMN IF NOT EXISTS e2ee_key_fingerprint TEXT NOT NULL DEFAULT '';
         ALTER TABLE users ADD COLUMN IF NOT EXISTS e2ee_key_backup TEXT NOT NULL DEFAULT '';
         ALTER TABLE users ADD COLUMN IF NOT EXISTS e2ee_key_updated_at BIGINT NOT NULL DEFAULT 0;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS seen_changelog_id TEXT NOT NULL DEFAULT '';
         ALTER TABLE users ALTER COLUMN token_hash DROP NOT NULL;
         ALTER TABLE rooms ADD COLUMN IF NOT EXISTS is_broadcast INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE rooms ADD COLUMN IF NOT EXISTS requires_approval INTEGER NOT NULL DEFAULT 0;
@@ -668,6 +671,7 @@ export async function initDb(): Promise<void> {
         e2ee_key_fingerprint TEXT NOT NULL DEFAULT '',
         e2ee_key_backup TEXT NOT NULL DEFAULT '',
         e2ee_key_updated_at BIGINT NOT NULL DEFAULT 0,
+        seen_changelog_id TEXT NOT NULL DEFAULT '',
         token_hash TEXT UNIQUE,
         last_seen BIGINT NOT NULL DEFAULT 0,
         created_at BIGINT NOT NULL,
@@ -1045,6 +1049,9 @@ export async function initDb(): Promise<void> {
     if (!userCols.some((c) => c.name === 'e2ee_key_updated_at')) {
       sqliteDb.exec('ALTER TABLE users ADD COLUMN e2ee_key_updated_at BIGINT NOT NULL DEFAULT 0');
     }
+    if (!userCols.some((c) => c.name === 'seen_changelog_id')) {
+      sqliteDb.exec("ALTER TABLE users ADD COLUMN seen_changelog_id TEXT NOT NULL DEFAULT ''");
+    }
     sqliteDb.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users(username_lower)');
 
     const roomCols = sqliteDb.prepare("PRAGMA table_info('rooms')").all() as Array<{ name: string }>;
@@ -1320,6 +1327,7 @@ function mapUserRow(row: any): UserRecord {
       e2eePublicKey: row.e2ee_public_key || undefined,
       e2eeKeyFingerprint: row.e2ee_key_fingerprint || undefined,
       e2eeKeyUpdatedAt: row.e2ee_key_updated_at ? Number(row.e2ee_key_updated_at) : undefined,
+      seenChangelogId: row.seen_changelog_id || undefined,
       whatsappBot: {
         enabled: Boolean(row.wa_bot_enabled),
         webhookUrl: row.wa_bot_webhook || '',
@@ -1484,9 +1492,9 @@ export async function createUserSession(
     const placeholderTokenHash = `session_only_${id}_${crypto.randomBytes(6).toString('hex')}`;
 
     await exec.run(
-      `INSERT INTO users (id, name, is_anonymous, avatar_url, theme, chat_bg, token_hash, created_at, updated_at)
-       VALUES (?, ?, ?, ?, 'light', '', ?, ?, ?)`,
-      [id, cleanName, isAnonymous, safeAvatar, placeholderTokenHash, now, now]
+      `INSERT INTO users (id, name, is_anonymous, avatar_url, theme, chat_bg, seen_changelog_id, token_hash, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'light', '', ?, ?, ?, ?)`,
+      [id, cleanName, isAnonymous, safeAvatar, LATEST_CHANGELOG_ID, placeholderTokenHash, now, now]
     );
 
     const token = await issueSessionToken(exec, id);
@@ -1565,8 +1573,8 @@ export async function registerUserAccount(
     await exec.run(
       `INSERT INTO users (
          id, name, username, username_lower, email, phone, location, bio, vibe,
-         password_hash, is_anonymous, avatar_url, theme, chat_bg, token_hash, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'light', '', ?, ?, ?)`,
+         password_hash, is_anonymous, avatar_url, theme, chat_bg, seen_changelog_id, token_hash, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'light', '', ?, ?, ?, ?)`,
       [
         id,
         displayName,
@@ -1579,6 +1587,7 @@ export async function registerUserAccount(
         cleanVibe,
         passwordHash,
         safeAvatar,
+        LATEST_CHANGELOG_ID,
         placeholderTokenHash,
         now,
         now,
@@ -1793,6 +1802,7 @@ export async function updateUserProfile(
     vibe?: string;
     theme?: string;
     chatBg?: string;
+    seenChangelogId?: string;
     whatsappBot?: { enabled?: boolean; webhookUrl?: string; apiKey?: string };
   }
 ): Promise<UserRecord | { conflict: true; error: string } | null> {
@@ -1896,10 +1906,17 @@ export async function updateUserProfile(
     }
   }
 
+  const rawSeenChangelog =
+    typeof updates.seenChangelogId === 'string' ? updates.seenChangelogId.trim().slice(0, 80) : '';
+  const nextSeenChangelogId =
+    rawSeenChangelog && /^[a-zA-Z0-9._-]{1,80}$/.test(rawSeenChangelog)
+      ? rawSeenChangelog
+      : existing.seen_changelog_id || '';
+
   await exec.run(
     `UPDATE users
      SET name = ?, username = ?, username_lower = ?, email = ?, phone = ?, location = ?, bio = ?,
-         avatar_url = ?, vibe = ?, theme = ?, chat_bg = ?,
+         avatar_url = ?, vibe = ?, theme = ?, chat_bg = ?, seen_changelog_id = ?,
          wa_bot_enabled = ?, wa_bot_webhook = ?, wa_bot_api_key = ?, updated_at = ?
      WHERE id = ?`,
     [
@@ -1914,6 +1931,7 @@ export async function updateUserProfile(
       nextVibe,
       nextTheme,
       nextChatBg,
+      nextSeenChangelogId,
       nextWaEnabled,
       nextWaWebhook,
       nextWaApiKey,

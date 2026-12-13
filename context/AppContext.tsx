@@ -37,6 +37,7 @@ import { resolveAccentHex, THEMES, THEME_BACKDROP, withAlpha } from '../constant
 import { editChatImage, generateBotResponse, polishDraft } from '../services/geminiService';
 import { useNotifications } from './NotificationContext';
 import { usePushNotifications, UsePushNotificationsResult } from '../hooks/usePushNotifications';
+import { resetChangelogSessionEvaluation } from '../utils/appUpdater';
 import {
   E2EE_PREFIX,
   StoredIdentityBundle,
@@ -337,6 +338,7 @@ interface AppContextType {
   rotateE2eeKey: () => Promise<void>;
   getDirectRoomSafetyInfo: (roomId: string) => Promise<DirectRoomSafetyInfo | null>;
   syncDirectRoomKeys: (roomId: string) => Promise<DirectRoomSafetyInfo | null>;
+  markChangelogSeenOnServer: (changelogId: string) => void;
 }
 
 function buildAuthHeaders(token: string | null, withJson = false): Record<string, string> {
@@ -3151,7 +3153,22 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     setCallLogs([]);
     setUnseenMissedCalls(0);
     setConnectionError(null);
+    resetChangelogSessionEvaluation();
   };
+
+  const markChangelogSeenOnServer = useCallback((changelogId: string) => {
+    const cleanId = String(changelogId || '').trim();
+    if (!cleanId || !currentUserRef.current) return;
+    if (currentUserRef.current.seenChangelogId === cleanId) return;
+    currentUserRef.current = { ...currentUserRef.current, seenChangelogId: cleanId };
+    setCurrentUser((prev) => (prev ? { ...prev, seenChangelogId: cleanId } : prev));
+    fetch('/api/users/me', {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: buildAuthHeaders(authTokenRef.current, true),
+      body: JSON.stringify({ seenChangelogId: cleanId }),
+    }).catch(() => {});
+  }, []);
 
   const updateUser = async (updates: Partial<User>) => {
     if (!currentUser) return;
@@ -5674,6 +5691,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         rotateE2eeKey,
         getDirectRoomSafetyInfo,
         syncDirectRoomKeys,
+        markChangelogSeenOnServer,
       }}
     >
       {children}
