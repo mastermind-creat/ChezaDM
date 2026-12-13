@@ -982,9 +982,9 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
       <VideoThemePickerModal
         isOpen={showVideoThemeModal}
         onClose={() => setShowVideoThemeModal(false)}
-        onSelect={(videoThemeValue) =>
-          updateRoomAppearance(currentRoom.id, { wallpaper: videoThemeValue })
-        }
+        onSelect={async (videoThemeValue) => {
+          await updateRoomAppearance(currentRoom.id, { wallpaper: videoThemeValue });
+        }}
         authToken={authToken}
         theme={theme}
         title="Chat Video Wallpaper"

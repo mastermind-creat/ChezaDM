@@ -24,7 +24,7 @@ const THEME_UPLOAD_CHUNK_BYTES = 768 * 1024; // 768 KB per chunk for reliable mo
 interface VideoThemePickerModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSelect: (themeValue: string) => void;
+  onSelect: (themeValue: string) => void | Promise<void>;
   authToken: string | null;
   theme: ThemeType;
   title?: string;
@@ -351,8 +351,8 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
       setPhase('uploading');
       setProgressPct(5);
       const themeValue = await uploadThemeVideo(videoToUpload, durationSec, controller.signal);
+      await onSelect(themeValue);
       triggerHaptic('success');
-      onSelect(themeValue);
       handleClose();
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') return;
