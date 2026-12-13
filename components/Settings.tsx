@@ -878,9 +878,17 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
               )}
 
               <section className={`p-4 rounded-2xl ${t.surface} border ${t.border} space-y-3.5`}>
-                <h3 className={`text-xs font-bold uppercase tracking-wider ${t.muted}`}>
-                  Identity &amp; Contact
-                </h3>
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className={`text-xs font-bold uppercase tracking-wider ${t.muted}`}>
+                    Identity &amp; Contact
+                  </h3>
+                  {!currentUser?.isAnonymous &&
+                    (!profileBio.trim() || !profileLocation.trim() || !profilePhone.trim()) && (
+                      <span className="text-[11px] font-medium text-[var(--cheza-accent,#007BFF)]">
+                        Finish setting up your profile
+                      </span>
+                    )}
+                </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
@@ -916,7 +924,9 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                 </div>
 
                 <div>
-                  <label className={`block text-[11px] font-medium ${t.muted} mb-1`}>Email</label>
+                  <label className={`block text-[11px] font-medium ${t.muted} mb-1`}>
+                    Email <span className="font-normal opacity-80">(used for OTP password reset)</span>
+                  </label>
                   <div className="relative">
                     <Mail className={`w-3.5 h-3.5 ${t.muted} absolute left-3 top-1/2 -translate-y-1/2`} />
                     <input

@@ -26,6 +26,7 @@ import {
   createCallLog,
   createJoinRequest,
   createMessage,
+  createPasswordResetOtp,
   createScheduledMessage,
   createRoom,
   createUserSession,
@@ -86,6 +87,7 @@ import {
   markUserCallsSeen,
   playDuelMove,
   purgeExpiredMessages,
+  purgeExpiredPasswordResetOtps,
   purgeExpiredSessions,
   purgeExpiredViewOnceMedia,
   purgeExpiredMoments,
@@ -93,10 +95,12 @@ import {
   removeFriend,
   removePushSubscription,
   reportUser,
+  resetPasswordWithOtp,
   retryScheduledMessage,
   renameRoom,
   respondToJoinRequest,
   respondToFriendRequest,
+  revokePasswordResetOtpById,
   saveCachedLinkPreview,
   sendFriendRequest,
   setBroadcastEmptySince,
@@ -126,9 +130,15 @@ import {
   updateUserRoomPrefs,
   upgradeGuestAccount,
   upsertPushSubscription,
+  verifyPasswordResetOtp,
   voteIcebreaker,
   votePoll,
 } from './server/db.ts';
+import {
+  EmailNotConfiguredError,
+  isEmailDeliveryConfigured,
+  sendPasswordResetOtpEmail,
+} from './server/email.ts';
 import type { UserRecord } from './server/db.ts';
 import type { MessageMeta, MomentAudience, Room, RoomMemberSummary, RoomReadReceipt } from './types.ts';
 import {
@@ -398,6 +408,7 @@ app.use('/api', (req, res, next) => {
 });
 
 const authRateLimit = createRateLimiter({ windowMs: 5 * 60 * 1000, max: 20, keyPrefix: 'auth' });
+const otpRateLimit = createRateLimiter({ windowMs: 10 * 60 * 1000, max: 10, keyPrefix: 'otp' });
 const socialRateLimit = createRateLimiter({ windowMs: 60 * 1000, max: 30, keyPrefix: 'social' });
 const tipRateLimit = createRateLimiter({ windowMs: 5 * 60 * 1000, max: 12, keyPrefix: 'tip' });
 const aiRateLimit = createRateLimiter({ windowMs: 60 * 1000, max: 24, keyPrefix: 'ai' });
@@ -687,7 +698,9 @@ app.post('/api/auth/register', authRateLimit, async (req, res, next) => {
     });
 
     if ('error' in result) {
-      res.status(result.code === 'USERNAME_TAKEN' ? 409 : 400).json({ error: result.error });
+      const status =
+        result.code === 'USERNAME_TAKEN' || result.code === 'EMAIL_TAKEN' ? 409 : 400;
+      res.status(status).json({ error: result.error });
       return;
     }
 
@@ -706,16 +719,136 @@ app.post('/api/auth/register', authRateLimit, async (req, res, next) => {
 
 app.post('/api/auth/login', authRateLimit, async (req, res, next) => {
   try {
-    const username = typeof req.body?.username === 'string' ? req.body.username : '';
+    const identifier =
+      typeof req.body?.identifier === 'string'
+        ? req.body.identifier
+        : typeof req.body?.username === 'string'
+          ? req.body.username
+          : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
-    const result = await authenticateUser(username, password);
+    const result = await authenticateUser(identifier, password);
     if (!result) {
-      res.status(401).json({ error: 'Invalid username or password' });
+      res.status(401).json({ error: 'Invalid username/email or password' });
       return;
     }
 
     setSessionCookie(res, result.token);
     res.json({
+      user: result.record.user,
+      theme: result.record.theme,
+      chatBg: result.record.chatBg,
+      token: result.token,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/auth/forgot-password', otpRateLimit, async (req, res, next) => {
+  try {
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+    if (!isEmailDeliveryConfigured()) {
+      res.status(503).json({
+        error:
+          'Password reset email service is not configured yet. Set RESEND_API_KEY or SMTP settings on the server.',
+        code: 'EMAIL_NOT_CONFIGURED',
+      });
+      return;
+    }
+
+    const otpResult = await createPasswordResetOtp(email);
+    if ('error' in otpResult) {
+      if (otpResult.retryAfterSec) {
+        res.setHeader('Retry-After', String(otpResult.retryAfterSec));
+      }
+      res.status(otpResult.code === 'COOLDOWN' ? 429 : 400).json({
+        error: otpResult.error,
+        retryAfterSec: otpResult.retryAfterSec,
+      });
+      return;
+    }
+
+    if (otpResult.dispatched) {
+      try {
+        await sendPasswordResetOtpEmail({
+          toEmail: otpResult.email,
+          recipientName: otpResult.recipientName,
+          otp: otpResult.otp,
+          expiresInMinutes: otpResult.expiresInMinutes,
+        });
+      } catch (mailErr) {
+        await revokePasswordResetOtpById(otpResult.otpId).catch(() => {});
+        if (mailErr instanceof EmailNotConfiguredError) {
+          res.status(503).json({
+            error: mailErr.message,
+            code: mailErr.code,
+          });
+          return;
+        }
+        console.error('Password reset email delivery failed:', mailErr instanceof Error ? mailErr.message : mailErr);
+        res.status(502).json({
+          error: 'Could not deliver the verification email right now. Please try again shortly.',
+        });
+        return;
+      }
+    }
+
+    res.json({
+      ok: true,
+      expiresInMinutes: 10,
+      cooldownSec: 45,
+      message: 'If an account with that email exists, a 6-digit verification code has been sent.',
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/auth/forgot-password/verify', otpRateLimit, async (req, res, next) => {
+  try {
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
+    const otp = typeof req.body?.otp === 'string' ? req.body.otp.trim() : '';
+    const result = await verifyPasswordResetOtp(email, otp);
+    if ('error' in result) {
+      res.status(result.code === 'TOO_MANY_ATTEMPTS' ? 429 : 400).json({
+        error: result.error,
+        code: result.code,
+      });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/auth/reset-password', otpRateLimit, async (req, res, next) => {
+  try {
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
+    const otp = typeof req.body?.otp === 'string' ? req.body.otp.trim() : '';
+    const newPassword =
+      typeof req.body?.newPassword === 'string'
+        ? req.body.newPassword
+        : typeof req.body?.password === 'string'
+          ? req.body.password
+          : '';
+
+    const result = await resetPasswordWithOtp(email, otp, newPassword);
+    if ('error' in result) {
+      res.status(result.code === 'TOO_MANY_ATTEMPTS' ? 429 : 400).json({
+        error: result.error,
+        code: result.code,
+      });
+      return;
+    }
+
+    setSessionCookie(res, result.token);
+    res.json({
+      ok: true,
       user: result.record.user,
       theme: result.record.theme,
       chatBg: result.record.chatBg,
@@ -759,7 +892,12 @@ app.post('/api/auth/upgrade', requireAuth, authRateLimit, async (req: Authentica
     });
 
     if ('error' in result) {
-      const status = result.code === 'USERNAME_TAKEN' ? 409 : result.code === 'NOT_FOUND' ? 404 : 400;
+      const status =
+        result.code === 'USERNAME_TAKEN' || result.code === 'EMAIL_TAKEN'
+          ? 409
+          : result.code === 'NOT_FOUND'
+            ? 404
+            : 400;
       res.status(status).json({ error: result.error });
       return;
     }
@@ -4847,6 +4985,7 @@ wss.on('connection', (ws, req) => {
 async function startServer() {
   await initDb();
   await purgeExpiredSessions().catch(() => {});
+  await purgeExpiredPasswordResetOtps().catch(() => {});
 
   app.use('/api', (err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     console.error('API error:', err);
@@ -4927,6 +5066,7 @@ async function startServer() {
 
   const expirySweep = setInterval(() => {
     purgeExpiredSessions().catch(() => {});
+    purgeExpiredPasswordResetOtps().catch(() => {});
     purgeExpiredMoments().catch((err) => {
       console.error('Moment expiry sweep failed:', err);
     });

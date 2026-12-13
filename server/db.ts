@@ -230,6 +230,19 @@ export async function initDb(): Promise<void> {
           FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         );
 
+        CREATE TABLE IF NOT EXISTS password_reset_otps (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          email_lower TEXT NOT NULL,
+          otp_hash TEXT NOT NULL,
+          attempts INTEGER NOT NULL DEFAULT 0,
+          max_attempts INTEGER NOT NULL DEFAULT 5,
+          expires_at BIGINT NOT NULL,
+          used_at BIGINT,
+          created_at BIGINT NOT NULL,
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
         CREATE TABLE IF NOT EXISTS friendships (
           user_a_id TEXT NOT NULL,
           user_b_id TEXT NOT NULL,
@@ -564,11 +577,14 @@ export async function initDb(): Promise<void> {
         ALTER TABLE user_room_prefs ADD COLUMN IF NOT EXISTS cleared_at BIGINT NOT NULL DEFAULT 0;
 
         CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users(username_lower);
+        CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users(LOWER(email));
         CREATE INDEX IF NOT EXISTS idx_friendships_user_a ON friendships(user_a_id, status);
         CREATE INDEX IF NOT EXISTS idx_friendships_user_b ON friendships(user_b_id, status);
         CREATE UNIQUE INDEX IF NOT EXISTS idx_rooms_direct_pair
           ON rooms(direct_user_a, direct_user_b) WHERE is_direct = 1;
         CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id);
+        CREATE INDEX IF NOT EXISTS idx_password_reset_otps_email ON password_reset_otps(email_lower, created_at);
+        CREATE INDEX IF NOT EXISTS idx_password_reset_otps_user ON password_reset_otps(user_id, created_at);
         CREATE INDEX IF NOT EXISTS idx_messages_room_time ON messages(room_id, timestamp);
         CREATE INDEX IF NOT EXISTS idx_moments_expiry ON moments(expires_at);
         CREATE INDEX IF NOT EXISTS idx_moments_owner_expiry ON moments(user_id, expires_at);
@@ -683,6 +699,19 @@ export async function initDb(): Promise<void> {
         user_id TEXT NOT NULL,
         created_at BIGINT NOT NULL,
         expires_at BIGINT NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS password_reset_otps (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        email_lower TEXT NOT NULL,
+        otp_hash TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        max_attempts INTEGER NOT NULL DEFAULT 5,
+        expires_at BIGINT NOT NULL,
+        used_at BIGINT,
+        created_at BIGINT NOT NULL,
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
       );
 
@@ -983,6 +1012,8 @@ export async function initDb(): Promise<void> {
       );
 
       CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id);
+      CREATE INDEX IF NOT EXISTS idx_password_reset_otps_email ON password_reset_otps(email_lower, created_at);
+      CREATE INDEX IF NOT EXISTS idx_password_reset_otps_user ON password_reset_otps(user_id, created_at);
       CREATE INDEX IF NOT EXISTS idx_friendships_user_a ON friendships(user_a_id, status);
       CREATE INDEX IF NOT EXISTS idx_friendships_user_b ON friendships(user_b_id, status);
       CREATE INDEX IF NOT EXISTS idx_messages_room_time ON messages(room_id, timestamp);
@@ -1053,6 +1084,7 @@ export async function initDb(): Promise<void> {
       sqliteDb.exec("ALTER TABLE users ADD COLUMN seen_changelog_id TEXT NOT NULL DEFAULT ''");
     }
     sqliteDb.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users(username_lower)');
+    sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users(LOWER(email))');
 
     const roomCols = sqliteDb.prepare("PRAGMA table_info('rooms')").all() as Array<{ name: string }>;
     if (!roomCols.some((c) => c.name === 'is_broadcast')) {
@@ -1519,7 +1551,11 @@ export async function registerUserAccount(
   input: RegisterProfileInput
 ): Promise<
   | { ok: true; record: UserRecord; token: string }
-  | { ok: false; code: 'INVALID_USERNAME' | 'WEAK_PASSWORD' | 'USERNAME_TAKEN' | 'INVALID_EMAIL'; error: string }
+  | {
+      ok: false;
+      code: 'INVALID_USERNAME' | 'WEAK_PASSWORD' | 'USERNAME_TAKEN' | 'EMAIL_TAKEN' | 'INVALID_EMAIL';
+      error: string;
+    }
 > {
   const normalized = normalizeUsername(input.username || '');
   if (!normalized) {
@@ -1554,6 +1590,20 @@ export async function registerUserAccount(
         code: 'USERNAME_TAKEN',
         error: 'That username is already registered. Sign in or pick another username.',
       };
+    }
+
+    if (cleanEmail) {
+      const emailTaken = await exec.get(
+        'SELECT id FROM users WHERE LOWER(TRIM(email)) = ? AND is_anonymous = 0',
+        [cleanEmail.toLowerCase()]
+      );
+      if (emailTaken) {
+        return {
+          ok: false,
+          code: 'EMAIL_TAKEN',
+          error: 'An account with that email already exists. Sign in or reset your password.',
+        };
+      }
     }
 
     const id = await generateUniqueUserId(exec);
@@ -1601,19 +1651,35 @@ export async function registerUserAccount(
 }
 
 export async function authenticateUser(
-  username: string,
+  identifier: string,
   password: string
 ): Promise<{ record: UserRecord; token: string } | null> {
-  const normalized = normalizeUsername(username || '');
-  if (!normalized || typeof password !== 'string' || !password) return null;
+  if (typeof identifier !== 'string' || typeof password !== 'string' || !password) return null;
+  const trimmed = identifier.trim();
+  if (!trimmed) return null;
+
+  const isEmailLogin = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed);
+  const normalized = !isEmailLogin ? normalizeUsername(trimmed) : null;
+  if (!isEmailLogin && !normalized) return null;
 
   return withTransaction(async (exec) => {
-    const row = await exec.get('SELECT * FROM users WHERE username_lower = ?', [normalized.lower]);
-    if (!row || !row.password_hash) return null;
-    if (!verifyPassword(password, row.password_hash)) return null;
+    let matchedRow: any = null;
+    if (isEmailLogin) {
+      const candidates = await exec.all(
+        'SELECT * FROM users WHERE LOWER(TRIM(email)) = ? AND is_anonymous = 0 ORDER BY updated_at DESC LIMIT 5',
+        [trimmed.toLowerCase()]
+      );
+      matchedRow = candidates.find((row) => row?.password_hash && verifyPassword(password, row.password_hash)) || null;
+    } else if (normalized) {
+      const row = await exec.get('SELECT * FROM users WHERE username_lower = ?', [normalized.lower]);
+      if (row && row.password_hash && verifyPassword(password, row.password_hash)) {
+        matchedRow = row;
+      }
+    }
 
-    const token = await issueSessionToken(exec, row.id);
-    return { record: mapUserRow(row), token };
+    if (!matchedRow) return null;
+    const token = await issueSessionToken(exec, matchedRow.id);
+    return { record: mapUserRow(matchedRow), token };
   });
 }
 
@@ -1622,7 +1688,11 @@ export async function upgradeGuestAccount(
   input: RegisterProfileInput
 ): Promise<
   | { ok: true; record: UserRecord }
-  | { ok: false; code: 'NOT_FOUND' | 'INVALID_USERNAME' | 'WEAK_PASSWORD' | 'USERNAME_TAKEN' | 'INVALID_EMAIL'; error: string }
+  | {
+      ok: false;
+      code: 'NOT_FOUND' | 'INVALID_USERNAME' | 'WEAK_PASSWORD' | 'USERNAME_TAKEN' | 'EMAIL_TAKEN' | 'INVALID_EMAIL';
+      error: string;
+    }
 > {
   const normalized = normalizeUsername(input.username || '');
   if (!normalized) {
@@ -1665,6 +1735,20 @@ export async function upgradeGuestAccount(
         code: 'USERNAME_TAKEN',
         error: 'That username is already registered. Pick another username.',
       };
+    }
+
+    if (cleanEmail) {
+      const emailConflict = await exec.get(
+        'SELECT id FROM users WHERE LOWER(TRIM(email)) = ? AND is_anonymous = 0 AND id != ?',
+        [cleanEmail.toLowerCase(), userId]
+      );
+      if (emailConflict) {
+        return {
+          ok: false,
+          code: 'EMAIL_TAKEN',
+          error: 'An account with that email already exists.',
+        };
+      }
     }
 
     const nextName = (input.name || '').trim().slice(0, 40) || current.name || normalized.display;
@@ -1837,6 +1921,18 @@ export async function updateUserProfile(
     const cleanEmail = updates.email.trim().slice(0, 120);
     if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       return { conflict: true, error: 'Please enter a valid email address.' };
+    }
+    if (cleanEmail && !existing.is_anonymous) {
+      const emailTaken = await exec.get(
+        'SELECT id FROM users WHERE LOWER(TRIM(email)) = ? AND is_anonymous = 0 AND id != ?',
+        [cleanEmail.toLowerCase(), userId]
+      );
+      if (emailTaken) {
+        return {
+          conflict: true,
+          error: 'That email address is already linked to another account.',
+        };
+      }
     }
     nextEmail = cleanEmail;
   }
@@ -6377,6 +6473,373 @@ export async function getUserProfileDetailed(
     eligibleAddGroups,
   };
 }
+
+export const PASSWORD_RESET_OTP_TTL_MS = 10 * 60 * 1000;
+export const PASSWORD_RESET_OTP_COOLDOWN_MS = 45 * 1000;
+const PASSWORD_RESET_OTP_MAX_ATTEMPTS = 5;
+
+function normalizeEmailInput(raw: string): { display: string; lower: string } | null {
+  const clean = typeof raw === 'string' ? raw.trim().slice(0, 120) : '';
+  if (!clean || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) return null;
+  return { display: clean, lower: clean.toLowerCase() };
+}
+
+function hashPasswordResetOtp(emailLower: string, otp: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const digest = crypto.createHmac('sha256', salt).update(`${emailLower}:${otp}`).digest('hex');
+  return `${salt}:${digest}`;
+}
+
+function verifyPasswordResetOtpHash(emailLower: string, otp: string, stored: string): boolean {
+  const parts = stored.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, expectedHex] = parts;
+  if (!salt || !expectedHex) return false;
+  try {
+    const computedHex = crypto.createHmac('sha256', salt).update(`${emailLower}:${otp}`).digest('hex');
+    const a = Buffer.from(computedHex, 'hex');
+    const b = Buffer.from(expectedHex, 'hex');
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
+  } catch {
+    return false;
+  }
+}
+
+export async function createPasswordResetOtp(email: string): Promise<
+  | { ok: false; code: 'INVALID_EMAIL' | 'COOLDOWN'; error: string; retryAfterSec?: number }
+  | { ok: true; dispatched: false }
+  | {
+      ok: true;
+      dispatched: true;
+      otpId: string;
+      otp: string;
+      userId: string;
+      recipientName: string;
+      email: string;
+      expiresInMinutes: number;
+    }
+> {
+  const normalized = normalizeEmailInput(email);
+  if (!normalized) {
+    return { ok: false, code: 'INVALID_EMAIL', error: 'Please enter a valid email address.' };
+  }
+
+  return withTransaction(async (exec) => {
+    const userRow = await exec.get<{
+      id: string;
+      name: string;
+      email: string;
+      password_hash: string;
+    }>(
+      `SELECT id, name, email, password_hash
+       FROM users
+       WHERE LOWER(TRIM(email)) = ? AND is_anonymous = 0
+       ORDER BY updated_at DESC
+       LIMIT 1`,
+      [normalized.lower]
+    );
+
+    if (!userRow || !userRow.password_hash) {
+      return { ok: true, dispatched: false };
+    }
+
+    const now = Date.now();
+    const recentRow = await exec.get<{ created_at: number | string }>(
+      `SELECT created_at
+       FROM password_reset_otps
+       WHERE user_id = ? AND used_at IS NULL AND expires_at > ?
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [userRow.id, now]
+    );
+
+    if (recentRow) {
+      const elapsedMs = now - Number(recentRow.created_at || 0);
+      if (elapsedMs >= 0 && elapsedMs < PASSWORD_RESET_OTP_COOLDOWN_MS) {
+        const retryAfterSec = Math.max(
+          1,
+          Math.ceil((PASSWORD_RESET_OTP_COOLDOWN_MS - elapsedMs) / 1000)
+        );
+        return {
+          ok: false,
+          code: 'COOLDOWN',
+          retryAfterSec,
+          error: `Please wait ${retryAfterSec}s before requesting another verification code.`,
+        };
+      }
+    }
+
+    // Invalidate any prior unused reset OTPs for this account
+    await exec.run(
+      'UPDATE password_reset_otps SET used_at = ? WHERE user_id = ? AND used_at IS NULL',
+      [now, userRow.id]
+    );
+
+    const otp = crypto.randomInt(100000, 1000000).toString();
+    const otpId = crypto.randomUUID();
+    const otpHash = hashPasswordResetOtp(normalized.lower, otp);
+    const expiresAt = now + PASSWORD_RESET_OTP_TTL_MS;
+
+    await exec.run(
+      `INSERT INTO password_reset_otps (
+         id, user_id, email_lower, otp_hash, attempts, max_attempts, expires_at, used_at, created_at
+       ) VALUES (?, ?, ?, ?, 0, ?, ?, NULL, ?)`,
+      [
+        otpId,
+        userRow.id,
+        normalized.lower,
+        otpHash,
+        PASSWORD_RESET_OTP_MAX_ATTEMPTS,
+        expiresAt,
+        now,
+      ]
+    );
+
+    return {
+      ok: true,
+      dispatched: true,
+      otpId,
+      otp,
+      userId: String(userRow.id),
+      recipientName: String(userRow.name || 'there'),
+      email: String(userRow.email || normalized.display),
+      expiresInMinutes: Math.round(PASSWORD_RESET_OTP_TTL_MS / 60000),
+    };
+  });
+}
+
+export async function revokePasswordResetOtpById(otpId: string): Promise<void> {
+  if (!otpId) return;
+  await initDb();
+  const exec = getDefaultExecutor();
+  await exec.run('DELETE FROM password_reset_otps WHERE id = ?', [otpId]);
+}
+
+export async function verifyPasswordResetOtp(
+  email: string,
+  otpInput: string
+): Promise<
+  | { ok: true }
+  | {
+      ok: false;
+      code: 'INVALID_EMAIL' | 'INVALID_OTP' | 'EXPIRED' | 'TOO_MANY_ATTEMPTS';
+      error: string;
+    }
+> {
+  const normalized = normalizeEmailInput(email);
+  if (!normalized) {
+    return { ok: false, code: 'INVALID_EMAIL', error: 'Please enter a valid email address.' };
+  }
+  const otp = typeof otpInput === 'string' ? otpInput.replace(/\s+/g, '') : '';
+  if (!/^\d{6}$/.test(otp)) {
+    return { ok: false, code: 'INVALID_OTP', error: 'Enter the 6-digit verification code from your email.' };
+  }
+
+  return withTransaction(async (exec) => {
+    const row = await exec.get<{
+      id: string;
+      otp_hash: string;
+      attempts: number | string;
+      max_attempts: number | string;
+      expires_at: number | string;
+    }>(
+      `SELECT id, otp_hash, attempts, max_attempts, expires_at
+       FROM password_reset_otps
+       WHERE email_lower = ? AND used_at IS NULL
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [normalized.lower]
+    );
+
+    if (!row) {
+      return {
+        ok: false,
+        code: 'INVALID_OTP',
+        error: 'Verification code is invalid or has expired. Request a new code.',
+      };
+    }
+
+    const now = Date.now();
+    if (Number(row.expires_at) <= now) {
+      await exec.run('UPDATE password_reset_otps SET used_at = ? WHERE id = ?', [now, row.id]);
+      return {
+        ok: false,
+        code: 'EXPIRED',
+        error: 'This verification code has expired. Request a new one.',
+      };
+    }
+
+    const attempts = Number(row.attempts || 0);
+    const maxAttempts = Number(row.max_attempts || PASSWORD_RESET_OTP_MAX_ATTEMPTS);
+    if (attempts >= maxAttempts) {
+      await exec.run('UPDATE password_reset_otps SET used_at = ? WHERE id = ?', [now, row.id]);
+      return {
+        ok: false,
+        code: 'TOO_MANY_ATTEMPTS',
+        error: 'Too many failed attempts. Please request a new verification code.',
+      };
+    }
+
+    if (!verifyPasswordResetOtpHash(normalized.lower, otp, String(row.otp_hash))) {
+      const nextAttempts = attempts + 1;
+      await exec.run(
+        `UPDATE password_reset_otps
+         SET attempts = ?, used_at = CASE WHEN ? >= ? THEN ? ELSE used_at END
+         WHERE id = ?`,
+        [nextAttempts, nextAttempts, maxAttempts, now, row.id]
+      );
+      const remaining = Math.max(0, maxAttempts - nextAttempts);
+      if (remaining === 0) {
+        return {
+          ok: false,
+          code: 'TOO_MANY_ATTEMPTS',
+          error: 'Too many failed attempts. Please request a new verification code.',
+        };
+      }
+      return {
+        ok: false,
+        code: 'INVALID_OTP',
+        error: `Incorrect verification code (${remaining} attempt${remaining === 1 ? '' : 's'} left).`,
+      };
+    }
+
+    return { ok: true };
+  });
+}
+
+export async function resetPasswordWithOtp(
+  email: string,
+  otpInput: string,
+  newPassword: string
+): Promise<
+  | { ok: true; record: UserRecord; token: string }
+  | {
+      ok: false;
+      code: 'INVALID_EMAIL' | 'WEAK_PASSWORD' | 'INVALID_OTP' | 'EXPIRED' | 'TOO_MANY_ATTEMPTS' | 'NOT_FOUND';
+      error: string;
+    }
+> {
+  const normalized = normalizeEmailInput(email);
+  if (!normalized) {
+    return { ok: false, code: 'INVALID_EMAIL', error: 'Please enter a valid email address.' };
+  }
+  const otp = typeof otpInput === 'string' ? otpInput.replace(/\s+/g, '') : '';
+  if (!/^\d{6}$/.test(otp)) {
+    return { ok: false, code: 'INVALID_OTP', error: 'Enter the 6-digit verification code from your email.' };
+  }
+  const password = typeof newPassword === 'string' ? newPassword : '';
+  if (password.length < 6 || password.length > 128) {
+    return {
+      ok: false,
+      code: 'WEAK_PASSWORD',
+      error: 'New password must be between 6 and 128 characters.',
+    };
+  }
+
+  return withTransaction(async (exec) => {
+    const row = await exec.get<{
+      id: string;
+      user_id: string;
+      otp_hash: string;
+      attempts: number | string;
+      max_attempts: number | string;
+      expires_at: number | string;
+    }>(
+      `SELECT id, user_id, otp_hash, attempts, max_attempts, expires_at
+       FROM password_reset_otps
+       WHERE email_lower = ? AND used_at IS NULL
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [normalized.lower]
+    );
+
+    if (!row) {
+      return {
+        ok: false,
+        code: 'INVALID_OTP',
+        error: 'Verification code is invalid or has expired. Request a new code.',
+      };
+    }
+
+    const now = Date.now();
+    if (Number(row.expires_at) <= now) {
+      await exec.run('UPDATE password_reset_otps SET used_at = ? WHERE id = ?', [now, row.id]);
+      return {
+        ok: false,
+        code: 'EXPIRED',
+        error: 'This verification code has expired. Request a new one.',
+      };
+    }
+
+    const attempts = Number(row.attempts || 0);
+    const maxAttempts = Number(row.max_attempts || PASSWORD_RESET_OTP_MAX_ATTEMPTS);
+    if (attempts >= maxAttempts) {
+      await exec.run('UPDATE password_reset_otps SET used_at = ? WHERE id = ?', [now, row.id]);
+      return {
+        ok: false,
+        code: 'TOO_MANY_ATTEMPTS',
+        error: 'Too many failed attempts. Please request a new verification code.',
+      };
+    }
+
+    if (!verifyPasswordResetOtpHash(normalized.lower, otp, String(row.otp_hash))) {
+      const nextAttempts = attempts + 1;
+      await exec.run(
+        `UPDATE password_reset_otps
+         SET attempts = ?, used_at = CASE WHEN ? >= ? THEN ? ELSE used_at END
+         WHERE id = ?`,
+        [nextAttempts, nextAttempts, maxAttempts, now, row.id]
+      );
+      const remaining = Math.max(0, maxAttempts - nextAttempts);
+      if (remaining === 0) {
+        return {
+          ok: false,
+          code: 'TOO_MANY_ATTEMPTS',
+          error: 'Too many failed attempts. Please request a new verification code.',
+        };
+      }
+      return {
+        ok: false,
+        code: 'INVALID_OTP',
+        error: `Incorrect verification code (${remaining} attempt${remaining === 1 ? '' : 's'} left).`,
+      };
+    }
+
+    const userRow = await exec.get('SELECT * FROM users WHERE id = ? AND is_anonymous = 0', [row.user_id]);
+    if (!userRow) {
+      await exec.run('UPDATE password_reset_otps SET used_at = ? WHERE id = ?', [now, row.id]);
+      return { ok: false, code: 'NOT_FOUND', error: 'Account not found.' };
+    }
+
+    const nextHash = hashPassword(password);
+    await exec.run(
+      'UPDATE users SET password_hash = ?, token_hash = NULL, updated_at = ? WHERE id = ?',
+      [nextHash, now, row.user_id]
+    );
+    await exec.run(
+      'UPDATE password_reset_otps SET used_at = ? WHERE user_id = ? AND used_at IS NULL',
+      [now, row.user_id]
+    );
+    // Revoke existing sessions on password reset and issue a fresh session
+    await exec.run('DELETE FROM user_sessions WHERE user_id = ?', [row.user_id]);
+    const token = await issueSessionToken(exec, row.user_id);
+    const updatedUser = await exec.get('SELECT * FROM users WHERE id = ?', [row.user_id]);
+    return { ok: true, record: mapUserRow(updatedUser), token };
+  });
+}
+
+export async function purgeExpiredPasswordResetOtps(): Promise<number> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const now = Date.now();
+  const res = await exec.run(
+    'DELETE FROM password_reset_otps WHERE expires_at <= ? OR (used_at IS NOT NULL AND used_at <= ?)',
+    [now, now - 24 * 60 * 60 * 1000]
+  );
+  return res.changes || 0;
+}
+
 
 
 
