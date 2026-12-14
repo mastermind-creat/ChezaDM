@@ -1,4 +1,4 @@
-﻿import crypto from 'node:crypto';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Pool } from 'pg';
@@ -312,6 +312,15 @@ export async function initDb(): Promise<void> {
           FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         );
 
+        CREATE TABLE IF NOT EXISTS chat_theme_images (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          media_content BYTEA NOT NULL,
+          media_mime TEXT NOT NULL,
+          created_at BIGINT NOT NULL,
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
         CREATE TABLE IF NOT EXISTS rooms (
           id TEXT PRIMARY KEY,
           name TEXT NOT NULL,
@@ -329,6 +338,10 @@ export async function initDb(): Promise<void> {
           direct_user_a TEXT,
           direct_user_b TEXT,
           expires_at BIGINT,
+          shared_theme TEXT NOT NULL DEFAULT '',
+          shared_accent_color TEXT NOT NULL DEFAULT '',
+          shared_wallpaper TEXT NOT NULL DEFAULT '',
+          shared_theme_by TEXT NOT NULL DEFAULT '',
           FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE CASCADE
         );
 
@@ -346,6 +359,7 @@ export async function initDb(): Promise<void> {
           room_id TEXT NOT NULL,
           is_pinned INTEGER NOT NULL DEFAULT 0,
           is_muted INTEGER NOT NULL DEFAULT 0,
+          theme TEXT NOT NULL DEFAULT '',
           accent_color TEXT NOT NULL DEFAULT '',
           wallpaper TEXT NOT NULL DEFAULT '',
           updated_at BIGINT NOT NULL,
@@ -562,6 +576,10 @@ export async function initDb(): Promise<void> {
         ALTER TABLE rooms ADD COLUMN IF NOT EXISTS direct_user_a TEXT;
         ALTER TABLE rooms ADD COLUMN IF NOT EXISTS direct_user_b TEXT;
         ALTER TABLE rooms ADD COLUMN IF NOT EXISTS expires_at BIGINT;
+        ALTER TABLE rooms ADD COLUMN IF NOT EXISTS shared_theme TEXT NOT NULL DEFAULT '';
+        ALTER TABLE rooms ADD COLUMN IF NOT EXISTS shared_accent_color TEXT NOT NULL DEFAULT '';
+        ALTER TABLE rooms ADD COLUMN IF NOT EXISTS shared_wallpaper TEXT NOT NULL DEFAULT '';
+        ALTER TABLE rooms ADD COLUMN IF NOT EXISTS shared_theme_by TEXT NOT NULL DEFAULT '';
         ALTER TABLE messages ADD COLUMN IF NOT EXISTS is_pinned INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE messages ADD COLUMN IF NOT EXISTS is_spoiler INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE messages ADD COLUMN IF NOT EXISTS meta TEXT;
@@ -575,6 +593,7 @@ export async function initDb(): Promise<void> {
         ALTER TABLE moments ADD COLUMN IF NOT EXISTS reposted_from_name TEXT;
         ALTER TABLE moments ADD COLUMN IF NOT EXISTS reposted_from_username TEXT;
         ALTER TABLE user_room_prefs ADD COLUMN IF NOT EXISTS cleared_at BIGINT NOT NULL DEFAULT 0;
+        ALTER TABLE user_room_prefs ADD COLUMN IF NOT EXISTS theme TEXT NOT NULL DEFAULT '';
 
         CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users(username_lower);
         CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users(LOWER(email));
@@ -606,6 +625,7 @@ export async function initDb(): Promise<void> {
         CREATE INDEX IF NOT EXISTS idx_call_log_participants_user ON call_log_participants(user_id, seen);
         CREATE INDEX IF NOT EXISTS idx_starred_messages_user ON starred_messages(user_id, starred_at);
         CREATE INDEX IF NOT EXISTS idx_chat_theme_videos_user ON chat_theme_videos(user_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_chat_theme_images_user ON chat_theme_images(user_id, created_at);
         CREATE INDEX IF NOT EXISTS idx_blocked_users_blocked ON blocked_users(blocked_id);
         CREATE INDEX IF NOT EXISTS idx_user_reports_reported ON user_reports(reported_id, created_at);
       `);
@@ -784,6 +804,15 @@ export async function initDb(): Promise<void> {
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
       );
 
+      CREATE TABLE IF NOT EXISTS chat_theme_images (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        media_content BLOB NOT NULL,
+        media_mime TEXT NOT NULL,
+        created_at BIGINT NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+
       CREATE TABLE IF NOT EXISTS rooms (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -801,6 +830,10 @@ export async function initDb(): Promise<void> {
         direct_user_a TEXT,
         direct_user_b TEXT,
         expires_at BIGINT,
+        shared_theme TEXT NOT NULL DEFAULT '',
+        shared_accent_color TEXT NOT NULL DEFAULT '',
+        shared_wallpaper TEXT NOT NULL DEFAULT '',
+        shared_theme_by TEXT NOT NULL DEFAULT '',
         FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE CASCADE
       );
 
@@ -818,6 +851,7 @@ export async function initDb(): Promise<void> {
         room_id TEXT NOT NULL,
         is_pinned INTEGER NOT NULL DEFAULT 0,
         is_muted INTEGER NOT NULL DEFAULT 0,
+        theme TEXT NOT NULL DEFAULT '',
         accent_color TEXT NOT NULL DEFAULT '',
         wallpaper TEXT NOT NULL DEFAULT '',
         cleared_at BIGINT NOT NULL DEFAULT 0,
@@ -1036,6 +1070,7 @@ export async function initDb(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_call_log_participants_user ON call_log_participants(user_id, seen);
       CREATE INDEX IF NOT EXISTS idx_starred_messages_user ON starred_messages(user_id, starred_at);
       CREATE INDEX IF NOT EXISTS idx_chat_theme_videos_user ON chat_theme_videos(user_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_chat_theme_images_user ON chat_theme_images(user_id, created_at);
       CREATE INDEX IF NOT EXISTS idx_blocked_users_blocked ON blocked_users(blocked_id);
       CREATE INDEX IF NOT EXISTS idx_user_reports_reported ON user_reports(reported_id, created_at);
     `);
@@ -1114,6 +1149,18 @@ export async function initDb(): Promise<void> {
     if (!roomCols.some((c) => c.name === 'expires_at')) {
       sqliteDb.exec('ALTER TABLE rooms ADD COLUMN expires_at BIGINT');
     }
+    if (!roomCols.some((c) => c.name === 'shared_theme')) {
+      sqliteDb.exec("ALTER TABLE rooms ADD COLUMN shared_theme TEXT NOT NULL DEFAULT ''");
+    }
+    if (!roomCols.some((c) => c.name === 'shared_accent_color')) {
+      sqliteDb.exec("ALTER TABLE rooms ADD COLUMN shared_accent_color TEXT NOT NULL DEFAULT ''");
+    }
+    if (!roomCols.some((c) => c.name === 'shared_wallpaper')) {
+      sqliteDb.exec("ALTER TABLE rooms ADD COLUMN shared_wallpaper TEXT NOT NULL DEFAULT ''");
+    }
+    if (!roomCols.some((c) => c.name === 'shared_theme_by')) {
+      sqliteDb.exec("ALTER TABLE rooms ADD COLUMN shared_theme_by TEXT NOT NULL DEFAULT ''");
+    }
     sqliteDb.exec(`
       CREATE UNIQUE INDEX IF NOT EXISTS idx_rooms_direct_pair
       ON rooms(direct_user_a, direct_user_b) WHERE is_direct = 1
@@ -1165,6 +1212,9 @@ export async function initDb(): Promise<void> {
     const prefCols = sqliteDb.prepare("PRAGMA table_info('user_room_prefs')").all() as Array<{ name: string }>;
     if (!prefCols.some((c) => c.name === 'cleared_at')) {
       sqliteDb.exec('ALTER TABLE user_room_prefs ADD COLUMN cleared_at BIGINT NOT NULL DEFAULT 0');
+    }
+    if (!prefCols.some((c) => c.name === 'theme')) {
+      sqliteDb.exec("ALTER TABLE user_room_prefs ADD COLUMN theme TEXT NOT NULL DEFAULT ''");
     }
   })();
   return initPromise;
@@ -1417,8 +1467,19 @@ function mapRoomRow(row: any): Room {
     memberCount: typeof row.member_count !== 'undefined' ? Number(row.member_count) : undefined,
     isPinned: Boolean(row.pref_is_pinned),
     isMuted: Boolean(row.pref_is_muted),
+    theme:
+      typeof row.pref_theme === 'string' && VALID_THEMES.has(row.pref_theme)
+        ? (row.pref_theme as ThemeType)
+        : undefined,
     accentColor: row.pref_accent_color || undefined,
     wallpaper: row.pref_wallpaper || undefined,
+    sharedTheme:
+      typeof row.shared_theme === 'string' && VALID_THEMES.has(row.shared_theme)
+        ? (row.shared_theme as ThemeType)
+        : undefined,
+    sharedAccentColor: row.shared_accent_color || undefined,
+    sharedWallpaper: row.shared_wallpaper || undefined,
+    sharedThemeBy: row.shared_theme_by || undefined,
   };
 }
 
@@ -2503,9 +2564,13 @@ export async function createChatThemeVideo(params: {
         `SELECT wallpaper FROM user_room_prefs WHERE user_id = ? AND wallpaper LIKE 'video:%'`,
         [params.userId]
       );
+      const sharedRoomRows = await exec.all<{ shared_wallpaper: string }>(
+        `SELECT shared_wallpaper FROM rooms WHERE shared_wallpaper LIKE 'video:%'`
+      );
       const activeRefs = [
         String(userBgRow?.chat_bg || ''),
         ...prefRows.map((p) => String(p.wallpaper || '')),
+        ...sharedRoomRows.map((r) => String(r.shared_wallpaper || '')),
       ];
       for (const candidate of staleCandidates) {
         const isReferenced = activeRefs.some((ref) => ref.includes(candidate.id));
@@ -2546,6 +2611,104 @@ export async function getChatThemeVideo(
       : Buffer.from(row.media_content),
     mimeType: row.media_mime,
     durationSec: Number(row.duration_sec || 0),
+  };
+}
+
+export const ALLOWED_CHAT_THEME_IMAGE_MIMES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+]);
+
+export async function createChatThemeImage(params: {
+  userId: string;
+  content: Buffer;
+  mimeType: string;
+}): Promise<{ id: string; mimeType: string; createdAt: number } | null> {
+  await initDb();
+  if (
+    !params.userId ||
+    !Buffer.isBuffer(params.content) ||
+    params.content.length === 0 ||
+    params.content.length > 10 * 1024 * 1024 ||
+    !ALLOWED_CHAT_THEME_IMAGE_MIMES.has(params.mimeType)
+  ) {
+    return null;
+  }
+
+  const id = crypto.randomUUID();
+  const now = Date.now();
+  return withTransaction(async (exec) => {
+    const user = await exec.get<{ id: string }>('SELECT id FROM users WHERE id = ?', [params.userId]);
+    if (!user) return null;
+
+    await exec.run(
+      `INSERT INTO chat_theme_images (id, user_id, media_content, media_mime, created_at)
+       VALUES (?, ?, ?, ?, ?)`,
+      [id, params.userId, params.content, params.mimeType, now]
+    );
+
+    const rows = await exec.all<{ id: string }>(
+      `SELECT id FROM chat_theme_images
+       WHERE user_id = ?
+       ORDER BY created_at DESC`,
+      [params.userId]
+    );
+    if (rows.length > 6) {
+      const staleCandidates = rows.slice(6);
+      const userBgRow = await exec.get<{ chat_bg: string }>(
+        'SELECT chat_bg FROM users WHERE id = ?',
+        [params.userId]
+      );
+      const prefRows = await exec.all<{ wallpaper: string }>(
+        `SELECT wallpaper FROM user_room_prefs WHERE user_id = ? AND wallpaper LIKE 'image:%'`,
+        [params.userId]
+      );
+      const sharedRoomRows = await exec.all<{ shared_wallpaper: string }>(
+        `SELECT shared_wallpaper FROM rooms WHERE shared_wallpaper LIKE 'image:%'`
+      );
+      const activeRefs = [
+        String(userBgRow?.chat_bg || ''),
+        ...prefRows.map((p) => String(p.wallpaper || '')),
+        ...sharedRoomRows.map((r) => String(r.shared_wallpaper || '')),
+      ];
+      for (const candidate of staleCandidates) {
+        const isReferenced = activeRefs.some((ref) => ref.includes(candidate.id));
+        if (!isReferenced) {
+          await exec.run('DELETE FROM chat_theme_images WHERE id = ?', [candidate.id]);
+        }
+      }
+    }
+
+    return {
+      id,
+      mimeType: params.mimeType,
+      createdAt: now,
+    };
+  });
+}
+
+export async function getChatThemeImage(
+  id: string
+): Promise<{ content: Buffer; mimeType: string } | null> {
+  await initDb();
+  const cleanId = String(id || '').trim();
+  if (!/^[a-f0-9-]{8,64}$/i.test(cleanId)) return null;
+  const exec = getDefaultExecutor();
+  const row = await exec.get<{
+    media_content: Buffer;
+    media_mime: string;
+  }>(
+    'SELECT media_content, media_mime FROM chat_theme_images WHERE id = ?',
+    [cleanId]
+  );
+  if (!row) return null;
+  return {
+    content: Buffer.isBuffer(row.media_content)
+      ? row.media_content
+      : Buffer.from(row.media_content),
+    mimeType: row.media_mime,
   };
 }
 
@@ -2920,6 +3083,7 @@ export async function getOrCreateFriendRoom(
               (SELECT COUNT(*) FROM room_members rm WHERE rm.room_id = r.id) AS member_count,
               up.is_pinned AS pref_is_pinned,
               up.is_muted AS pref_is_muted,
+              up.theme AS pref_theme,
               up.accent_color AS pref_accent_color,
               up.wallpaper AS pref_wallpaper,
               CASE WHEN r.direct_user_a = ? THEN direct_b.id ELSE direct_a.id END AS direct_user_id,
@@ -3070,6 +3234,7 @@ export async function attemptJoinRoom(
               (SELECT COUNT(*) FROM room_members rm WHERE rm.room_id = r.id) AS member_count,
               up.is_pinned AS pref_is_pinned,
               up.is_muted AS pref_is_muted,
+              up.theme AS pref_theme,
               up.accent_color AS pref_accent_color,
               up.wallpaper AS pref_wallpaper,
               CASE WHEN r.direct_user_a = ? THEN direct_b.id ELSE direct_a.id END AS direct_user_id,
@@ -3424,6 +3589,7 @@ export async function getRoomWithMessages(
               (SELECT COUNT(*) FROM room_members rm WHERE rm.room_id = r.id) AS member_count,
               up.is_pinned AS pref_is_pinned,
               up.is_muted AS pref_is_muted,
+              up.theme AS pref_theme,
               up.accent_color AS pref_accent_color,
               up.wallpaper AS pref_wallpaper,
               COALESCE(up.cleared_at, 0) AS pref_cleared_at,
@@ -3491,6 +3657,7 @@ export async function listUserRooms(userId: string): Promise<Room[]> {
             (SELECT COUNT(*) FROM room_members rm2 WHERE rm2.room_id = r.id) AS member_count
             , up.is_pinned AS pref_is_pinned
             , up.is_muted AS pref_is_muted
+            , up.theme AS pref_theme
             , up.accent_color AS pref_accent_color
             , up.wallpaper AS pref_wallpaper
             , CASE WHEN r.direct_user_a = ? THEN direct_b.id ELSE direct_a.id END AS direct_user_id
@@ -3675,6 +3842,14 @@ function sanitizePrefAccentColor(raw: unknown): string | undefined {
   return undefined;
 }
 
+function sanitizePrefTheme(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (VALID_THEMES.has(trimmed)) return trimmed;
+  return undefined;
+}
+
 function sanitizePrefWallpaper(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
@@ -3691,6 +3866,15 @@ function sanitizePrefWallpaper(raw: unknown): string | undefined {
       return `video:${inner}`;
     }
   }
+  if (trimmed.startsWith('image:')) {
+    const inner = trimmed.slice('image:'.length).trim();
+    if (/^\/api\/chat-theme-images\/[a-f0-9-]+(?:\?s=[a-f0-9]{32})?$/i.test(inner)) {
+      return `image:${inner}`;
+    }
+    if (inner.startsWith('https://') && inner.length <= 1000) {
+      return `image:${inner}`;
+    }
+  }
   return undefined;
 }
 
@@ -3700,10 +3884,17 @@ export async function updateUserRoomPrefs(
   input: {
     isPinned?: boolean;
     isMuted?: boolean;
+    theme?: string;
     accentColor?: string;
     wallpaper?: string;
   }
-): Promise<{ isPinned: boolean; isMuted: boolean; accentColor: string; wallpaper: string } | null> {
+): Promise<{
+  isPinned: boolean;
+  isMuted: boolean;
+  theme: ThemeType | '';
+  accentColor: string;
+  wallpaper: string;
+} | null> {
   await initDb();
   const exec = getDefaultExecutor();
   const cleanId = roomId.trim().toUpperCase();
@@ -3712,10 +3903,11 @@ export async function updateUserRoomPrefs(
   const existing = await exec.get<{
     is_pinned: number;
     is_muted: number;
+    theme: string;
     accent_color: string;
     wallpaper: string;
   }>(
-    'SELECT is_pinned, is_muted, accent_color, wallpaper FROM user_room_prefs WHERE user_id = ? AND room_id = ?',
+    'SELECT is_pinned, is_muted, theme, accent_color, wallpaper FROM user_room_prefs WHERE user_id = ? AND room_id = ?',
     [userId, cleanId]
   );
 
@@ -3731,6 +3923,9 @@ export async function updateUserRoomPrefs(
         ? 1
         : 0
       : Number(existing?.is_muted || 0);
+  const parsedTheme = sanitizePrefTheme(input.theme);
+  const nextTheme =
+    typeof parsedTheme === 'string' ? parsedTheme : existing?.theme || '';
   const parsedAccent = sanitizePrefAccentColor(input.accentColor);
   const nextAccent =
     typeof parsedAccent === 'string' ? parsedAccent : existing?.accent_color || '';
@@ -3740,20 +3935,22 @@ export async function updateUserRoomPrefs(
   const now = Date.now();
 
   await exec.run(
-    `INSERT INTO user_room_prefs (user_id, room_id, is_pinned, is_muted, accent_color, wallpaper, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO user_room_prefs (user_id, room_id, is_pinned, is_muted, theme, accent_color, wallpaper, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (user_id, room_id) DO UPDATE SET
        is_pinned = excluded.is_pinned,
        is_muted = excluded.is_muted,
+       theme = excluded.theme,
        accent_color = excluded.accent_color,
        wallpaper = excluded.wallpaper,
        updated_at = excluded.updated_at`,
-    [userId, cleanId, nextPinned, nextMuted, nextAccent, nextWallpaper, now]
+    [userId, cleanId, nextPinned, nextMuted, nextTheme, nextAccent, nextWallpaper, now]
   );
 
   return {
     isPinned: Boolean(nextPinned),
     isMuted: Boolean(nextMuted),
+    theme: VALID_THEMES.has(nextTheme) ? (nextTheme as ThemeType) : '',
     accentColor: nextAccent,
     wallpaper: nextWallpaper,
   };
@@ -3780,6 +3977,7 @@ export async function extendRoomExpiry(roomId: string, userId: string): Promise<
             (SELECT COUNT(*) FROM room_members rm WHERE rm.room_id = r.id) AS member_count,
             up.is_pinned AS pref_is_pinned,
             up.is_muted AS pref_is_muted,
+            up.theme AS pref_theme,
             up.accent_color AS pref_accent_color,
             up.wallpaper AS pref_wallpaper,
             CASE WHEN r.direct_user_a = ? THEN direct_b.id ELSE direct_a.id END AS direct_user_id,
@@ -3982,6 +4180,191 @@ export async function updateRoomBroadcast(
   );
 
   return getRoomById(cleanId);
+}
+
+export async function updateRoomSharedTheme(
+  roomId: string,
+  userId: string,
+  input: {
+    theme?: string;
+    accentColor?: string;
+    wallpaper?: string;
+    preserveCallerPrefs?: boolean;
+  }
+): Promise<
+  | { ok: true; room: Room; clearPersonalTheme: boolean }
+  | { ok: false; reason: 'NOT_FOUND' | 'FORBIDDEN' | 'ADMIN_ONLY' }
+> {
+  await initDb();
+  const cleanId = roomId.trim().toUpperCase();
+  return withTransaction(async (exec) => {
+    const roomRow = await exec.get('SELECT * FROM rooms WHERE id = ?', [cleanId]);
+    if (!roomRow) return { ok: false as const, reason: 'NOT_FOUND' as const };
+
+    const room = mapRoomRow(roomRow);
+    const memberRow = await exec.get(
+      'SELECT 1 FROM room_members WHERE room_id = ? AND user_id = ?',
+      [cleanId, userId]
+    );
+    if (!memberRow) return { ok: false as const, reason: 'FORBIDDEN' as const };
+
+    const isAdmin = room.createdBy === userId || room.adminIds.includes(userId);
+    if (!room.isDirect && !isAdmin) {
+      return { ok: false as const, reason: 'ADMIN_ONLY' as const };
+    }
+
+    const parsedTheme = sanitizePrefTheme(input.theme);
+    const nextTheme =
+      typeof parsedTheme === 'string' ? parsedTheme : String(roomRow.shared_theme || '');
+    const parsedAccent = sanitizePrefAccentColor(input.accentColor);
+    const nextAccent =
+      typeof parsedAccent === 'string' ? parsedAccent : String(roomRow.shared_accent_color || '');
+    const parsedWallpaper = sanitizePrefWallpaper(input.wallpaper);
+    const nextWallpaper =
+      typeof parsedWallpaper === 'string'
+        ? parsedWallpaper
+        : String(roomRow.shared_wallpaper || '');
+
+    const hasAnyShared = Boolean(nextTheme || nextAccent || nextWallpaper);
+    const nextSharedBy = hasAnyShared ? userId : '';
+
+    if (!hasAnyShared && input.preserveCallerPrefs) {
+      const prevTheme = VALID_THEMES.has(String(roomRow.shared_theme || ''))
+        ? String(roomRow.shared_theme)
+        : '';
+      const prevAccent = String(roomRow.shared_accent_color || '');
+      const prevWallpaper = String(roomRow.shared_wallpaper || '');
+      if (prevTheme || prevAccent || prevWallpaper) {
+        const existingPref = await exec.get<{
+          is_pinned: number;
+          is_muted: number;
+          theme: string;
+          accent_color: string;
+          wallpaper: string;
+        }>(
+          'SELECT is_pinned, is_muted, theme, accent_color, wallpaper FROM user_room_prefs WHERE user_id = ? AND room_id = ?',
+          [userId, cleanId]
+        );
+        await exec.run(
+          `INSERT INTO user_room_prefs (user_id, room_id, is_pinned, is_muted, theme, accent_color, wallpaper, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (user_id, room_id) DO UPDATE SET
+             theme = excluded.theme,
+             accent_color = excluded.accent_color,
+             wallpaper = excluded.wallpaper,
+             updated_at = excluded.updated_at`,
+          [
+            userId,
+            cleanId,
+            Number(existingPref?.is_pinned || 0),
+            Number(existingPref?.is_muted || 0),
+            existingPref?.theme || prevTheme,
+            existingPref?.accent_color || prevAccent,
+            existingPref?.wallpaper || prevWallpaper,
+            Date.now(),
+          ]
+        );
+      }
+    }
+
+    await exec.run(
+      `UPDATE rooms
+       SET shared_theme = ?, shared_accent_color = ?, shared_wallpaper = ?, shared_theme_by = ?
+       WHERE id = ?`,
+      [nextTheme, nextAccent, nextWallpaper, nextSharedBy, cleanId]
+    );
+
+    const clearPersonalTheme = hasAnyShared;
+    if (clearPersonalTheme) {
+      await exec.run(
+        `UPDATE user_room_prefs
+         SET theme = '', accent_color = '', wallpaper = '', updated_at = ?
+         WHERE room_id = ?`,
+        [Date.now(), cleanId]
+      );
+    }
+
+    const updatedRow = await exec.get(
+      `SELECT r.*, u.name AS creator_name,
+              (SELECT COUNT(*) FROM room_members rm WHERE rm.room_id = r.id) AS member_count,
+              up.is_pinned AS pref_is_pinned,
+              up.is_muted AS pref_is_muted,
+              up.theme AS pref_theme,
+              up.accent_color AS pref_accent_color,
+              up.wallpaper AS pref_wallpaper
+       FROM rooms r
+       LEFT JOIN users u ON u.id = r.created_by
+       LEFT JOIN user_room_prefs up ON up.room_id = r.id AND up.user_id = ?
+       WHERE r.id = ?`,
+      [userId, cleanId]
+    );
+
+    return {
+      ok: true as const,
+      room: mapRoomRow(updatedRow || roomRow),
+      clearPersonalTheme,
+    };
+  });
+}
+
+export async function updateRoomMemberAdmin(
+  roomId: string,
+  actorId: string,
+  targetUserId: string,
+  makeAdmin: boolean
+): Promise<
+  | { ok: true; room: Room }
+  | { ok: false; reason: 'NOT_FOUND' | 'FORBIDDEN' | 'NOT_MEMBER' | 'CREATOR_PROTECTED' | 'DIRECT_ROOM' }
+> {
+  await initDb();
+  const cleanId = roomId.trim().toUpperCase();
+  return withTransaction(async (exec) => {
+    const roomRow = await exec.get('SELECT * FROM rooms WHERE id = ?', [cleanId]);
+    if (!roomRow) return { ok: false as const, reason: 'NOT_FOUND' as const };
+
+    const room = mapRoomRow(roomRow);
+    if (room.isDirect) return { ok: false as const, reason: 'DIRECT_ROOM' as const };
+
+    const actorIsAdmin = room.createdBy === actorId || room.adminIds.includes(actorId);
+    if (!actorIsAdmin) return { ok: false as const, reason: 'FORBIDDEN' as const };
+
+    if (!makeAdmin && targetUserId === room.createdBy) {
+      return { ok: false as const, reason: 'CREATOR_PROTECTED' as const };
+    }
+
+    const targetMember = await exec.get(
+      'SELECT 1 FROM room_members WHERE room_id = ? AND user_id = ?',
+      [cleanId, targetUserId]
+    );
+    if (!targetMember) return { ok: false as const, reason: 'NOT_MEMBER' as const };
+
+    const nextAdminSet = new Set<string>(room.adminIds);
+    nextAdminSet.add(room.createdBy);
+    if (makeAdmin) {
+      nextAdminSet.add(targetUserId);
+    } else {
+      nextAdminSet.delete(targetUserId);
+    }
+
+    await exec.run('UPDATE rooms SET admin_ids = ? WHERE id = ?', [
+      JSON.stringify(Array.from(nextAdminSet)),
+      cleanId,
+    ]);
+
+    const updatedRow = await exec.get(
+      `SELECT r.*, u.name AS creator_name,
+              (SELECT COUNT(*) FROM room_members rm WHERE rm.room_id = r.id) AS member_count
+       FROM rooms r
+       LEFT JOIN users u ON u.id = r.created_by
+       WHERE r.id = ?`,
+      [cleanId]
+    );
+
+    return {
+      ok: true as const,
+      room: mapRoomRow(updatedRow || roomRow),
+    };
+  });
 }
 
 export async function createJoinRequest(
@@ -4265,6 +4648,13 @@ export async function dropOutOfRoom(
       cleanId,
       userId,
     ]);
+    if (room.adminIds.includes(userId)) {
+      const nextAdmins = room.adminIds.filter((id) => id !== userId);
+      await exec.run('UPDATE rooms SET admin_ids = ? WHERE id = ?', [
+        JSON.stringify(nextAdmins),
+        cleanId,
+      ]);
+    }
     return { ok: true, room };
   });
 }
@@ -6388,8 +6778,16 @@ export async function getUserProfileDetailed(
       id: string;
       is_muted: number | null;
       is_pinned: number | null;
+      theme: string | null;
+      accent_color: string | null;
+      wallpaper: string | null;
+      shared_theme: string | null;
+      shared_accent_color: string | null;
+      shared_wallpaper: string | null;
+      shared_theme_by: string | null;
     }>(
-      `SELECT r.id, up.is_muted, up.is_pinned
+      `SELECT r.id, up.is_muted, up.is_pinned, up.theme, up.accent_color, up.wallpaper,
+              r.shared_theme, r.shared_accent_color, r.shared_wallpaper, r.shared_theme_by
        FROM rooms r
        LEFT JOIN user_room_prefs up ON up.room_id = r.id AND up.user_id = ?
        WHERE r.is_direct = 1 AND r.direct_user_a = ? AND r.direct_user_b = ?`,
@@ -6469,6 +6867,19 @@ export async function getUserProfileDetailed(
     directRoomId: directRoomRow?.id ? String(directRoomRow.id) : undefined,
     directRoomMuted: Boolean(directRoomRow?.is_muted),
     directRoomPinned: Boolean(directRoomRow?.is_pinned),
+    directRoomTheme:
+      directRoomRow?.theme && VALID_THEMES.has(directRoomRow.theme)
+        ? (directRoomRow.theme as ThemeType)
+        : undefined,
+    directRoomAccentColor: directRoomRow?.accent_color || undefined,
+    directRoomWallpaper: directRoomRow?.wallpaper || undefined,
+    directRoomSharedTheme:
+      directRoomRow?.shared_theme && VALID_THEMES.has(directRoomRow.shared_theme)
+        ? (directRoomRow.shared_theme as ThemeType)
+        : undefined,
+    directRoomSharedAccentColor: directRoomRow?.shared_accent_color || undefined,
+    directRoomSharedWallpaper: directRoomRow?.shared_wallpaper || undefined,
+    directRoomSharedBy: directRoomRow?.shared_theme_by || undefined,
     mutualGroups,
     eligibleAddGroups,
   };
@@ -6518,6 +6929,7 @@ export async function createPasswordResetOtp(email: string): Promise<
       otp: string;
       userId: string;
       recipientName: string;
+      username: string;
       email: string;
       expiresInMinutes: number;
     }
@@ -6531,10 +6943,11 @@ export async function createPasswordResetOtp(email: string): Promise<
     const userRow = await exec.get<{
       id: string;
       name: string;
+      username: string;
       email: string;
       password_hash: string;
     }>(
-      `SELECT id, name, email, password_hash
+      `SELECT id, name, username, email, password_hash
        FROM users
        WHERE LOWER(TRIM(email)) = ? AND is_anonymous = 0
        ORDER BY updated_at DESC
@@ -6598,13 +7011,17 @@ export async function createPasswordResetOtp(email: string): Promise<
       ]
     );
 
+    const cleanUsername = String(userRow.username || '').trim();
+    const cleanName = String(userRow.name || cleanUsername || 'there').trim();
+
     return {
       ok: true,
       dispatched: true,
       otpId,
       otp,
       userId: String(userRow.id),
-      recipientName: String(userRow.name || 'there'),
+      recipientName: cleanName || 'there',
+      username: cleanUsername || cleanName || 'there',
       email: String(userRow.email || normalized.display),
       expiresInMinutes: Math.round(PASSWORD_RESET_OTP_TTL_MS / 60000),
     };

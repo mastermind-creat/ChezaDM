@@ -143,6 +143,13 @@ export interface ChatUserProfile {
   directRoomId?: string;
   directRoomMuted?: boolean;
   directRoomPinned?: boolean;
+  directRoomTheme?: ThemeType;
+  directRoomAccentColor?: string;
+  directRoomWallpaper?: string;
+  directRoomSharedTheme?: ThemeType;
+  directRoomSharedAccentColor?: string;
+  directRoomSharedWallpaper?: string;
+  directRoomSharedBy?: string;
   mutualGroups?: MutualGroupSummary[];
   eligibleAddGroups?: EligibleAddGroupSummary[];
 }
@@ -405,6 +412,7 @@ export interface RoomUserPrefs {
   roomId: string;
   isPinned: boolean;
   isMuted: boolean;
+  theme?: ThemeType | '';
   accentColor?: string;
   wallpaper?: string;
 }
@@ -456,6 +464,10 @@ export interface Room {
   isMuted?: boolean;
   accentColor?: string;
   wallpaper?: string;
+  sharedTheme?: ThemeType;
+  sharedAccentColor?: string;
+  sharedWallpaper?: string;
+  sharedThemeBy?: string;
 }
 
 export interface RoomJoinRequest {

@@ -6,6 +6,8 @@ import {
   Clock,
   Copy,
   Film,
+  Globe,
+  Lock,
   LogOut,
   Palette,
   Pencil,
@@ -21,11 +23,11 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { ACCENT_THEMES, CHAT_BGS, THEMES, extractVideoChatBgUrl } from '../constants';
+import { ACCENT_THEMES, CHAT_BGS, THEMES, extractChatBgMedia, resolveAccentHex } from '../constants';
 import { getDefaultAvatarUrl } from '../utils/avatar';
 import { formatLastSeen } from '../utils/presence';
 import { triggerHaptic } from '../utils/haptics';
-import { MessageType, RoomType, TriviaData } from '../types';
+import { MessageType, RoomType, ThemeType, TriviaData } from '../types';
 import { VideoThemePickerModal } from './VideoThemePickerModal';
 
 interface RoomInfoModalProps {
@@ -54,6 +56,10 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
     toggleMuteRoom,
     extendRoomExpiry,
     updateRoomAppearance,
+    updateRoomSharedTheme,
+    setRoomMemberAdmin,
+    setChatBg,
+    chatBg,
     theme,
   } = useApp();
   const [nameInput, setNameInput] = useState(currentRoom?.name || '');
@@ -82,9 +88,44 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
   const [handlingRequestId, setHandlingRequestId] = useState<string | null>(null);
   const [droppingOut, setDroppingOut] = useState(false);
   const [showVideoThemeModal, setShowVideoThemeModal] = useState(false);
+  const [togglingAdminId, setTogglingAdminId] = useState<string | null>(null);
+  const [adminActionError, setAdminActionError] = useState<string | null>(null);
+
+  const hasSharedRoomTheme = Boolean(
+    currentRoom?.sharedTheme || currentRoom?.sharedAccentColor || currentRoom?.sharedWallpaper
+  );
+  const hasPersonalRoomTheme = Boolean(
+    currentRoom?.theme || currentRoom?.accentColor || currentRoom?.wallpaper
+  );
+  const [themeAudience, setThemeAudience] = useState<'me' | 'shared'>(() => {
+    if (!currentRoom) return 'me';
+    if (currentRoom.isDirect) return hasSharedRoomTheme ? 'shared' : 'me';
+    if (isRoomAdmin) return hasPersonalRoomTheme && !hasSharedRoomTheme ? 'me' : 'shared';
+    return 'me';
+  });
+  const canEditSharedTheme = Boolean(currentRoom?.isDirect || isRoomAdmin);
+  const effectiveThemeAudience: 'me' | 'shared' = canEditSharedTheme ? themeAudience : 'me';
+
+  const displayedTheme =
+    effectiveThemeAudience === 'shared'
+      ? currentRoom?.sharedTheme || ''
+      : currentRoom?.theme || '';
+  const displayedAccent =
+    effectiveThemeAudience === 'shared'
+      ? currentRoom?.sharedAccentColor || ''
+      : currentRoom?.accentColor || '';
+  const displayedWallpaper =
+    effectiveThemeAudience === 'shared'
+      ? currentRoom?.sharedWallpaper || ''
+      : currentRoom?.wallpaper || '';
 
   const t = THEMES[theme];
-  const activeRoomVideoUrl = extractVideoChatBgUrl(currentRoom?.wallpaper);
+  const activeRoomMedia =
+    extractChatBgMedia(displayedWallpaper) ||
+    (effectiveThemeAudience === 'me' && !displayedWallpaper
+      ? extractChatBgMedia(currentRoom?.sharedWallpaper || chatBg)
+      : null);
+  const ownRoomMedia = extractChatBgMedia(displayedWallpaper);
 
   useEffect(() => {
     if (!currentRoom) return;
@@ -95,7 +136,19 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
     setBroadcastNote(currentRoom.broadcastNote || '');
     setConfirmEndSession(false);
     setMemberActionMsg(null);
+    setAdminActionError(null);
   }, [currentRoom]);
+
+  useEffect(() => {
+    if (!currentRoom) return;
+    if (currentRoom.isDirect) {
+      setThemeAudience(hasSharedRoomTheme ? 'shared' : 'me');
+    } else if (isRoomAdmin) {
+      setThemeAudience(hasPersonalRoomTheme && !hasSharedRoomTheme ? 'me' : 'shared');
+    } else {
+      setThemeAudience('me');
+    }
+  }, [currentRoom?.id, isRoomAdmin, hasSharedRoomTheme, hasPersonalRoomTheme]);
 
   const stats = useMemo(() => {
     const scoreMap = new Map<string, { userId: string; userName: string; points: number; correct: number }>();
@@ -249,6 +302,56 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
     }
   };
 
+  const applyThemeUpdate = (updates: {
+    theme?: ThemeType | '';
+    accentColor?: string;
+    wallpaper?: string;
+  }) => {
+    if (effectiveThemeAudience === 'shared') {
+      void updateRoomSharedTheme(currentRoom.id, updates);
+    } else {
+      void updateRoomAppearance(currentRoom.id, updates);
+    }
+  };
+
+  const handleSwitchThemeAudience = async (next: 'me' | 'shared') => {
+    if (next === effectiveThemeAudience || !canEditSharedTheme) return;
+    triggerHaptic('selection');
+    if (next === 'shared') {
+      if (!hasSharedRoomTheme && hasPersonalRoomTheme) {
+        await updateRoomSharedTheme(currentRoom.id, {
+          theme: currentRoom.theme || '',
+          accentColor: currentRoom.accentColor || '',
+          wallpaper: currentRoom.wallpaper || '',
+        });
+      }
+      setThemeAudience('shared');
+      return;
+    }
+    if (currentRoom.isDirect && hasSharedRoomTheme) {
+      await updateRoomSharedTheme(currentRoom.id, {
+        theme: '',
+        accentColor: '',
+        wallpaper: '',
+        preserveCallerPrefs: true,
+      });
+    }
+    setThemeAudience('me');
+  };
+
+  const handleToggleAdmin = async (memberId: string, makeAdmin: boolean) => {
+    if (togglingAdminId) return;
+    setTogglingAdminId(memberId);
+    setAdminActionError(null);
+    try {
+      await setRoomMemberAdmin(currentRoom.id, memberId, makeAdmin);
+    } catch (err: any) {
+      setAdminActionError(err?.message || 'Unable to update admin role');
+    } finally {
+      setTogglingAdminId(null);
+    }
+  };
+
   const handleCopy = () => {
     navigator.clipboard.writeText(currentRoom.id);
     setCopied(true);
@@ -373,41 +476,130 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
             </button>
           </div>
 
-          {/* Per-Chat Accent & Wallpaper */}
+          {/* Per-Chat / Shared Accent & Wallpaper */}
           <div className={`p-4 rounded-2xl ${t.surface} border ${t.border} space-y-3.5`}>
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Palette className="w-4 h-4" style={{ color: 'var(--cheza-accent, #007BFF)' }} />
-                <p className={`text-xs font-bold ${t.text}`}>This chat's look</p>
+                <p className={`text-xs font-bold ${t.text}`}>
+                  {currentRoom.isDirect ? "This chat's look" : 'Group & chat look'}
+                </p>
               </div>
-              {(currentRoom.accentColor || currentRoom.wallpaper) && (
+              {(displayedTheme || displayedAccent || displayedWallpaper) && (
                 <button
                   type="button"
                   onClick={() => {
                     triggerHaptic('light');
-                    updateRoomAppearance(currentRoom.id, { accentColor: '', wallpaper: '' });
+                    applyThemeUpdate({
+                      theme: '',
+                      accentColor: '',
+                      wallpaper: '',
+                    });
                   }}
                   className={`text-[11px] font-semibold ${t.muted} hover:underline`}
                 >
-                  Reset to default
+                  {effectiveThemeAudience === 'shared' ? 'Clear shared' : 'Reset to default'}
                 </button>
               )}
             </div>
 
+            {canEditSharedTheme ? (
+              <div className={`grid grid-cols-2 gap-1.5 p-1 rounded-xl ${t.card} border ${t.border}`}>
+                <button
+                  type="button"
+                  onClick={() => void handleSwitchThemeAudience('me')}
+                  className={`min-h-[36px] px-2 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                    effectiveThemeAudience === 'me'
+                      ? 'bg-[var(--cheza-accent,#007BFF)] text-white shadow-sm'
+                      : `${t.muted}`
+                  }`}
+                >
+                  <Lock className="w-3 h-3 shrink-0" />
+                  <span>Only for me</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSwitchThemeAudience('shared')}
+                  className={`min-h-[36px] px-2 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                    effectiveThemeAudience === 'shared'
+                      ? 'bg-[var(--cheza-accent,#007BFF)] text-white shadow-sm'
+                      : `${t.muted}`
+                  }`}
+                >
+                  {currentRoom.isDirect ? (
+                    <Globe className="w-3 h-3 shrink-0" />
+                  ) : (
+                    <Users className="w-3 h-3 shrink-0" />
+                  )}
+                  <span>{currentRoom.isDirect ? 'Both of us' : 'Everyone in group'}</span>
+                </button>
+              </div>
+            ) : (
+              <p className={`text-[11px] ${t.muted}`}>
+                {hasSharedRoomTheme
+                  ? 'Group admin set a theme for everyone. Changes below apply only to you.'
+                  : 'Only group admins can change the shared group theme. Changes below apply only to you.'}
+              </p>
+            )}
+
             <div>
-              <p className={`text-[11px] font-medium mb-2 ${t.muted}`}>Bubble & highlight accent</p>
+              <p className={`text-[11px] font-medium mb-2 ${t.muted}`}>Chat color theme</p>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('selection');
+                    applyThemeUpdate({ theme: '' });
+                  }}
+                  className={`min-h-[34px] px-2.5 rounded-xl text-[11px] font-semibold border ${
+                    !displayedTheme ? `${t.card} ${t.text}` : `${t.border} ${t.muted}`
+                  }`}
+                  style={
+                    !displayedTheme
+                      ? { borderColor: 'var(--cheza-accent, #007BFF)' }
+                      : undefined
+                  }
+                >
+                  Default
+                </button>
+                {(Object.keys(THEMES) as ThemeType[]).map((mode) => {
+                  const selected = displayedTheme === mode;
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('selection');
+                        applyThemeUpdate({ theme: mode });
+                      }}
+                      className={`min-h-[34px] px-2.5 rounded-xl text-[11px] font-semibold border ${
+                        mode === 'amoled' ? 'uppercase' : 'capitalize'
+                      } ${selected ? `${t.card} ${t.text}` : `${t.border} ${t.muted}`}`}
+                      style={
+                        selected ? { borderColor: 'var(--cheza-accent, #007BFF)' } : undefined
+                      }
+                    >
+                      {mode === 'amoled' ? 'AMOLED' : mode}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <p className={`text-[11px] font-medium mb-2 ${t.muted}`}>Bubble &amp; highlight accent</p>
               <div className="flex items-center gap-2 flex-wrap">
                 <button
                   type="button"
                   onClick={() => {
                     triggerHaptic('selection');
-                    updateRoomAppearance(currentRoom.id, { accentColor: '' });
+                    applyThemeUpdate({ accentColor: '' });
                   }}
                   className={`h-8 px-2.5 rounded-xl text-[11px] font-semibold border ${
-                    !currentRoom.accentColor ? `${t.card} ${t.text}` : `${t.border} ${t.muted}`
+                    !displayedAccent ? `${t.card} ${t.text}` : `${t.border} ${t.muted}`
                   }`}
                   style={
-                    !currentRoom.accentColor
+                    !displayedAccent
                       ? { borderColor: 'var(--cheza-accent, #007BFF)' }
                       : undefined
                   }
@@ -415,14 +607,14 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
                   Default
                 </button>
                 {ACCENT_THEMES.map((acc) => {
-                  const selected = currentRoom.accentColor === acc.id;
+                  const selected = displayedAccent === acc.id;
                   return (
                     <button
                       key={acc.id}
                       type="button"
                       onClick={() => {
                         triggerHaptic('selection');
-                        updateRoomAppearance(currentRoom.id, { accentColor: acc.id });
+                        applyThemeUpdate({ accentColor: acc.id });
                       }}
                       aria-label={`Set ${acc.label} accent for this chat`}
                       className={`w-8 h-8 rounded-full flex items-center justify-center border-2 transition-transform active:scale-95 ${
@@ -434,6 +626,37 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
                     </button>
                   );
                 })}
+                <label
+                  title="Pick any custom bubble color"
+                  className={`w-8 h-8 rounded-full border-2 flex items-center justify-center cursor-pointer overflow-hidden transition-transform active:scale-95 ${
+                    displayedAccent.startsWith('#')
+                      ? 'scale-105 border-white shadow'
+                      : `${t.border}`
+                  }`}
+                  style={{
+                    background:
+                      displayedAccent.startsWith('#')
+                        ? displayedAccent
+                        : 'conic-gradient(#ef4444, #f59e0b, #10b981, #3b82f6, #8b5cf6, #ef4444)',
+                  }}
+                >
+                  <input
+                    type="color"
+                    aria-label="Custom accent color"
+                    value={
+                      displayedAccent.startsWith('#')
+                        ? displayedAccent
+                        : resolveAccentHex(displayedAccent, displayedTheme || theme)
+                    }
+                    onChange={(e) => {
+                      applyThemeUpdate({ accentColor: e.target.value });
+                    }}
+                    className="sr-only"
+                  />
+                  {displayedAccent.startsWith('#') && (
+                    <Check className="w-3.5 h-3.5 text-white drop-shadow" />
+                  )}
+                </label>
               </div>
             </div>
 
@@ -442,14 +665,14 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
               <div className="grid grid-cols-6 gap-1.5">
                 {CHAT_BGS.map((bg) => {
                   const roomVal = bg.url || 'none';
-                  const selected = currentRoom.wallpaper === roomVal;
+                  const selected = displayedWallpaper === roomVal;
                   return (
                     <button
                       key={bg.id}
                       type="button"
                       onClick={() => {
                         triggerHaptic('selection');
-                        updateRoomAppearance(currentRoom.id, { wallpaper: roomVal });
+                        applyThemeUpdate({ wallpaper: roomVal });
                       }}
                       title={bg.label}
                       className={`h-10 rounded-xl border-2 relative overflow-hidden transition-all ${
@@ -468,17 +691,26 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
 
               <div className={`mt-2.5 p-2.5 rounded-xl border ${t.border} ${t.card} flex items-center justify-between gap-2.5 flex-wrap`}>
                 <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                  {activeRoomVideoUrl ? (
+                  {activeRoomMedia ? (
                     <div className="w-12 h-9 rounded-lg overflow-hidden bg-black shrink-0 border border-white/10">
-                      <video
-                        key={activeRoomVideoUrl}
-                        src={activeRoomVideoUrl}
-                        autoPlay
-                        loop
-                        muted
-                        playsInline
-                        className="w-full h-full object-cover"
-                      />
+                      {activeRoomMedia.kind === 'video' ? (
+                        <video
+                          key={activeRoomMedia.url}
+                          src={activeRoomMedia.url}
+                          autoPlay
+                          loop
+                          muted
+                          playsInline
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <img
+                          key={activeRoomMedia.url}
+                          src={activeRoomMedia.url}
+                          alt="Chat backdrop"
+                          className="w-full h-full object-cover"
+                        />
+                      )}
                     </div>
                   ) : (
                     <div
@@ -490,10 +722,26 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
                   )}
                   <div className="min-w-0">
                     <p className={`text-[11px] font-bold truncate ${t.text}`}>
-                      {activeRoomVideoUrl ? 'Video wallpaper active' : 'Video theme (max 30s)'}
+                      {ownRoomMedia?.kind === 'video'
+                        ? effectiveThemeAudience === 'shared'
+                          ? 'Shared video wallpaper'
+                          : 'Video wallpaper active'
+                        : ownRoomMedia?.kind === 'image'
+                          ? effectiveThemeAudience === 'shared'
+                            ? 'Shared photo wallpaper'
+                            : 'Photo wallpaper active'
+                          : activeRoomMedia
+                            ? 'Inherited media wallpaper'
+                            : 'Photo or Video theme'}
                     </p>
                     <p className={`text-[10px] truncate ${t.muted}`}>
-                      {activeRoomVideoUrl ? 'Custom loop for this chat' : 'Set a looping clip here'}
+                      {ownRoomMedia
+                        ? effectiveThemeAudience === 'shared'
+                          ? currentRoom.isDirect
+                            ? 'Seen by both of you'
+                            : 'Seen by everyone in group'
+                          : 'Custom backdrop for this chat'
+                        : 'Set a picture or looping clip'}
                     </p>
                   </div>
                 </div>
@@ -508,14 +756,14 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
                     style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
                   >
                     <Film className="w-3 h-3" />
-                    <span>{activeRoomVideoUrl ? 'Change' : 'Set Video'}</span>
+                    <span>{ownRoomMedia ? 'Change' : 'Set Media'}</span>
                   </button>
-                  {activeRoomVideoUrl && (
+                  {ownRoomMedia && (
                     <button
                       type="button"
                       onClick={() => {
                         triggerHaptic('light');
-                        updateRoomAppearance(currentRoom.id, { wallpaper: '' });
+                        applyThemeUpdate({ wallpaper: '' });
                       }}
                       className={`min-h-[36px] px-2.5 rounded-lg border ${t.border} ${t.surface} text-rose-500 text-[11px] font-semibold`}
                     >
@@ -905,15 +1153,48 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
                         </p>
                       </div>
                     </div>
-                    {member.isCreator ? (
-                      <span className="text-xs font-semibold text-[var(--cheza-accent,#007BFF)] shrink-0">Creator</span>
-                    ) : member.isAdmin ? (
-                      <span className="text-xs font-medium text-[var(--cheza-accent,#007BFF)] shrink-0">Admin</span>
-                    ) : null}
+                    <div className="flex items-center gap-2 shrink-0">
+                      {member.isCreator ? (
+                        <span className="text-xs font-semibold text-[var(--cheza-accent,#007BFF)]">
+                          Creator
+                        </span>
+                      ) : member.isAdmin ? (
+                        <>
+                          <span className="text-xs font-medium text-[var(--cheza-accent,#007BFF)]">
+                            Admin
+                          </span>
+                          {isRoomAdmin && !currentRoom.isDirect && member.id !== currentUser?.id && (
+                            <button
+                              type="button"
+                              disabled={togglingAdminId === member.id}
+                              onClick={() => void handleToggleAdmin(member.id, false)}
+                              className={`min-h-[34px] px-2.5 rounded-lg border ${t.border} ${t.card} text-rose-500 hover:bg-rose-500/10 text-[11px] font-semibold disabled:opacity-50`}
+                            >
+                              {togglingAdminId === member.id ? 'Saving...' : 'Remove'}
+                            </button>
+                          )}
+                        </>
+                      ) : isRoomAdmin && !currentRoom.isDirect && member.id !== currentUser?.id ? (
+                        <button
+                          type="button"
+                          disabled={togglingAdminId === member.id}
+                          onClick={() => void handleToggleAdmin(member.id, true)}
+                          className="min-h-[34px] px-2.5 rounded-lg bg-[var(--cheza-accent-soft)] hover:bg-[var(--cheza-accent-line)] text-[var(--cheza-accent,#007BFF)] text-[11px] font-semibold inline-flex items-center gap-1 disabled:opacity-50"
+                        >
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          <span>{togglingAdminId === member.id ? 'Saving...' : 'Make admin'}</span>
+                        </button>
+                      ) : null}
+                    </div>
                   </div>
                 );
               })}
             </div>
+            {adminActionError && (
+              <p role="alert" className="mt-2 text-xs text-rose-500 font-medium">
+                {adminActionError}
+              </p>
+            )}
           </div>
 
           {/* End Session (Creator only, non-direct) */}
@@ -984,13 +1265,38 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
       <VideoThemePickerModal
         isOpen={showVideoThemeModal}
         onClose={() => setShowVideoThemeModal(false)}
-        onSelect={async (videoThemeValue) => {
-          await updateRoomAppearance(currentRoom.id, { wallpaper: videoThemeValue });
+        onSelect={async (themeValue, scope) => {
+          if (effectiveThemeAudience === 'shared') {
+            await updateRoomSharedTheme(currentRoom.id, { wallpaper: themeValue });
+          } else if (scope === 'all') {
+            await setChatBg(themeValue);
+            if (currentRoom.wallpaper) {
+              await updateRoomAppearance(currentRoom.id, { wallpaper: '' });
+            }
+          } else {
+            await updateRoomAppearance(currentRoom.id, { wallpaper: themeValue });
+          }
         }}
         authToken={authToken}
-        theme={theme}
-        title="Chat Video Wallpaper"
-        subtitle={`Custom 30s looping video backdrop for ${currentRoom.name}.`}
+        theme={displayedTheme || currentRoom.sharedTheme || theme}
+        accentHex={
+          displayedAccent || currentRoom.sharedAccentColor
+            ? resolveAccentHex(
+                displayedAccent || currentRoom.sharedAccentColor,
+                displayedTheme || currentRoom.sharedTheme || theme
+              )
+            : undefined
+        }
+        title={
+          effectiveThemeAudience === 'shared'
+            ? currentRoom.isDirect
+              ? `Shared theme with ${currentRoom.name}`
+              : 'Group Photo or Video Theme'
+            : 'Chat Photo or Video Theme'
+        }
+        allowScopeChoice={effectiveThemeAudience === 'me'}
+        defaultScope="chat"
+        scopeChatLabel={currentRoom.isDirect ? currentRoom.name : 'This chat'}
       />
     </>
   );

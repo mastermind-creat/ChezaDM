@@ -21,6 +21,7 @@ import {
   countUnseenMissedCalls,
   checkDbConnection,
   consumeViewOnceMedia,
+  createChatThemeImage,
   createChatThemeVideo,
   createMoment,
   createCallLog,
@@ -45,6 +46,7 @@ import {
   completeScheduledMessage,
   claimScheduledMessages,
   getCachedLinkPreview,
+  getChatThemeImage,
   getChatThemeVideo,
   getPushSubscriptionsForUsers,
   getRoomMemberProfile,
@@ -108,6 +110,7 @@ import {
   toggleMomentReaction,
   unblockUser,
   updateCloseFriends,
+  ALLOWED_CHAT_THEME_IMAGE_MIMES,
   ALLOWED_CHAT_THEME_VIDEO_MIMES,
   ALLOWED_MOMENT_MEDIA_MIMES,
   MAX_CHAT_THEME_VIDEO_SECONDS,
@@ -124,6 +127,8 @@ import {
   updateMessageMeta,
   updateRoomBots,
   updateRoomBroadcast,
+  updateRoomMemberAdmin,
+  updateRoomSharedTheme,
   updateUserE2eeKey,
   updateUserLastSeen,
   updateUserProfile,
@@ -421,7 +426,8 @@ app.use((req, res, next) => {
     req.path === '/api/view-once-media' ||
     req.path === '/api/moments/upload' ||
     req.path === '/api/chat-theme-videos/upload' ||
-    req.path === '/api/chat-theme-videos/upload/chunk'
+    req.path === '/api/chat-theme-videos/upload/chunk' ||
+    req.path === '/api/chat-theme-images/upload'
   ) {
     next();
     return;
@@ -744,6 +750,50 @@ app.post('/api/auth/login', authRateLimit, async (req, res, next) => {
   }
 });
 
+function resolvePublicAppUrl(req: express.Request): string {
+  const configured =
+    process.env.APP_URL?.trim() ||
+    process.env.PUBLIC_URL?.trim() ||
+    process.env.CLIENT_URL?.trim() ||
+    '';
+  if (configured) {
+    try {
+      const parsed = new URL(configured);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return parsed.origin;
+      }
+    } catch {
+      // fall through
+    }
+  }
+  const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  if (originHeader) {
+    try {
+      const parsed = new URL(originHeader);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return parsed.origin;
+      }
+    } catch {
+      // fall through
+    }
+  }
+  const hostHeader = typeof req.headers.host === 'string' ? req.headers.host.trim() : '';
+  if (hostHeader) {
+    const protoHeader = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const proto = protoHeader === 'http' ? 'http' : 'https';
+    try {
+      const parsed = new URL(`${proto}://${hostHeader}`);
+      return parsed.origin;
+    } catch {
+      // fall through
+    }
+  }
+  return 'https://chezadm.app';
+}
+
 app.post('/api/auth/forgot-password', otpRateLimit, async (req, res, next) => {
   try {
     const email = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
@@ -777,8 +827,10 @@ app.post('/api/auth/forgot-password', otpRateLimit, async (req, res, next) => {
         await sendPasswordResetOtpEmail({
           toEmail: otpResult.email,
           recipientName: otpResult.recipientName,
+          username: otpResult.username,
           otp: otpResult.otp,
           expiresInMinutes: otpResult.expiresInMinutes,
+          appUrl: resolvePublicAppUrl(req),
         });
       } catch (mailErr) {
         await revokePasswordResetOtpById(otpResult.otpId).catch(() => {});
@@ -2475,6 +2527,7 @@ app.patch('/api/rooms/:roomId/prefs', requireAuth, async (req: AuthenticatedRequ
     const prefs = await updateUserRoomPrefs(req.auth!.user.id, roomId, {
       isPinned: typeof req.body?.isPinned === 'boolean' ? req.body.isPinned : undefined,
       isMuted: typeof req.body?.isMuted === 'boolean' ? req.body.isMuted : undefined,
+      theme: typeof req.body?.theme === 'string' ? req.body.theme : undefined,
       accentColor: typeof req.body?.accentColor === 'string' ? req.body.accentColor : undefined,
       wallpaper: typeof req.body?.wallpaper === 'string' ? req.body.wallpaper : undefined,
     });
@@ -2487,6 +2540,110 @@ app.patch('/api/rooms/:roomId/prefs', requireAuth, async (req: AuthenticatedRequ
     next(err);
   }
 });
+
+app.patch('/api/rooms/:roomId/shared-theme', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const roomId = String(req.params.roomId || '').trim().toUpperCase();
+    const result = await updateRoomSharedTheme(roomId, req.auth!.user.id, {
+      theme: typeof req.body?.theme === 'string' ? req.body.theme : undefined,
+      accentColor: typeof req.body?.accentColor === 'string' ? req.body.accentColor : undefined,
+      wallpaper: typeof req.body?.wallpaper === 'string' ? req.body.wallpaper : undefined,
+      preserveCallerPrefs: Boolean(req.body?.preserveCallerPrefs),
+    });
+
+    if (!result.ok && 'reason' in result) {
+      const errMap: Record<string, { status: number; error: string }> = {
+        NOT_FOUND: { status: 404, error: 'Room not found' },
+        FORBIDDEN: { status: 403, error: 'Join this chat before updating its shared theme.' },
+        ADMIN_ONLY: { status: 403, error: 'Only group admins can set a shared group theme.' },
+      };
+      const mapped = errMap[result.reason] || { status: 403, error: 'Unable to update shared theme' };
+      res.status(mapped.status).json({ error: mapped.error });
+      return;
+    }
+
+    const enrichedRoom = enrichRoomWithPresence(result.room);
+    const broadcastRoom = {
+      ...enrichedRoom,
+      isPinned: undefined,
+      isMuted: undefined,
+      theme: undefined,
+      accentColor: undefined,
+      wallpaper: undefined,
+    };
+    const memberIds = await getRoomMemberIds(roomId);
+    const payload = {
+      type: 'ROOM_UPDATED',
+      room: broadcastRoom,
+      clearPersonalTheme: result.clearPersonalTheme,
+    };
+    broadcastToRoom(roomId, payload);
+    for (const memberId of memberIds) {
+      sendToUser(memberId, payload);
+    }
+
+    res.json({ room: enrichedRoom, clearPersonalTheme: result.clearPersonalTheme });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.patch(
+  '/api/rooms/:roomId/members/:targetUserId/admin',
+  requireAuth,
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const roomId = String(req.params.roomId || '').trim().toUpperCase();
+      const targetUserId = String(req.params.targetUserId || '').trim();
+      if (!targetUserId || typeof req.body?.isAdmin !== 'boolean') {
+        res.status(400).json({ error: 'Specify target user and isAdmin boolean.' });
+        return;
+      }
+
+      const result = await updateRoomMemberAdmin(
+        roomId,
+        req.auth!.user.id,
+        targetUserId,
+        req.body.isAdmin
+      );
+      if (!result.ok && 'reason' in result) {
+        const errMap: Record<string, { status: number; error: string }> = {
+          NOT_FOUND: { status: 404, error: 'Room not found' },
+          DIRECT_ROOM: { status: 400, error: 'Direct messages do not have group admins.' },
+          FORBIDDEN: { status: 403, error: 'Only room admins can manage admin roles.' },
+          NOT_MEMBER: { status: 404, error: 'User is not a member of this room.' },
+          CREATOR_PROTECTED: { status: 400, error: 'The room creator cannot be removed as admin.' },
+        };
+        const mapped = errMap[result.reason] || { status: 400, error: 'Unable to update admin role' };
+        res.status(mapped.status).json({ error: mapped.error });
+        return;
+      }
+
+      const enrichedRoom = enrichRoomWithPresence(result.room);
+      const members = attachOnlinePresenceToMembers(
+        (await listRoomMembers(roomId, req.auth!.user.id)) || []
+      );
+      const broadcastRoom = {
+        ...enrichedRoom,
+        isPinned: undefined,
+        isMuted: undefined,
+        theme: undefined,
+        accentColor: undefined,
+        wallpaper: undefined,
+      };
+      const memberIds = await getRoomMemberIds(roomId);
+      const payload = { type: 'ROOM_UPDATED', room: broadcastRoom, members };
+      broadcastToRoom(roomId, payload);
+      for (const memberId of memberIds) {
+        sendToUser(memberId, payload);
+      }
+
+      res.json({ room: enrichedRoom, members });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 app.post('/api/rooms/:roomId/mark-read', requireAuth, async (req: AuthenticatedRequest, res, next) => {
   try {
@@ -3403,6 +3560,87 @@ app.get('/api/chat-theme-videos/:id', async (req, res, next) => {
 
     res.setHeader('Content-Length', String(totalSize));
     res.send(video.content);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post(
+  '/api/chat-theme-images/upload',
+  requireAuth,
+  uploadRateLimit,
+  express.raw({ type: () => true, limit: '15mb' }),
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const rawMime = String(req.headers['x-file-mime'] || req.headers['content-type'] || '').split(';')[0].trim();
+      const mimeType = normalizeAllowedMime(rawMime);
+      if (!ALLOWED_CHAT_THEME_IMAGE_MIMES.has(mimeType)) {
+        res.status(400).json({ error: 'Choose a JPG, PNG, WebP, or GIF picture for your chat theme.' });
+        return;
+      }
+      if (buffer.length === 0 || buffer.length > MAX_UPLOAD_BYTES) {
+        res.status(400).json({ error: 'Theme picture must be between 1 byte and 10 MB.' });
+        return;
+      }
+      if (!verifyFileMagicBytes(buffer, mimeType, false)) {
+        res.status(400).json({ error: 'Uploaded file does not match a valid image format.' });
+        return;
+      }
+
+      const saved = await createChatThemeImage({
+        userId: req.auth!.user.id,
+        content: buffer,
+        mimeType,
+      });
+      if (!saved) {
+        res.status(400).json({ error: 'Could not save this picture chat theme.' });
+        return;
+      }
+
+      const sig = signUploadFileId(`chat-theme-img:${saved.id}`);
+      const url = `/api/chat-theme-images/${encodeURIComponent(saved.id)}?s=${sig}`;
+      res.status(201).json({
+        image: {
+          id: saved.id,
+          url,
+          themeValue: `image:${url}`,
+          mimeType: saved.mimeType,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+app.get('/api/chat-theme-images/:id', async (req, res, next) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const sig = typeof req.query.s === 'string' ? req.query.s.trim() : '';
+    const token = extractBearerToken(req) || parseCookieToken(req.headers.cookie);
+    const hasValidSig = Boolean(sig && verifyUploadSignature(`chat-theme-img:${id}`, sig));
+    let hasValidUser = false;
+    if (!hasValidSig && token) {
+      hasValidUser = Boolean(await getUserByToken(token));
+    }
+    if (!hasValidSig && !hasValidUser) {
+      res.status(401).json({ error: 'Authentication required to load chat theme picture.' });
+      return;
+    }
+
+    const image = await getChatThemeImage(id);
+    if (!image) {
+      res.status(404).json({ error: 'Chat theme picture not found.' });
+      return;
+    }
+
+    res.setHeader('Content-Type', image.mimeType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, max-age=86400');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader('Content-Length', String(image.content.length));
+    res.send(image.content);
   } catch (err) {
     next(err);
   }

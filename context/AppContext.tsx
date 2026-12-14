@@ -161,6 +161,7 @@ interface AppContextType {
   cancelFriendRequest: (friendId: string) => Promise<void>;
   removeFriend: (friendId: string) => Promise<void>;
   openFriendChat: (friendId: string) => Promise<void>;
+  ensureDirectRoomId: (friendId: string) => Promise<string | null>;
   getChatProfile: (roomId: string, userId: string) => Promise<ChatUserProfile>;
   getUserProfile: (userId: string, roomId?: string) => Promise<ChatUserProfile>;
   blockedUserIds: string[];
@@ -299,8 +300,18 @@ interface AppContextType {
   markRoomAsUnreadById: (roomId: string) => Promise<void>;
   updateRoomAppearance: (
     roomId: string,
-    updates: { accentColor?: string; wallpaper?: string }
+    updates: { theme?: ThemeType | ''; accentColor?: string; wallpaper?: string }
   ) => Promise<void>;
+  updateRoomSharedTheme: (
+    roomId: string,
+    updates: {
+      theme?: ThemeType | '';
+      accentColor?: string;
+      wallpaper?: string;
+      preserveCallerPrefs?: boolean;
+    }
+  ) => Promise<void>;
+  setRoomMemberAdmin: (roomId: string, targetUserId: string, isAdmin: boolean) => Promise<void>;
   fetchPeekMessages: (roomId: string) => Promise<Message[]>;
   quickReplyToRoom: (roomId: string, content: string) => Promise<Message>;
   initializeTip: (
@@ -1504,6 +1515,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           case 'ROOM_UPDATED': {
             if (data.room) {
               const incomingRoom = data.room as Room;
+              const clearPersonal = Boolean(data.clearPersonalTheme);
               if (incomingRoom.id === currentRoomIdRef.current) {
                 setCurrentRoom((prev) =>
                   prev
@@ -1511,8 +1523,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                         ...incomingRoom,
                         isPinned: prev.isPinned,
                         isMuted: prev.isMuted,
-                        accentColor: prev.accentColor,
-                        wallpaper: prev.wallpaper,
+                        theme: clearPersonal ? undefined : prev.theme,
+                        accentColor: clearPersonal ? undefined : prev.accentColor,
+                        wallpaper: clearPersonal ? undefined : prev.wallpaper,
                         peerLastDeliveredAt: Math.max(
                           incomingRoom.peerLastDeliveredAt || 0,
                           prev.peerLastDeliveredAt || 0
@@ -1551,6 +1564,21 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                   setJoinRequests([]);
                 }
               }
+              const cachedEntry = roomCacheRef.current.get(incomingRoom.id);
+              if (cachedEntry) {
+                roomCacheRef.current.set(incomingRoom.id, {
+                  ...cachedEntry,
+                  room: {
+                    ...incomingRoom,
+                    isPinned: cachedEntry.room.isPinned,
+                    isMuted: cachedEntry.room.isMuted,
+                    theme: clearPersonal ? undefined : cachedEntry.room.theme,
+                    accentColor: clearPersonal ? undefined : cachedEntry.room.accentColor,
+                    wallpaper: clearPersonal ? undefined : cachedEntry.room.wallpaper,
+                  },
+                  members: Array.isArray(data.members) ? data.members : cachedEntry.members,
+                });
+              }
               setRecentRooms((prev) =>
                 sortRoomsByActivity(
                   prev.map((r) =>
@@ -1559,8 +1587,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                           ...incomingRoom,
                           isPinned: r.isPinned,
                           isMuted: r.isMuted,
-                          accentColor: r.accentColor,
-                          wallpaper: r.wallpaper,
+                          theme: clearPersonal ? undefined : r.theme,
+                          accentColor: clearPersonal ? undefined : r.accentColor,
+                          wallpaper: clearPersonal ? undefined : r.wallpaper,
                           lastMessage: incomingRoom.lastMessage ?? r.lastMessage ?? null,
                           peerLastDeliveredAt: Math.max(
                             incomingRoom.peerLastDeliveredAt || 0,
@@ -2951,6 +2980,64 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     }
   };
 
+  const ensureDirectRoomId = async (friendId: string): Promise<string | null> => {
+    const cleanFriendId = friendId.trim();
+    if (!cleanFriendId || !currentUser) return null;
+    const existingDirect = recentRoomsRef.current.find(
+      (room) => room.isDirect && room.directParticipant?.id === cleanFriendId
+    );
+    if (existingDirect) return existingDirect.id;
+
+    const requestStartedAt = Date.now();
+    const res = await fetch(`/api/friends/${encodeURIComponent(cleanFriendId)}/chat`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildAuthHeaders(authTokenRef.current, true),
+      body: JSON.stringify({}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.room?.id) return null;
+
+    const rawNextRoom = reconcileRoomPresence(data.room as Room, requestStartedAt);
+    const rawNextMessages = Array.isArray(data.messages) ? (data.messages as Message[]) : [];
+    const nextMessages = await decryptMessagesBatch(rawNextMessages, rawNextRoom.id, rawNextRoom);
+    const nextReceipts = Array.isArray(data.readReceipts)
+      ? (data.readReceipts as RoomReadReceipt[])
+      : [];
+    const nextReceiptBounds = computePeerReceiptBounds(nextReceipts, currentUserIdRef.current);
+    const nextRoom: Room = {
+      ...rawNextRoom,
+      lastMessage: getLatestActiveMessage(nextMessages) ?? rawNextRoom.lastMessage ?? null,
+      peerLastDeliveredAt: Math.max(
+        nextReceiptBounds.peerLastDeliveredAt,
+        rawNextRoom.peerLastDeliveredAt || 0
+      ),
+      peerLastReadAt: Math.max(
+        nextReceiptBounds.peerLastReadAt,
+        rawNextRoom.peerLastReadAt || 0
+      ),
+    };
+    const nextMembers = reconcileMembersPresence(
+      Array.isArray(data.members) ? (data.members as RoomMemberSummary[]) : [],
+      requestStartedAt
+    );
+    const nextResources = Array.isArray(data.resources) ? data.resources : [];
+    roomCacheRef.current.set(nextRoom.id, {
+      room: nextRoom,
+      messages: nextMessages,
+      resources: nextResources,
+      joinRequests: [],
+      readReceipts: nextReceipts,
+      members: nextMembers,
+      onlineUsers: [],
+      cachedAt: Date.now(),
+    });
+    setRecentRooms((prev) =>
+      sortRoomsByActivity([nextRoom, ...prev.filter((room) => room.id !== nextRoom.id)])
+    );
+    return nextRoom.id;
+  };
+
   const clearPendingPermission = useCallback(() => {
     setPendingPermissionRoom(null);
   }, []);
@@ -3325,7 +3412,14 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       notify({
         kind: 'success',
         title: 'Video chat theme active',
-        body: 'Applied to your chats (unless a chat has its own wallpaper).',
+        body: 'Applied across your chats unless a chat has its own wallpaper.',
+        skipInbox: true,
+      });
+    } else if (persistedBg.startsWith('image:')) {
+      notify({
+        kind: 'success',
+        title: 'Picture chat theme active',
+        body: 'Applied across your chats unless a chat has its own wallpaper.',
         skipInbox: true,
       });
     }
@@ -3333,7 +3427,13 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
   const patchRoomPref = async (
     roomId: string,
-    updates: { isPinned?: boolean; isMuted?: boolean; accentColor?: string; wallpaper?: string }
+    updates: {
+      isPinned?: boolean;
+      isMuted?: boolean;
+      theme?: ThemeType | '';
+      accentColor?: string;
+      wallpaper?: string;
+    }
   ) => {
     const cleanId = roomId.trim().toUpperCase();
     if (!currentUser || !cleanId) return;
@@ -3342,6 +3442,12 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       ...r,
       isPinned: typeof updates.isPinned === 'boolean' ? updates.isPinned : r.isPinned,
       isMuted: typeof updates.isMuted === 'boolean' ? updates.isMuted : r.isMuted,
+      theme:
+        typeof updates.theme === 'string'
+          ? updates.theme
+            ? (updates.theme as ThemeType)
+            : undefined
+          : r.theme,
       accentColor:
         typeof updates.accentColor === 'string'
           ? updates.accentColor || undefined
@@ -3372,6 +3478,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         ...r,
         isPinned: Boolean(data.prefs.isPinned),
         isMuted: Boolean(data.prefs.isMuted),
+        theme: data.prefs.theme ? (data.prefs.theme as ThemeType) : undefined,
         accentColor: data.prefs.accentColor || undefined,
         wallpaper: data.prefs.wallpaper || undefined,
       });
@@ -3491,13 +3598,135 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
   const updateRoomAppearance = async (
     roomId: string,
-    updates: { accentColor?: string; wallpaper?: string }
+    updates: { theme?: ThemeType | ''; accentColor?: string; wallpaper?: string }
   ) => {
     await patchRoomPref(roomId, updates);
     notify({
       kind: 'success',
       title: 'Chat theme updated',
       body: 'Applied custom look for this conversation.',
+      skipInbox: true,
+    });
+  };
+
+  const updateRoomSharedTheme = async (
+    roomId: string,
+    updates: {
+      theme?: ThemeType | '';
+      accentColor?: string;
+      wallpaper?: string;
+      preserveCallerPrefs?: boolean;
+    }
+  ) => {
+    const cleanId = roomId.trim().toUpperCase();
+    const res = await fetch(`/api/rooms/${encodeURIComponent(cleanId)}/shared-theme`, {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: buildAuthHeaders(authTokenRef.current, true),
+      body: JSON.stringify(updates),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.room) {
+      throw new Error(data.error || 'Could not update shared chat theme');
+    }
+    const updatedRoom = reconcileRoomPresence(data.room as Room);
+    const clearPersonal = Boolean(data.clearPersonalTheme);
+
+    const mergeSharedRoom = (prev: Room): Room => ({
+      ...prev,
+      ...updatedRoom,
+      isPinned: prev.isPinned,
+      isMuted: prev.isMuted,
+      theme: clearPersonal ? undefined : updatedRoom.theme ?? prev.theme,
+      accentColor: clearPersonal ? undefined : updatedRoom.accentColor ?? prev.accentColor,
+      wallpaper: clearPersonal ? undefined : updatedRoom.wallpaper ?? prev.wallpaper,
+      lastMessage: updatedRoom.lastMessage ?? prev.lastMessage ?? null,
+    });
+
+    setCurrentRoom((prev) => (prev && prev.id === cleanId ? mergeSharedRoom(prev) : prev));
+    setRecentRooms((prev) => prev.map((r) => (r.id === cleanId ? mergeSharedRoom(r) : r)));
+    const cached = roomCacheRef.current.get(cleanId);
+    if (cached) {
+      roomCacheRef.current.set(cleanId, {
+        ...cached,
+        room: mergeSharedRoom(cached.room),
+      });
+    }
+
+    const hasShared = Boolean(
+      updatedRoom.sharedTheme || updatedRoom.sharedAccentColor || updatedRoom.sharedWallpaper
+    );
+    notify({
+      kind: 'success',
+      title: hasShared
+        ? updatedRoom.isDirect
+          ? 'Shared DM theme active'
+          : 'Group theme updated'
+        : 'Shared theme turned off',
+      body: hasShared
+        ? updatedRoom.isDirect
+          ? 'Both of you now see this chat theme.'
+          : 'Everyone in this group now sees this theme.'
+        : 'Restored personal or default chat appearance.',
+      skipInbox: true,
+    });
+  };
+
+  const setRoomMemberAdmin = async (
+    roomId: string,
+    targetUserId: string,
+    isAdmin: boolean
+  ) => {
+    const cleanId = roomId.trim().toUpperCase();
+    const res = await fetch(
+      `/api/rooms/${encodeURIComponent(cleanId)}/members/${encodeURIComponent(targetUserId)}/admin`,
+      {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: buildAuthHeaders(authTokenRef.current, true),
+        body: JSON.stringify({ isAdmin }),
+      }
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.room) {
+      throw new Error(data.error || 'Could not update admin role');
+    }
+
+    const updatedRoom = reconcileRoomPresence(data.room as Room);
+    const nextMembers = Array.isArray(data.members)
+      ? (data.members as RoomMemberSummary[])
+      : undefined;
+
+    setCurrentRoom((prev) =>
+      prev && prev.id === cleanId
+        ? {
+            ...prev,
+            adminIds: updatedRoom.adminIds,
+            creatorName: updatedRoom.creatorName ?? prev.creatorName,
+          }
+        : prev
+    );
+    setRecentRooms((prev) =>
+      prev.map((r) => (r.id === cleanId ? { ...r, adminIds: updatedRoom.adminIds } : r))
+    );
+    if (nextMembers && currentRoomIdRef.current === cleanId) {
+      setRoomMembers(nextMembers);
+    }
+    const cached = roomCacheRef.current.get(cleanId);
+    if (cached) {
+      roomCacheRef.current.set(cleanId, {
+        ...cached,
+        room: { ...cached.room, adminIds: updatedRoom.adminIds },
+        members: nextMembers ?? cached.members,
+      });
+    }
+
+    notify({
+      kind: 'success',
+      title: isAdmin ? 'Member promoted to admin' : 'Admin role removed',
+      body: isAdmin
+        ? 'They can now manage group settings and set the group theme.'
+        : 'Updated group member permissions.',
       skipInbox: true,
     });
   };
@@ -5606,7 +5835,11 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     [starredMessages]
   );
 
-  const isRoomAdmin = !!(currentUser && currentRoom && currentRoom.adminIds.includes(currentUser.id));
+  const isRoomAdmin = !!(
+    currentUser &&
+    currentRoom &&
+    (currentRoom.createdBy === currentUser.id || currentRoom.adminIds.includes(currentUser.id))
+  );
   const canApproveRequests = !!(
     currentUser &&
     currentRoom &&
@@ -5645,6 +5878,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         cancelFriendRequest,
         removeFriend,
         openFriendChat,
+        ensureDirectRoomId,
         getChatProfile,
         getUserProfile,
         blockedUserIds,
@@ -5740,6 +5974,8 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         markRoomAsReadById,
         markRoomAsUnreadById,
         updateRoomAppearance,
+        updateRoomSharedTheme,
+        setRoomMemberAdmin,
         fetchPeekMessages,
         quickReplyToRoom,
         initializeTip,

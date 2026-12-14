@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Film, Scissors, Sparkles, Upload, X } from 'lucide-react';
+import { ArrowLeft, Film, Image as ImageIcon, Scissors, Sparkles, Upload, X } from 'lucide-react';
 import { THEMES } from '../constants';
 import { ThemeType } from '../types';
 import { useBackHandler } from '../utils/backNavigation';
@@ -19,16 +19,64 @@ const ALLOWED_THEME_VIDEO_MIMES = new Set([
   'video/quicktime',
 ]);
 
+const ALLOWED_THEME_IMAGE_MIMES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+]);
+
 const THEME_UPLOAD_CHUNK_BYTES = 768 * 1024; // 768 KB per chunk for reliable mobile/proxy uploads
 
-interface VideoThemePickerModalProps {
+async function compressImageIfOversized(file: File, mime: string): Promise<File> {
+  if (file.size <= MAX_MEDIA_UPLOAD_BYTES || mime === 'image/gif') {
+    return file;
+  }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not decode selected picture.'));
+      el.src = objectUrl;
+    });
+    const maxEdge = 1920;
+    const scale = Math.min(1, maxEdge / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    const width = Math.max(1, Math.round((img.naturalWidth || 1080) * scale));
+    const height = Math.max(1, Math.round((img.naturalHeight || 1920) * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return file;
+    ctx.drawImage(img, 0, 0, width, height);
+
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, 'image/jpeg', 0.88)
+    );
+    if (!blob) return file;
+    const baseName = file.name.replace(/\.[^.]+$/, '') || 'chat-theme';
+    return new File([blob], `${baseName}.jpg`, {
+      type: 'image/jpeg',
+      lastModified: Date.now(),
+    });
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+export interface VideoThemePickerModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSelect: (themeValue: string) => void | Promise<void>;
+  onSelect: (themeValue: string, scope?: 'chat' | 'all') => void | Promise<void>;
   authToken: string | null;
   theme: ThemeType;
+  accentHex?: string;
   title?: string;
   subtitle?: string;
+  allowScopeChoice?: boolean;
+  defaultScope?: 'chat' | 'all';
+  scopeChatLabel?: string;
 }
 
 export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
@@ -37,7 +85,11 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
   onSelect,
   authToken,
   theme,
-  title = 'Video Chat Theme',
+  accentHex,
+  title = 'Chat Photo or Video Theme',
+  allowScopeChoice = false,
+  defaultScope = 'chat',
+  scopeChatLabel = 'This chat',
 }) => {
   const t = THEMES[theme];
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -45,16 +97,24 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
   const abortRef = useRef<AbortController | null>(null);
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [mediaKind, setMediaKind] = useState<'image' | 'video'>('video');
   const [previewUrl, setPreviewUrl] = useState<string>('');
   const [isPlayablePreview, setIsPlayablePreview] = useState<boolean>(true);
-  const [isReadingVideo, setIsReadingVideo] = useState<boolean>(false);
+  const [isReadingMedia, setIsReadingMedia] = useState<boolean>(false);
   const [videoDurationSec, setVideoDurationSec] = useState<number>(0);
   const [trimStartSec, setTrimStartSec] = useState<number>(0);
   const [trimEndSec, setTrimEndSec] = useState<number>(MAX_MOMENT_VIDEO_SECONDS);
+  const [applyScope, setApplyScope] = useState<'chat' | 'all'>(defaultScope);
   const [notice, setNotice] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
   const [phase, setPhase] = useState<'idle' | 'trimming' | 'uploading'>('idle');
   const [progressPct, setProgressPct] = useState<number>(0);
+
+  useEffect(() => {
+    if (isOpen) {
+      setApplyScope(defaultScope);
+    }
+  }, [isOpen, defaultScope]);
 
   const cleanupDraft = () => {
     if (abortRef.current) {
@@ -65,9 +125,10 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
       URL.revokeObjectURL(previewUrl);
     }
     setSelectedFile(null);
+    setMediaKind('video');
     setPreviewUrl('');
     setIsPlayablePreview(true);
-    setIsReadingVideo(false);
+    setIsReadingMedia(false);
     setVideoDurationSec(0);
     setTrimStartSec(0);
     setTrimEndSec(MAX_MOMENT_VIDEO_SECONDS);
@@ -117,7 +178,7 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
   // Keep preview video looping strictly inside the selected trim range
   useEffect(() => {
     const videoEl = previewVideoRef.current;
-    if (!videoEl || !previewUrl) return;
+    if (!videoEl || !previewUrl || mediaKind !== 'video') return;
     const handleTimeUpdate = () => {
       if (videoEl.currentTime < trimStartSec - 0.1 || videoEl.currentTime >= trimEndSec) {
         videoEl.currentTime = trimStartSec;
@@ -125,35 +186,59 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
     };
     videoEl.addEventListener('timeupdate', handleTimeUpdate);
     return () => videoEl.removeEventListener('timeupdate', handleTimeUpdate);
-  }, [previewUrl, trimEndSec, trimStartSec]);
+  }, [mediaKind, previewUrl, trimEndSec, trimStartSec]);
 
   const handlePickFile = async (file: File | null) => {
     if (!file) return;
     setError(null);
     if (file.size <= 0) {
-      setError('The selected video file is empty.');
-      return;
-    }
-    const mime = normalizeMediaMime(file.type || '', file.name);
-    if (!ALLOWED_THEME_VIDEO_MIMES.has(mime)) {
-      setError('Please choose an MP4, WebM, or MOV video file.');
+      setError('The selected file is empty.');
       return;
     }
 
-    setIsReadingVideo(true);
+    const mime = normalizeMediaMime(file.type || '', file.name);
+    const isImage = ALLOWED_THEME_IMAGE_MIMES.has(mime);
+    const isVideo = ALLOWED_THEME_VIDEO_MIMES.has(mime);
+
+    if (!isImage && !isVideo) {
+      setError('Please choose a JPG, PNG, WebP, GIF picture or MP4, WebM, MOV video.');
+      return;
+    }
+
+    setIsReadingMedia(true);
     try {
-      // Materialize files <= 16 MB into memory right away so Android content:// handles never drop mid-preview/upload
       let workingFile = file;
       if (file.size <= 16 * 1024 * 1024) {
         try {
           const rawBuf = await file.arrayBuffer();
-          workingFile = new File([rawBuf], file.name || 'theme-video.mp4', {
-            type: mime,
-            lastModified: file.lastModified || Date.now(),
-          });
+          workingFile = new File(
+            [rawBuf],
+            file.name || (isImage ? 'theme-photo.jpg' : 'theme-video.mp4'),
+            {
+              type: mime,
+              lastModified: file.lastModified || Date.now(),
+            }
+          );
         } catch {
           workingFile = file;
         }
+      }
+
+      if (isImage) {
+        workingFile = await compressImageIfOversized(workingFile, mime);
+        if (workingFile.size > MAX_MEDIA_UPLOAD_BYTES) {
+          throw new Error('Picture must be 10 MB or smaller.');
+        }
+        if (previewUrl) URL.revokeObjectURL(previewUrl);
+        setSelectedFile(workingFile);
+        setMediaKind('image');
+        setIsPlayablePreview(true);
+        setPreviewUrl(URL.createObjectURL(workingFile));
+        setVideoDurationSec(0);
+        setTrimStartSec(0);
+        setTrimEndSec(MAX_MOMENT_VIDEO_SECONDS);
+        setNotice('');
+        return;
       }
 
       const meta = await probeVideoMetadata(workingFile);
@@ -167,13 +252,17 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
 
       if (previewUrl) URL.revokeObjectURL(previewUrl);
       setSelectedFile(workingFile);
+      setMediaKind('video');
       setIsPlayablePreview(meta.playableInBrowser);
       setPreviewUrl(URL.createObjectURL(workingFile));
       setVideoDurationSec(duration);
       setTrimStartSec(0);
       setTrimEndSec(clampedEnd);
 
-      if (!meta.playableInBrowser && (duration > MAX_MOMENT_VIDEO_SECONDS || workingFile.size > MAX_MEDIA_UPLOAD_BYTES)) {
+      if (
+        !meta.playableInBrowser &&
+        (duration > MAX_MOMENT_VIDEO_SECONDS || workingFile.size > MAX_MEDIA_UPLOAD_BYTES)
+      ) {
         setNotice(
           `Clip must be ${MAX_MOMENT_VIDEO_SECONDS}s or shorter and under 10 MB for this codec.`
         );
@@ -182,19 +271,19 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
       } else if (workingFile.size > MAX_MEDIA_UPLOAD_BYTES) {
         setNotice(`Will compress from ${formatFileSize(workingFile.size)} to under 10 MB.`);
       } else if (!meta.playableInBrowser) {
-        setNotice('Preview codec unsupported here, but the MP4 is ready to apply.');
+        setNotice('Preview codec unsupported here, but the video is ready to apply.');
       } else {
         setNotice('');
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not read the selected video.');
+      setError(err instanceof Error ? err.message : 'Could not read the selected file.');
     } finally {
-      setIsReadingVideo(false);
+      setIsReadingMedia(false);
     }
   };
 
   const needsVideoTrim = useMemo(() => {
-    if (!selectedFile) return false;
+    if (!selectedFile || mediaKind !== 'video') return false;
     const editedWindow =
       isPlayablePreview &&
       (trimStartSec > 0.25 || trimEndSec < Math.max(0, videoDurationSec - 0.25));
@@ -203,7 +292,7 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
       selectedFile.size > MAX_MEDIA_UPLOAD_BYTES ||
       editedWindow
     );
-  }, [isPlayablePreview, selectedFile, trimEndSec, trimStartSec, videoDurationSec]);
+  }, [isPlayablePreview, mediaKind, selectedFile, trimEndSec, trimStartSec, videoDurationSec]);
 
   const selectedClipDuration = Math.max(1, Math.round(trimEndSec - trimStartSec));
 
@@ -272,6 +361,71 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
 
       xhr.send(chunkBlob);
     });
+
+  const uploadThemeImage = async (file: File, signal: AbortSignal): Promise<string> => {
+    const mimeType = normalizeMediaMime(file.type || 'image/jpeg', file.name) || 'image/jpeg';
+    const buffer = await file.arrayBuffer();
+    if (buffer.byteLength <= 0 || buffer.byteLength > MAX_MEDIA_UPLOAD_BYTES) {
+      throw new Error('Picture must be between 1 byte and 10 MB.');
+    }
+
+    return new Promise<string>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/chat-theme-images/upload');
+      xhr.withCredentials = true;
+      xhr.timeout = 45_000;
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      xhr.setRequestHeader('X-Requested-With', 'ChezaDM');
+      xhr.setRequestHeader('X-File-Mime', mimeType);
+      if (authToken) {
+        xhr.setRequestHeader('Authorization', `Bearer ${authToken}`);
+      }
+
+      const onAbort = () => {
+        xhr.abort();
+        reject(new DOMException('Upload cancelled', 'AbortError'));
+      };
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && ev.total > 0) {
+          setProgressPct(Math.min(95, Math.max(8, Math.round((ev.loaded / ev.total) * 90 + 5))));
+        }
+      };
+
+      xhr.onload = () => {
+        signal.removeEventListener('abort', onAbort);
+        let parsed: any = {};
+        try {
+          parsed = JSON.parse(xhr.responseText || '{}');
+        } catch {
+          parsed = {};
+        }
+        if (xhr.status >= 200 && xhr.status < 300 && parsed?.image?.themeValue) {
+          setProgressPct(100);
+          resolve(String(parsed.image.themeValue));
+          return;
+        }
+        reject(new Error(parsed?.error || `Could not upload picture (${xhr.status})`));
+      };
+
+      xhr.onerror = () => {
+        signal.removeEventListener('abort', onAbort);
+        reject(new Error('Picture upload interrupted. Check your connection and try again.'));
+      };
+
+      xhr.ontimeout = () => {
+        signal.removeEventListener('abort', onAbort);
+        reject(new Error('Picture upload timed out.'));
+      };
+
+      xhr.send(new Blob([buffer], { type: 'application/octet-stream' }));
+    });
+  };
 
   const uploadThemeVideo = async (file: File, durationSec: number, signal: AbortSignal): Promise<string> => {
     const mimeType = normalizeMediaMime(file.type || 'video/mp4', file.name) || 'video/mp4';
@@ -363,38 +517,46 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
     abortRef.current = controller;
 
     try {
-      let videoToUpload = selectedFile;
-      let durationSec = Math.min(MAX_MOMENT_VIDEO_SECONDS, Math.max(1, selectedClipDuration));
+      let themeValue = '';
+      if (mediaKind === 'image') {
+        setPhase('uploading');
+        setProgressPct(5);
+        themeValue = await uploadThemeImage(selectedFile, controller.signal);
+      } else {
+        let videoToUpload = selectedFile;
+        let durationSec = Math.min(MAX_MOMENT_VIDEO_SECONDS, Math.max(1, selectedClipDuration));
 
-      if (needsVideoTrim) {
-        setPhase('trimming');
-        setProgressPct(2);
-        const trimmed = await trimVideoClip({
-          file: selectedFile,
-          startSec: trimStartSec,
-          endSec: trimEndSec,
-          muteAudio: true,
-          onProgress: (pct) => setProgressPct(pct),
-          signal: controller.signal,
-        });
-        if (trimmed.file.size > MAX_MEDIA_UPLOAD_BYTES) {
-          throw new Error('Clip is larger than 10 MB. Shorten the duration slightly.');
+        if (needsVideoTrim) {
+          setPhase('trimming');
+          setProgressPct(2);
+          const trimmed = await trimVideoClip({
+            file: selectedFile,
+            startSec: trimStartSec,
+            endSec: trimEndSec,
+            muteAudio: true,
+            onProgress: (pct) => setProgressPct(pct),
+            signal: controller.signal,
+          });
+          if (trimmed.file.size > MAX_MEDIA_UPLOAD_BYTES) {
+            throw new Error('Clip is larger than 10 MB. Shorten the duration slightly.');
+          }
+          videoToUpload = trimmed.file;
+          durationSec = Math.min(MAX_MOMENT_VIDEO_SECONDS, Math.max(1, trimmed.durationSec));
+        } else if (videoToUpload.size > MAX_MEDIA_UPLOAD_BYTES) {
+          throw new Error('Video must be 10 MB or smaller.');
         }
-        videoToUpload = trimmed.file;
-        durationSec = Math.min(MAX_MOMENT_VIDEO_SECONDS, Math.max(1, trimmed.durationSec));
-      } else if (videoToUpload.size > MAX_MEDIA_UPLOAD_BYTES) {
-        throw new Error('Video must be 10 MB or smaller.');
+
+        setPhase('uploading');
+        setProgressPct(5);
+        themeValue = await uploadThemeVideo(videoToUpload, durationSec, controller.signal);
       }
 
-      setPhase('uploading');
-      setProgressPct(5);
-      const themeValue = await uploadThemeVideo(videoToUpload, durationSec, controller.signal);
-      await onSelect(themeValue);
+      await onSelect(themeValue, allowScopeChoice ? applyScope : undefined);
       triggerHaptic('success');
       handleClose();
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') return;
-      setError(err instanceof Error ? err.message : 'Could not apply video chat theme.');
+      setError(err instanceof Error ? err.message : 'Could not apply chat theme.');
       setPhase('idle');
       setProgressPct(0);
     } finally {
@@ -403,7 +565,7 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
   };
 
   const openFileChooser = () => {
-    if (isReadingVideo || phase !== 'idle') return;
+    if (isReadingMedia || phase !== 'idle') return;
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
       fileInputRef.current.click();
@@ -411,6 +573,8 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
   };
 
   if (!isOpen) return null;
+
+  const activeAccent = accentHex || 'var(--cheza-accent, #007BFF)';
 
   return (
     <div
@@ -423,7 +587,7 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
       <input
         ref={fileInputRef}
         type="file"
-        accept="video/mp4,video/webm,video/quicktime,.mp4,.m4v,.mov,.webm"
+        accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime,.jpg,.jpeg,.png,.webp,.gif,.mp4,.m4v,.mov,.webm"
         className="hidden"
         onChange={(e) => {
           const file = e.target.files?.[0] || null;
@@ -449,25 +613,27 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
           <div className="flex-1 flex flex-col items-center justify-center">
             <button
               type="button"
-              disabled={isReadingVideo}
+              disabled={isReadingMedia}
               onClick={openFileChooser}
               className="w-full max-w-sm py-12 px-6 rounded-3xl border border-dashed border-white/25 bg-white/5 hover:bg-white/10 disabled:opacity-75 flex flex-col items-center justify-center gap-3 text-center transition-colors"
             >
               <div
                 className="w-14 h-14 rounded-2xl flex items-center justify-center text-white shadow-lg"
-                style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
+                style={{ backgroundColor: activeAccent }}
               >
-                {isReadingVideo ? (
+                {isReadingMedia ? (
                   <div className="w-6 h-6 border-2 border-white/30 border-t-white rounded-full animate-spin" />
                 ) : (
                   <Upload className="w-6 h-6" />
                 )}
               </div>
               <p className="text-base font-bold text-white">
-                {isReadingVideo ? 'Loading video...' : 'Choose a video'}
+                {isReadingMedia ? 'Loading media...' : 'Choose a photo or video'}
               </p>
               <p className="text-xs text-white/70">
-                {isReadingVideo ? 'Preparing preview & loop' : 'MP4, WebM, or MOV · up to 30s'}
+                {isReadingMedia
+                  ? 'Preparing frameless chat preview'
+                  : 'JPG, PNG, WebP, GIF or MP4, WebM, MOV (up to 30s)'}
               </p>
             </button>
             {error && (
@@ -485,8 +651,14 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
         </div>
       ) : (
         <>
-          {/* Full-bleed Frameless Looping Video Backdrop */}
-          {isPlayablePreview ? (
+          {/* Full-bleed Frameless Photo or Looping Video Backdrop */}
+          {mediaKind === 'image' ? (
+            <img
+              src={previewUrl}
+              alt="Chat theme preview"
+              className="absolute inset-0 w-full h-full object-cover"
+            />
+          ) : isPlayablePreview ? (
             <video
               ref={previewVideoRef}
               src={previewUrl}
@@ -527,17 +699,29 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
               </button>
               <div className="min-w-0">
                 <p className="text-sm font-bold text-white truncate">Theme Preview</p>
-                <p className="text-[11px] text-white/75 tabular-nums">{selectedClipDuration}s loop</p>
+                <p className="text-[11px] text-white/75 tabular-nums flex items-center gap-1">
+                  {mediaKind === 'image' ? (
+                    <>
+                      <ImageIcon className="w-3 h-3" />
+                      <span>Photo backdrop</span>
+                    </>
+                  ) : (
+                    <>
+                      <Film className="w-3 h-3" />
+                      <span>{selectedClipDuration}s loop</span>
+                    </>
+                  )}
+                </p>
               </div>
             </div>
 
             <button
               type="button"
-              disabled={phase !== 'idle' || isReadingVideo}
+              disabled={phase !== 'idle' || isReadingMedia}
               onClick={openFileChooser}
               className="min-h-[40px] px-3.5 rounded-full bg-black/45 hover:bg-black/65 text-white text-xs font-semibold backdrop-blur-md disabled:opacity-50 transition-colors"
             >
-              {isReadingVideo ? 'Loading...' : 'Change'}
+              {isReadingMedia ? 'Loading...' : 'Change'}
             </button>
           </div>
 
@@ -553,8 +737,9 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
             <div className="flex justify-end">
               <div
                 className={`px-3.5 py-2 rounded-2xl rounded-br-sm text-sm shadow-md max-w-[78%] ${t.bubbleMe}`}
+                style={accentHex ? { backgroundColor: accentHex, color: '#ffffff' } : undefined}
               >
-                Clean {selectedClipDuration}s loop
+                {mediaKind === 'image' ? 'Crisp custom backdrop' : `Clean ${selectedClipDuration}s loop`}
               </div>
             </div>
           </div>
@@ -562,7 +747,7 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
           {/* Minimal Floating Bottom Controls */}
           <div className="relative z-10 px-4 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] bg-gradient-to-t from-black/90 via-black/65 to-transparent">
             <div className="max-w-xl mx-auto space-y-3">
-              {isPlayablePreview && videoDurationSec > 1 && (
+              {mediaKind === 'video' && isPlayablePreview && videoDurationSec > 1 && (
                 <div className="space-y-1.5 text-white">
                   <div className="flex items-center justify-between text-[11px] font-medium text-white/85 tabular-nums">
                     <span className="inline-flex items-center gap-1.5">
@@ -614,6 +799,35 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
                 </div>
               )}
 
+              {allowScopeChoice && (
+                <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-white/10 backdrop-blur-md">
+                  <button
+                    type="button"
+                    disabled={phase !== 'idle'}
+                    onClick={() => setApplyScope('chat')}
+                    className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold transition-colors ${
+                      applyScope === 'chat'
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-white/80 hover:text-white'
+                    }`}
+                  >
+                    {scopeChatLabel} only
+                  </button>
+                  <button
+                    type="button"
+                    disabled={phase !== 'idle'}
+                    onClick={() => setApplyScope('all')}
+                    className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold transition-colors ${
+                      applyScope === 'all'
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-white/80 hover:text-white'
+                    }`}
+                  >
+                    All chats
+                  </button>
+                </div>
+              )}
+
               {(error || notice) && (
                 <p className={`text-xs font-medium text-center ${error ? 'text-rose-400' : 'text-amber-300'}`}>
                   {error || notice}
@@ -633,7 +847,7 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
                   disabled={!selectedFile || phase !== 'idle'}
                   onClick={() => void handleApply()}
                   className="flex-[1.5] min-h-[46px] rounded-2xl text-white text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-50 shadow-lg transition-opacity"
-                  style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
+                  style={{ backgroundColor: activeAccent }}
                 >
                   <Sparkles className="w-4 h-4" />
                   <span>Apply Theme</span>
@@ -647,7 +861,13 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
               variant="overlay"
               theme={theme}
               percent={progressPct}
-              label={phase === 'trimming' ? 'Trimming clip...' : 'Uploading theme...'}
+              label={
+                phase === 'trimming'
+                  ? 'Trimming clip...'
+                  : mediaKind === 'image'
+                    ? 'Uploading picture...'
+                    : 'Uploading video...'
+              }
               sublabel={selectedFile?.name}
               onCancel={() => {
                 abortRef.current?.abort();

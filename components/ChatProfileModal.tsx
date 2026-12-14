@@ -13,6 +13,7 @@ import {
   Film,
   Flag,
   FolderPlus,
+  Globe,
   Image as ImageIcon,
   Link2,
   Loader2,
@@ -20,6 +21,7 @@ import {
   MapPin,
   MessageCircle,
   Mic,
+  Palette,
   Phone,
   Pin,
   PinOff,
@@ -37,12 +39,20 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { MessageType } from '../types';
+import { MessageType, ThemeType } from '../types';
 import type { ChatUserProfile, DirectRoomSafetyInfo } from '../types';
-import { THEMES } from '../constants';
+import {
+  ACCENT_THEMES,
+  CHAT_BGS,
+  THEMES,
+  extractChatBgMedia,
+  resolveAccentHex,
+} from '../constants';
 import { getDefaultAvatarUrl } from '../utils/avatar';
 import { formatLastSeen } from '../utils/presence';
 import { formatFingerprintShort } from '../utils/e2ee';
+import { triggerHaptic } from '../utils/haptics';
+import { VideoThemePickerModal } from './VideoThemePickerModal';
 
 interface ChatProfileModalProps {
   roomId?: string;
@@ -123,6 +133,12 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({
     e2eeFingerprint,
     getDirectRoomSafetyInfo,
     syncDirectRoomKeys,
+    ensureDirectRoomId,
+    updateRoomAppearance,
+    updateRoomSharedTheme,
+    setChatBg,
+    authToken,
+    chatBg,
     theme,
   } = useApp();
 
@@ -142,6 +158,12 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [confirmBlock, setConfirmBlock] = useState(false);
   const [confirmClearChat, setConfirmClearChat] = useState(false);
+
+  // Per-person chat theme customization state
+  const [showThemePanel, setShowThemePanel] = useState(false);
+  const [themeAudience, setThemeAudience] = useState<'me' | 'shared'>('me');
+  const [savingTheme, setSavingTheme] = useState(false);
+  const [showMediaThemeModal, setShowMediaThemeModal] = useState(false);
 
   // Close friend state
   const [isCloseFriend, setIsCloseFriend] = useState(false);
@@ -197,6 +219,10 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({
     setConfirmRemove(false);
     setConfirmBlock(false);
     setConfirmClearChat(false);
+    setShowThemePanel(false);
+    setThemeAudience('me');
+    setSavingTheme(false);
+    setShowMediaThemeModal(false);
     setShowAddGroupPanel(false);
     setShowReportPanel(false);
     setAddedGroupIds({});
@@ -211,6 +237,13 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({
         if (!active) return;
         setProfile(loadedProfile);
         setIsCloseFriend(Boolean(loadedProfile.isCloseFriend));
+        if (
+          loadedProfile.directRoomSharedTheme ||
+          loadedProfile.directRoomSharedAccentColor ||
+          loadedProfile.directRoomSharedWallpaper
+        ) {
+          setThemeAudience('shared');
+        }
       })
       .catch((err: unknown) => {
         if (active) setError(err instanceof Error ? err.message : 'Could not load this profile');
@@ -319,6 +352,34 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({
 
   const directRoomMuted = liveDirectRoom?.isMuted ?? profile?.directRoomMuted ?? false;
   const directRoomPinned = liveDirectRoom?.isPinned ?? profile?.directRoomPinned ?? false;
+
+  const dmPersonalTheme = (liveDirectRoom?.theme ?? profile?.directRoomTheme ?? '') as ThemeType | '';
+  const dmPersonalAccent = liveDirectRoom?.accentColor ?? profile?.directRoomAccentColor ?? '';
+  const dmPersonalWallpaper = liveDirectRoom?.wallpaper ?? profile?.directRoomWallpaper ?? '';
+
+  const dmSharedTheme = (liveDirectRoom?.sharedTheme ?? profile?.directRoomSharedTheme ?? '') as ThemeType | '';
+  const dmSharedAccent = liveDirectRoom?.sharedAccentColor ?? profile?.directRoomSharedAccentColor ?? '';
+  const dmSharedWallpaper = liveDirectRoom?.sharedWallpaper ?? profile?.directRoomSharedWallpaper ?? '';
+
+  const hasSharedDmTheme = Boolean(dmSharedTheme || dmSharedAccent || dmSharedWallpaper);
+  const hasPersonalDmTheme = Boolean(dmPersonalTheme || dmPersonalAccent || dmPersonalWallpaper);
+
+  const dmTheme = (themeAudience === 'shared' ? dmSharedTheme : dmPersonalTheme) as ThemeType | '';
+  const dmAccent = themeAudience === 'shared' ? dmSharedAccent : dmPersonalAccent;
+  const dmWallpaper = themeAudience === 'shared' ? dmSharedWallpaper : dmPersonalWallpaper;
+
+  const dmOwnMedia = extractChatBgMedia(dmWallpaper);
+  const dmActiveMedia =
+    dmOwnMedia ||
+    (themeAudience === 'me' && !dmWallpaper
+      ? extractChatBgMedia(dmSharedWallpaper || chatBg)
+      : null);
+  const dmHasCustomLook = Boolean(dmTheme || dmAccent || dmWallpaper);
+
+  const effectiveSummaryTheme = dmPersonalTheme || dmSharedTheme;
+  const effectiveSummaryAccent = dmPersonalAccent || dmSharedAccent;
+  const effectiveSummaryWallpaper = dmPersonalWallpaper || dmSharedWallpaper;
+  const effectiveSummaryMedia = extractChatBgMedia(effectiveSummaryWallpaper);
 
   const clearTargetRoomId =
     directRoomId || (roomId && currentRoom?.id === roomId && currentRoom.isDirect ? roomId : undefined);
@@ -703,6 +764,193 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({
 
   const firstName = (profile?.name || 'User').split(' ')[0];
   const memberSinceLabel = formatMemberSince(profile?.createdAt);
+
+  const applyPersonThemeUpdates = async (
+    updates: {
+      theme?: ThemeType | '';
+      accentColor?: string;
+      wallpaper?: string;
+    },
+    forceAudience?: 'me' | 'shared'
+  ): Promise<boolean> => {
+    if (!profile || savingTheme) return false;
+    const targetAudience = forceAudience ?? themeAudience;
+    setError('');
+    setSavingTheme(true);
+    try {
+      const targetId = directRoomId || (isFriend ? await ensureDirectRoomId(profile.id) : null);
+      if (!targetId) {
+        setError(`Add ${firstName} as a friend first to customize a private chat theme.`);
+        return false;
+      }
+      if (targetAudience === 'shared') {
+        await updateRoomSharedTheme(targetId, updates);
+        setProfile((prev) =>
+          prev
+            ? {
+                ...prev,
+                directRoomId: prev.directRoomId || targetId,
+                directRoomSharedTheme:
+                  updates.theme !== undefined
+                    ? updates.theme || undefined
+                    : prev.directRoomSharedTheme,
+                directRoomSharedAccentColor:
+                  updates.accentColor !== undefined
+                    ? updates.accentColor || undefined
+                    : prev.directRoomSharedAccentColor,
+                directRoomSharedWallpaper:
+                  updates.wallpaper !== undefined
+                    ? updates.wallpaper || undefined
+                    : prev.directRoomSharedWallpaper,
+                directRoomTheme:
+                  updates.theme ? undefined : prev.directRoomTheme,
+                directRoomAccentColor:
+                  updates.accentColor ? undefined : prev.directRoomAccentColor,
+                directRoomWallpaper:
+                  updates.wallpaper ? undefined : prev.directRoomWallpaper,
+              }
+            : prev
+        );
+      } else {
+        await updateRoomAppearance(targetId, updates);
+        setProfile((prev) =>
+          prev
+            ? {
+                ...prev,
+                directRoomId: prev.directRoomId || targetId,
+                directRoomTheme:
+                  updates.theme !== undefined ? (updates.theme || undefined) : prev.directRoomTheme,
+                directRoomAccentColor:
+                  updates.accentColor !== undefined
+                    ? updates.accentColor || undefined
+                    : prev.directRoomAccentColor,
+                directRoomWallpaper:
+                  updates.wallpaper !== undefined
+                    ? updates.wallpaper || undefined
+                    : prev.directRoomWallpaper,
+              }
+            : prev
+        );
+      }
+      return true;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update chat theme');
+      return false;
+    } finally {
+      setSavingTheme(false);
+    }
+  };
+
+  const handleSwitchDmAudience = async (next: 'me' | 'shared') => {
+    if (next === themeAudience || !profile || savingTheme) return;
+    triggerHaptic('selection');
+    setError('');
+
+    const canCustomizeDm = Boolean(directRoomId || isFriend);
+    if (!canCustomizeDm) {
+      setThemeAudience(next);
+      return;
+    }
+
+    if (next === 'shared') {
+      if (!hasSharedDmTheme && hasPersonalDmTheme) {
+        setSavingTheme(true);
+        try {
+          const targetId = directRoomId || (isFriend ? await ensureDirectRoomId(profile.id) : null);
+          if (!targetId) return;
+          await updateRoomSharedTheme(targetId, {
+            theme: dmPersonalTheme || '',
+            accentColor: dmPersonalAccent || '',
+            wallpaper: dmPersonalWallpaper || '',
+          });
+          setProfile((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  directRoomId: prev.directRoomId || targetId,
+                  directRoomSharedTheme: dmPersonalTheme || undefined,
+                  directRoomSharedAccentColor: dmPersonalAccent || undefined,
+                  directRoomSharedWallpaper: dmPersonalWallpaper || undefined,
+                  directRoomTheme: undefined,
+                  directRoomAccentColor: undefined,
+                  directRoomWallpaper: undefined,
+                }
+              : prev
+          );
+          setThemeAudience('shared');
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Could not share theme');
+        } finally {
+          setSavingTheme(false);
+        }
+        return;
+      }
+      setThemeAudience('shared');
+      return;
+    }
+
+    if (hasSharedDmTheme) {
+      setSavingTheme(true);
+      try {
+        const targetId = directRoomId || (isFriend ? await ensureDirectRoomId(profile.id) : null);
+        if (!targetId) return;
+        await updateRoomSharedTheme(targetId, {
+          theme: '',
+          accentColor: '',
+          wallpaper: '',
+          preserveCallerPrefs: true,
+        });
+        setProfile((prev) =>
+          prev
+            ? {
+                ...prev,
+                directRoomId: prev.directRoomId || targetId,
+                directRoomTheme: dmSharedTheme || prev.directRoomTheme,
+                directRoomAccentColor: dmSharedAccent || prev.directRoomAccentColor,
+                directRoomWallpaper: dmSharedWallpaper || prev.directRoomWallpaper,
+                directRoomSharedTheme: undefined,
+                directRoomSharedAccentColor: undefined,
+                directRoomSharedWallpaper: undefined,
+              }
+            : prev
+        );
+        setThemeAudience('me');
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Could not update theme visibility');
+      } finally {
+        setSavingTheme(false);
+      }
+      return;
+    }
+
+    setThemeAudience('me');
+  };
+
+  const dmThemeSummary = useMemo(() => {
+    const parts: string[] = [];
+    if (hasSharedDmTheme && !hasPersonalDmTheme) {
+      parts.push('Shared');
+    }
+    if (effectiveSummaryTheme) {
+      parts.push(
+        effectiveSummaryTheme === 'amoled'
+          ? 'AMOLED'
+          : effectiveSummaryTheme.charAt(0).toUpperCase() + effectiveSummaryTheme.slice(1)
+      );
+    }
+    if (effectiveSummaryMedia?.kind === 'video') parts.push('Video');
+    else if (effectiveSummaryMedia?.kind === 'image') parts.push('Photo');
+    else if (effectiveSummaryWallpaper && effectiveSummaryWallpaper !== 'none') parts.push('Pattern');
+    if (effectiveSummaryAccent) parts.push('Custom accent');
+    return parts.length > 0 ? parts.join(' · ') : 'Global default';
+  }, [
+    hasSharedDmTheme,
+    hasPersonalDmTheme,
+    effectiveSummaryTheme,
+    effectiveSummaryMedia,
+    effectiveSummaryWallpaper,
+    effectiveSummaryAccent,
+  ]);
 
   return (
     <>
@@ -1161,6 +1409,367 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({
                     {/* Conversation Controls & Group Actions */}
                     {!isSelf && (
                       <div className={`rounded-2xl border ${t.border} ${t.surface} divide-y ${t.border} overflow-hidden`}>
+                        {/* Per-Person Custom Theme & Appearance */}
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() => setShowThemePanel((v) => !v)}
+                            className="w-full min-h-[48px] px-3.5 py-2 flex items-center justify-between hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <Palette
+                                className="w-4 h-4 shrink-0"
+                                style={{
+                                  color: effectiveSummaryAccent
+                                    ? resolveAccentHex(
+                                        effectiveSummaryAccent,
+                                        effectiveSummaryTheme || theme
+                                      )
+                                    : 'var(--cheza-accent, #007BFF)',
+                                }}
+                              />
+                              <div className="text-left min-w-0">
+                                <p className={`text-sm font-medium ${t.text}`}>
+                                  Chat theme &amp; look
+                                </p>
+                                <p className={`text-[11px] truncate ${t.muted}`}>
+                                  {dmThemeSummary}
+                                </p>
+                              </div>
+                            </div>
+                            <ChevronDown
+                              className={`w-4 h-4 ${t.muted} shrink-0 transition-transform ${
+                                showThemePanel ? 'rotate-180' : ''
+                              }`}
+                            />
+                          </button>
+
+                          {showThemePanel && (
+                            <div className={`px-3.5 pb-4 pt-3 border-t ${t.border} space-y-3.5`}>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className={`text-[11px] font-medium ${t.muted}`}>
+                                  {themeAudience === 'shared'
+                                    ? `Visible to both you and ${firstName}`
+                                    : `Private for your DM with ${firstName}`}
+                                </span>
+                                {dmHasCustomLook && (
+                                  <button
+                                    type="button"
+                                    disabled={savingTheme}
+                                    onClick={() => {
+                                      triggerHaptic('light');
+                                      void applyPersonThemeUpdates({
+                                        theme: '',
+                                        accentColor: '',
+                                        wallpaper: '',
+                                      });
+                                    }}
+                                    className={`text-[11px] font-semibold ${t.muted} hover:underline disabled:opacity-50`}
+                                  >
+                                    {themeAudience === 'shared'
+                                      ? 'Clear shared theme'
+                                      : 'Reset to default'}
+                                  </button>
+                                )}
+                              </div>
+
+                              {(directRoomId || isFriend) && (
+                                <div className={`grid grid-cols-2 gap-1.5 p-1 rounded-xl ${t.card} border ${t.border}`}>
+                                  <button
+                                    type="button"
+                                    disabled={savingTheme}
+                                    onClick={() => void handleSwitchDmAudience('me')}
+                                    className={`min-h-[36px] px-2 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-60 ${
+                                      themeAudience === 'me'
+                                        ? 'bg-[var(--cheza-accent,#007BFF)] text-white shadow-sm'
+                                        : t.muted
+                                    }`}
+                                  >
+                                    <Lock className="w-3 h-3 shrink-0" />
+                                    <span className="truncate">Only for me</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={savingTheme}
+                                    onClick={() => void handleSwitchDmAudience('shared')}
+                                    className={`min-h-[36px] px-2 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-60 ${
+                                      themeAudience === 'shared'
+                                        ? 'bg-[var(--cheza-accent,#007BFF)] text-white shadow-sm'
+                                        : t.muted
+                                    }`}
+                                  >
+                                    <Globe className="w-3 h-3 shrink-0" />
+                                    <span className="truncate">Both of us</span>
+                                  </button>
+                                </div>
+                              )}
+
+                              {!directRoomId && !isFriend && (
+                                <p className={`text-[11px] ${t.muted}`}>
+                                  Add {firstName} as a friend to customize or share a DM chat theme, or choose All chats when setting a photo/video backdrop.
+                                </p>
+                              )}
+
+                              <div>
+                                <p className={`text-[11px] font-medium mb-1.5 ${t.muted}`}>
+                                  Color theme
+                                </p>
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <button
+                                    type="button"
+                                    disabled={savingTheme || (!directRoomId && !isFriend)}
+                                    onClick={() => {
+                                      triggerHaptic('selection');
+                                      void applyPersonThemeUpdates({ theme: '' });
+                                    }}
+                                    className={`min-h-[34px] px-2.5 rounded-xl text-[11px] font-semibold border disabled:opacity-50 ${
+                                      !dmTheme ? `${t.card} ${t.text}` : `${t.border} ${t.muted}`
+                                    }`}
+                                    style={
+                                      !dmTheme
+                                        ? { borderColor: 'var(--cheza-accent, #007BFF)' }
+                                        : undefined
+                                    }
+                                  >
+                                    Default
+                                  </button>
+                                  {(Object.keys(THEMES) as ThemeType[]).map((mode) => {
+                                    const selected = dmTheme === mode;
+                                    return (
+                                      <button
+                                        key={mode}
+                                        type="button"
+                                        disabled={savingTheme || (!directRoomId && !isFriend)}
+                                        onClick={() => {
+                                          triggerHaptic('selection');
+                                          void applyPersonThemeUpdates({ theme: mode });
+                                        }}
+                                        className={`min-h-[34px] px-2.5 rounded-xl text-[11px] font-semibold border disabled:opacity-50 ${
+                                          mode === 'amoled' ? 'uppercase' : 'capitalize'
+                                        } ${selected ? `${t.card} ${t.text}` : `${t.border} ${t.muted}`}`}
+                                        style={
+                                          selected
+                                            ? { borderColor: 'var(--cheza-accent, #007BFF)' }
+                                            : undefined
+                                        }
+                                      >
+                                        {mode === 'amoled' ? 'AMOLED' : mode}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+
+                              <div>
+                                <p className={`text-[11px] font-medium mb-1.5 ${t.muted}`}>
+                                  Bubble &amp; accent color
+                                </p>
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <button
+                                    type="button"
+                                    disabled={savingTheme || (!directRoomId && !isFriend)}
+                                    onClick={() => {
+                                      triggerHaptic('selection');
+                                      void applyPersonThemeUpdates({ accentColor: '' });
+                                    }}
+                                    className={`h-8 px-2.5 rounded-xl text-[11px] font-semibold border disabled:opacity-50 ${
+                                      !dmAccent ? `${t.card} ${t.text}` : `${t.border} ${t.muted}`
+                                    }`}
+                                    style={
+                                      !dmAccent
+                                        ? { borderColor: 'var(--cheza-accent, #007BFF)' }
+                                        : undefined
+                                    }
+                                  >
+                                    Default
+                                  </button>
+                                  {ACCENT_THEMES.map((acc) => {
+                                    const selected = dmAccent === acc.id;
+                                    return (
+                                      <button
+                                        key={acc.id}
+                                        type="button"
+                                        disabled={savingTheme || (!directRoomId && !isFriend)}
+                                        onClick={() => {
+                                          triggerHaptic('selection');
+                                          void applyPersonThemeUpdates({ accentColor: acc.id });
+                                        }}
+                                        aria-label={`Set ${acc.label} accent for ${firstName}`}
+                                        className={`w-8 h-8 rounded-full flex items-center justify-center border-2 transition-transform active:scale-95 disabled:opacity-50 ${
+                                          selected
+                                            ? 'scale-105 border-white shadow'
+                                            : 'border-transparent opacity-85 hover:opacity-100'
+                                        }`}
+                                        style={{ backgroundColor: acc.hex }}
+                                      >
+                                        {selected && <Check className="w-3.5 h-3.5 text-white" />}
+                                      </button>
+                                    );
+                                  })}
+                                  <label
+                                    title="Pick any custom bubble color"
+                                    className={`w-8 h-8 rounded-full border-2 flex items-center justify-center cursor-pointer overflow-hidden transition-transform active:scale-95 ${
+                                      dmAccent.startsWith('#')
+                                        ? 'scale-105 border-white shadow'
+                                        : `${t.border}`
+                                    } ${!directRoomId && !isFriend ? 'opacity-50 pointer-events-none' : ''}`}
+                                    style={{
+                                      background: dmAccent.startsWith('#')
+                                        ? dmAccent
+                                        : 'conic-gradient(#ef4444, #f59e0b, #10b981, #3b82f6, #8b5cf6, #ef4444)',
+                                    }}
+                                  >
+                                    <input
+                                      type="color"
+                                      aria-label="Custom accent color"
+                                      disabled={savingTheme || (!directRoomId && !isFriend)}
+                                      value={
+                                        dmAccent.startsWith('#')
+                                          ? dmAccent
+                                          : resolveAccentHex(dmAccent, dmTheme || theme)
+                                      }
+                                      onChange={(e) => {
+                                        void applyPersonThemeUpdates({ accentColor: e.target.value });
+                                      }}
+                                      className="sr-only"
+                                    />
+                                    {dmAccent.startsWith('#') && (
+                                      <Check className="w-3.5 h-3.5 text-white drop-shadow" />
+                                    )}
+                                  </label>
+                                </div>
+                              </div>
+
+                              <div>
+                                <p className={`text-[11px] font-medium mb-1.5 ${t.muted}`}>
+                                  Chat wallpaper
+                                </p>
+                                <div className="grid grid-cols-6 gap-1.5">
+                                  {CHAT_BGS.map((bg) => {
+                                    const roomVal = bg.url || 'none';
+                                    const selected = dmWallpaper === roomVal;
+                                    return (
+                                      <button
+                                        key={bg.id}
+                                        type="button"
+                                        disabled={savingTheme || (!directRoomId && !isFriend)}
+                                        onClick={() => {
+                                          triggerHaptic('selection');
+                                          void applyPersonThemeUpdates({ wallpaper: roomVal });
+                                        }}
+                                        title={bg.label}
+                                        className={`h-9 rounded-xl border-2 relative overflow-hidden transition-all disabled:opacity-50 ${
+                                          selected ? '' : `${t.border} opacity-80 hover:opacity-100`
+                                        }`}
+                                        style={{
+                                          background: bg.previewStyle,
+                                          borderColor: selected ? 'var(--cheza-accent, #007BFF)' : undefined,
+                                        }}
+                                      >
+                                        <span className="sr-only">{bg.label}</span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+
+                                <div className={`mt-2.5 p-2.5 rounded-xl border ${t.border} ${t.card} flex items-center justify-between gap-2.5 flex-wrap`}>
+                                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                                    {dmActiveMedia ? (
+                                      <div className="w-12 h-9 rounded-lg overflow-hidden bg-black shrink-0 border border-white/10">
+                                        {dmActiveMedia.kind === 'video' ? (
+                                          <video
+                                            key={dmActiveMedia.url}
+                                            src={dmActiveMedia.url}
+                                            autoPlay
+                                            loop
+                                            muted
+                                            playsInline
+                                            className="w-full h-full object-cover"
+                                          />
+                                        ) : (
+                                          <img
+                                            key={dmActiveMedia.url}
+                                            src={dmActiveMedia.url}
+                                            alt="Chat backdrop"
+                                            className="w-full h-full object-cover"
+                                          />
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <div
+                                        className="w-9 h-9 rounded-lg flex items-center justify-center text-white shrink-0"
+                                        style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
+                                      >
+                                        <Film className="w-4 h-4" />
+                                      </div>
+                                    )}
+                                    <div className="min-w-0">
+                                      <p className={`text-[11px] font-bold truncate ${t.text}`}>
+                                        {dmOwnMedia
+                                          ? dmOwnMedia.kind === 'video'
+                                            ? themeAudience === 'shared'
+                                              ? `Shared video with ${firstName}`
+                                              : `Video for ${firstName}`
+                                            : themeAudience === 'shared'
+                                              ? `Shared photo with ${firstName}`
+                                              : `Photo for ${firstName}`
+                                          : dmActiveMedia
+                                            ? dmActiveMedia.kind === 'video'
+                                              ? dmSharedWallpaper && extractChatBgMedia(dmSharedWallpaper)
+                                                ? 'Shared video active'
+                                                : 'Global video active'
+                                              : dmSharedWallpaper && extractChatBgMedia(dmSharedWallpaper)
+                                                ? 'Shared photo active'
+                                                : 'Global photo active'
+                                            : 'Photo or Video theme'}
+                                      </p>
+                                      <p className={`text-[10px] truncate ${t.muted}`}>
+                                        {dmOwnMedia
+                                          ? themeAudience === 'shared'
+                                            ? `Seen by you and ${firstName}`
+                                            : 'Custom media backdrop'
+                                          : dmActiveMedia
+                                            ? dmSharedWallpaper && extractChatBgMedia(dmSharedWallpaper)
+                                              ? `Shared by ${firstName} or you`
+                                              : 'Inherited from all-chats theme'
+                                            : 'Set a picture or looping clip'}
+                                      </p>
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      disabled={savingTheme}
+                                      onClick={() => {
+                                        triggerHaptic('selection');
+                                        setShowMediaThemeModal(true);
+                                      }}
+                                      className="min-h-[36px] px-3 rounded-lg text-[11px] font-semibold text-white flex items-center gap-1 disabled:opacity-50"
+                                      style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
+                                    >
+                                      <Film className="w-3 h-3" />
+                                      <span>{dmOwnMedia ? 'Change' : 'Set Media'}</span>
+                                    </button>
+                                    {dmOwnMedia && (
+                                      <button
+                                        type="button"
+                                        disabled={savingTheme}
+                                        onClick={() => {
+                                          triggerHaptic('light');
+                                          void applyPersonThemeUpdates({ wallpaper: '' });
+                                        }}
+                                        className={`min-h-[36px] px-2.5 rounded-lg border ${t.border} ${t.surface} text-rose-500 text-[11px] font-semibold disabled:opacity-50`}
+                                      >
+                                        Clear
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+
                         {directRoomId && (
                           <>
                             <button
@@ -1782,6 +2391,37 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({
             />
           )}
         </div>
+      )}
+      {profile && (
+        <VideoThemePickerModal
+          isOpen={showMediaThemeModal}
+          onClose={() => setShowMediaThemeModal(false)}
+          onSelect={async (themeValue, scope) => {
+            if (themeAudience === 'shared') {
+              await applyPersonThemeUpdates({ wallpaper: themeValue }, 'shared');
+            } else if (scope === 'all') {
+              await setChatBg(themeValue);
+              if (dmPersonalWallpaper) {
+                await applyPersonThemeUpdates({ wallpaper: '' }, 'me');
+              }
+            } else {
+              await applyPersonThemeUpdates({ wallpaper: themeValue }, 'me');
+            }
+          }}
+          authToken={authToken}
+          theme={dmTheme || theme}
+          accentHex={
+            dmAccent ? resolveAccentHex(dmAccent, dmTheme || theme) : undefined
+          }
+          title={
+            themeAudience === 'shared'
+              ? `Shared theme with ${firstName}`
+              : `Theme for ${firstName}`
+          }
+          allowScopeChoice={themeAudience === 'me' && Boolean(directRoomId || isFriend)}
+          defaultScope={directRoomId || isFriend ? 'chat' : 'all'}
+          scopeChatLabel={firstName}
+        />
       )}
     </>
   );

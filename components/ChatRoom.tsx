@@ -30,6 +30,7 @@ import {
   Maximize2,
   MessageCircle,
   MoreVertical,
+  Palette,
   Pause,
   Pencil,
   Phone,
@@ -85,9 +86,17 @@ import {
   TimerData,
   CallData,
   RoomType,
+  ThemeType,
   DirectRoomSafetyInfo,
 } from '../types';
-import { THEMES, BOTS, getChatBgStyle, extractVideoChatBgUrl, resolveAccentHex } from '../constants';
+import {
+  THEMES,
+  BOTS,
+  getChatBgStyle,
+  extractChatBgMedia,
+  resolveAccentHex,
+  withAlpha,
+} from '../constants';
 import { playSoundEffect } from '../utils/soundEffects';
 import { getDefaultAvatarUrl } from '../utils/avatar';
 import { formatLastSeen } from '../utils/presence';
@@ -113,6 +122,7 @@ import { ResourceVaultModal } from './ResourceVaultModal';
 import { PollModal } from './PollModal';
 import { FunActivityModal, FunModalTab } from './FunActivityModal';
 import { RoomInfoModal } from './RoomInfoModal';
+import { RoomThemeModal } from './RoomThemeModal';
 import { ChatProfileModal } from './ChatProfileModal';
 import { Composer } from './composer/Composer';
 import { StickerItem, stickerToImageFile } from './composer/stickerData';
@@ -657,11 +667,11 @@ export const ChatRoom: React.FC = () => {
   const [showFunModal, setShowFunModal] = useState(false);
   const [funModalTab, setFunModalTab] = useState<FunModalTab>('trivia');
   const [showRoomInfo, setShowRoomInfo] = useState(false);
+  const [showRoomTheme, setShowRoomTheme] = useState(false);
   const [showRoomStarred, setShowRoomStarred] = useState(false);
   const [safetyModalInfo, setSafetyModalInfo] = useState<DirectRoomSafetyInfo | null>(null);
   const [showSafetyModal, setShowSafetyModal] = useState(false);
   const [syncingSafetyKeys, setSyncingSafetyKeys] = useState(false);
-  const [safetySyncNote, setSafetySyncNote] = useState<{ tone: 'success' | 'warning' | 'info'; text: string } | null>(null);
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
   const [showSearch, setShowSearch] = useState(false);
   const [showScheduleModal, setShowScheduleModal] = useState(false);
@@ -811,7 +821,13 @@ export const ChatRoom: React.FC = () => {
     initialAnimatedIdsRef.current = new Set(messages.map((m) => m.id));
   }
 
-  const t = THEMES[theme];
+  const effectiveTheme: ThemeType =
+    currentRoom?.theme && THEMES[currentRoom.theme]
+      ? currentRoom.theme
+      : currentRoom?.sharedTheme && THEMES[currentRoom.sharedTheme]
+        ? currentRoom.sharedTheme
+        : theme;
+  const t = THEMES[effectiveTheme];
   const onlineCount = Math.max(onlineUsers.length, 1);
 
   useEffect(() => {
@@ -1047,7 +1063,7 @@ export const ChatRoom: React.FC = () => {
     const available = headerContentWidth - headerIdentityWidth - HEADER_OUTER_GAP;
     for (let count = total; count >= 0; count -= 1) {
       const used = count > 0 ? count * HEADER_ACTION_SLOT - HEADER_ACTION_GAP : 0;
-      const need = used + (count < total ? HEADER_ACTION_SLOT : 0); // reserve the ⋮ slot
+      const need = used + HEADER_ACTION_SLOT; // always reserve the ⋮ slot
       if (need <= available) {
         return {
           visibleHeaderActions: headerActions.slice(0, count),
@@ -2958,22 +2974,43 @@ export const ChatRoom: React.FC = () => {
   };
 
   const activeBots = (currentRoom?.activeBots || []).filter((b) => b !== BotType.MODERATOR);
-  const rawWallpaper = currentRoom?.wallpaper;
+  const rawWallpaper = currentRoom?.wallpaper || currentRoom?.sharedWallpaper;
   const effectiveWallpaper = rawWallpaper === 'none' ? '' : rawWallpaper || chatBg;
-  const videoBgUrl = extractVideoChatBgUrl(effectiveWallpaper);
+  const bgMedia = extractChatBgMedia(effectiveWallpaper);
+  const videoBgUrl = bgMedia?.kind === 'video' ? bgMedia.url : null;
+  const imageBgUrl = bgMedia?.kind === 'image' ? bgMedia.url : null;
   const bgStyle = getChatBgStyle(effectiveWallpaper);
-  const effectiveAccentHex = currentRoom?.accentColor
-    ? resolveAccentHex(currentRoom.accentColor, theme)
+  const rawAccentColor = currentRoom?.accentColor || currentRoom?.sharedAccentColor;
+  const effectiveAccentHex = rawAccentColor
+    ? resolveAccentHex(rawAccentColor, effectiveTheme)
     : accentColor
-      ? resolveAccentHex(accentColor, theme)
+      ? resolveAccentHex(accentColor, effectiveTheme)
       : undefined;
+
+  useEffect(() => {
+    const el = bgVideoRef.current;
+    if (!el || !videoBgUrl) return;
+    el.muted = true;
+    el.defaultMuted = true;
+    el.playsInline = true;
+    if (el.paused) {
+      el.play().catch(() => {});
+    }
+  }, [videoBgUrl, currentRoom?.id]);
 
   return (
     <div
       className={`flex flex-col h-full min-h-0 min-w-0 w-full ${t.bg} transition-colors duration-300 relative overflow-hidden`}
       style={
         {
-          ...(effectiveAccentHex ? { '--cheza-accent': effectiveAccentHex } : null),
+          ...(effectiveAccentHex
+            ? {
+                '--cheza-accent': effectiveAccentHex,
+                '--cheza-accent-soft': withAlpha(effectiveAccentHex, 0.14),
+                '--cheza-accent-line': withAlpha(effectiveAccentHex, 0.4),
+                '--cheza-accent-glow': withAlpha(effectiveAccentHex, 0.6),
+              }
+            : null),
           // iOS floats the keyboard over the page instead of resizing it: lift the whole
           // column so the composer stays reachable. 0 on Chrome, which resizes for us.
           paddingBottom: keyboardInset > 0 ? `${keyboardInset}px` : undefined,
@@ -3005,8 +3042,8 @@ export const ChatRoom: React.FC = () => {
         }
       }}
     >
-      {theme === 'matrix' && !videoBgUrl && <MatrixBackground />}
-      {theme === 'midnight' && !effectiveWallpaper && <StarfieldBackground />}
+      {effectiveTheme === 'matrix' && !bgMedia && <MatrixBackground />}
+      {effectiveTheme === 'midnight' && !effectiveWallpaper && <StarfieldBackground />}
 
       {videoBgUrl ? (
         <>
@@ -3014,16 +3051,29 @@ export const ChatRoom: React.FC = () => {
             ref={bgVideoRef}
             key={videoBgUrl}
             src={videoBgUrl}
-            autoPlay={!prefersReducedMotion}
+            autoPlay
             loop
             muted
             playsInline
             preload="auto"
             onCanPlay={() => {
-              if (!prefersReducedMotion) {
-                bgVideoRef.current?.play().catch(() => {});
-              }
+              bgVideoRef.current?.play().catch(() => {});
             }}
+            aria-hidden="true"
+            className="absolute inset-0 w-full h-full object-cover pointer-events-none z-0"
+          />
+          <div
+            className={`absolute inset-0 pointer-events-none z-0 ${
+              t.isDark ? 'bg-slate-950/45' : 'bg-white/25'
+            }`}
+          />
+        </>
+      ) : imageBgUrl ? (
+        <>
+          <img
+            key={imageBgUrl}
+            src={imageBgUrl}
+            alt=""
             aria-hidden="true"
             className="absolute inset-0 w-full h-full object-cover pointer-events-none z-0"
           />
@@ -3096,7 +3146,7 @@ export const ChatRoom: React.FC = () => {
                               : undefined
                           }
                           size="sm"
-                          theme={theme}
+                          theme={effectiveTheme}
                           isDirect={Boolean(currentRoom.isDirect)}
                           isGroup={currentRoom.type === RoomType.GROUP}
                           isOnline={Boolean(
@@ -3226,175 +3276,195 @@ export const ChatRoom: React.FC = () => {
             </button>
           ))}
 
-          {hiddenHeaderActions.length > 0 && (
-            <div ref={headerMenuRef} className="relative">
-              <button
-                type="button"
-                onClick={() => setHeaderMenuOpen((open) => !open)}
-                aria-label="More chat actions"
-                title="More chat actions"
-                aria-haspopup="menu"
-                aria-expanded={isHeaderMenuOpen}
-                className={`relative min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl transition-colors ${
-                  isHeaderMenuOpen
-                    ? 'bg-[var(--cheza-accent,#007BFF)] text-white'
-                    : `hover:bg-black/5 dark:hover:bg-white/5 ${t.text}`
-                }`}
-              >
-                <MoreVertical className="w-4 h-4" />
-                {hiddenHeaderActions.some((action) => action.dot) && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-indigo-500 ring-2 ring-white dark:ring-slate-900"
-                  />
-                )}
-              </button>
+          <div ref={headerMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setHeaderMenuOpen((open) => !open)}
+              aria-label="More chat actions"
+              title="More chat actions"
+              aria-haspopup="menu"
+              aria-expanded={isHeaderMenuOpen}
+              className={`relative min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl transition-colors ${
+                isHeaderMenuOpen
+                  ? 'bg-[var(--cheza-accent,#007BFF)] text-white'
+                  : `hover:bg-black/5 dark:hover:bg-white/5 ${t.text}`
+              }`}
+            >
+              <MoreVertical className="w-4 h-4" />
+              {hiddenHeaderActions.some((action) => action.dot) && (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-indigo-500 ring-2 ring-white dark:ring-slate-900"
+                />
+              )}
+            </button>
 
-              <AnimatePresence>
-                {isHeaderMenuOpen && (
-                  <motion.div
-                    role="menu"
-                    aria-label="More chat actions"
-                    initial={{ opacity: 0, y: -6, scale: 0.98 }}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: -6, scale: 0.98 }}
-                    transition={{ duration: prefersReducedMotion ? 0 : 0.14 }}
-                    className={`absolute right-0 top-full mt-2 w-56 p-1.5 rounded-2xl border ${t.border} ${t.card} shadow-xl z-50`}
-                  >
-                    {hiddenHeaderActions.map((action) => (
-                      <button
-                        key={action.id}
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setHeaderMenuOpen(false);
-                          action.onClick();
-                        }}
-                        className={`w-full min-h-[40px] px-2.5 rounded-xl flex items-center gap-2.5 text-left text-xs font-semibold ${t.text} hover:bg-black/5 dark:hover:bg-white/5 transition-colors`}
-                      >
-                        <span className="relative inline-flex items-center justify-center w-5 h-5 shrink-0">
-                          {action.icon}
-                          {action.dot && (
-                            <span
-                              aria-hidden="true"
-                              className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-indigo-500"
-                            />
-                          )}
-                        </span>
-                        <span className="truncate flex-1">{action.label}</span>
-                        {typeof action.count === 'number' && action.count > 0 && (
-                          <span className="font-mono tabular-nums text-[11px] text-[var(--cheza-accent,#007BFF)]">
-                            {action.count}
-                          </span>
-                        )}
-                      </button>
-                    ))}
-
-                    <div className={`my-1 border-t ${t.border}`} />
-
+            <AnimatePresence>
+              {isHeaderMenuOpen && (
+                <motion.div
+                  role="menu"
+                  aria-label="More chat actions"
+                  initial={{ opacity: 0, y: -6, scale: 0.98 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -6, scale: 0.98 }}
+                  transition={{ duration: prefersReducedMotion ? 0 : 0.14 }}
+                  className={`absolute right-0 top-full mt-2 w-56 p-1.5 rounded-2xl border ${t.border} ${t.card} shadow-xl z-50`}
+                >
+                  {hiddenHeaderActions.map((action) => (
                     <button
+                      key={action.id}
                       type="button"
                       role="menuitem"
                       onClick={() => {
                         setHeaderMenuOpen(false);
-                        setShowNotifications(true);
+                        action.onClick();
                       }}
                       className={`w-full min-h-[40px] px-2.5 rounded-xl flex items-center gap-2.5 text-left text-xs font-semibold ${t.text} hover:bg-black/5 dark:hover:bg-white/5 transition-colors`}
                     >
-                      <span className="inline-flex items-center justify-center w-5 h-5 shrink-0">
-                        <Bell className="w-4 h-4" />
-                      </span>
-                      <span className="truncate flex-1">Notifications</span>
-                      {unreadCount > 0 && (
-                        <span className="font-mono tabular-nums text-[11px] text-[var(--cheza-accent,#007BFF)]">
-                          {unreadCount > 9 ? '9+' : unreadCount}
-                        </span>
-                      )}
-                    </button>
-
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setHeaderMenuOpen(false);
-                        setShowRoomStarred(true);
-                      }}
-                      className={`w-full min-h-[40px] px-2.5 rounded-xl flex items-center gap-2.5 text-left text-xs font-semibold ${t.text} hover:bg-black/5 dark:hover:bg-white/5 transition-colors`}
-                    >
-                      <span className="inline-flex items-center justify-center w-5 h-5 shrink-0">
-                        <Star className="w-4 h-4 text-amber-500" />
-                      </span>
-                      <span className="truncate flex-1">Starred messages</span>
-                      {roomStarredMessages.length > 0 && (
-                        <span className="font-mono tabular-nums text-[11px] text-amber-500">
-                          {roomStarredMessages.length}
-                        </span>
-                      )}
-                    </button>
-
-                    {currentRoom?.isDirect && e2eeSupported && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setHeaderMenuOpen(false);
-                          setSafetySyncNote(null);
-                          setSafetyModalInfo(null);
-                          setShowSafetyModal(true);
-                          getDirectRoomSafetyInfo(currentRoom.id)
-                            .then((info) => {
-                              if (info) setSafetyModalInfo(info);
-                            })
-                            .catch(() => {});
-                          setSyncingSafetyKeys(true);
-                          syncDirectRoomKeys(currentRoom.id)
-                            .then((synced) => {
-                              if (synced) setSafetyModalInfo(synced);
-                            })
-                            .catch(() => {})
-                            .finally(() => setSyncingSafetyKeys(false));
-                        }}
-                        className={`w-full min-h-[40px] px-2.5 rounded-xl flex items-center gap-2.5 text-left text-xs font-semibold ${t.text} hover:bg-black/5 dark:hover:bg-white/5 transition-colors`}
-                      >
-                        <span className="inline-flex items-center justify-center w-5 h-5 shrink-0">
-                          <ShieldCheck
-                            className={`w-4 h-4 ${
-                              currentRoom.directParticipant?.e2eePublicKey ? 'text-emerald-500' : ''
-                            }`}
+                      <span className="relative inline-flex items-center justify-center w-5 h-5 shrink-0">
+                        {action.icon}
+                        {action.dot && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-indigo-500"
                           />
+                        )}
+                      </span>
+                      <span className="truncate flex-1">{action.label}</span>
+                      {typeof action.count === 'number' && action.count > 0 && (
+                        <span className="font-mono tabular-nums text-[11px] text-[var(--cheza-accent,#007BFF)]">
+                          {action.count}
                         </span>
-                        <span className="truncate flex-1">Verify encryption</span>
-                      </button>
-                    )}
+                      )}
+                    </button>
+                  ))}
 
-                    {!currentRoom?.isDirect && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setHeaderMenuOpen(false);
-                          handleCopyCode();
-                        }}
-                        className={`w-full min-h-[40px] px-2.5 rounded-xl flex items-center gap-2.5 text-left text-xs font-semibold ${t.text} hover:bg-black/5 dark:hover:bg-white/5 transition-colors`}
-                      >
-                        <span className="inline-flex items-center justify-center w-5 h-5 shrink-0">
-                          {copied ? (
-                            <Check className="w-4 h-4 text-emerald-500" />
-                          ) : (
-                            <Copy className="w-4 h-4" />
-                          )}
-                        </span>
-                        <span className="truncate flex-1">
-                          {copied ? 'Room code copied' : 'Copy room code'}
-                        </span>
-                        <span className="font-mono text-[11px] opacity-70">{currentRoom?.id}</span>
-                      </button>
+                  {hiddenHeaderActions.length > 0 && (
+                    <div className={`my-1 border-t ${t.border}`} />
+                  )}
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setHeaderMenuOpen(false);
+                      setShowRoomTheme(true);
+                    }}
+                    className={`w-full min-h-[40px] px-2.5 rounded-xl flex items-center gap-2.5 text-left text-xs font-semibold ${t.text} hover:bg-black/5 dark:hover:bg-white/5 transition-colors`}
+                  >
+                    <span className="inline-flex items-center justify-center w-5 h-5 shrink-0">
+                      <Palette className="w-4 h-4 text-[var(--cheza-accent,#007BFF)]" />
+                    </span>
+                    <span className="truncate flex-1">Chat theme</span>
+                    {(currentRoom?.sharedTheme ||
+                      currentRoom?.sharedAccentColor ||
+                      currentRoom?.sharedWallpaper) && (
+                      <span className="text-[10px] font-semibold text-[var(--cheza-accent,#007BFF)]">
+                        Shared
+                      </span>
                     )}
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </div>
-          )}
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setHeaderMenuOpen(false);
+                      setShowNotifications(true);
+                    }}
+                    className={`w-full min-h-[40px] px-2.5 rounded-xl flex items-center gap-2.5 text-left text-xs font-semibold ${t.text} hover:bg-black/5 dark:hover:bg-white/5 transition-colors`}
+                  >
+                    <span className="inline-flex items-center justify-center w-5 h-5 shrink-0">
+                      <Bell className="w-4 h-4" />
+                    </span>
+                    <span className="truncate flex-1">Notifications</span>
+                    {unreadCount > 0 && (
+                      <span className="font-mono tabular-nums text-[11px] text-[var(--cheza-accent,#007BFF)]">
+                        {unreadCount > 9 ? '9+' : unreadCount}
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setHeaderMenuOpen(false);
+                      setShowRoomStarred(true);
+                    }}
+                    className={`w-full min-h-[40px] px-2.5 rounded-xl flex items-center gap-2.5 text-left text-xs font-semibold ${t.text} hover:bg-black/5 dark:hover:bg-white/5 transition-colors`}
+                  >
+                    <span className="inline-flex items-center justify-center w-5 h-5 shrink-0">
+                      <Star className="w-4 h-4 text-amber-500" />
+                    </span>
+                    <span className="truncate flex-1">Starred messages</span>
+                    {roomStarredMessages.length > 0 && (
+                      <span className="font-mono tabular-nums text-[11px] text-amber-500">
+                        {roomStarredMessages.length}
+                      </span>
+                    )}
+                  </button>
+
+                  {currentRoom?.isDirect && e2eeSupported && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setHeaderMenuOpen(false);
+                        setShowSafetyModal(true);
+                        getDirectRoomSafetyInfo(currentRoom.id)
+                          .then((info) => {
+                            if (info) setSafetyModalInfo(info);
+                          })
+                          .catch(() => {});
+                        setSyncingSafetyKeys(true);
+                        syncDirectRoomKeys(currentRoom.id)
+                          .then((synced) => {
+                            if (synced) setSafetyModalInfo(synced);
+                          })
+                          .catch(() => {})
+                          .finally(() => setSyncingSafetyKeys(false));
+                      }}
+                      className={`w-full min-h-[40px] px-2.5 rounded-xl flex items-center gap-2.5 text-left text-xs font-semibold ${t.text} hover:bg-black/5 dark:hover:bg-white/5 transition-colors`}
+                    >
+                      <span className="inline-flex items-center justify-center w-5 h-5 shrink-0">
+                        <ShieldCheck
+                          className={`w-4 h-4 ${
+                            currentRoom.directParticipant?.e2eePublicKey ? 'text-emerald-500' : ''
+                          }`}
+                        />
+                      </span>
+                      <span className="truncate flex-1">Verify encryption</span>
+                    </button>
+                  )}
+
+                  {!currentRoom?.isDirect && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setHeaderMenuOpen(false);
+                        handleCopyCode();
+                      }}
+                      className={`w-full min-h-[40px] px-2.5 rounded-xl flex items-center gap-2.5 text-left text-xs font-semibold ${t.text} hover:bg-black/5 dark:hover:bg-white/5 transition-colors`}
+                    >
+                      <span className="inline-flex items-center justify-center w-5 h-5 shrink-0">
+                        {copied ? (
+                          <Check className="w-4 h-4 text-emerald-500" />
+                        ) : (
+                          <Copy className="w-4 h-4" />
+                        )}
+                      </span>
+                      <span className="truncate flex-1">
+                        {copied ? 'Room code copied' : 'Copy room code'}
+                      </span>
+                      <span className="font-mono text-[11px] opacity-70">{currentRoom?.id}</span>
+                    </button>
+                  )}
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
         </div>
       </header>
 
@@ -3917,7 +3987,7 @@ export const ChatRoom: React.FC = () => {
                   style={
                     isMe && currentRoom?.accentColor
                       ? { backgroundColor: effectiveAccentHex, color: '#ffffff' }
-                      : isMe && effectiveAccentHex && (theme === 'light' || theme === 'dark' || theme === 'amoled')
+                      : isMe && effectiveAccentHex && (effectiveTheme === 'light' || effectiveTheme === 'dark' || effectiveTheme === 'amoled')
                         ? { backgroundColor: effectiveAccentHex, color: '#ffffff' }
                         : undefined
                   }
@@ -3935,7 +4005,7 @@ export const ChatRoom: React.FC = () => {
                         className={`flex items-center gap-1.5 text-xs font-semibold disabled:cursor-default ${
                           msg.isBot
                             ? 'text-emerald-500'
-                            : theme === 'matrix'
+                            : effectiveTheme === 'matrix'
                               ? 'text-emerald-300'
                               : 'text-[var(--cheza-accent,#007BFF)]'
                         }`}
@@ -5018,6 +5088,13 @@ export const ChatRoom: React.FC = () => {
         />
       )}
       {showRoomInfo && <RoomInfoModal onClose={() => setShowRoomInfo(false)} />}
+      {showRoomTheme && currentRoom && (
+        <RoomThemeModal
+          isOpen={showRoomTheme}
+          onClose={() => setShowRoomTheme(false)}
+          room={currentRoom}
+        />
+      )}
       {showScheduleModal && currentRoom && (
         <ScheduledMessageModal
           roomId={currentRoom.id}
@@ -5415,7 +5492,7 @@ export const ChatRoom: React.FC = () => {
                   <ShieldCheck className="w-5 h-5" />
                 </div>
                 <div className="min-w-0">
-                  <h3 className={`text-base font-bold ${t.text}`}>Verify Encryption</h3>
+                  <h3 className={`text-sm font-bold ${t.text}`}>End-to-End Encryption</h3>
                   <p className={`text-xs truncate ${t.muted}`}>
                     {currentRoom?.directParticipant?.name || currentRoom?.name}
                   </p>
@@ -5427,40 +5504,18 @@ export const ChatRoom: React.FC = () => {
                     type="button"
                     disabled={syncingSafetyKeys}
                     onClick={async () => {
-                      if (!currentRoom?.id) return;
+                      if (!currentRoom?.id || syncingSafetyKeys) return;
                       setSyncingSafetyKeys(true);
-                      setSafetySyncNote(null);
                       try {
                         const synced = await syncDirectRoomKeys(currentRoom.id);
-                        setSafetyModalInfo(synced);
-                        if (!synced) {
-                          setSafetySyncNote({ tone: 'info', text: 'Unable to check keys right now.' });
-                        } else if (synced.needsBackupRestore) {
-                          setSafetySyncNote({
-                            tone: 'warning',
-                            text: 'Device key differs from cloud backup. Restore backup in Settings to read older chats.',
-                          });
-                        } else if (synced.autoEncryptReady && synced.localMatchesServer) {
-                          setSafetySyncNote({
-                            tone: 'success',
-                            text: 'Keys synced & matched. Messages auto-encrypt automatically.',
-                          });
-                        } else {
-                          setSafetySyncNote({
-                            tone: 'info',
-                            text: 'Your key is synced. Waiting for peer device key.',
-                          });
-                        }
-                      } catch (err) {
-                        setSafetySyncNote({
-                          tone: 'warning',
-                          text: err instanceof Error ? err.message : 'Key sync failed',
-                        });
+                        if (synced) setSafetyModalInfo(synced);
+                      } catch {
+                        // ignore transient error
                       } finally {
                         setSyncingSafetyKeys(false);
                       }
                     }}
-                    aria-label="Sync and compare security keys"
+                    aria-label="Sync security key"
                     className={`min-h-[36px] px-3 rounded-xl border ${t.border} ${t.surface} ${t.text} hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-60 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors`}
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${syncingSafetyKeys ? 'animate-spin' : ''}`} />
@@ -5478,69 +5533,14 @@ export const ChatRoom: React.FC = () => {
               </div>
             </div>
 
-            {safetyModalInfo?.safetyNumber ? (
-              <div className="space-y-3">
-                <p className={`text-xs leading-relaxed ${t.muted}`}>
-                  Messages, voice notes, photos, and files in this direct chat are end-to-end encrypted. Compare this 60-digit safety number with your friend to verify there is no interception.
-                </p>
-                <div
-                  className={`p-4 rounded-2xl border ${t.border} ${t.surface} font-mono text-sm leading-relaxed tracking-widest text-center font-semibold ${t.text}`}
-                >
-                  {safetyModalInfo.safetyNumber}
-                </div>
-                <div className={`p-3 rounded-xl border ${t.border} ${t.surface} space-y-1.5 text-[11px] font-mono`}>
-                  {safetyModalInfo.myFingerprint && (
-                    <div className="flex items-center justify-between gap-2">
-                      <span className={t.muted}>Your key</span>
-                      <span className={t.text}>{formatFingerprintShort(safetyModalInfo.myFingerprint)}</span>
-                    </div>
-                  )}
-                  {safetyModalInfo.peerFingerprint && (
-                    <div className="flex items-center justify-between gap-2">
-                      <span className={t.muted}>Peer key</span>
-                      <span className={t.text}>{formatFingerprintShort(safetyModalInfo.peerFingerprint)}</span>
-                    </div>
-                  )}
-                </div>
-              </div>
-            ) : (
-              <div className={`p-4 rounded-2xl border ${t.border} ${t.surface} space-y-2`}>
-                <div className="flex items-start gap-2.5">
-                  <KeyRound className={`w-4 h-4 mt-0.5 shrink-0 ${t.muted}`} />
-                  <p className={`text-xs leading-relaxed ${t.muted}`}>
-                    End-to-end encryption activates automatically once both of your devices have opened the app and synced an identity key.
-                  </p>
-                </div>
-                {(safetyModalInfo?.myFingerprint || e2eeFingerprint) && (
-                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono pt-1">
-                    <span className={t.muted}>Your key</span>
-                    <span className={t.text}>
-                      {formatFingerprintShort(safetyModalInfo?.myFingerprint || e2eeFingerprint)}
-                    </span>
-                  </div>
-                )}
+            {(safetyModalInfo?.myFingerprint || e2eeFingerprint) && (
+              <div className={`p-3.5 rounded-2xl border ${t.border} ${t.surface} flex items-center justify-between gap-2 text-xs font-mono`}>
+                <span className={t.muted}>Your key</span>
+                <span className={t.text}>
+                  {formatFingerprintShort(safetyModalInfo?.myFingerprint || e2eeFingerprint)}
+                </span>
               </div>
             )}
-
-            {safetySyncNote ? (
-              <div
-                className={`flex items-center gap-1.5 text-xs font-medium ${
-                  safetySyncNote.tone === 'success'
-                    ? 'text-emerald-500'
-                    : safetySyncNote.tone === 'warning'
-                      ? 'text-amber-500'
-                      : t.muted
-                }`}
-              >
-                {safetySyncNote.tone === 'success' && <Check className="w-4 h-4 shrink-0" />}
-                <span>{safetySyncNote.text}</span>
-              </div>
-            ) : safetyModalInfo?.autoEncryptReady ? (
-              <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-500">
-                <Check className="w-4 h-4 shrink-0" />
-                <span>Auto-encryption active for this chat</span>
-              </div>
-            ) : null}
           </div>
         </div>
       )}

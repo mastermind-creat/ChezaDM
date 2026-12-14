@@ -42,7 +42,7 @@ import {
 import { useApp } from '../context/AppContext';
 import { useNotifications } from '../context/NotificationContext';
 import { FriendSummary, ThemeType } from '../types';
-import { THEMES, CHAT_BGS, ACCENT_THEMES, extractVideoChatBgUrl } from '../constants';
+import { THEMES, CHAT_BGS, ACCENT_THEMES, extractChatBgMedia } from '../constants';
 import { VIBE_PRESETS } from '../data/funPrompts';
 import { ThemeIcon } from './Icons';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -227,7 +227,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
   const avatarInputRef = useRef<HTMLInputElement>(null);
   const showBubbleExpiryTimer = useShowBubbleExpiryTimer();
   const [showVideoThemeModal, setShowVideoThemeModal] = useState(false);
-  const activeVideoThemeUrl = extractVideoChatBgUrl(chatBg);
+  const activeMediaTheme = extractChatBgMedia(chatBg);
 
   // Close Friends state (for Moments)
   const [closeFriendIds, setCloseFriendIds] = useState<string[]>([]);
@@ -2014,20 +2014,29 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                     ))}
                   </div>
 
-                  {/* Custom Video Chat Theme (max 30s) */}
+                  {/* Custom Photo or Video Chat Theme */}
                   <div className={`mt-3 p-3 rounded-2xl border ${t.border} ${t.card} flex items-center justify-between gap-3 flex-wrap`}>
                     <div className="flex items-center gap-3 min-w-0 flex-1">
-                      {activeVideoThemeUrl ? (
+                      {activeMediaTheme ? (
                         <div className="w-16 h-11 rounded-xl overflow-hidden bg-black shrink-0 border border-white/10">
-                          <video
-                            key={activeVideoThemeUrl}
-                            src={activeVideoThemeUrl}
-                            autoPlay
-                            loop
-                            muted
-                            playsInline
-                            className="w-full h-full object-cover"
-                          />
+                          {activeMediaTheme.kind === 'video' ? (
+                            <video
+                              key={activeMediaTheme.url}
+                              src={activeMediaTheme.url}
+                              autoPlay
+                              loop
+                              muted
+                              playsInline
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <img
+                              key={activeMediaTheme.url}
+                              src={activeMediaTheme.url}
+                              alt="Active chat theme"
+                              className="w-full h-full object-cover"
+                            />
+                          )}
                         </div>
                       ) : (
                         <div
@@ -2039,12 +2048,16 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                       )}
                       <div className="min-w-0">
                         <p className={`text-xs font-bold truncate ${t.text}`}>
-                          {activeVideoThemeUrl ? 'Custom Video Theme Active' : 'Video Chat Theme'}
+                          {activeMediaTheme?.kind === 'video'
+                            ? 'Custom Video Theme Active'
+                            : activeMediaTheme?.kind === 'image'
+                              ? 'Custom Photo Theme Active'
+                              : 'Photo or Video Theme'}
                         </p>
                         <p className={`text-[11px] truncate ${t.muted}`}>
-                          {activeVideoThemeUrl
-                            ? 'Looping in your chats (up to 30s)'
-                            : 'Use a looping short video (max 30s)'}
+                          {activeMediaTheme
+                            ? 'Active across all chats without a custom wallpaper'
+                            : 'Use a picture or looping video (max 30s)'}
                         </p>
                       </div>
                     </div>
@@ -2060,16 +2073,16 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                         style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
                       >
                         <Film className="w-3.5 h-3.5" />
-                        <span>{activeVideoThemeUrl ? 'Replace' : 'Upload Video'}</span>
+                        <span>{activeMediaTheme ? 'Replace' : 'Upload Photo / Video'}</span>
                       </button>
-                      {activeVideoThemeUrl && (
+                      {activeMediaTheme && (
                         <button
                           type="button"
                           onClick={() => {
                             triggerHaptic('light');
                             void setChatBg('').catch(() => {});
                           }}
-                          aria-label="Remove video chat theme"
+                          aria-label="Remove custom chat theme"
                           className={`min-h-[40px] px-3 rounded-xl border ${t.border} ${t.surface} text-rose-500 text-xs font-semibold flex items-center gap-1`}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -2225,13 +2238,13 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
       <VideoThemePickerModal
         isOpen={showVideoThemeModal}
         onClose={() => setShowVideoThemeModal(false)}
-        onSelect={async (videoThemeValue) => {
-          await setChatBg(videoThemeValue);
+        onSelect={async (themeValue) => {
+          await setChatBg(themeValue);
         }}
         authToken={authToken}
         theme={theme}
-        title="Global Video Chat Theme"
-        subtitle="Loops across your chats unless overridden per chat (max 30s)."
+        title="Global Photo or Video Theme"
+        subtitle="Active across your chats unless overridden per chat."
       />
     </>
   );

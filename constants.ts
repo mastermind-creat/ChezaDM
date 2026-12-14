@@ -262,8 +262,38 @@ export function extractVideoChatBgUrl(bgKey?: string): string | null {
   return null;
 }
 
+export function extractImageChatBgUrl(bgKey?: string): string | null {
+  if (!bgKey || typeof bgKey !== 'string') return null;
+  const trimmed = bgKey.trim();
+  if (trimmed.startsWith('image:')) {
+    const rawUrl = trimmed.slice('image:'.length).trim();
+    if (!rawUrl) return null;
+    if (/^\/api\/chat-theme-images\/[a-f0-9-]+(?:\?s=[a-f0-9]{32})?$/i.test(rawUrl)) {
+      return rawUrl;
+    }
+    if (rawUrl.startsWith('https://') && rawUrl.length <= 1000) {
+      return rawUrl;
+    }
+    return null;
+  }
+  if (trimmed.startsWith('https://') && trimmed.length <= 1000) {
+    return trimmed;
+  }
+  return null;
+}
+
+export function extractChatBgMedia(
+  bgKey?: string
+): { kind: 'video' | 'image'; url: string } | null {
+  const videoUrl = extractVideoChatBgUrl(bgKey);
+  if (videoUrl) return { kind: 'video', url: videoUrl };
+  const imageUrl = extractImageChatBgUrl(bgKey);
+  if (imageUrl) return { kind: 'image', url: imageUrl };
+  return null;
+}
+
 export function getChatBgStyle(bgKey: string): CSSProperties | undefined {
-  if (!bgKey || bgKey.startsWith('video:')) return undefined;
+  if (!bgKey || bgKey.startsWith('video:') || bgKey.startsWith('image:')) return undefined;
   switch (bgKey) {
     case 'pattern:savanna':
       return {
@@ -292,9 +322,6 @@ export function getChatBgStyle(bgKey: string): CSSProperties | undefined {
         backgroundSize: '20px 20px',
       };
     default:
-      if (bgKey.startsWith('https://')) {
-        return { backgroundImage: `url(${bgKey})`, backgroundSize: 'cover', backgroundPosition: 'center' };
-      }
       return undefined;
   }
 }
