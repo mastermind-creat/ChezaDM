@@ -9,7 +9,9 @@ import {
   Modal,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -19,11 +21,17 @@ import {
   FileText,
   FolderOpen,
   Link2,
+  Plus,
+  Trash2,
   X,
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import type { RoomResource } from '@shared/types';
 import { useTheme } from '../context/ThemeContext';
 import { useAuth } from '../context/AuthContext';
+import { getApiBase } from '@shared/services/apiClient';
+import { send } from '../services/wsClient';
+import ImageLightbox from './ImageLightbox';
 
 export interface ResourceVaultModalProps {
   visible: boolean;
@@ -41,6 +49,41 @@ interface ResourceItem {
   subtitle: string;
   senderName: string;
   timestamp: number;
+  addedBy: string;
+}
+
+function resolveUrl(url: string): string {
+  if (!url) return url;
+  if (/^https?:\/\//i.test(url)) return url;
+  if (url.startsWith('/')) return `${getApiBase()}${url}`;
+  return url;
+}
+
+function inferKind(resource: RoomResource): ResourceItem['kind'] {
+  if (resource.category === 'link') return 'link';
+  const url = (resource.url || '').toLowerCase();
+  if (/\.(mp4|webm|mov|m4v)(\?|#|$)/.test(url)) return 'video';
+  if (resource.category === 'media') return 'image';
+  return 'file';
+}
+
+function toResourceItem(resource: RoomResource): ResourceItem {
+  let domain = '';
+  try {
+    domain = new URL(resolveUrl(resource.url)).hostname;
+  } catch {
+    domain = '';
+  }
+  return {
+    id: resource.id,
+    kind: inferKind(resource),
+    url: resolveUrl(resource.url),
+    title: resource.title || resource.url,
+    subtitle: resource.note || domain || resource.url,
+    senderName: resource.addedByName,
+    timestamp: resource.createdAt,
+    addedBy: resource.addedBy,
+  };
 }
 
 function formatBytes(bytes: number): string {
@@ -68,23 +111,107 @@ export default function ResourceVaultModal({
   const [resources, setResources] = useState<ResourceItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [tab, setTab] = useState<FilterTab>('all');
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [newTitle, setNewTitle] = useState('');
+  const [newUrl, setNewUrl] = useState('');
+  const [newNote, setNewNote] = useState('');
+  const [announce, setAnnounce] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const { user } = useAuth();
 
-  const baseUrl = process.env.EXPO_PUBLIC_API_URL ?? '';
+  // Reset the viewer when the sheet closes.
+  useEffect(() => {
+    if (!visible) setLightboxIndex(null);
+  }, [visible]);
+
+  const baseUrl = getApiBase();
+
+  const loadResources = useCallback(async () => {
+    if (!token) return;
+    setLoading(true);
+    try {
+      const res = await fetch(`${baseUrl}/api/rooms/${roomId}/resources`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) throw new Error(`${res.status}`);
+      const data = (await res.json()) as { resources?: RoomResource[] } | RoomResource[];
+      const list = Array.isArray(data) ? data : data.resources ?? [];
+      setResources(list.map(toResourceItem));
+    } catch {
+      setResources([]);
+    } finally {
+      setLoading(false);
+    }
+  }, [roomId, token, baseUrl]);
 
   useEffect(() => {
-    if (!visible || !token) return;
-    setLoading(true);
-    fetch(`${baseUrl}/api/rooms/${roomId}/resources`, {
-      headers: { Authorization: `Bearer ${token}` },
-    })
-      .then((r) => {
-        if (!r.ok) throw new Error(`${r.status}`);
-        return r.json() as Promise<ResourceItem[]>;
-      })
-      .then((data) => setResources(Array.isArray(data) ? data : []))
-      .catch(() => setResources([]))
-      .finally(() => setLoading(false));
-  }, [visible, roomId, token, baseUrl]);
+    if (!visible) return;
+    setShowAddForm(false);
+    loadResources();
+  }, [visible, loadResources]);
+
+  const handleAddLink = useCallback(async () => {
+    const title = newTitle.trim();
+    const url = newUrl.trim();
+    if (!title || !url || !token || saving) return;
+    setSaving(true);
+    try {
+      const res = await fetch(`${baseUrl}/api/rooms/${roomId}/resources`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ title, url, note: newNote.trim(), category: 'link' }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { resource?: RoomResource; error?: string };
+      if (!res.ok || !data.resource) throw new Error(data.error ?? 'Could not add link');
+      setResources((prev) => [toResourceItem(data.resource as RoomResource), ...prev]);
+      if (announce) {
+        send({
+          type: 'CHAT_MESSAGE',
+          messageType: 'TEXT',
+          content: `${title} — ${url}${newNote.trim() ? ` (${newNote.trim()})` : ''}`,
+          id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`,
+        });
+      }
+      setNewTitle('');
+      setNewUrl('');
+      setNewNote('');
+      setShowAddForm(false);
+    } catch (err) {
+      Alert.alert('Error', err instanceof Error ? err.message : 'Could not add link');
+    } finally {
+      setSaving(false);
+    }
+  }, [newTitle, newUrl, newNote, token, saving, baseUrl, roomId, announce]);
+
+  const handleDelete = useCallback(
+    (item: ResourceItem) => {
+      if (!token) return;
+      Alert.alert('Remove resource', `Remove "${item.title}" from the vault?`, [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Remove',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              const res = await fetch(`${baseUrl}/api/rooms/${roomId}/resources/${item.id}`, {
+                method: 'DELETE',
+                headers: { Authorization: `Bearer ${token}` },
+              });
+              if (!res.ok) throw new Error('Could not remove resource');
+              setResources((prev) => prev.filter((r) => r.id !== item.id));
+            } catch {
+              Alert.alert('Error', 'Could not remove resource');
+            }
+          },
+        },
+      ]);
+    },
+    [token, baseUrl, roomId]
+  );
 
   const filtered = resources.filter((r) => {
     if (tab === 'all') return true;
@@ -107,12 +234,10 @@ export default function ResourceVaultModal({
       return (
         <TouchableOpacity
           style={[styles.mediaThumbnailWrapper]}
-          onPress={() =>
-            Alert.alert(
-              item.title || 'Media',
-              'Full-screen viewer coming in Phase 4',
-            )
-          }
+          onPress={() => {
+            const idx = mediaItems.findIndex((m) => m.id === item.id);
+            setLightboxIndex(idx >= 0 ? idx : 0);
+          }}
           activeOpacity={0.8}
         >
           <Image
@@ -142,9 +267,18 @@ export default function ResourceVaultModal({
               {item.title}
             </Text>
             <Text style={[styles.fileSub, { color: theme.muted }]} numberOfLines={1}>
-              {item.subtitle} · Open in browser
+              {item.subtitle} · {item.senderName}
             </Text>
           </View>
+          {item.addedBy === user?.id && (
+            <TouchableOpacity
+              style={styles.deleteBtn}
+              onPress={() => handleDelete(item)}
+              hitSlop={8}
+            >
+              <Trash2 color="#EF4444" size={18} />
+            </TouchableOpacity>
+          )}
         </TouchableOpacity>
       );
     }
@@ -167,9 +301,18 @@ export default function ResourceVaultModal({
             {item.title || item.url}
           </Text>
           <Text style={[styles.fileSub, { color: theme.muted }]} numberOfLines={1}>
-            {item.subtitle || item.url}
+            {item.subtitle || item.url} · {item.senderName}
           </Text>
         </View>
+        {item.addedBy === user?.id && (
+          <TouchableOpacity
+            style={styles.deleteBtn}
+            onPress={() => handleDelete(item)}
+            hitSlop={8}
+          >
+            <Trash2 color="#EF4444" size={18} />
+          </TouchableOpacity>
+        )}
       </TouchableOpacity>
     );
   }
@@ -181,6 +324,7 @@ export default function ResourceVaultModal({
     : filtered.filter((r) => r.kind !== 'image' && r.kind !== 'video');
 
   return (
+    <>
     <Modal
       visible={visible}
       transparent
@@ -208,10 +352,66 @@ export default function ResourceVaultModal({
         <View style={[styles.header, { borderBottomColor: theme.border }]}>
           <FolderOpen color={accent.hex} size={20} />
           <Text style={[styles.headerTitle, { color: theme.text }]}>Shared Files</Text>
-          <TouchableOpacity onPress={onClose} hitSlop={8} style={{ marginLeft: 'auto' }}>
+          <TouchableOpacity
+            onPress={() => setShowAddForm((v) => !v)}
+            hitSlop={8}
+            style={[styles.addBtn, { backgroundColor: accent.hex }]}
+          >
+            <Plus color="#ffffff" size={18} />
+          </TouchableOpacity>
+          <TouchableOpacity onPress={onClose} hitSlop={8} style={{ marginLeft: 8 }}>
             <X color={theme.muted} size={20} />
           </TouchableOpacity>
         </View>
+
+        {showAddForm && (
+          <View style={[styles.addForm, { borderBottomColor: theme.border, backgroundColor: theme.bg }]}>
+            <TextInput
+              style={[styles.addInput, { color: theme.text, borderColor: theme.border, backgroundColor: theme.card }]}
+              placeholder="Link title"
+              placeholderTextColor={theme.muted}
+              value={newTitle}
+              onChangeText={setNewTitle}
+            />
+            <TextInput
+              style={[styles.addInput, { color: theme.text, borderColor: theme.border, backgroundColor: theme.card }]}
+              placeholder="https://…"
+              placeholderTextColor={theme.muted}
+              value={newUrl}
+              onChangeText={setNewUrl}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+            <TextInput
+              style={[styles.addInput, { color: theme.text, borderColor: theme.border, backgroundColor: theme.card }]}
+              placeholder="Note (optional)"
+              placeholderTextColor={theme.muted}
+              value={newNote}
+              onChangeText={setNewNote}
+            />
+            <View style={styles.announceRow}>
+              <Text style={[styles.announceLabel, { color: theme.text }]}>Also post to chat feed</Text>
+              <Switch
+                value={announce}
+                onValueChange={setAnnounce}
+                trackColor={{ false: theme.border, true: accent.hex }}
+                thumbColor="#ffffff"
+              />
+            </View>
+            <TouchableOpacity
+              style={[styles.saveBtn, { backgroundColor: accent.hex, opacity: saving || !newTitle.trim() || !newUrl.trim() ? 0.5 : 1 }]}
+              onPress={handleAddLink}
+              disabled={saving || !newTitle.trim() || !newUrl.trim()}
+              activeOpacity={0.8}
+            >
+              {saving ? (
+                <ActivityIndicator color="#ffffff" size="small" />
+              ) : (
+                <Text style={styles.saveBtnText}>Add link</Text>
+              )}
+            </TouchableOpacity>
+          </View>
+        )}
 
         {/* Filter tabs */}
         <ScrollView
@@ -266,6 +466,21 @@ export default function ResourceVaultModal({
         )}
       </View>
     </Modal>
+
+    <ImageLightbox
+      visible={lightboxIndex !== null}
+      src={mediaItems[lightboxIndex ?? 0]?.url ?? ''}
+      items={mediaItems.map((m) => ({
+        src: m.url,
+        kind: m.kind === 'video' ? 'video' : 'image',
+        caption: m.title,
+        senderName: m.senderName,
+        timestamp: m.timestamp,
+      }))}
+      initialIndex={lightboxIndex ?? 0}
+      onClose={() => setLightboxIndex(null)}
+    />
+    </>
   );
 }
 
@@ -366,5 +581,51 @@ const styles = StyleSheet.create({
   },
   emptyText: {
     fontSize: 14,
+  },
+  addBtn: {
+    marginLeft: 'auto',
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  deleteBtn: {
+    padding: 6,
+    marginLeft: 8,
+  },
+  addForm: {
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    gap: 8,
+  },
+  addInput: {
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    fontSize: 14,
+  },
+  announceRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 2,
+  },
+  announceLabel: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  saveBtn: {
+    borderRadius: 10,
+    paddingVertical: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  saveBtnText: {
+    color: '#ffffff',
+    fontSize: 14,
+    fontWeight: '700',
   },
 });

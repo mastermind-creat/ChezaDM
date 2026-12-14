@@ -17,6 +17,10 @@ import { Image } from 'expo-image';
 import {
   MapPin,
   MessageSquare,
+  Shield,
+  ShieldOff,
+  Flag,
+  Star,
   UserCheck,
   UserMinus,
   UserPlus,
@@ -36,6 +40,21 @@ export interface ChatProfileModalProps {
 }
 
 type FriendStatus = 'none' | 'friends' | 'incoming' | 'outgoing';
+
+const REPORT_REASONS = [
+  'Spam',
+  'Harassment or abuse',
+  'Scam or fraud',
+  'Impersonation',
+  'Inappropriate content',
+];
+
+function formatFingerprintShort(fingerprint?: string): string {
+  if (!fingerprint) return 'Not set';
+  const clean = fingerprint.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+  if (clean.length < 8) return fingerprint;
+  return clean.match(/.{1,4}/g)?.slice(0, 4).join(' ') ?? fingerprint;
+}
 
 interface ProfileApiResponse extends ChatUserProfile {
   friendStatus?: FriendStatus;
@@ -79,6 +98,10 @@ export default function ChatProfileModal({
   const [error, setError] = useState('');
   const [friendStatus, setFriendStatus] = useState<FriendStatus>('none');
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [isBlocked, setIsBlocked] = useState(false);
+  const [isCloseFriend, setIsCloseFriend] = useState(false);
+  const [showReport, setShowReport] = useState(false);
+  const [reportReason, setReportReason] = useState(REPORT_REASONS[0]);
 
   const baseUrl = process.env.EXPO_PUBLIC_API_URL ?? '';
 
@@ -88,59 +111,107 @@ export default function ChatProfileModal({
     setError('');
     setLoading(true);
     setConfirmRemove(false);
+    setShowReport(false);
 
-    fetch(`${baseUrl}/api/rooms/${roomId}/members/${userId}/profile`, {
-      headers: { Authorization: `Bearer ${token}` },
-    })
-      .then((r) => {
-        if (!r.ok) throw new Error(`${r.status}`);
-        return r.json() as Promise<ProfileApiResponse>;
-      })
-      .then((data) => {
+    (async () => {
+      try {
+        const [profileRes, friendsRes] = await Promise.all([
+          fetch(`${baseUrl}/api/rooms/${roomId}/members/${userId}/profile`, {
+            headers: { Authorization: `Bearer ${token}` },
+          }),
+          fetch(`${baseUrl}/api/friends`, {
+            headers: { Authorization: `Bearer ${token}` },
+          }).catch(() => null),
+        ]);
+        if (!profileRes.ok) throw new Error(`${profileRes.status}`);
+        const raw = (await profileRes.json()) as
+          | ProfileApiResponse
+          | { profile: ProfileApiResponse };
+        const data: ProfileApiResponse =
+          'profile' in raw && raw.profile ? raw.profile : (raw as ProfileApiResponse);
         setProfile(data);
-        setFriendStatus(data.friendStatus ?? 'none');
-      })
-      .catch((err: unknown) => {
+        setIsBlocked(Boolean(data.isBlockedByMe));
+        setIsCloseFriend(Boolean(data.isCloseFriend));
+
+        // Derive friend status from the friends lists (profile payload has no friendStatus).
+        let status: FriendStatus = 'none';
+        if (friendsRes?.ok) {
+          const lists = (await friendsRes.json()) as {
+            friends?: Array<{ id: string }>;
+            incomingRequests?: Array<{ id: string }>;
+            outgoingRequests?: Array<{ id: string }>;
+          };
+          if ((lists.friends ?? []).some((f) => f.id === data.id)) status = 'friends';
+          else if ((lists.incomingRequests ?? []).some((f) => f.id === data.id)) status = 'incoming';
+          else if ((lists.outgoingRequests ?? []).some((f) => f.id === data.id)) status = 'outgoing';
+        }
+        setFriendStatus(data.friendStatus ?? status);
+      } catch (err: unknown) {
         setError(err instanceof Error ? err.message : 'Could not load profile');
-      })
-      .finally(() => setLoading(false));
+      } finally {
+        setLoading(false);
+      }
+    })();
   }, [visible, userId, roomId, token, baseUrl]);
 
   const handleSendRequest = useCallback(async () => {
-    if (!profile?.username || working) return;
+    if (!profile || working) return;
     setWorking(true);
     try {
-      await fetch(`${baseUrl}/api/friends/request`, {
+      const res = await fetch(`${baseUrl}/api/friends/requests`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ username: profile.username }),
+        body: JSON.stringify({ recipientId: profile.id }),
       });
+      if (!res.ok && res.status !== 409) throw new Error('Request failed');
       setFriendStatus('outgoing');
     } catch {
       Alert.alert('Error', 'Could not send friend request');
     } finally {
       setWorking(false);
     }
-  }, [profile?.username, working, token, baseUrl]);
+  }, [profile, working, token, baseUrl]);
 
   const handleAcceptRequest = useCallback(async () => {
     if (!profile || working) return;
     setWorking(true);
     try {
-      await fetch(`${baseUrl}/api/friends/respond`, {
+      const res = await fetch(`${baseUrl}/api/friends/requests/${profile.id}/respond`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ userId: profile.id, action: 'accept' }),
+        body: JSON.stringify({ action: 'accept' }),
       });
+      if (!res.ok) throw new Error('Accept failed');
       setFriendStatus('friends');
     } catch {
       Alert.alert('Error', 'Could not accept request');
+    } finally {
+      setWorking(false);
+    }
+  }, [profile, working, token, baseUrl]);
+
+  const handleDeclineRequest = useCallback(async () => {
+    if (!profile || working) return;
+    setWorking(true);
+    try {
+      const res = await fetch(`${baseUrl}/api/friends/requests/${profile.id}/respond`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ action: 'decline' }),
+      });
+      if (!res.ok) throw new Error('Decline failed');
+      setFriendStatus('none');
+    } catch {
+      Alert.alert('Error', 'Could not decline request');
     } finally {
       setWorking(false);
     }
@@ -150,10 +221,11 @@ export default function ChatProfileModal({
     if (!profile || working) return;
     setWorking(true);
     try {
-      await fetch(`${baseUrl}/api/friends/${profile.id}/cancel`, {
+      const res = await fetch(`${baseUrl}/api/friends/requests/${profile.id}`, {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${token}` },
       });
+      if (!res.ok) throw new Error('Cancel failed');
       setFriendStatus('none');
     } catch {
       Alert.alert('Error', 'Could not cancel request');
@@ -166,11 +238,13 @@ export default function ChatProfileModal({
     if (!profile || working) return;
     setWorking(true);
     try {
-      await fetch(`${baseUrl}/api/friends/${profile.id}`, {
+      const res = await fetch(`${baseUrl}/api/friends/${profile.id}`, {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${token}` },
       });
+      if (!res.ok) throw new Error('Remove failed');
       setFriendStatus('none');
+      setIsCloseFriend(false);
       setConfirmRemove(false);
     } catch {
       Alert.alert('Error', 'Could not remove friend');
@@ -178,6 +252,106 @@ export default function ChatProfileModal({
       setWorking(false);
     }
   }, [profile, working, token, baseUrl]);
+
+  const handleToggleBlock = useCallback(async () => {
+    if (!profile || working) return;
+    const nextBlocked = !isBlocked;
+    Alert.alert(
+      nextBlocked ? 'Block user?' : 'Unblock user?',
+      nextBlocked
+        ? 'They can no longer message, call, or send you requests.'
+        : 'Messaging and calls will be restored.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: nextBlocked ? 'Block' : 'Unblock',
+          style: nextBlocked ? 'destructive' : 'default',
+          onPress: async () => {
+            setWorking(true);
+            try {
+              const res = await fetch(`${baseUrl}/api/users/${profile.id}/block`, {
+                method: nextBlocked ? 'POST' : 'DELETE',
+                headers: {
+                  Authorization: `Bearer ${token}`,
+                  'Content-Type': 'application/json',
+                },
+                body: nextBlocked ? JSON.stringify({}) : undefined,
+              });
+              if (!res.ok) throw new Error('Block failed');
+              setIsBlocked(nextBlocked);
+            } catch {
+              Alert.alert('Error', nextBlocked ? 'Could not block user' : 'Could not unblock user');
+            } finally {
+              setWorking(false);
+            }
+          },
+        },
+      ],
+    );
+  }, [profile, working, isBlocked, token, baseUrl]);
+
+  const handleToggleCloseFriend = useCallback(async () => {
+    if (!profile || working) return;
+    setWorking(true);
+    try {
+      const listRes = await fetch(`${baseUrl}/api/close-friends`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const listData = (await listRes.json().catch(() => ({}))) as {
+        friendIds?: string[];
+        error?: string;
+      };
+      if (!listRes.ok) throw new Error(listData.error || 'Could not load Close Friends');
+      const current = listData.friendIds ?? [];
+      const next = isCloseFriend
+        ? current.filter((id) => id !== profile.id)
+        : [...current, profile.id];
+      const putRes = await fetch(`${baseUrl}/api/close-friends`, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ friendIds: next }),
+      });
+      const putData = (await putRes.json().catch(() => ({}))) as { error?: string };
+      if (!putRes.ok) throw new Error(putData.error || 'Could not update Close Friends');
+      setIsCloseFriend((v) => !v);
+    } catch (err) {
+      Alert.alert('Error', err instanceof Error ? err.message : 'Could not update Close Friends');
+    } finally {
+      setWorking(false);
+    }
+  }, [profile, working, isCloseFriend, token, baseUrl]);
+
+  const handleSubmitReport = useCallback(async () => {
+    if (!profile || working) return;
+    setWorking(true);
+    try {
+      const res = await fetch(`${baseUrl}/api/users/${profile.id}/report`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          reason: reportReason,
+          details: '',
+          roomId,
+          alsoBlock: false,
+          alsoClearChat: false,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(data.error || 'Could not submit report');
+      setShowReport(false);
+      Alert.alert('Report submitted', 'Thank you. Your report has been recorded.');
+    } catch (err) {
+      Alert.alert('Error', err instanceof Error ? err.message : 'Could not submit report');
+    } finally {
+      setWorking(false);
+    }
+  }, [profile, working, reportReason, roomId, token, baseUrl]);
 
   const isSelf = profile?.id === user?.id;
 
@@ -336,13 +510,13 @@ export default function ChatProfileModal({
                       </TouchableOpacity>
                       <TouchableOpacity
                         style={[styles.declineBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-                        onPress={handleCancelRequest}
+                        onPress={handleDeclineRequest}
                         disabled={working}
                       >
                         <Text style={[styles.declineBtnText, { color: '#EF4444' }]}>Decline</Text>
                       </TouchableOpacity>
                     </View>
-                  ) : profile.username ? (
+                  ) : (
                     <TouchableOpacity
                       style={[styles.addFriendBtn, { backgroundColor: accent.hex }]}
                       onPress={handleSendRequest}
@@ -356,7 +530,7 @@ export default function ChatProfileModal({
                       )}
                       <Text style={styles.addFriendText}>Add friend</Text>
                     </TouchableOpacity>
-                  ) : null}
+                  )}
 
                   {/* Send DM */}
                   {profile.directRoomId && (
@@ -371,6 +545,110 @@ export default function ChatProfileModal({
                       <MessageSquare color={accent.hex} size={18} />
                       <Text style={[styles.dmBtnText, { color: theme.text }]}>Send message</Text>
                     </TouchableOpacity>
+                  )}
+
+                  {/* Close Friends (friends only) */}
+                  {friendStatus === 'friends' && (
+                    <TouchableOpacity
+                      style={[styles.dmBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                      onPress={handleToggleCloseFriend}
+                      disabled={working}
+                      activeOpacity={0.8}
+                    >
+                      <Star color={isCloseFriend ? '#F59E0B' : theme.muted} size={18} />
+                      <Text style={[styles.dmBtnText, { color: theme.text }]}>
+                        {isCloseFriend ? 'Close Friend — sees Close Friends Moments' : 'Add to Close Friends'}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+
+                  {/* Safety fingerprint */}
+                  {profile.e2eeKeyFingerprint ? (
+                    <View style={[styles.safetyBox, { borderColor: theme.border, backgroundColor: theme.bg }]}>
+                      <Shield color={accent.hex} size={16} />
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.safetyTitle, { color: theme.text }]}>Safety fingerprint</Text>
+                        <Text style={[styles.safetyValue, { color: theme.muted }]}>
+                          {formatFingerprintShort(profile.e2eeKeyFingerprint)}
+                        </Text>
+                      </View>
+                    </View>
+                  ) : null}
+
+                  {/* Mutual groups */}
+                  {profile.mutualGroups && profile.mutualGroups.length > 0 ? (
+                    <View style={styles.mutualBlock}>
+                      <Text style={[styles.mutualTitle, { color: theme.muted }]}>
+                        {profile.mutualGroups.length} mutual group{profile.mutualGroups.length === 1 ? '' : 's'}
+                      </Text>
+                      {profile.mutualGroups.slice(0, 5).map((g) => (
+                        <Text key={g.id} style={[styles.mutualItem, { color: theme.text }]} numberOfLines={1}>
+                          {g.name} · {g.memberCount} members{g.isBroadcast ? ' · Live' : ''}
+                        </Text>
+                      ))}
+                    </View>
+                  ) : null}
+
+                  {/* Block / Report */}
+                  <View style={styles.safetyRow}>
+                    <TouchableOpacity
+                      style={[styles.safetyBtn, { borderColor: '#EF444444', backgroundColor: '#EF444411' }]}
+                      onPress={handleToggleBlock}
+                      disabled={working}
+                      activeOpacity={0.8}
+                    >
+                      {isBlocked ? (
+                        <ShieldOff color="#EF4444" size={16} />
+                      ) : (
+                        <Shield color="#EF4444" size={16} />
+                      )}
+                      <Text style={[styles.safetyBtnText, { color: '#EF4444' }]}>
+                        {isBlocked ? 'Unblock' : 'Block'}
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[styles.safetyBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                      onPress={() => setShowReport((v) => !v)}
+                      activeOpacity={0.8}
+                    >
+                      <Flag color={theme.muted} size={16} />
+                      <Text style={[styles.safetyBtnText, { color: theme.text }]}>Report</Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  {showReport && (
+                    <View style={[styles.reportBox, { borderColor: theme.border, backgroundColor: theme.bg }]}>
+                      <Text style={[styles.reportTitle, { color: theme.text }]}>Why are you reporting this user?</Text>
+                      {REPORT_REASONS.map((reason) => (
+                        <TouchableOpacity
+                          key={reason}
+                          style={styles.reportOption}
+                          onPress={() => setReportReason(reason)}
+                          activeOpacity={0.7}
+                        >
+                          <View
+                            style={[
+                              styles.reportRadio,
+                              {
+                                borderColor: reportReason === reason ? accent.hex : theme.muted,
+                                backgroundColor: reportReason === reason ? accent.hex : 'transparent',
+                              },
+                            ]}
+                          />
+                          <Text style={[styles.reportOptionText, { color: theme.text }]}>{reason}</Text>
+                        </TouchableOpacity>
+                      ))}
+                      <TouchableOpacity
+                        style={[styles.reportSubmitBtn, { backgroundColor: '#EF4444' }]}
+                        onPress={handleSubmitReport}
+                        disabled={working}
+                        activeOpacity={0.8}
+                      >
+                        <Text style={styles.reportSubmitText}>
+                          {working ? 'Submitting…' : 'Submit report'}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
                   )}
                 </View>
               )}
@@ -602,6 +880,95 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
   },
   confirmRemoveText: {
+    color: '#ffffff',
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  safetyBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderWidth: 1,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    width: '100%',
+  },
+  safetyTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  safetyValue: {
+    fontSize: 12,
+    fontFamily: 'monospace',
+    marginTop: 2,
+  },
+  mutualBlock: {
+    width: '100%',
+    gap: 4,
+  },
+  mutualTitle: {
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.5,
+    textTransform: 'uppercase',
+  },
+  mutualItem: {
+    fontSize: 13,
+  },
+  safetyRow: {
+    flexDirection: 'row',
+    gap: 8,
+    width: '100%',
+  },
+  safetyBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    borderWidth: 1,
+    borderRadius: 14,
+    paddingVertical: 12,
+  },
+  safetyBtnText: {
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  reportBox: {
+    width: '100%',
+    borderWidth: 1,
+    borderRadius: 14,
+    padding: 14,
+    gap: 8,
+  },
+  reportTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    marginBottom: 2,
+  },
+  reportOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 6,
+  },
+  reportRadio: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    borderWidth: 2,
+  },
+  reportOptionText: {
+    fontSize: 14,
+  },
+  reportSubmitBtn: {
+    borderRadius: 10,
+    paddingVertical: 11,
+    alignItems: 'center',
+    marginTop: 4,
+  },
+  reportSubmitText: {
     color: '#ffffff',
     fontSize: 14,
     fontWeight: '700',

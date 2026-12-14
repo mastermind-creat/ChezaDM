@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react-native';
 import { generateShortID } from '@shared/utils/id';
+import type { PollData } from '@shared/types';
 import { useTheme } from '../context/ThemeContext';
 import { send } from '../services/wsClient';
 
@@ -40,14 +41,18 @@ export default function PollModal({ visible, roomId, onClose }: PollModalProps) 
 
   function handleCreate() {
     if (!canSubmit) return;
+    const poll: PollData = {
+      question: question.trim(),
+      options: validOptions.map((text, idx) => ({
+        id: `opt-${idx}-${Date.now()}`,
+        text,
+        votes: [],
+      })),
+    };
     send({
       type: 'CHAT_MESSAGE',
       messageType: 'POLL',
-      content: JSON.stringify({
-        question: question.trim(),
-        options: validOptions,
-        votes: {},
-      }),
+      content: JSON.stringify(poll),
       id: generateShortID(),
       roomId,
     });

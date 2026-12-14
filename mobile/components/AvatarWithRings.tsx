@@ -1,7 +1,8 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Animated, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
 import { Image } from 'expo-image';
+import { getApiBase } from '@shared/services/apiClient';
 
 export interface AvatarWithRingsProps {
   name: string;
@@ -68,6 +69,20 @@ const RING_COLORS: Record<Exclude<RingTone, 'none'>, string> = {
   red: '#E11D48',
 };
 
+function resolveAvatarUri(url?: string): string | undefined {
+  if (!url) return undefined;
+  const trimmed = url.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://') || trimmed.startsWith('file://') || trimmed.startsWith('data:')) {
+    return trimmed;
+  }
+  if (trimmed.startsWith('/')) {
+    const base = getApiBase();
+    return base ? `${base}${trimmed}` : undefined;
+  }
+  return trimmed;
+}
+
 export default function AvatarWithRings({
   name,
   avatarUrl,
@@ -81,6 +96,12 @@ export default function AvatarWithRings({
   const r = px / 2 - 3;
   const circumference = 2 * Math.PI * r;
   const { tone, fraction } = getExpiryRing(expiresAt, isBroadcast);
+  const resolvedUrl = resolveAvatarUri(avatarUrl);
+  const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [resolvedUrl]);
 
   // Broadcast animated opacity
   const broadcastOpacity = useRef(new Animated.Value(1)).current;
@@ -104,7 +125,7 @@ export default function AvatarWithRings({
     return () => anim.stop();
   }, [isBroadcast, broadcastOpacity]);
 
-  const initials = getInitials(name);
+  const initials = getInitials(name) || '?';
   const avatarBg = getAvatarColor(name);
   const onlineDotSize = 10;
 
@@ -112,39 +133,41 @@ export default function AvatarWithRings({
 
   return (
     <View style={[{ width: px, height: px }, style]}>
-      {/* Avatar image or initials */}
-      {avatarUrl ? (
+      {/* Base initials layer (also serves as fallback while loading or on image error) */}
+      <View
+        style={[
+          StyleSheet.absoluteFill,
+          {
+            borderRadius: px / 2,
+            backgroundColor: avatarBg,
+            alignItems: 'center',
+            justifyContent: 'center',
+          },
+        ]}
+      >
+        <Text
+          style={{
+            color: '#ffffff',
+            fontSize: px * 0.33,
+            fontWeight: '700',
+          }}
+        >
+          {initials}
+        </Text>
+      </View>
+
+      {/* Avatar image overlay */}
+      {resolvedUrl && !imgError ? (
         <Image
-          source={{ uri: avatarUrl }}
+          source={{ uri: resolvedUrl }}
           style={[
             StyleSheet.absoluteFill,
             { borderRadius: px / 2, width: px, height: px },
           ]}
           contentFit="cover"
+          onError={() => setImgError(true)}
         />
-      ) : (
-        <View
-          style={[
-            StyleSheet.absoluteFill,
-            {
-              borderRadius: px / 2,
-              backgroundColor: avatarBg,
-              alignItems: 'center',
-              justifyContent: 'center',
-            },
-          ]}
-        >
-          <Text
-            style={{
-              color: '#ffffff',
-              fontSize: px * 0.33,
-              fontWeight: '700',
-            }}
-          >
-            {initials}
-          </Text>
-        </View>
-      )}
+      ) : null}
 
       {/* SVG ring overlay */}
       {tone !== 'none' && (

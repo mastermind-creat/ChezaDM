@@ -13,6 +13,7 @@ import {
   View,
 } from 'react-native';
 import { useRouter } from 'expo-router';
+import { ChevronLeft } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { generateShortID } from '@shared/utils/id';
 import { getApiBase } from '@shared/services/apiClient';
@@ -58,7 +59,7 @@ export default function JoinScreen() {
         if (data.requiresPermission) {
           Alert.alert('Request Sent', 'Approval required — your request has been sent.');
         } else if (data.id) {
-          router.push(`/chat/${data.id}` as never);
+          router.push(`/(room)/${data.id}` as never);
         }
       } else if (res.status === 404) {
         Alert.alert('Not Found', 'Room not found. Check the code and try again.');
@@ -96,7 +97,7 @@ export default function JoinScreen() {
       });
       const data = (await res.json()) as { id?: string; error?: string };
       if (res.ok && data.id) {
-        router.push(`/chat/${data.id}` as never);
+        router.push(`/(room)/${data.id}` as never);
       } else {
         Alert.alert('Error', data.error ?? 'Could not create room.');
       }
@@ -116,10 +117,23 @@ export default function JoinScreen() {
         style={[styles.container, { backgroundColor: theme.bg }]}
         contentContainerStyle={[
           styles.content,
-          { paddingTop: insets.top + 16, paddingBottom: insets.bottom + 32 },
+          { paddingTop: insets.top + 8, paddingBottom: insets.bottom + 32 },
         ]}
         keyboardShouldPersistTaps="handled"
       >
+        <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 14, gap: 6 }}>
+          <TouchableOpacity
+            onPress={() => router.back()}
+            hitSlop={8}
+            style={{ padding: 6, marginLeft: -6 }}
+          >
+            <ChevronLeft color={theme.text} size={24} />
+          </TouchableOpacity>
+          <Text style={{ fontSize: 18, fontWeight: '700', color: theme.text }}>
+            Join or Create Room
+          </Text>
+        </View>
+
         {/* Section 1 — Join by code */}
         <Text style={[styles.sectionTitle, { color: theme.text }]}>Join a room</Text>
         <TextInput

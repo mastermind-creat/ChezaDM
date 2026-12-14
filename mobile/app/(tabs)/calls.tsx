@@ -197,7 +197,7 @@ export default function CallsScreen() {
           return (
             <TouchableOpacity
               style={[styles.row, isMissed && styles.rowMissed]}
-              onPress={() => router.push(`/chat/${item.roomId}` as never)}
+              onPress={() => router.push(`/(room)/${item.roomId}` as never)}
               activeOpacity={0.75}
             >
               {/* Avatar */}
@@ -333,7 +333,7 @@ const styles = StyleSheet.create({
   callBtns: {
     flexDirection: 'row',
     gap: 6,
-  },
+  }, 
   callBtn: {
     width: 36,
     height: 36,

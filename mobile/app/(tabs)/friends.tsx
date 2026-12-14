@@ -21,6 +21,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import { useWS } from '../../hooks/useWS';
 import AvatarWithRings from '../../components/AvatarWithRings';
+import TipModal, { TipTarget } from '../../components/TipModal';
 
 interface FriendsResponse {
   friends: FriendSummary[];
@@ -36,6 +37,7 @@ export default function FriendsScreen() {
 
   const [friends, setFriends] = useState<FriendSummary[]>([]);
   const [incomingRequests, setIncomingRequests] = useState<FriendRequestSummary[]>([]);
+  const [outgoingRequests, setOutgoingRequests] = useState<FriendRequestSummary[]>([]);
   const [loading, setLoading] = useState(false);
   // Error state reserved for future use
   const [, setError] = useState<string | null>(null);
@@ -52,6 +54,7 @@ export default function FriendsScreen() {
       const data = (await res.json()) as FriendsResponse;
       setFriends(data.friends ?? []);
       setIncomingRequests(data.incomingRequests ?? []);
+      setOutgoingRequests(data.outgoingRequests ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load friends');
     } finally {
@@ -82,6 +85,20 @@ export default function FriendsScreen() {
     }
   }
 
+  async function cancelOutgoingRequest(userId: string) {
+    if (!token) return;
+    try {
+      const res = await fetch(`${getApiBase()}/api/friends/requests/${userId}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) throw new Error('Failed');
+      fetchFriends();
+    } catch {
+      Alert.alert('Error', 'Could not cancel request.');
+    }
+  }
+
   async function openChat(friendId: string) {
     if (!token) return;
     try {
@@ -91,7 +108,7 @@ export default function FriendsScreen() {
       });
       const data = (await res.json()) as { roomId?: string; error?: string };
       if (!res.ok) throw new Error(data.error ?? 'Failed');
-      if (data.roomId) router.push(`/chat/${data.roomId}` as never);
+      if (data.roomId) router.push(`/(room)/${data.roomId}` as never);
     } catch (err) {
       Alert.alert('Error', err instanceof Error ? err.message : 'Could not open chat.');
     }
@@ -106,6 +123,7 @@ export default function FriendsScreen() {
   const [searchResults, setSearchResults] = useState<CommunityUser[]>([]);
   const [searchLoading, setSearchLoading] = useState(false);
   const [sentIds, setSentIds] = useState<Set<string>>(new Set());
+  const [tipTarget, setTipTarget] = useState<TipTarget | null>(null);
 
   async function searchUsers(q: string) {
     setSearchQuery(q);
@@ -117,7 +135,7 @@ export default function FriendsScreen() {
     setSearchLoading(true);
     try {
       const res = await fetch(
-        `${getApiBase()}/api/users/search?q=${encodeURIComponent(q.trim())}`,
+        `${getApiBase()}/api/users/directory?q=${encodeURIComponent(q.trim())}&limit=60`,
         { headers: { Authorization: `Bearer ${token}` } }
       );
       if (!res.ok) return;
@@ -171,7 +189,8 @@ export default function FriendsScreen() {
         data={friends}
         keyExtractor={(item) => item.id}
         ListHeaderComponent={
-          incomingRequests.length > 0 ? (
+          <>
+          {incomingRequests.length > 0 ? (
             <View>
               <Text style={[styles.sectionLabel, { color: theme.muted }]}>REQUESTS · {incomingRequests.length}</Text>
               {incomingRequests.map((req) => (
@@ -204,7 +223,35 @@ export default function FriendsScreen() {
               ))}
               <View style={[styles.divider, { backgroundColor: theme.border }]} />
             </View>
-          ) : null
+          ) : null}
+          {outgoingRequests.length > 0 ? (
+            <View>
+              <Text style={[styles.sectionLabel, { color: theme.muted }]}>SENT · {outgoingRequests.length}</Text>
+              {outgoingRequests.map((req) => (
+                <View key={req.id} style={styles.requestRow}>
+                  <AvatarWithRings
+                    name={req.name}
+                    avatarUrl={req.avatarUrl}
+                    size="sm"
+                    style={{ marginRight: 12 }}
+                  />
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.friendName, { color: theme.text }]}>{req.name}</Text>
+                    <Text style={[styles.friendUsername, { color: theme.muted }]}>@{req.username} · Waiting</Text>
+                  </View>
+                  <TouchableOpacity
+                    style={styles.declineBtn}
+                    onPress={() => cancelOutgoingRequest(req.id)}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={styles.declineBtnText}>Cancel</Text>
+                  </TouchableOpacity>
+                </View>
+              ))}
+              <View style={[styles.divider, { backgroundColor: theme.border }]} />
+            </View>
+          ) : null}
+          </>
         }
         renderItem={({ item }) => (
           <View style={styles.friendRow}>
@@ -223,7 +270,12 @@ export default function FriendsScreen() {
             </View>
             <TouchableOpacity
               style={styles.tipBtn}
-              onPress={() => Alert.alert('Tip', 'Tip feature coming in Phase 4')}
+              onPress={() => setTipTarget({
+                id: item.id,
+                name: item.name,
+                username: item.username,
+                avatarUrl: item.avatarUrl,
+              })}
               hitSlop={4}
             >
               <Text style={styles.tipBtnText}>💰 Tip</Text>
@@ -297,7 +349,9 @@ export default function FriendsScreen() {
             renderItem={({ item }) => {
               const alreadyFriend = item.relationship === 'FRIEND';
               const requested =
-                sentIds.has(item.id) || item.relationship === 'OUTGOING_REQUEST';
+                sentIds.has(item.id) ||
+                item.relationship === 'OUTGOING_REQUEST' ||
+                outgoingRequests.some((r) => r.id === item.id);
               const incoming = item.relationship === 'INCOMING_REQUEST';
 
               return (
@@ -380,6 +434,13 @@ export default function FriendsScreen() {
           />
         </View>
       </Modal>
+
+      <TipModal
+        visible={tipTarget !== null}
+        target={tipTarget}
+        token={token}
+        onClose={() => setTipTarget(null)}
+      />
     </View>
   );
 }

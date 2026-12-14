@@ -14,7 +14,22 @@ import {
 } from 'react-native';
 import { FlashList } from '@shopify/flash-list';
 import { useRouter } from 'expo-router';
-import { Bell, Menu, Pin, Plus, Search } from 'lucide-react-native';
+import {
+  Bell,
+  BellOff,
+  ChevronLeft,
+  Hash,
+  Lock,
+  Mail,
+  MailOpen,
+  Menu,
+  Pin,
+  Plus,
+  Radio,
+  Search,
+  Users,
+  X,
+} from 'lucide-react-native';
 import AvatarWithRings from '../../components/AvatarWithRings';
 import TipModal, { TipTarget } from '../../components/TipModal';
 import {
@@ -40,12 +55,14 @@ import type { Room } from '@shared/types';
 import { RoomType } from '@shared/types';
 import { useAuth } from '../../context/AuthContext';
 import { useRooms } from '../../hooks/useRooms';
+import { prefetchRoom } from '../../services/roomCache';
 import { buildSmartPreview, formatConversationTimestamp } from '../../utils/smartPreview';
 import { formatLastSeen } from '@shared/utils/presence';
 import Drawer from '../../components/Drawer';
 import { useTheme } from '../../context/ThemeContext';
 import { useNotifications } from '../../context/NotificationContext';
 import NotificationInbox from '../../components/NotificationInbox';
+import MomentsBar from '../../components/MomentsBar';
 import { generateShortID } from '@shared/utils/id';
 import { getApiBase } from '@shared/services/apiClient';
 
@@ -151,6 +168,39 @@ export default function ChatsScreen() {
   const [newRoomName, setNewRoomName] = useState('');
   const [newRoomNote, setNewRoomNote] = useState('');
   const [creatingRoom, setCreatingRoom] = useState(false);
+  const [peekRoom, setPeekRoom] = useState<Room | null>(null);
+
+  async function patchRoomPrefs(room: Room, updates: { isPinned?: boolean; isMuted?: boolean }) {
+    if (!token) return;
+    try {
+      const res = await fetch(`${getApiBase()}/api/rooms/${encodeURIComponent(String(room.id).toUpperCase())}/prefs`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify(updates),
+      });
+      if (!res.ok) throw new Error('prefs failed');
+      setPeekRoom(null);
+      void refresh();
+    } catch {
+      Alert.alert('Could not update', 'Please try again.');
+    }
+  }
+
+  async function roomAction(room: Room, path: 'mark-read' | 'mark-unread' | 'extend') {
+    if (!token) return;
+    try {
+      const res = await fetch(`${getApiBase()}/api/rooms/${encodeURIComponent(String(room.id).toUpperCase())}/${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({}),
+      });
+      if (!res.ok) throw new Error('action failed');
+      setPeekRoom(null);
+      void refresh();
+    } catch {
+      Alert.alert('Could not update', 'Please try again.');
+    }
+  }
 
   async function createRoom(type: 'PRIVATE' | 'GROUP' | 'BROADCAST') {
     if (!token) return;
@@ -236,7 +286,11 @@ export default function ChatsScreen() {
     return (
       <TouchableOpacity
         style={[styles.row, { backgroundColor: theme.bg }]}
-        onPress={() => router.push(`/chat/${item.id}` as never)}
+        onPressIn={() => {
+          if (token) void prefetchRoom(item.id, token);
+        }}
+        onPress={() => router.push(`/(room)/${item.id}` as never)}
+        onLongPress={() => setPeekRoom(item)}
         activeOpacity={0.75}
       >
         {/* Avatar */}
@@ -343,7 +397,12 @@ export default function ChatsScreen() {
       {/* Header */}
       <View style={[styles.header, { backgroundColor: theme.bg, borderBottomColor: theme.border }]}>
         <TouchableOpacity onPress={() => setDrawerOpen(true)} hitSlop={8}>
-          <Menu size={24} color={theme.text} />
+          <View>
+            <Menu size={24} color={theme.text} />
+            {activeFilter !== 'All' && (
+              <View style={[styles.menuFilterDot, { backgroundColor: accent.hex }]} />
+            )}
+          </View>
         </TouchableOpacity>
         <Text style={[styles.headerTitle, { color: theme.text }]}>ChezaDM</Text>
         {/* Bell with unread badge */}
@@ -367,7 +426,7 @@ export default function ChatsScreen() {
       </View>
 
       {/* Search bar */}
-      <View style={[styles.searchBar, { backgroundColor: theme.card }]}>
+      <View style={[styles.searchBar, { backgroundColor: theme.card, borderWidth: 1, borderColor: theme.border }]}>
         <Search size={16} color={theme.muted} />
         <TextInput
           style={[styles.searchInput, { color: theme.text }]}
@@ -377,7 +436,22 @@ export default function ChatsScreen() {
           onChangeText={setSearchQuery}
           returnKeyType="search"
         />
+        {searchQuery.length > 0 && (
+          <TouchableOpacity onPress={() => setSearchQuery('')} hitSlop={8}>
+            <X size={16} color={theme.muted} />
+          </TouchableOpacity>
+        )}
       </View>
+
+      {/* Moments */}
+      {!searchQuery.trim() && (
+        <MomentsBar
+          token={token}
+          currentUserId={user?.id}
+          currentUserName={user?.name ?? user?.username}
+          currentUserAvatarUrl={user?.avatarUrl}
+        />
+      )}
 
       {/* Filter chips */}
       <ScrollView
@@ -419,12 +493,13 @@ export default function ChatsScreen() {
               {`Live now · ${rooms.filter((r) => r.isBroadcast).length}`}
             </Text>
             <TouchableOpacity onPress={() => router.push('/(tabs)/live' as never)} hitSlop={6}>
-              <Text style={[styles.stripLink, { color: '#007BFF' }]}>Directory</Text>
+              <Text style={[styles.stripLink, { color: accent.hex }]}>Directory</Text>
             </TouchableOpacity>
           </View>
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
+            style={{ flexGrow: 0, flexShrink: 0 }}
             contentContainerStyle={styles.stripScroll}
           >
             {rooms
@@ -433,7 +508,7 @@ export default function ChatsScreen() {
                 <TouchableOpacity
                   key={r.id}
                   style={styles.stripItem}
-                  onPress={() => router.push(`/chat/${r.id}` as never)}
+                  onPress={() => router.push(`/(room)/${r.id}` as never)}
                   activeOpacity={0.75}
                 >
                   <AvatarWithRings
@@ -463,6 +538,7 @@ export default function ChatsScreen() {
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
+            style={{ flexGrow: 0, flexShrink: 0 }}
             contentContainerStyle={styles.stripScroll}
           >
             {rooms
@@ -493,29 +569,41 @@ export default function ChatsScreen() {
       )}
 
       {/* Room list */}
-      <FlashList
-        data={filtered}
-        keyExtractor={(item) => item.id}
-        renderItem={({ item }) => <RoomRow item={item} />}
-        estimatedItemSize={76}
-        ItemSeparatorComponent={() => <View style={[styles.separator, { backgroundColor: theme.border }]} />}
-        ListEmptyComponent={
-          <View style={styles.emptyState}>
-            <Text style={[styles.emptyText, { color: theme.muted }]}>No conversations yet</Text>
-          </View>
-        }
-        refreshControl={
-          <RefreshControl refreshing={loading} onRefresh={refresh} tintColor="#007BFF" />
-        }
-      />
+      <View style={{ flex: 1, minHeight: 0 }}>
+        <FlashList
+          data={filtered}
+          keyExtractor={(item) => item.id}
+          renderItem={({ item }) => <RoomRow item={item} />}
+          estimatedItemSize={76}
+          contentContainerStyle={{ paddingBottom: 84 }}
+          ItemSeparatorComponent={() => <View style={[styles.separator, { backgroundColor: theme.border }]} />}
+          ListEmptyComponent={
+            <View style={styles.emptyState}>
+              <Text style={[styles.emptyText, { color: theme.muted }]}>No conversations yet</Text>
+            </View>
+          }
+          refreshControl={
+            <RefreshControl refreshing={loading} onRefresh={refresh} tintColor={accent.hex} />
+          }
+        />
+      </View>
 
-      {/* FAB */}
+      {/* Restyled FAB (matches web Home.tsx) */}
       <TouchableOpacity
-        style={[styles.fab, { bottom: 20 + insets.bottom, backgroundColor: accent.hex, shadowColor: accent.hex }]}
+        style={[
+          styles.fab,
+          {
+            bottom: 18,
+            backgroundColor: accent.hex,
+            shadowColor: accent.hex,
+            borderWidth: 1,
+            borderColor: 'rgba(255,255,255,0.28)',
+          },
+        ]}
         onPress={() => setShowStartSheet(true)}
         activeOpacity={0.85}
       >
-        <Plus size={28} color="#ffffff" />
+        <Plus size={25} color="#ffffff" strokeWidth={2.4} />
       </TouchableOpacity>
 
       {/* Drawer */}
@@ -528,7 +616,9 @@ export default function ChatsScreen() {
           incomingRequestCount={0}
           onNavigate={(dest) => {
             setDrawerOpen(false);
-            if (dest === 'chats') router.push('/(tabs)/chats');
+            if (dest === 'chats') setActiveFilter('All');
+            else if (dest === 'unread') setActiveFilter('Unread');
+            else if (dest === 'expiring') setActiveFilter('Expiring soon');
             else if (dest === 'calls') router.push('/(tabs)/calls');
             else if (dest === 'friends') router.push('/(tabs)/friends');
             else if (dest === 'live') router.push('/(tabs)/live' as never);
@@ -572,7 +662,15 @@ export default function ChatsScreen() {
 
           {fabMode === null ? (
             <>
-              <Text style={[styles.sheetTitle, { color: theme.text }]}>Start or Join</Text>
+              <View style={styles.sheetHeaderRow}>
+                <Text style={[styles.sheetTitle, { color: theme.text }]}>Start or Join</Text>
+                <TouchableOpacity
+                  onPress={() => { setShowStartSheet(false); setFabMode(null); }}
+                  hitSlop={8}
+                >
+                  <X size={20} color={theme.muted} />
+                </TouchableOpacity>
+              </View>
               <View style={styles.tileGrid}>
                 {/* Private */}
                 <TouchableOpacity
@@ -580,7 +678,7 @@ export default function ChatsScreen() {
                   onPress={() => createRoom('PRIVATE')}
                 >
                   <View style={[styles.tileIcon, { backgroundColor: '#7C3AED20' }]}>
-                    <Text style={{ fontSize: 22 }}>🔒</Text>
+                    <Lock size={20} color="#8B5CF6" />
                   </View>
                   <Text style={[styles.tileTitle, { color: theme.text }]}>{`New Private\nSession`}</Text>
                   <Text style={[styles.tileSub, { color: theme.muted }]}>One-on-one private room</Text>
@@ -592,7 +690,7 @@ export default function ChatsScreen() {
                   onPress={() => setFabMode('group')}
                 >
                   <View style={[styles.tileIcon, { backgroundColor: '#10B98120' }]}>
-                    <Text style={{ fontSize: 22 }}>👥</Text>
+                    <Users size={20} color="#10B981" />
                   </View>
                   <Text style={[styles.tileTitle, { color: theme.text }]}>{`Create\nGroup`}</Text>
                   <Text style={[styles.tileSub, { color: theme.muted }]}>Group chat room</Text>
@@ -603,8 +701,8 @@ export default function ChatsScreen() {
                   style={[styles.tile, { backgroundColor: theme.bg, borderColor: theme.border }]}
                   onPress={() => { setShowStartSheet(false); setFabMode(null); router.push('/(tabs)/join'); }}
                 >
-                  <View style={[styles.tileIcon, { backgroundColor: '#007BFF20' }]}>
-                    <Text style={{ fontSize: 22 }}>#</Text>
+                  <View style={[styles.tileIcon, { backgroundColor: `${accent.hex}20` }]}>
+                    <Hash size={20} color={accent.hex} />
                   </View>
                   <Text style={[styles.tileTitle, { color: theme.text }]}>{`Join with\nCode`}</Text>
                   <Text style={[styles.tileSub, { color: theme.muted }]}>Enter a room code</Text>
@@ -616,7 +714,7 @@ export default function ChatsScreen() {
                   onPress={() => setFabMode('broadcast')}
                 >
                   <View style={[styles.tileIcon, { backgroundColor: '#E11D4820' }]}>
-                    <Text style={{ fontSize: 22 }}>📡</Text>
+                    <Radio size={20} color="#E11D48" />
                   </View>
                   <Text style={[styles.tileTitle, { color: theme.text }]}>{`Broadcast\nRoom Live`}</Text>
                   <Text style={[styles.tileSub, { color: theme.muted }]}>Stream to audience</Text>
@@ -625,7 +723,15 @@ export default function ChatsScreen() {
             </>
           ) : fabMode === 'group' ? (
             <>
-              <Text style={[styles.sheetTitle, { color: theme.text }]}>Create Group</Text>
+              <View style={styles.sheetHeaderRow}>
+                <TouchableOpacity onPress={() => setFabMode(null)} hitSlop={8}>
+                  <ChevronLeft size={22} color={theme.text} />
+                </TouchableOpacity>
+                <Text style={[styles.sheetTitle, { color: theme.text, flex: 1, marginBottom: 0 }]}>Create Group</Text>
+                <TouchableOpacity onPress={() => { setShowStartSheet(false); setFabMode(null); }} hitSlop={8}>
+                  <X size={20} color={theme.muted} />
+                </TouchableOpacity>
+              </View>
               <TextInput
                 style={[styles.sheetInput, { backgroundColor: theme.bg, color: theme.text, borderColor: theme.border }]}
                 placeholder="Group name"
@@ -647,7 +753,15 @@ export default function ChatsScreen() {
             </>
           ) : (
             <>
-              <Text style={[styles.sheetTitle, { color: theme.text }]}>Broadcast Room</Text>
+              <View style={styles.sheetHeaderRow}>
+                <TouchableOpacity onPress={() => setFabMode(null)} hitSlop={8}>
+                  <ChevronLeft size={22} color={theme.text} />
+                </TouchableOpacity>
+                <Text style={[styles.sheetTitle, { color: theme.text, flex: 1, marginBottom: 0 }]}>Broadcast Room</Text>
+                <TouchableOpacity onPress={() => { setShowStartSheet(false); setFabMode(null); }} hitSlop={8}>
+                  <X size={20} color={theme.muted} />
+                </TouchableOpacity>
+              </View>
               <TextInput
                 style={[styles.sheetInput, { backgroundColor: theme.bg, color: theme.text, borderColor: theme.border }]}
                 placeholder="Room name"
@@ -680,6 +794,80 @@ export default function ChatsScreen() {
           )}
         </View>
       </Modal>
+
+      {/* Long-press peek / quick actions */}
+      <Modal visible={peekRoom !== null} transparent animationType="slide" onRequestClose={() => setPeekRoom(null)}>
+        <TouchableOpacity style={styles.peekBackdrop} activeOpacity={1} onPress={() => setPeekRoom(null)} />
+        {peekRoom ? (
+          <View style={[styles.peekPanel, { backgroundColor: theme.card, paddingBottom: insets.bottom + 16 }]}>
+            <View style={styles.peekHeader}>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.peekTitle, { color: theme.text }]} numberOfLines={1}>
+                  {peekRoom.isDirect ? peekRoom.directParticipant?.name ?? peekRoom.name : peekRoom.name}
+                </Text>
+                <Text style={[styles.peekPreview, { color: theme.muted }]} numberOfLines={3}>
+                  {peekRoom.lastMessage?.content?.trim()
+                    ? `${peekRoom.lastMessage.senderName ? `${peekRoom.lastMessage.senderName}: ` : ''}${peekRoom.lastMessage.content}`
+                    : 'No messages yet'}
+                </Text>
+              </View>
+              <TouchableOpacity onPress={() => setPeekRoom(null)} hitSlop={8}>
+                <X color={theme.muted} size={20} />
+              </TouchableOpacity>
+            </View>
+
+            <TouchableOpacity
+              style={styles.peekAction}
+              onPress={() => {
+                const target = peekRoom;
+                setPeekRoom(null);
+                router.push(`/(room)/${target.id}` as never);
+              }}
+              activeOpacity={0.7}
+            >
+              <Text style={{ fontSize: 18 }}>↗</Text>
+              <Text style={[styles.peekActionLabel, { color: theme.text }]}>Open chat</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.peekAction}
+              onPress={() => void patchRoomPrefs(peekRoom, { isPinned: !peekRoom.isPinned })}
+              activeOpacity={0.7}
+            >
+              <Pin color={peekRoom.isPinned ? '#F59E0B' : theme.muted} size={18} />
+              <Text style={[styles.peekActionLabel, { color: peekRoom.isPinned ? '#F59E0B' : theme.text }]}>
+                {peekRoom.isPinned ? 'Unpin chat' : 'Pin chat'}
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.peekAction}
+              onPress={() => void patchRoomPrefs(peekRoom, { isMuted: !peekRoom.isMuted })}
+              activeOpacity={0.7}
+            >
+              {peekRoom.isMuted ? <Bell color={theme.muted} size={18} /> : <BellOff color={theme.muted} size={18} />}
+              <Text style={[styles.peekActionLabel, { color: theme.text }]}>
+                {peekRoom.isMuted ? 'Unmute notifications' : 'Mute notifications'}
+              </Text>
+            </TouchableOpacity>
+            {(peekRoom.unreadCount ?? 0) > 0 ? (
+              <TouchableOpacity style={styles.peekAction} onPress={() => void roomAction(peekRoom, 'mark-read')} activeOpacity={0.7}>
+                <MailOpen color={theme.muted} size={18} />
+                <Text style={[styles.peekActionLabel, { color: theme.text }]}>Mark as read</Text>
+              </TouchableOpacity>
+            ) : (
+              <TouchableOpacity style={styles.peekAction} onPress={() => void roomAction(peekRoom, 'mark-unread')} activeOpacity={0.7}>
+                <Mail color={theme.muted} size={18} />
+                <Text style={[styles.peekActionLabel, { color: theme.text }]}>Mark as unread</Text>
+              </TouchableOpacity>
+            )}
+            {peekRoom.expiresAt !== undefined && peekRoom.expiresAt !== null ? (
+              <TouchableOpacity style={styles.peekAction} onPress={() => void roomAction(peekRoom, 'extend')} activeOpacity={0.7}>
+                <Clock color={theme.muted} size={18} />
+                <Text style={[styles.peekActionLabel, { color: theme.text }]}>Extend +48 hours</Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        ) : null}
+      </Modal>
     </View>
   );
 }
@@ -711,6 +899,14 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: 3,
   },
+  menuFilterDot: {
+    position: 'absolute',
+    top: 0,
+    right: -2,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
   bellBadgeText: {
     color: '#ffffff',
     fontSize: 9,
@@ -732,6 +928,7 @@ const styles = StyleSheet.create({
     padding: 0,
   },
   filterRow: {
+    flexGrow: 0,
     flexShrink: 0,
   },
   filterContent: {
@@ -745,7 +942,6 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     paddingHorizontal: 14,
     paddingVertical: 6,
-    marginRight: 8,
     alignSelf: 'flex-start',
   },
   chipText: {
@@ -866,16 +1062,23 @@ const styles = StyleSheet.create({
   },
   fab: {
     position: 'absolute',
-    right: 20,
+    right: 16,
     width: 56,
     height: 56,
     borderRadius: 28,
     alignItems: 'center',
     justifyContent: 'center',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.4,
-    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.45,
+    shadowRadius: 10,
     elevation: 8,
+  },
+  sheetHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 8,
   },
   // Sheet styles
   sheet: {
@@ -979,5 +1182,41 @@ const styles = StyleSheet.create({
     fontSize: 9,
     color: '#E11D48',
     textAlign: 'center',
+  },
+  // Peek sheet
+  peekBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+  },
+  peekPanel: {
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    paddingHorizontal: 18,
+    paddingTop: 14,
+  },
+  peekHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+    paddingBottom: 12,
+  },
+  peekTitle: {
+    fontSize: 17,
+    fontWeight: '700',
+  },
+  peekPreview: {
+    fontSize: 13,
+    marginTop: 4,
+    lineHeight: 18,
+  },
+  peekAction: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    paddingVertical: 13,
+  },
+  peekActionLabel: {
+    fontSize: 15,
+    fontWeight: '600',
   },
 });

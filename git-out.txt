@@ -1,18 +1,20 @@
-[main 3114cd3] feat(mobile): complete app-wide theme wiring - chats, room, drawer, tip, auth layout
- 31 files changed, 6357 insertions(+), 1525 deletions(-)
- create mode 100644 components/composer/ActiveModeChips.tsx
- create mode 100644 components/composer/Composer.tsx
- create mode 100644 components/composer/ComposerTray.tsx
- create mode 100644 components/composer/EmojiPanel.tsx
- create mode 100644 components/composer/EmojiTab.tsx
- create mode 100644 components/composer/GifTab.tsx
- create mode 100644 components/composer/StickerTab.tsx
- create mode 100644 components/composer/emojiData.ts
- create mode 100644 components/composer/stickerData.ts
- create mode 100644 public/assets/aistudio/image_5f500265.png
- create mode 100644 public/assets/aistudio/image_8cd03c6f.png
- create mode 100644 public/assets/aistudio/image_d78f8e4f.png
- create mode 100644 public/assets/aistudio/image_f645f0de.png
- create mode 100644 utils/chatPreferences.ts
- create mode 100644 utils/videoTrim.ts
-Done 
+commit f50e71982ed14e149d02ef6dcf08cc6a5df0775d
+Author: Mastermind-creat <kennedywambia6@gmail.com>
+Date:   Fri Dec 11 23:33:30 2026 +0300
+
+    feat(mobile): notification inbox, offline indicator, toast system
+
+ mobile/app/(room)/[id].tsx              |  504 ++++++++-
+ mobile/app/(tabs)/friends.tsx           |    4 +-
+ mobile/app/_layout.tsx                  |   78 +-
+ mobile/components/BotControlSheet.tsx   |  332 ++++++
+ mobile/components/FunActivitySheet.tsx  |  872 +++++++++++++++
+ mobile/components/NotificationInbox.tsx |  260 +++++
+ mobile/components/OfflineIndicator.tsx  |   81 ++
+ mobile/components/Toast.tsx             |  157 +++
+ mobile/context/NotificationContext.tsx  |   79 ++
+ mobile/context/ToastContext.tsx         |   87 ++
+ mobile/orig_room.tsx                    | 1852 +++++++++++++++++++++++++++++++
+ mobile/tsc-batch1-fix.txt               |    2 +
+ 12 files changed, 4249 insertions(+), 59 deletions(-)
+SHOW_DONE 

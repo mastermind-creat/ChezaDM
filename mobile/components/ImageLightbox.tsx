@@ -9,10 +9,10 @@ import {
   Dimensions,
 } from 'react-native';
 import { Image } from 'expo-image';
+import { ResizeMode, Video } from 'expo-av';
 import {
   ChevronLeft,
   ChevronRight,
-  Play,
   Share2,
   X as XIcon,
 } from 'lucide-react-native';
@@ -132,10 +132,13 @@ export default function ImageLightbox({
         {/* Media */}
         <View style={styles.mediaArea}>
           {isVideo ? (
-            <View style={styles.videoPlaceholder}>
-              <Play color="#fff" size={56} />
-              <Text style={styles.videoNote}>Video playback — tap share to open</Text>
-            </View>
+            <Video
+              source={{ uri: active.src }}
+              style={styles.image}
+              useNativeControls
+              resizeMode={ResizeMode.CONTAIN}
+              shouldPlay
+            />
           ) : (
             <Image
               source={{ uri: active.src }}

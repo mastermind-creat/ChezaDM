@@ -5,6 +5,7 @@ export type {
   FriendRelationshipStatus,
   MomentAudience,
   Moment,
+  MomentViewer,
   CommunityUser,
   StarredMessageItem,
   ChatUserProfile,

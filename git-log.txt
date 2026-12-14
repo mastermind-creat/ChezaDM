@@ -1,10 +1,11 @@
+f50e719 feat(mobile): notification inbox, offline indicator, toast system
+dd4d8d4 feat(mobile): AvatarWithRings, expiry rings, live strip, pinned strip
+4abfac0 feat(mobile): guest login + full live tab
+76bdcbf fix(mobile): GifPicker import paths and VoiceNoteBubble AVPlaybackStatus type
+acff6bf feat(mobile): CallModal, RoomInfoModal, ChatProfileModal, PollModal, ResourceVaultModal
+12bdbb5 feat(mobile): CallModal, RoomInfoModal, ChatProfileModal, PollModal, ResourceVaultModal
+7722b8e fix: reaction type guard, filter chip layout, settings body scroll
+676c875 feat: Phase 3 - friends add-friend flow, fix stale /(room)/[id] routes
+a0e37a5 feat: Phase 3 chat enhancements - reactions, actions, edit, member sheet
 8460d8d feat: Phase 2 core chat - rooms list, chat screen, auth flow
-33fe609 docs: add theme app-wide wiring summary
-3114cd3 feat(mobile): complete app-wide theme wiring - chats, room, drawer, tip, auth layout
-51a84e3 fix(settings): address review findings
-479a13f fix(settings): address review findings
-db9d9f9 fix(settings): exact web match - theme grid, accent, backdrop, live preview
-c01f690 chore: restore mobile/app source files from chore/neon-cutover-prep
-7f1a789 feat: add scheduled messaging and social moments
-002811d feat: implement end-to-end encryption UI components
-cb9dec3 feat: add user welcome overlay and navigation logic
+LOG_DONE 

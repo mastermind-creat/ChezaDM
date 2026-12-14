@@ -1,0 +1,21 @@
+feat(mobile): CallModal, RoomInfoModal, ChatProfileModal, PollModal, ResourceVaultModal
+
+Five new components in mobile/components/:
+- CallModal: incoming call sheet + active call UI (LiveKit Phase 4 stub)
+- RoomInfoModal: room details, members list, join requests, admin controls
+- ChatProfileModal: user profile sheet with friend request flow
+- PollModal: create poll with 2-6 options via wsClient send
+- ResourceVaultModal: shared files/media/links with filter tabs
+
+Wired into mobile/app/(room)/[id].tsx:
+- CALL_INVITE WS event sets callModalData (replaces Alert)
+- Kebab menu wired to RoomInfoModal and ResourceVaultModal
+- Header tap opens RoomInfoModal (replaces placeholder sheet)
+- Sender avatar tap opens ChatProfileModal
+- BarChart3 input bar icon opens PollModal
+- POLL message type renders interactive vote bars with accent fill
+
+Wired into mobile/app/_layout.tsx AppShell:
+- Global CALL_INVITE listener shows CallModal from any screen
+
+TypeScript check: npx tsc --noEmit produced no errors

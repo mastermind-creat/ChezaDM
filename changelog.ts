@@ -18,7 +18,7 @@ export interface ChangelogEntry {
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
     id: '2026.12.13-themes-profiles-moments',
-    version: '2.6.0',
+    version: '2.5.1',
     date: 'Dec 13, 2026',
     title: 'Video Chat Themes, Video Moments & Detailed Profiles',
     summary:

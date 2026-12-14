@@ -23,6 +23,7 @@ import {
 } from 'lucide-react-native';
 import { useTheme } from '../context/ThemeContext';
 import { send } from '../services/wsClient';
+import { useWS } from '../hooks/useWS';
 
 export interface CallModalProps {
   visible: boolean;
@@ -69,6 +70,18 @@ export default function CallModal({
   const [speakerOn, setSpeakerOn] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // Close this sheet when the call ends remotely (peer hung up, declined, or
+  // the server's ring timeout fired).
+  useWS<{ callId: string }>('CALL_END', (data) => {
+    if (data.callId !== callId) return;
+    onClose();
+  });
+
+  useWS<{ callId: string; action?: string }>('CALL_RESPONSE', (data) => {
+    if (data.callId !== callId) return;
+    if (data.action === 'decline' || data.action === 'busy') onClose();
+  });
 
   // Reset phase and timer whenever visible or isIncoming changes.
   useEffect(() => {

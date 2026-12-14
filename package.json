@@ -11,6 +11,7 @@
     "build": "vite build",
     "start": "node server.ts",
     "preview": "vite preview",
+    "mobile:start": "npm --prefix mobile run start -- --clear",
     "db:smoke": "node scripts/db-app-smoke.mjs",
     "db:verify": "node scripts/db-verify-migration.mjs",
     "db:preflight": "node scripts/db-preflight.mjs",
