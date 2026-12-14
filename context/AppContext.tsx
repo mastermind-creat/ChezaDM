@@ -37,6 +37,7 @@ import { resolveAccentHex, THEMES, THEME_BACKDROP, withAlpha } from '../constant
 import { editChatImage, generateBotResponse, polishDraft } from '../services/geminiService';
 import { useNotifications } from './NotificationContext';
 import { usePushNotifications, UsePushNotificationsResult } from '../hooks/usePushNotifications';
+import { resetChangelogSessionEvaluation } from '../utils/appUpdater';
 import {
   E2EE_PREFIX,
   StoredIdentityBundle,
@@ -193,6 +194,11 @@ interface AppContextType {
   resources: RoomResource[];
   registerAccount: (input: RegisterAccountInput) => Promise<void>;
   signIn: (username: string, password: string) => Promise<void>;
+  requestPasswordResetOtp: (
+    email: string
+  ) => Promise<{ cooldownSec: number; expiresInMinutes: number; message: string }>;
+  verifyPasswordResetOtpCode: (email: string, otp: string) => Promise<void>;
+  resetPasswordWithOtp: (email: string, otp: string, newPassword: string) => Promise<void>;
   upgradeAccount: (input: UpgradeAccountInput) => Promise<void>;
   login: (name: string, avatarUrl?: string) => Promise<void>;
   logout: () => Promise<void>;
@@ -337,6 +343,7 @@ interface AppContextType {
   rotateE2eeKey: () => Promise<void>;
   getDirectRoomSafetyInfo: (roomId: string) => Promise<DirectRoomSafetyInfo | null>;
   syncDirectRoomKeys: (roomId: string) => Promise<DirectRoomSafetyInfo | null>;
+  markChangelogSeenOnServer: (changelogId: string) => void;
 }
 
 function buildAuthHeaders(token: string | null, withJson = false): Record<string, string> {
@@ -3002,11 +3009,11 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         method: 'POST',
         credentials: 'include',
         headers: buildAuthHeaders(null, true),
-        body: JSON.stringify({ username, password }),
+        body: JSON.stringify({ identifier: username, username, password }),
       });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || 'Invalid username or password');
+        throw new Error(data.error || 'Invalid username/email or password');
       }
       authTokenRef.current = data.token || null;
       currentUserRef.current = data.user;
@@ -3029,6 +3036,78 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     } finally {
       setIsConnecting(false);
     }
+  };
+
+  const requestPasswordResetOtp = async (email: string) => {
+    const res = await fetch('/api/auth/forgot-password', {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildAuthHeaders(null, true),
+      body: JSON.stringify({ email: email.trim() }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err: any = new Error(data.error || 'Could not send verification code.');
+      if (typeof data.retryAfterSec === 'number') {
+        err.retryAfterSec = data.retryAfterSec;
+      }
+      throw err;
+    }
+    return {
+      cooldownSec: typeof data.cooldownSec === 'number' ? data.cooldownSec : 45,
+      expiresInMinutes: typeof data.expiresInMinutes === 'number' ? data.expiresInMinutes : 10,
+      message:
+        data.message ||
+        'If an account with that email exists, a 6-digit verification code has been sent.',
+    };
+  };
+
+  const verifyPasswordResetOtpCode = async (email: string, otp: string) => {
+    const res = await fetch('/api/auth/forgot-password/verify', {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildAuthHeaders(null, true),
+      body: JSON.stringify({ email: email.trim(), otp: otp.trim() }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err: any = new Error(data.error || 'Verification code could not be verified.');
+      err.code = data.code;
+      throw err;
+    }
+  };
+
+  const resetPasswordWithOtp = async (email: string, otp: string, newPassword: string) => {
+    const res = await fetch('/api/auth/reset-password', {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildAuthHeaders(null, true),
+      body: JSON.stringify({
+        email: email.trim(),
+        otp: otp.trim(),
+        newPassword,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err: any = new Error(data.error || 'Could not reset password.');
+      err.code = data.code;
+      throw err;
+    }
+    authTokenRef.current = data.token || null;
+    currentUserRef.current = data.user;
+    currentUserIdRef.current = data.user.id;
+    setAuthToken(data.token || null);
+    setCurrentUser(data.user);
+    if (data.theme) setTheme(data.theme);
+    if (typeof data.chatBg === 'string') setChatBgState(data.chatBg);
+    await fetchRecentRooms(data.token || null);
+    notify({
+      kind: 'success',
+      title: 'Password updated',
+      body: `Signed in as ${data.user.name}.`,
+      skipInbox: true,
+    });
   };
 
   const upgradeAccount = async (input: UpgradeAccountInput) => {
@@ -3151,7 +3230,22 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     setCallLogs([]);
     setUnseenMissedCalls(0);
     setConnectionError(null);
+    resetChangelogSessionEvaluation();
   };
+
+  const markChangelogSeenOnServer = useCallback((changelogId: string) => {
+    const cleanId = String(changelogId || '').trim();
+    if (!cleanId || !currentUserRef.current) return;
+    if (currentUserRef.current.seenChangelogId === cleanId) return;
+    currentUserRef.current = { ...currentUserRef.current, seenChangelogId: cleanId };
+    setCurrentUser((prev) => (prev ? { ...prev, seenChangelogId: cleanId } : prev));
+    fetch('/api/users/me', {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: buildAuthHeaders(authTokenRef.current, true),
+      body: JSON.stringify({ seenChangelogId: cleanId }),
+    }).catch(() => {});
+  }, []);
 
   const updateUser = async (updates: Partial<User>) => {
     if (!currentUser) return;
@@ -5577,6 +5671,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         resources,
         registerAccount,
         signIn,
+        requestPasswordResetOtp,
+        verifyPasswordResetOtpCode,
+        resetPasswordWithOtp,
         upgradeAccount,
         login,
         logout,
@@ -5674,6 +5771,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         rotateE2eeKey,
         getDirectRoomSafetyInfo,
         syncDirectRoomKeys,
+        markChangelogSeenOnServer,
       }}
     >
       {children}

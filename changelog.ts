@@ -17,6 +17,40 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    id: '2026.12.13-themes-profiles-moments',
+    version: '2.6.0',
+    date: 'Dec 13, 2026',
+    title: 'Video Chat Themes, Video Moments & Detailed Profiles',
+    summary:
+      'Personalize conversations with looping video wallpapers, share trimmed video Moments, and manage contacts from detailed profiles.',
+    highlights: [
+      {
+        category: 'New',
+        title: '30-Second Video Chat Themes',
+        description:
+          'Pick a short looping video from Settings or Room Details with a frameless preview, clip trimmer, and circular upload progress.',
+      },
+      {
+        category: 'New',
+        title: 'Video Moments, Viewer Lists & Reposts',
+        description:
+          'Post short videos with automatic trimming, see who viewed your Moments, react or reply, and save or repost friends’ updates.',
+      },
+      {
+        category: 'New',
+        title: 'Detailed Contact Profiles',
+        description:
+          'Inspect shared media, files, links, and groups, add friends to groups, clear chat history, or block and report users in one sheet.',
+      },
+      {
+        category: 'Improved',
+        title: 'Automatic E2EE Key Sync',
+        description:
+          'Messages display seamlessly while security key sync runs cleanly from a simplified Sync verification view.',
+      },
+    ],
+  },
+  {
     id: '2026.12.07-messaging-moments',
     version: '2.5.0',
     date: 'Dec 7, 2026',
@@ -136,14 +170,14 @@ export const LATEST_CHANGELOG_ID = CHANGELOG_ENTRIES[0].id;
 
 export function getUnseenChangelogEntries(sinceReleaseId?: string | null): ChangelogEntry[] {
   if (!sinceReleaseId) {
-    return [CHANGELOG_ENTRIES[0]];
+    return [];
   }
   const idx = CHANGELOG_ENTRIES.findIndex((entry) => entry.id === sinceReleaseId);
   if (idx === -1) {
-    return CHANGELOG_ENTRIES;
+    return [CHANGELOG_ENTRIES[0]];
   }
   if (idx === 0) {
-    return [CHANGELOG_ENTRIES[0]];
+    return [];
   }
   return CHANGELOG_ENTRIES.slice(0, idx);
 }

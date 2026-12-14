@@ -5,17 +5,13 @@ import {
   AtSign,
   Bell,
   BellOff,
-  Camera,
   Clock,
   Coins,
-  Eye,
-  EyeOff,
   Hash,
   KeyRound,
   Loader2,
   Lock,
   LogOut,
-  Mail,
   MapPin,
   Menu,
   MessageCircle,
@@ -38,7 +34,6 @@ import {
   ShieldCheck,
   Star,
   Trash2,
-  UserCheck,
   UserPlus,
   Users,
   Video,
@@ -49,6 +44,7 @@ import { useApp } from '../context/AppContext';
 import { useNotifications } from '../context/NotificationContext';
 import { Room, RoomType } from '../types';
 import { THEMES } from '../constants';
+import { AuthScreen } from './AuthScreen';
 import { LoadingScreen } from './LoadingScreen';
 import { Settings } from './Settings';
 import { NotificationCenter } from './NotificationCenter';
@@ -64,15 +60,6 @@ import { formatLastSeen } from '../utils/presence';
 import { triggerHaptic } from '../utils/haptics';
 import { useAppUpdate } from '../utils/appUpdater';
 import { useBackHandler } from '../utils/backNavigation';
-
-const fileToBase64 = (file: File): Promise<string> => {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.readAsDataURL(file);
-    reader.onload = () => resolve(reader.result as string);
-    reader.onerror = (error) => reject(error);
-  });
-};
 
 const getDefaultAvatar = (seed: string) => getDefaultAvatarUrl(seed);
 
@@ -113,7 +100,6 @@ export const Home: React.FC = () => {
     broadcastRooms,
     pendingPermissionRoom,
     clearPendingPermission,
-    clearConnectionError,
     refreshRooms,
     refreshFriends,
     callLogs,
@@ -127,9 +113,6 @@ export const Home: React.FC = () => {
     toggleStarMessage,
     draftsByRoom,
     typingByRoom,
-    registerAccount,
-    signIn,
-    login,
     createRoom,
     joinRoom,
     prefetchRoom,
@@ -158,17 +141,6 @@ export const Home: React.FC = () => {
   } = useApp();
   const { unreadCount, prefs, toggleQuietHours, notify } = useNotifications();
   const { updateAvailable, isChecking, isUpdating, checkForUpdates, applyUpdate } = useAppUpdate();
-
-  const [authMode, setAuthMode] = useState<'register' | 'signin' | 'guest'>('register');
-  const [usernameInput, setUsernameInput] = useState('');
-  const [displayName, setDisplayName] = useState('');
-  const [passwordInput, setPasswordInput] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [emailInput, setEmailInput] = useState('');
-  const [phoneInput, setPhoneInput] = useState('');
-  const [locationInput, setLocationInput] = useState('');
-  const [bioInput, setBioInput] = useState('');
-  const [formError, setFormError] = useState<string | null>(null);
 
   const [joinId, setJoinId] = useState('');
   const [activeTab, setActiveTab] = useState<'main' | 'calls' | 'broadcasts' | 'join' | 'friends'>(() => {
@@ -236,11 +208,8 @@ export const Home: React.FC = () => {
   const [sendingRequestId, setSendingRequestId] = useState<string | null>(null);
   const [refreshingLive, setRefreshingLive] = useState(false);
 
-  const [avatarUrl, setAvatarUrl] = useState(() => getDefaultAvatar('guest'));
-  const [customAvatar, setCustomAvatar] = useState(false);
   const [selectedHomeProfileId, setSelectedHomeProfileId] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
-  const fileInputRef = useRef<HTMLInputElement>(null);
   useBackHandler(Boolean(selectedHomeProfileId), () => setSelectedHomeProfileId(null));
 
   useEffect(() => {
@@ -262,12 +231,6 @@ export const Home: React.FC = () => {
       markCallsSeen();
     }
   }, [activeTab, unseenMissedCalls, markCallsSeen]);
-
-  useEffect(() => {
-    if (!currentUser && !customAvatar) {
-      setAvatarUrl(getDefaultAvatar(usernameInput || displayName || 'guest'));
-    }
-  }, [usernameInput, displayName, currentUser, customAvatar]);
 
   useEffect(() => {
     if (activeTab !== 'friends' || !currentUser || currentUser.isAnonymous || friendsSubTab !== 'all') {
@@ -393,18 +356,7 @@ export const Home: React.FC = () => {
   }
 
   if (isConnecting && !currentUser) {
-    return (
-      <LoadingScreen
-        tone="dark"
-        message={
-          authMode === 'register'
-            ? 'Creating your profile...'
-            : authMode === 'signin'
-              ? 'Signing in...'
-              : 'Creating guest session...'
-        }
-      />
-    );
+    return <LoadingScreen tone="auto" message="Signing you in..." />;
   }
 
   if (isConnecting && currentUser && !currentRoom) {
@@ -412,467 +364,7 @@ export const Home: React.FC = () => {
   }
 
   if (!currentUser) {
-    const switchAuthMode = (nextMode: 'register' | 'signin' | 'guest') => {
-      setAuthMode(nextMode);
-      setFormError(null);
-      clearConnectionError();
-    };
-
-    const handleRegisterSubmit = (e: React.FormEvent) => {
-      e.preventDefault();
-      setFormError(null);
-      const cleanUsername = usernameInput.trim().replace(/^@+/, '');
-      if (!/^[a-zA-Z0-9._-]{3,24}$/.test(cleanUsername)) {
-        setFormError('Username must be 3-24 characters using letters, numbers, ., _, or -.');
-        return;
-      }
-      if (!displayName.trim()) {
-        setFormError('Display name is required.');
-        return;
-      }
-      if (passwordInput.length < 6) {
-        setFormError('Password must be at least 6 characters.');
-        return;
-      }
-      registerAccount({
-        username: cleanUsername,
-        password: passwordInput,
-        name: displayName.trim(),
-        email: emailInput.trim() || undefined,
-        phone: phoneInput.trim() || undefined,
-        location: locationInput.trim() || undefined,
-        bio: bioInput.trim() || undefined,
-        avatarUrl,
-      });
-    };
-
-    const handleSignInSubmit = (e: React.FormEvent) => {
-      e.preventDefault();
-      setFormError(null);
-      const cleanUsername = usernameInput.trim().replace(/^@+/, '');
-      if (!cleanUsername || !passwordInput) {
-        setFormError('Enter both your username and password.');
-        return;
-      }
-      signIn(cleanUsername, passwordInput);
-    };
-
-    const handleGuestSubmit = (e: React.FormEvent) => {
-      e.preventDefault();
-      setFormError(null);
-      login(displayName, avatarUrl);
-    };
-
-    const activeError = formError || connectionError;
-    return (
-      <div className="flex flex-col items-center justify-start sm:justify-center h-full w-full p-5 py-8 bg-slate-950 text-white relative overflow-y-auto">
-        <div
-          className="fixed inset-0 opacity-20 pointer-events-none"
-          style={{
-            backgroundImage:
-              'radial-gradient(circle at 25% 20%, rgba(0, 123, 255, 0.35), transparent 50%), radial-gradient(circle at 75% 80%, rgba(0, 230, 118, 0.25), transparent 50%)',
-          }}
-        />
-        <div className="z-10 flex flex-col items-center w-full max-w-md my-auto">
-          <div className="w-14 h-14 mb-4 rounded-2xl bg-[#007BFF] flex items-center justify-center shadow-lg">
-            <MessageSquare className="w-7 h-7 text-white" />
-          </div>
-
-          <h1 className="text-3xl font-extrabold mb-1 tracking-tight text-white">ChezaDM</h1>
-          <p className="text-slate-400 text-xs sm:text-sm mb-6 text-center">
-            Private and group messaging built for fast connections.
-          </p>
-
-          <div className="w-full space-y-5 animate-slide-up bg-slate-900/90 backdrop-blur-md p-5 sm:p-6 rounded-3xl border border-slate-800 shadow-2xl">
-            {authMode !== 'guest' ? (
-              <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-slate-950 border border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => switchAuthMode('register')}
-                  className={`min-h-[44px] rounded-xl text-xs font-semibold transition-all ${
-                    authMode === 'register'
-                      ? 'bg-[#007BFF] text-white shadow-sm'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  Create Profile
-                </button>
-                <button
-                  type="button"
-                  onClick={() => switchAuthMode('signin')}
-                  className={`min-h-[44px] rounded-xl text-xs font-semibold transition-all ${
-                    authMode === 'signin'
-                      ? 'bg-[#007BFF] text-white shadow-sm'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  Sign In
-                </button>
-              </div>
-            ) : (
-              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-                <span className="text-sm font-bold text-white">Quick Guest Session</span>
-                <button
-                  type="button"
-                  onClick={() => switchAuthMode('register')}
-                  className="text-xs font-semibold text-[#007BFF] hover:underline"
-                >
-                  Create Profile Instead
-                </button>
-              </div>
-            )}
-
-            {authMode === 'register' && (
-              <form onSubmit={handleRegisterSubmit} className="space-y-4">
-                <div className="flex items-center gap-4">
-                  <div className="relative shrink-0">
-                    <img
-                      src={avatarUrl}
-                      width={64}
-                      height={64}
-                      alt="Profile avatar preview"
-                      referrerPolicy="no-referrer"
-                      className="w-16 h-16 rounded-2xl bg-slate-800 border border-slate-700 object-cover"
-                    />
-                    <div className="absolute -bottom-1.5 -right-1.5 flex gap-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCustomAvatar(true);
-                          setAvatarUrl(getDefaultAvatar(String(Math.random())));
-                        }}
-                        aria-label="Randomize avatar"
-                        className="w-7 h-7 bg-slate-800 hover:bg-slate-700 text-white rounded-lg border border-slate-700 flex items-center justify-center shadow"
-                      >
-                        <RefreshCw className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => fileInputRef.current?.click()}
-                        aria-label="Upload avatar photo"
-                        className="w-7 h-7 bg-[#007BFF] hover:bg-blue-600 text-white rounded-lg flex items-center justify-center shadow"
-                      >
-                        <Camera className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold text-white">Set up your profile</p>
-                    <p className="text-xs text-slate-400">
-                      Saved permanently so you stay signed in on future visits.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label htmlFor="reg-username" className="block text-xs font-medium text-slate-400 mb-1">
-                      Username *
-                    </label>
-                    <div className="relative">
-                      <AtSign className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        id="reg-username"
-                        type="text"
-                        required
-                        autoComplete="username"
-                        placeholder="wanjiku_ke"
-                        value={usernameInput}
-                        onChange={(e) => setUsernameInput(e.target.value)}
-                        className="w-full pl-9 pr-3 py-2.5 rounded-xl text-white bg-slate-950 border border-slate-800 focus:border-[#007BFF] outline-none font-medium text-sm"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label htmlFor="reg-name" className="block text-xs font-medium text-slate-400 mb-1">
-                      Display Name *
-                    </label>
-                    <input
-                      id="reg-name"
-                      type="text"
-                      required
-                      autoComplete="name"
-                      placeholder="Wanjiku Mwangi"
-                      value={displayName}
-                      onChange={(e) => setDisplayName(e.target.value)}
-                      className="w-full px-3.5 py-2.5 rounded-xl text-white bg-slate-950 border border-slate-800 focus:border-[#007BFF] outline-none font-medium text-sm"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label htmlFor="reg-password" className="block text-xs font-medium text-slate-400 mb-1">
-                    Password *
-                  </label>
-                  <div className="relative">
-                    <input
-                      id="reg-password"
-                      type={showPassword ? 'text' : 'password'}
-                      required
-                      minLength={6}
-                      autoComplete="new-password"
-                      placeholder="At least 6 characters"
-                      value={passwordInput}
-                      onChange={(e) => setPasswordInput(e.target.value)}
-                      className="w-full pl-3.5 pr-11 py-2.5 rounded-xl text-white bg-slate-950 border border-slate-800 focus:border-[#007BFF] outline-none font-medium text-sm"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((prev) => !prev)}
-                      aria-label={showPassword ? 'Hide password' : 'Show password'}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center text-slate-400 hover:text-white"
-                    >
-                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-
-                <div>
-                  <label htmlFor="reg-email" className="block text-xs font-medium text-slate-400 mb-1">
-                    Email
-                  </label>
-                  <div className="relative">
-                    <Mail className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      id="reg-email"
-                      type="email"
-                      autoComplete="email"
-                      placeholder="you@example.com"
-                      value={emailInput}
-                      onChange={(e) => setEmailInput(e.target.value)}
-                      className="w-full pl-9 pr-3.5 py-2.5 rounded-xl text-white bg-slate-950 border border-slate-800 focus:border-[#007BFF] outline-none font-medium text-sm"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label htmlFor="reg-phone" className="block text-xs font-medium text-slate-400 mb-1">
-                      Phone
-                    </label>
-                    <div className="relative">
-                      <Phone className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        id="reg-phone"
-                        type="tel"
-                        autoComplete="tel"
-                        placeholder="+254 712 345 678"
-                        value={phoneInput}
-                        onChange={(e) => setPhoneInput(e.target.value)}
-                        className="w-full pl-9 pr-3 py-2.5 rounded-xl text-white bg-slate-950 border border-slate-800 focus:border-[#007BFF] outline-none font-medium text-sm"
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <label htmlFor="reg-location" className="block text-xs font-medium text-slate-400 mb-1">
-                      Location
-                    </label>
-                    <div className="relative">
-                      <MapPin className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        id="reg-location"
-                        type="text"
-                        placeholder="Nairobi, KE"
-                        value={locationInput}
-                        onChange={(e) => setLocationInput(e.target.value)}
-                        className="w-full pl-9 pr-3 py-2.5 rounded-xl text-white bg-slate-950 border border-slate-800 focus:border-[#007BFF] outline-none font-medium text-sm"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                <div>
-                  <label htmlFor="reg-bio" className="block text-xs font-medium text-slate-400 mb-1">
-                    Bio
-                  </label>
-                  <input
-                    id="reg-bio"
-                    type="text"
-                    maxLength={200}
-                    placeholder="Short intro about you (optional)"
-                    value={bioInput}
-                    onChange={(e) => setBioInput(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl text-white bg-slate-950 border border-slate-800 focus:border-[#007BFF] outline-none font-medium text-sm"
-                  />
-                </div>
-
-                {activeError && (
-                  <p className="text-rose-400 text-xs font-medium text-center">{activeError}</p>
-                )}
-
-                <button
-                  type="submit"
-                  className="w-full min-h-[48px] py-3.5 px-6 bg-[#007BFF] hover:bg-blue-600 text-white font-semibold text-sm rounded-2xl shadow-lg transition-all active:scale-[0.99] flex items-center justify-center gap-2"
-                >
-                  <UserCheck className="w-4 h-4" />
-                  <span>Create Profile & Sign In</span>
-                </button>
-              </form>
-            )}
-
-            {authMode === 'signin' && (
-              <form onSubmit={handleSignInSubmit} className="space-y-4">
-                <div>
-                  <label htmlFor="signin-username" className="block text-xs font-medium text-slate-400 mb-1.5">
-                    Username
-                  </label>
-                  <div className="relative">
-                    <AtSign className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      id="signin-username"
-                      type="text"
-                      required
-                      autoComplete="username"
-                      placeholder="Enter your @username"
-                      value={usernameInput}
-                      onChange={(e) => setUsernameInput(e.target.value)}
-                      className="w-full pl-10 pr-4 py-3 rounded-2xl text-white bg-slate-950 border border-slate-800 focus:border-[#007BFF] outline-none font-semibold text-sm transition-colors"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label htmlFor="signin-password" className="block text-xs font-medium text-slate-400 mb-1.5">
-                    Password
-                  </label>
-                  <div className="relative">
-                    <input
-                      id="signin-password"
-                      type={showPassword ? 'text' : 'password'}
-                      required
-                      autoComplete="current-password"
-                      placeholder="Enter your password"
-                      value={passwordInput}
-                      onChange={(e) => setPasswordInput(e.target.value)}
-                      className="w-full pl-4 pr-11 py-3 rounded-2xl text-white bg-slate-950 border border-slate-800 focus:border-[#007BFF] outline-none font-semibold text-sm transition-colors"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((prev) => !prev)}
-                      aria-label={showPassword ? 'Hide password' : 'Show password'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center text-slate-400 hover:text-white"
-                    >
-                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-
-                {activeError && (
-                  <p className="text-rose-400 text-xs font-medium text-center">{activeError}</p>
-                )}
-
-                <button
-                  type="submit"
-                  className="w-full min-h-[48px] py-3.5 px-6 bg-[#007BFF] hover:bg-blue-600 text-white font-semibold text-sm rounded-2xl shadow-lg transition-all active:scale-[0.99] flex items-center justify-center gap-2"
-                >
-                  <span>Sign In</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-
-                <p className="text-[11px] text-slate-400 text-center">
-                  Your session stays active automatically so you will not have to re-enter details.
-                </p>
-              </form>
-            )}
-
-            {authMode === 'guest' && (
-              <form onSubmit={handleGuestSubmit} className="space-y-4">
-                <div className="flex justify-center">
-                  <div className="relative">
-                    <img
-                      src={avatarUrl}
-                      width={80}
-                      height={80}
-                      alt="Profile avatar preview"
-                      referrerPolicy="no-referrer"
-                      className="w-20 h-20 rounded-2xl bg-slate-800 border border-slate-700 object-cover"
-                    />
-                    <div className="absolute -bottom-2 -right-2 flex gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCustomAvatar(true);
-                          setAvatarUrl(getDefaultAvatar(String(Math.random())));
-                        }}
-                        aria-label="Randomize avatar"
-                        className="w-8 h-8 bg-slate-800 hover:bg-slate-700 text-white rounded-xl border border-slate-700 flex items-center justify-center shadow-md transition-colors"
-                      >
-                        <RefreshCw className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => fileInputRef.current?.click()}
-                        aria-label="Upload avatar photo"
-                        className="w-8 h-8 bg-[#007BFF] hover:bg-blue-600 text-white rounded-xl flex items-center justify-center shadow-md transition-colors"
-                      >
-                        <Camera className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div>
-                  <label htmlFor="nickname-input" className="block text-xs font-medium text-slate-400 mb-1.5">
-                    Guest display nickname
-                  </label>
-                  <input
-                    id="nickname-input"
-                    type="text"
-                    placeholder="Enter a nickname"
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    className="w-full px-4 py-3 rounded-2xl text-white bg-slate-950 border border-slate-800 focus:border-[#007BFF] outline-none font-semibold text-sm transition-colors"
-                  />
-                </div>
-
-                {activeError && (
-                  <p className="text-rose-400 text-xs font-medium text-center">{activeError}</p>
-                )}
-
-                <button
-                  type="submit"
-                  className="w-full min-h-[48px] py-3.5 px-6 bg-[#007BFF] hover:bg-blue-600 text-white font-semibold text-sm rounded-2xl shadow-lg transition-all active:scale-[0.99] flex items-center justify-center gap-2"
-                >
-                  <span>Start Guest Session</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              </form>
-            )}
-
-            {authMode !== 'guest' && (
-              <div className="pt-2 border-t border-slate-800 text-center">
-                <button
-                  type="button"
-                  onClick={() => switchAuthMode('guest')}
-                  className="text-xs font-medium text-slate-400 hover:text-white transition-colors"
-                >
-                  Or continue as guest without registering
-                </button>
-              </div>
-            )}
-          </div>
-
-          <div className="mt-4 flex justify-center">
-            <PWAInstallButton variant="compact" />
-          </div>
-        </div>
-
-        <input
-          type="file"
-          ref={fileInputRef}
-          className="hidden"
-          accept="image/*"
-          onChange={async (e) => {
-            const file = e.target.files?.[0];
-            if (file) {
-              setCustomAvatar(true);
-              setAvatarUrl(await fileToBase64(file));
-            }
-          }}
-        />
-      </div>
-    );
+    return <AuthScreen />;
   }
 
   const openCreateRoomModal = (opts: { type: RoomType; broadcast: boolean }) => {
