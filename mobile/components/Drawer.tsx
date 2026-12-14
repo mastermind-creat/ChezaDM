@@ -10,6 +10,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { Image } from 'expo-image';
 import {
   Bell,
   Clock,
@@ -25,10 +26,7 @@ import {
   Users,
   X,
 } from 'lucide-react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { Room, User } from '@shared/types';
-import { useTheme } from '../context/ThemeContext';
-import AvatarWithRings from './AvatarWithRings';
 
 interface DrawerProps {
   visible: boolean;
@@ -63,8 +61,6 @@ export default function Drawer({
 }: DrawerProps) {
   const slideAnim = useRef(new Animated.Value(-DRAWER_WIDTH)).current;
   const [quietHours, setQuietHours] = useState(false);
-  const { theme, accent } = useTheme();
-  const insets = useSafeAreaInsets();
 
   useEffect(() => {
     Animated.timing(slideAnim, {
@@ -74,8 +70,6 @@ export default function Drawer({
     }).start();
   }, [visible, slideAnim]);
 
-  const unreadCount = rooms.reduce((sum, r) => sum + ((r.unreadCount ?? 0) > 0 ? 1 : 0), 0);
-  const liveCount = rooms.filter((r) => r.isBroadcast === true).length;
   const expiringCount = rooms.filter(
     (r) => r.expiresAt !== undefined && r.expiresAt < Date.now() + FORTY_EIGHT_H
   ).length;
@@ -84,15 +78,11 @@ export default function Drawer({
     iconEl,
     label,
     badge,
-    badgeColor,
-    iconBg,
     dest,
   }: {
     iconEl: React.ReactNode;
     label: string;
     badge?: number;
-    badgeColor?: string;
-    iconBg?: string;
     dest: string;
   }) {
     return (
@@ -101,10 +91,10 @@ export default function Drawer({
         onPress={() => onNavigate(dest)}
         activeOpacity={0.7}
       >
-        <View style={[styles.navIconWrap, { backgroundColor: iconBg ?? theme.bg }]}>{iconEl}</View>
-        <Text style={[styles.navLabel, { color: theme.text }]}>{label}</Text>
+        <View style={styles.navIconWrap}>{iconEl}</View>
+        <Text style={styles.navLabel}>{label}</Text>
         {badge !== undefined && badge > 0 && (
-          <View style={[styles.badgePill, { backgroundColor: badgeColor ?? accent.hex }]}>
+          <View style={styles.badgePill}>
             <Text style={styles.badgeText}>{badge > 99 ? '99+' : badge}</Text>
           </View>
         )}
@@ -123,108 +113,99 @@ export default function Drawer({
 
       {/* Sliding panel */}
       <Animated.View
-        style={[
-          styles.panel,
-          { transform: [{ translateX: slideAnim }], backgroundColor: theme.card, paddingTop: insets.top },
-        ]}
+        style={[styles.panel, { transform: [{ translateX: slideAnim }] }]}
       >
         <ScrollView
           style={styles.scrollView}
-          contentContainerStyle={[styles.scrollContent, { paddingBottom: 32 + insets.bottom }]}
+          contentContainerStyle={styles.scrollContent}
           showsVerticalScrollIndicator={false}
         >
           {/* Close button */}
           <TouchableOpacity style={styles.closeBtn} onPress={onClose} hitSlop={8}>
-            <X size={20} color={theme.text} />
+            <X size={20} color="#ffffff" />
           </TouchableOpacity>
 
           {/* User section */}
           <View style={styles.userSection}>
-            <AvatarWithRings
-              name={user.name || user.username || 'User'}
-              avatarUrl={user.avatarUrl}
-              size="lg"
-              style={{ marginBottom: 10 }}
-            />
-            <Text style={[styles.userName, { color: theme.text }]}>{user.name}</Text>
+            {user.avatarUrl ? (
+              <Image
+                source={{ uri: user.avatarUrl }}
+                style={styles.userAvatar}
+                contentFit="cover"
+              />
+            ) : (
+              <View style={[styles.userAvatar, styles.userAvatarFallback]}>
+                <Text style={styles.userAvatarInitials}>{getInitials(user.name)}</Text>
+              </View>
+            )}
+            <Text style={styles.userName}>{user.name}</Text>
             {user.username ? (
-              <Text style={[styles.userUsername, { color: theme.muted }]}>@{user.username}</Text>
+              <Text style={styles.userUsername}>@{user.username}</Text>
             ) : null}
             {user.location ? (
               <View style={styles.locationRow}>
-                <MapPin size={12} color={theme.muted} />
-                <Text style={[styles.locationText, { color: theme.muted }]}>{user.location}</Text>
+                <MapPin size={12} color="#64748B" />
+                <Text style={styles.locationText}>{user.location}</Text>
               </View>
             ) : null}
           </View>
 
           {/* Workspace section */}
-          <Text style={[styles.sectionLabel, { color: theme.muted }]}>WORKSPACE</Text>
+          <Text style={styles.sectionLabel}>WORKSPACE</Text>
 
           <NavRow
-            iconEl={<MessageCircle size={16} color={accent.hex} />}
-            iconBg={`${accent.hex}20`}
+            iconEl={<MessageCircle size={16} color="#ffffff" />}
             label="All Conversations"
             dest="chats"
           />
           <NavRow
-            iconEl={<MailOpen size={16} color="#0EA5E9" />}
-            iconBg="#0EA5E920"
+            iconEl={<MailOpen size={16} color="#ffffff" />}
             label="Unread Chats"
-            badge={unreadCount}
             dest="unread"
           />
           <NavRow
-            iconEl={<Clock size={16} color="#F59E0B" />}
-            iconBg="#F59E0B20"
+            iconEl={<Clock size={16} color="#ffffff" />}
             label="Expiring Soon"
             badge={expiringCount}
-            badgeColor="#F59E0B"
             dest="expiring"
           />
           <NavRow
-            iconEl={<Radio size={16} color="#E11D48" />}
-            iconBg="#E11D4820"
+            iconEl={<Radio size={16} color="#ffffff" />}
             label="Live Directory"
-            badge={liveCount}
-            badgeColor="#E11D48"
             dest="live"
           />
           <NavRow
-            iconEl={<Phone size={16} color="#10B981" />}
-            iconBg="#10B98120"
+            iconEl={<Phone size={16} color="#ffffff" />}
             label="Call History"
             dest="calls"
           />
           <NavRow
-            iconEl={<Users size={16} color="#6366F1" />}
-            iconBg="#6366F120"
-            label="People & Friends"
+            iconEl={<Users size={16} color="#ffffff" />}
+            label="Friends & Requests"
             badge={incomingRequestCount}
             dest="friends"
           />
           <NavRow
-            iconEl={<Bell size={16} color="#A855F7" />}
-            iconBg="#A855F720"
+            iconEl={<Bell size={16} color="#ffffff" />}
             label="Notifications Inbox"
             dest="notifications"
           />
 
           {/* Divider */}
-          <View style={[styles.divider, { backgroundColor: theme.border }]} />
+          <View style={styles.divider} />
 
           {/* Settings rows */}
           <View style={styles.settingsRow}>
             <View style={styles.settingsRowLeft}>
-              <View style={[styles.navIconWrap, { backgroundColor: theme.bg }]}>
-                <Moon size={16} color={theme.text} />
+              <View style={[styles.navIconWrap, { backgroundColor: '#1e293b' }]}>
+                <Moon size={16} color="#ffffff" />
               </View>
-              <Text style={[styles.navLabel, { color: theme.text }]}>Quiet Hours</Text>
+              <Text style={styles.navLabel}>Quiet Hours</Text>
             </View>
             <Switch
               value={quietHours}
               onValueChange={setQuietHours}
-              trackColor={{ false: theme.border, true: accent.hex }}
+              trackColor={{ false: '#1B273E', true: '#007BFF' }}
               thumbColor="#ffffff"
             />
           </View>
@@ -234,10 +215,10 @@ export default function Drawer({
             onPress={() => Alert.alert('Updates', 'You are on the latest version.')}
             activeOpacity={0.7}
           >
-            <View style={[styles.navIconWrap, { backgroundColor: theme.bg }]}>
-              <RefreshCw size={16} color={theme.text} />
+            <View style={[styles.navIconWrap, { backgroundColor: '#1e293b' }]}>
+              <RefreshCw size={16} color="#ffffff" />
             </View>
-            <Text style={[styles.navLabel, { color: theme.text }]}>Check for updates</Text>
+            <Text style={styles.navLabel}>Check for updates</Text>
           </TouchableOpacity>
 
           <TouchableOpacity
@@ -245,14 +226,14 @@ export default function Drawer({
             onPress={() => onNavigate('preferences')}
             activeOpacity={0.7}
           >
-            <View style={[styles.navIconWrap, { backgroundColor: theme.bg }]}>
-              <Settings size={16} color={theme.text} />
+            <View style={[styles.navIconWrap, { backgroundColor: '#1e293b' }]}>
+              <Settings size={16} color="#ffffff" />
             </View>
-            <Text style={[styles.navLabel, { color: theme.text }]}>Preferences</Text>
+            <Text style={styles.navLabel}>Preferences</Text>
           </TouchableOpacity>
 
           {/* Divider */}
-          <View style={[styles.divider, { backgroundColor: theme.border }]} />
+          <View style={styles.divider} />
 
           {/* Logout */}
           <TouchableOpacity
@@ -282,6 +263,7 @@ const styles = StyleSheet.create({
     left: 0,
     bottom: 0,
     width: DRAWER_WIDTH,
+    backgroundColor: '#0B111E',
     shadowColor: '#000',
     shadowOffset: { width: 4, height: 0 },
     shadowOpacity: 0.5,
@@ -321,11 +303,13 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   userName: {
+    color: '#ffffff',
     fontSize: 16,
     fontWeight: '700',
     textAlign: 'center',
   },
   userUsername: {
+    color: '#64748B',
     fontSize: 13,
     marginTop: 2,
     textAlign: 'center',
@@ -337,10 +321,12 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   locationText: {
+    color: '#64748B',
     fontSize: 12,
     marginLeft: 4,
   },
   sectionLabel: {
+    color: '#64748B',
     fontSize: 11,
     fontWeight: '600',
     letterSpacing: 1,
@@ -365,10 +351,12 @@ const styles = StyleSheet.create({
   },
   navLabel: {
     flex: 1,
+    color: '#ffffff',
     fontSize: 14,
     fontWeight: '500',
   },
   badgePill: {
+    backgroundColor: '#007BFF',
     borderRadius: 10,
     paddingHorizontal: 7,
     paddingVertical: 2,
@@ -382,6 +370,7 @@ const styles = StyleSheet.create({
   },
   divider: {
     height: 1,
+    backgroundColor: '#1B273E',
     marginVertical: 8,
     marginHorizontal: 16,
   },

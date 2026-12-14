@@ -1,0 +1,33 @@
+{
+  "id": "FEAT-003",
+  "type": "feat",
+  "description": "Add mobile auth service, AuthContext, WS client, and Windows setup doc. Depends on FEAT-002 (mobile/ scaffolding must exist). These three files are the runtime foundation Phase 2 chat screens build on.",
+  "status": "pending",
+  "steps": [
+    "Create c:\\Mastermind\\ChezaDM\\mobile\\services\\auth.ts. Imports: User from @shared/types; * as SecureStore from expo-secure-store. Constants: TOKEN_KEY='chezadm_token', USER_KEY='chezadm_user'. Helper getBase(): string = process.env.EXPO_PUBLIC_API_URL ?? ''. Exports: async login(username,password) posts to getBase()+'/api/auth/login' with Content-Type:application/json + X-Requested-With:ChezaDM headers, throws on !res.ok, stores token and user JSON via SecureStore.setItemAsync, returns {user,token}. async register(username,password,name) same pattern to /api/auth/register. async logout(token) posts to /api/auth/logout with Bearer header, then deleteItemAsync both keys (wrap in try/catch each). async getStoredToken(): Promise<string|null> = SecureStore.getItemAsync(TOKEN_KEY). async getStoredUser(): Promise<User|null> = getItemAsync(USER_KEY) then JSON.parse; return null on any error.",
+    "Create c:\\Mastermind\\ChezaDM\\mobile\\context\\AuthContext.tsx. Imports: React createContext useContext useState useEffect from react; User from @shared/types; * as authService from ../services/auth. Interface AuthContextValue: {user:User|null; token:string|null; isLoading:boolean; login:(u,p)=>Promise<void>; logout:()=>Promise<void>; register:(u,p,n)=>Promise<void>;}. AuthContext = createContext<AuthContextValue>(null as unknown as AuthContextValue). AuthProvider component: on mount calls getStoredToken+getStoredUser and sets state. login() calls authService.login and updates user+token. logout() calls authService.logout(token??'') and clears user+token. register() calls authService.register and updates state. Export useAuth() hook that throws if used outside provider.",
+    "Create c:\\Mastermind\\ChezaDM\\mobile\\services\\wsClient.ts. No external WS library — uses global WebSocket available in React Native. Module state: ws:WebSocket|null=null, _token:string|null=null, pingInterval timer|null=null, reconnectTimer timer|null=null, backoffMs:number=1000, listeners:Map<string,Set<(data:unknown)=>void>>=new Map(). getWsUrl(): derives from EXPO_PUBLIC_API_URL replacing https://->wss:// http://->ws:// then appends /ws. connect(authToken): stores token, clears any pending reconnect, creates new WebSocket, sets onopen (sends AUTH message), onmessage (parses JSON, dispatches to listeners by type, on AUTH_OK resets backoff+starts ping, on reconnect emits 'reconnected'), onclose+onerror (clear ping, schedule reconnect with exponential backoff capped at 30000ms). disconnect(): clears timers, closes ws, sets ws=null. send(msg): if ws.readyState===1 ws.send(JSON.stringify(msg)). addListener/removeListener use the listeners Map. AppState import from react-native: subscribe to 'change', on 'active' if ws===null||ws.readyState>1 call connect(_token??''). All types explicit — no any without comment.",
+    "Create c:\\Mastermind\\ChezaDM\\mobile\\SETUP_WINDOWS.md. Sections: (1) Prerequisites: JDK 17 Temurin (adoptium.net), set JAVA_HOME in System env to JDK root, Android Studio with SDK 34 + Build Tools 34.x + NDK latest side-by-side, set ANDROID_HOME and ANDROID_SDK_ROOT to SDK path (default: C:\\Users\\<You>\\AppData\\Local\\Android\\Sdk), add %ANDROID_HOME%\\platform-tools to PATH. (2) USB debugging: Settings > About phone > tap Build Number 7x, then Developer options > USB debugging, trust the PC. (3) Install deps: from repo root run npm install; from mobile/ run npm install. (4) Create .env.local: copy mobile/.env.example to mobile/.env.local, fill EXPO_PUBLIC_API_URL with Render URL and EXPO_PUBLIC_LIVEKIT_URL with LiveKit URL. (5) Run on device: cd mobile && npx expo run:android (first run ~5 min Gradle build); subsequent hot-reload: npx expo start --dev-client. (6) Troubleshooting: adb devices (should list device); Metro port conflict (npx expo start --port 8082); Gradle heap (set GRADLE_OPTS=-Xmx4g in System env or in mobile/android/gradle.properties); SDK license (run sdkmanager --licenses from Android/Sdk/cmdline-tools/latest/bin).",
+    "Run npx tsc --noEmit from c:\\Mastermind\\ChezaDM\\mobile — fix any type errors in the three new files.",
+    "Run npx tsc --noEmit from c:\\Mastermind\\ChezaDM — confirm web TypeScript still passes.",
+    "Run npm run build from c:\\Mastermind\\ChezaDM — confirm web Vite build still passes.",
+    "Write c:\\Mastermind\\ChezaDM\\.agents\\tasks\\phase1-summary.md with sections: (a) Files created/changed grouped by area; (b) Issues found and fixed during implementation; (c) How to test on device (refer to SETUP_WINDOWS.md steps 3-5); (d) What Phase 2 needs: wire login.tsx to useAuth, build chat list screen, build chat screen, build WS context hook that connects on login and dispatches messages."
+  ],
+  "acceptance_criteria": [
+    "mobile/services/auth.ts exists, imports from @shared/types and expo-secure-store, exports login/register/logout/getStoredToken/getStoredUser",
+    "mobile/context/AuthContext.tsx exists, exports AuthProvider and useAuth, state includes user/token/isLoading",
+    "mobile/services/wsClient.ts exists, exports connect/disconnect/send/addListener/removeListener, uses global WebSocket, handles AppState foreground reconnect",
+    "mobile/SETUP_WINDOWS.md exists and covers JDK 17, ANDROID_HOME, USB debugging, run commands, troubleshooting",
+    "npx tsc --noEmit from mobile/ exits 0",
+    "npx tsc --noEmit from repo root exits 0",
+    "npm run build from repo root exits 0"
+  ],
+  "verification": [
+    "npx tsc --noEmit (from c:\\Mastermind\\ChezaDM\\mobile) — exits 0",
+    "npx tsc --noEmit (from c:\\Mastermind\\ChezaDM) — exits 0",
+    "npm run build (from c:\\Mastermind\\ChezaDM) — exits 0, dist/index.html exists",
+    "c:\\Mastermind\\ChezaDM\\.agents\\tasks\\phase1-summary.md exists and is populated"
+  ],
+  "blocked_reason": null,
+  "findings": ""
+}

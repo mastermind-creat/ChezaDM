@@ -1,8 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import * as SecureStore from 'expo-secure-store';
 import type { User } from '@shared/types';
 import * as auth from '../services/auth';
-import { clearRoomCache } from '../services/roomCache';
 
 interface AuthContextValue {
   user: User | null;
@@ -11,7 +9,6 @@ interface AuthContextValue {
   login: (username: string, password: string) => Promise<void>;
   register: (username: string, password: string, name: string) => Promise<void>;
   logout: () => Promise<void>;
-  updateUserLocal: (patch: Partial<User>) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -52,23 +49,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   async function logout() {
-    clearRoomCache();
     if (token) await auth.logout(token);
     setUser(null);
     setToken(null);
   }
 
-  async function updateUserLocal(patch: Partial<User>) {
-    setUser((prev) => {
-      if (!prev) return prev;
-      const next = { ...prev, ...patch };
-      SecureStore.setItemAsync('chezadm_user', JSON.stringify(next)).catch(() => {});
-      return next;
-    });
-  }
-
   return (
-    <AuthContext.Provider value={{ user, token, isLoading, login, register, logout, updateUserLocal }}>
+    <AuthContext.Provider value={{ user, token, isLoading, login, register, logout }}>
       {children}
     </AuthContext.Provider>
   );

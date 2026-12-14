@@ -12,12 +12,10 @@ import {
   View,
 } from 'react-native';
 import { useAuth } from '../../context/AuthContext';
-import { useTheme } from '../../context/ThemeContext';
 import { router } from 'expo-router';
 
 export default function RegisterScreen() {
   const { register } = useAuth();
-  const { theme, accent } = useTheme();
 
   const [name, setName] = useState('');
   const [username, setUsername] = useState('');
@@ -67,7 +65,7 @@ export default function RegisterScreen() {
   return (
     <KeyboardAvoidingView
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-      style={[styles.flex, { backgroundColor: theme.bg }]}
+      style={styles.flex}
     >
       <ScrollView
         contentContainerStyle={styles.scroll}
@@ -75,15 +73,15 @@ export default function RegisterScreen() {
         showsVerticalScrollIndicator={false}
       >
         {/* Title */}
-        <Text style={[styles.title, { color: theme.text }]}>Create Account</Text>
-        <Text style={[styles.subtitle, { color: theme.muted }]}>Join ChezaDM — it's free</Text>
+        <Text style={styles.title}>Create Account</Text>
+        <Text style={styles.subtitle}>Join ChezaDM — it's free</Text>
 
         {/* Display name */}
         <Text style={styles.label}>Display name</Text>
         <TextInput
-          style={[styles.input, { backgroundColor: theme.card, color: theme.text, borderColor: theme.border }]}
+          style={styles.input}
           placeholder="Your name"
-          placeholderTextColor={theme.muted}
+          placeholderTextColor="#64748B"
           value={name}
           onChangeText={setName}
           autoCapitalize="words"
@@ -93,12 +91,12 @@ export default function RegisterScreen() {
 
         {/* Username */}
         <Text style={styles.label}>Username</Text>
-        <View style={[styles.inputRow, { backgroundColor: theme.card, borderColor: theme.border }]}>
-          <Text style={[styles.atSign, { color: theme.muted }]}>@</Text>
+        <View style={styles.inputRow}>
+          <Text style={styles.atSign}>@</Text>
           <TextInput
-            style={[styles.inputWithPrefix, { color: theme.text }]}
+            style={[styles.input, styles.inputWithPrefix]}
             placeholder="username"
-            placeholderTextColor={theme.muted}
+            placeholderTextColor="#64748B"
             value={username}
             onChangeText={(v) => setUsername(v.toLowerCase().replace(/[^a-z0-9._-]/g, ''))}
             autoCapitalize="none"
@@ -110,9 +108,9 @@ export default function RegisterScreen() {
         {/* Password */}
         <Text style={styles.label}>Password</Text>
         <TextInput
-          style={[styles.input, { backgroundColor: theme.card, color: theme.text, borderColor: theme.border }]}
+          style={styles.input}
           placeholder="At least 6 characters"
-          placeholderTextColor={theme.muted}
+          placeholderTextColor="#64748B"
           secureTextEntry
           value={password}
           onChangeText={setPassword}
@@ -122,9 +120,9 @@ export default function RegisterScreen() {
         {/* Confirm password */}
         <Text style={styles.label}>Confirm password</Text>
         <TextInput
-          style={[styles.input, { backgroundColor: theme.card, color: theme.text, borderColor: theme.border }]}
+          style={styles.input}
           placeholder="Repeat password"
-          placeholderTextColor={theme.muted}
+          placeholderTextColor="#64748B"
           secureTextEntry
           value={confirmPassword}
           onChangeText={setConfirmPassword}
@@ -134,7 +132,7 @@ export default function RegisterScreen() {
 
         {/* Register button */}
         <TouchableOpacity
-          style={[styles.btn, { backgroundColor: accent.hex }, loading && styles.btnDisabled]}
+          style={[styles.btn, loading && styles.btnDisabled]}
           onPress={handleRegister}
           disabled={loading}
           activeOpacity={0.85}
@@ -148,9 +146,9 @@ export default function RegisterScreen() {
 
         {/* Switch to login */}
         <View style={styles.switchRow}>
-          <Text style={[styles.switchText, { color: theme.muted }]}>Already have an account? </Text>
+          <Text style={styles.switchText}>Already have an account? </Text>
           <TouchableOpacity onPress={() => router.replace('/(auth)/login')}>
-            <Text style={[styles.switchLink, { color: accent.hex }]}>Sign In</Text>
+            <Text style={styles.switchLink}>Sign In</Text>
           </TouchableOpacity>
         </View>
       </ScrollView>
@@ -161,6 +159,7 @@ export default function RegisterScreen() {
 const styles = StyleSheet.create({
   flex: {
     flex: 1,
+    backgroundColor: '#0a0f1e',
   },
   scroll: {
     flexGrow: 1,
@@ -169,11 +168,13 @@ const styles = StyleSheet.create({
     paddingVertical: 48,
   },
   title: {
+    color: '#ffffff',
     fontSize: 30,
     fontWeight: '700',
     marginBottom: 6,
   },
   subtitle: {
+    color: '#64748B',
     fontSize: 15,
     marginBottom: 32,
   },
@@ -185,22 +186,28 @@ const styles = StyleSheet.create({
     marginLeft: 2,
   },
   input: {
+    backgroundColor: '#131C2E',
+    color: '#ffffff',
     borderRadius: 10,
     paddingHorizontal: 16,
     paddingVertical: 14,
     fontSize: 15,
     marginBottom: 18,
     borderWidth: 1,
+    borderColor: '#1B273E',
   },
   inputRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    backgroundColor: '#131C2E',
     borderRadius: 10,
     borderWidth: 1,
+    borderColor: '#1B273E',
     marginBottom: 18,
     paddingLeft: 14,
   },
   atSign: {
+    color: '#64748B',
     fontSize: 16,
     marginRight: 2,
   },
@@ -210,10 +217,9 @@ const styles = StyleSheet.create({
     borderWidth: 0,
     backgroundColor: 'transparent',
     paddingLeft: 2,
-    paddingVertical: 14,
-    fontSize: 15,
   },
   btn: {
+    backgroundColor: '#007BFF',
     borderRadius: 10,
     paddingVertical: 15,
     alignItems: 'center',
@@ -234,9 +240,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   switchText: {
+    color: '#64748B',
     fontSize: 14,
   },
   switchLink: {
+    color: '#007BFF',
     fontSize: 14,
     fontWeight: '600',
   },

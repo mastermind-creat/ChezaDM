@@ -1,0 +1,2 @@
+warning: in the working copy of 'shared/types.ts', LF will be replaced by CRLF the next time Git touches it
+ADD_OK  

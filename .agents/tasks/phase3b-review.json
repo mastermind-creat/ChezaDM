@@ -1,0 +1,24 @@
+{
+  "verdict": "CHANGES_REQUESTED",
+  "findings": [
+    {
+      "id": "F1",
+      "requirement": 9,
+      "file": "mobile/services/wsClient.ts, mobile/hooks/useRooms.ts",
+      "summary": "Both files are on the banned list and have unstaged modifications present in the working tree as part of this submission.",
+      "evidence": "`git diff --name-only HEAD` lists both files. wsClient.ts adds a URL-guard block (lines 53-70 working tree); useRooms.ts changes the JSON response parser (lines 26-32 working tree). Neither change is committed but both are present in the deliverable tree.",
+      "consequence": "Req 9 is violated. The task explicitly prohibits modifying mobile/services/wsClient.ts and mobile/hooks/useRooms.ts.",
+      "correction": "Revert both files to HEAD (`git checkout HEAD -- mobile/services/wsClient.ts mobile/hooks/useRooms.ts`). If either fix is needed it must be scoped to a separate approved task."
+    },
+    {
+      "id": "F2",
+      "requirement": 11,
+      "file": "mobile/app/settings/index.tsx, mobile/app/settings/_layout.tsx",
+      "summary": "The recorded TSC run predates the settings files; no TypeScript verification covers the new code.",
+      "evidence": "mobile/tsc_output.txt (EXIT:0) is timestamped 2026-12-06 4:24 PM. settings/index.tsx was written at 4:44 PM and _layout.tsx at 4:43 PM. Both files are untracked and were never included in any recorded TSC invocation. The Phase-2 commit message TSC record (3b9be81) pre-dates Phase 3b entirely.",
+      "consequence": "Req 11 requires exit-0 TypeScript verification per the commit message record. That verification is absent for the settings screen.",
+      "correction": "Run `npx tsc --noEmit` from mobile/ after adding the settings files, record exit code and stderr in a commit message, and commit all new/modified files so the TSC evidence covers the exact tree under review."
+    }
+  ],
+  "reviewDoc": "c:\\Mastermind\\ChezaDM\\.agents\\tasks\\phase3b-review.md"
+}

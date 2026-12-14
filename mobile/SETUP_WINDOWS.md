@@ -74,14 +74,12 @@ The app will install and launch on your connected device.
 
 ## 6. Subsequent runs (fast refresh)
 
-Start Expo from the `mobile` project, not the repository root. The root project uses Expo SDK 58, while this native app uses SDK 53; serving a bundle from the wrong project can cause `NativeModule` startup errors.
-
 ```powershell
 cd mobile
 npx expo start --dev-client
 ```
 
-Scan the QR code with the Expo Dev Client app, or press `a` to launch on the connected Android device. From the repository root, you can instead run `npm run mobile:start` to start the correct project and clear Metro's cache.
+Scan the QR code with the Expo Dev Client app, or press `a` to launch on the connected Android device.
 
 ## Troubleshooting
 

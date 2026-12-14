@@ -1,0 +1,23 @@
+warning: in the working copy of 'mobile/.gitignore', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'mobile/app.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'mobile/app/(tabs)/calls.tsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'mobile/app/(tabs)/chats.tsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'mobile/app/(tabs)/friends.tsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'mobile/app/(tabs)/join.tsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'mobile/app/_layout.tsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'mobile/expo-env.d.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'mobile/hooks/useRooms.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'mobile/package.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'mobile/services/wsClient.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'mobile/tsconfig.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'mobile/app/settings/_layout.tsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'mobile/app/settings/index.tsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'mobile/components/Drawer.tsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'mobile/components/TipModal.tsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'mobile/context/ThemeContext.tsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'mobile/nativewind-env.d.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'mobile/package-lock.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'mobile/plugins/withAndroidNdkAndSdk.js', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'mobile/run_tsc.bat', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'mobile/utils/smartPreview.ts', LF will be replaced by CRLF the next time Git touches it
+ADD_OK  

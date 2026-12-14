@@ -3,11 +3,6 @@ import type { Room } from '@shared/types';
 import { getApiBase } from '@shared/services/apiClient';
 import { useAuth } from '../context/AuthContext';
 import { useWS } from './useWS';
-import {
-  getCachedRoomsList,
-  prefetchRoom,
-  setCachedRoomsList,
-} from '../services/roomCache';
 
 type WsRoomEvent = { type: string };
 
@@ -18,7 +13,7 @@ export function useRooms(): {
   refresh: () => void;
 } {
   const { token } = useAuth();
-  const [rooms, setRooms] = useState<Room[]>(() => getCachedRoomsList());
+  const [rooms, setRooms] = useState<Room[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -34,14 +29,7 @@ export function useRooms(): {
       const data = (await res.json()) as { rooms: Room[] } | Room[];
       // Server returns { rooms: [...] } — handle both shapes defensively
       const list = Array.isArray(data) ? data : (data as { rooms: Room[] }).rooms ?? [];
-      setCachedRoomsList(list);
       setRooms(list);
-
-      // Quietly prefetch the top 5 most recent rooms so tapping any chat opens instantaneously
-      const topRooms = list.slice(0, 5);
-      for (const r of topRooms) {
-        void prefetchRoom(r.id, token);
-      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load rooms');
     } finally {

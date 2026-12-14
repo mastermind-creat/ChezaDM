@@ -14,16 +14,8 @@ export function formatLastSeen(lastSeen?: number, now = Date.now()): string {
 
   const date = new Date(lastSeen);
   const nowDate = new Date(now);
-  const startOfToday = new Date(
-    nowDate.getFullYear(),
-    nowDate.getMonth(),
-    nowDate.getDate(),
-  ).getTime();
-  const startOfDate = new Date(
-    date.getFullYear(),
-    date.getMonth(),
-    date.getDate(),
-  ).getTime();
+  const startOfToday = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
+  const startOfDate = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
   const diffDays = Math.round((startOfToday - startOfDate) / 86_400_000);
   const timeStr = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 

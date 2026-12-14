@@ -1,0 +1,20 @@
+[chore/neon-cutover-prep 30943e6] feat(mobile): phase 3 full UI - chat room, settings, drawer, tip modal, theme context
+ 29 files changed, 13579 insertions(+), 160 deletions(-)
+ create mode 100644 mobile/app/settings/_layout.tsx
+ create mode 100644 mobile/app/settings/index.tsx
+ create mode 100644 mobile/assets/adaptive-icon.png
+ create mode 100644 mobile/assets/icon.png
+ create mode 100644 mobile/assets/splash-icon.png
+ create mode 100644 mobile/components/Drawer.tsx
+ create mode 100644 mobile/components/TipModal.tsx
+ create mode 100644 mobile/context/ThemeContext.tsx
+ create mode 100644 mobile/nativewind-env.d.ts
+ create mode 100644 mobile/node_check.txt
+ create mode 100644 mobile/package-lock.json
+ create mode 100644 mobile/plugins/withAndroidNdkAndSdk.js
+ create mode 100644 mobile/run_tsc.bat
+ create mode 100644 mobile/tsc2.txt
+ create mode 100644 mobile/tsc_output.txt
+ create mode 100644 mobile/utils/smartPreview.ts
+COMMIT_OK 
+30943e6 feat(mobile): phase 3 full UI - chat room, settings, drawer, tip modal, theme context

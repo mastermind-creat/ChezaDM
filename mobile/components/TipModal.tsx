@@ -13,7 +13,6 @@ import {
 import { Image } from 'expo-image';
 import { Coins, X } from 'lucide-react-native';
 import { getApiBase } from '@shared/services/apiClient';
-import { useTheme } from '../context/ThemeContext';
 
 export interface TipTarget {
   id: string;
@@ -45,7 +44,6 @@ export default function TipModal({ visible, target, token, onClose }: TipModalPr
   const [note, setNote] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const { theme, accent } = useTheme();
 
   // Reset state when sheet opens
   React.useEffect(() => {
@@ -134,9 +132,9 @@ export default function TipModal({ visible, target, token, onClose }: TipModalPr
       />
 
       {/* Sheet */}
-      <View style={[styles.sheet, { backgroundColor: theme.card, borderColor: theme.border }]}>
+      <View style={styles.sheet}>
         {/* Drag handle */}
-        <View style={[styles.handle, { backgroundColor: theme.border }]} />
+        <View style={styles.handle} />
 
         {/* Header row */}
         <View style={styles.headerRow}>
@@ -153,14 +151,14 @@ export default function TipModal({ visible, target, token, onClose }: TipModalPr
               </View>
             )}
             <View>
-              <Text style={[styles.headerTitle, { color: theme.text }]}>Tip {target.name}</Text>
-              <Text style={[styles.headerSub, { color: theme.muted }]}>
+              <Text style={styles.headerTitle}>Tip {target.name}</Text>
+              <Text style={styles.headerSub}>
                 {target.username ? `@${target.username} · ` : ''}Powered by Paystack (KES)
               </Text>
             </View>
           </View>
           <TouchableOpacity onPress={onClose} hitSlop={8} style={styles.closeBtn}>
-            <X size={18} color={theme.muted} />
+            <X size={18} color="#64748B" />
           </TouchableOpacity>
         </View>
 
@@ -171,16 +169,11 @@ export default function TipModal({ visible, target, token, onClose }: TipModalPr
             return (
               <TouchableOpacity
                 key={p}
-                style={[
-                  styles.presetBtn,
-                  selected
-                    ? { backgroundColor: accent.hex, borderColor: accent.hex }
-                    : { backgroundColor: theme.card, borderColor: theme.border },
-                ]}
+                style={[styles.presetBtn, selected && styles.presetBtnActive]}
                 onPress={() => setAmount(String(p))}
                 activeOpacity={0.75}
               >
-                <Text style={[styles.presetText, { color: selected ? '#ffffff' : theme.muted }]}>
+                <Text style={[styles.presetText, selected && styles.presetTextActive]}>
                   KES {p}
                 </Text>
               </TouchableOpacity>
@@ -189,31 +182,25 @@ export default function TipModal({ visible, target, token, onClose }: TipModalPr
         </View>
 
         {/* Custom amount input */}
-        <Text style={[styles.label, { color: theme.muted }]}>Amount (KES)</Text>
+        <Text style={styles.label}>Amount (KES)</Text>
         <TextInput
-          style={[
-            styles.amountInput,
-            { backgroundColor: theme.card, borderColor: theme.border, color: theme.text },
-          ]}
+          style={styles.amountInput}
           value={amount}
           onChangeText={(v) => setAmount(v.replace(/[^0-9]/g, ''))}
           keyboardType="number-pad"
           placeholder="100"
-          placeholderTextColor={theme.muted}
+          placeholderTextColor="#64748B"
           maxLength={7}
         />
 
         {/* Note input */}
-        <Text style={[styles.label, { color: theme.muted }]}>Note (optional)</Text>
+        <Text style={styles.label}>Note (optional)</Text>
         <TextInput
-          style={[
-            styles.noteInput,
-            { backgroundColor: theme.card, borderColor: theme.border, color: theme.text },
-          ]}
+          style={styles.noteInput}
           value={note}
           onChangeText={setNote}
           placeholder="Coffee, data bundles, or appreciation…"
-          placeholderTextColor={theme.muted}
+          placeholderTextColor="#64748B"
           maxLength={120}
         />
 
@@ -222,7 +209,7 @@ export default function TipModal({ visible, target, token, onClose }: TipModalPr
 
         {/* Send button */}
         <TouchableOpacity
-          style={[styles.sendBtn, { backgroundColor: accent.hex }, (!amountValid || loading) && styles.sendBtnDisabled]}
+          style={[styles.sendBtn, (!amountValid || loading) && styles.sendBtnDisabled]}
           onPress={handleSend}
           disabled={!amountValid || loading}
           activeOpacity={0.85}
@@ -249,16 +236,19 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(0,0,0,0.6)',
   },
   sheet: {
+    backgroundColor: '#0B111E',
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
     paddingHorizontal: 20,
     paddingBottom: 36,
     borderTopWidth: 1,
+    borderColor: '#1B273E',
   },
   handle: {
     width: 36,
     height: 4,
     borderRadius: 2,
+    backgroundColor: '#1B273E',
     alignSelf: 'center',
     marginTop: 10,
     marginBottom: 16,
@@ -291,10 +281,12 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   headerTitle: {
+    color: '#ffffff',
     fontSize: 16,
     fontWeight: '700',
   },
   headerSub: {
+    color: '#64748B',
     fontSize: 12,
     marginTop: 1,
   },
@@ -310,21 +302,35 @@ const styles = StyleSheet.create({
     flex: 1,
     paddingVertical: 11,
     borderRadius: 12,
+    backgroundColor: '#131C2E',
     borderWidth: 1,
+    borderColor: '#1B273E',
     alignItems: 'center',
   },
+  presetBtnActive: {
+    backgroundColor: '#007BFF',
+    borderColor: '#007BFF',
+  },
   presetText: {
+    color: '#64748B',
     fontSize: 13,
     fontWeight: '700',
   },
+  presetTextActive: {
+    color: '#ffffff',
+  },
   label: {
+    color: '#64748B',
     fontSize: 12,
     fontWeight: '500',
     marginBottom: 6,
   },
   amountInput: {
+    backgroundColor: '#131C2E',
     borderWidth: 1,
+    borderColor: '#1B273E',
     borderRadius: 12,
+    color: '#ffffff',
     fontSize: 20,
     fontWeight: '700',
     paddingHorizontal: 14,
@@ -332,8 +338,11 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   noteInput: {
+    backgroundColor: '#131C2E',
     borderWidth: 1,
+    borderColor: '#1B273E',
     borderRadius: 12,
+    color: '#ffffff',
     fontSize: 14,
     paddingHorizontal: 14,
     paddingVertical: 12,
@@ -345,6 +354,7 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   sendBtn: {
+    backgroundColor: '#007BFF',
     borderRadius: 14,
     paddingVertical: 15,
     flexDirection: 'row',

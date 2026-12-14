@@ -1,4 +1,6 @@
-Set-Location "C:\Mastermind\ChezaDM\mobile"
-"Running TSC..." | Out-File -FilePath "C:\Mastermind\ChezaDM\tsc-out.txt" -Encoding utf8 -Force
-& npx.cmd tsc --noEmit 2>&1 | Out-File -FilePath "C:\Mastermind\ChezaDM\tsc-out.txt" -Encoding utf8 -Append
-"TSC DONE" | Out-File -FilePath "C:\Mastermind\ChezaDM\tsc-out.txt" -Encoding utf8 -Append
+Set-Location "c:\Mastermind\ChezaDM\mobile"
+$output = & node_modules\.bin\tsc.cmd --noEmit 2>&1
+$exitCode = $LASTEXITCODE
+$output | Out-File -FilePath "c:\Mastermind\ChezaDM\tsc-output.txt" -Encoding utf8
+"EXIT_CODE=$exitCode" | Out-File -FilePath "c:\Mastermind\ChezaDM\tsc-exitcode.txt" -Encoding utf8
+Write-Host "Done. Exit code: $exitCode"

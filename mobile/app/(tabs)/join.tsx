@@ -13,19 +13,16 @@ import {
   View,
 } from 'react-native';
 import { useRouter } from 'expo-router';
-import { ChevronLeft } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { generateShortID } from '@shared/utils/id';
 import { getApiBase } from '@shared/services/apiClient';
 import { RoomType } from '@shared/types';
 import { useAuth } from '../../context/AuthContext';
-import { useTheme } from '../../context/ThemeContext';
 
 export default function JoinScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { token } = useAuth();
-  const { theme, accent } = useTheme();
 
   // Join section
   const [joinCode, setJoinCode] = useState('');
@@ -114,43 +111,27 @@ export default function JoinScreen() {
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
     >
       <ScrollView
-        style={[styles.container, { backgroundColor: theme.bg }]}
+        style={styles.container}
         contentContainerStyle={[
           styles.content,
-          { paddingTop: insets.top + 8, paddingBottom: insets.bottom + 32 },
+          { paddingTop: insets.top + 16, paddingBottom: insets.bottom + 32 },
         ]}
         keyboardShouldPersistTaps="handled"
       >
-        <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 14, gap: 6 }}>
-          <TouchableOpacity
-            onPress={() => router.back()}
-            hitSlop={8}
-            style={{ padding: 6, marginLeft: -6 }}
-          >
-            <ChevronLeft color={theme.text} size={24} />
-          </TouchableOpacity>
-          <Text style={{ fontSize: 18, fontWeight: '700', color: theme.text }}>
-            Join or Create Room
-          </Text>
-        </View>
-
         {/* Section 1 — Join by code */}
-        <Text style={[styles.sectionTitle, { color: theme.text }]}>Join a room</Text>
+        <Text style={styles.sectionTitle}>Join a room</Text>
         <TextInput
-          style={[
-            styles.codeInput,
-            { color: theme.text, backgroundColor: theme.card, borderColor: theme.border },
-          ]}
+          style={styles.codeInput}
           value={joinCode}
           onChangeText={(t) => setJoinCode(t.toUpperCase())}
           autoCapitalize="characters"
           maxLength={6}
           placeholder="ABCDEF"
-          placeholderTextColor={theme.border}
+          placeholderTextColor="#1B273E"
           keyboardType="default"
         />
         <TouchableOpacity
-          style={[styles.primaryBtn, { backgroundColor: accent.hex }, joinLoading && styles.primaryBtnDisabled]}
+          style={[styles.primaryBtn, joinLoading && styles.primaryBtnDisabled]}
           onPress={handleJoin}
           disabled={joinLoading}
           activeOpacity={0.85}
@@ -163,19 +144,16 @@ export default function JoinScreen() {
         </TouchableOpacity>
 
         {/* Divider */}
-        <View style={[styles.divider, { backgroundColor: theme.border }]} />
+        <View style={styles.divider} />
 
         {/* Section 2 — Create a room */}
-        <Text style={[styles.sectionTitle, { color: theme.text }]}>Create a room</Text>
+        <Text style={styles.sectionTitle}>Create a room</Text>
         <TextInput
-          style={[
-            styles.textInput,
-            { color: theme.text, backgroundColor: theme.card, borderColor: theme.border },
-          ]}
+          style={styles.textInput}
           value={roomName}
           onChangeText={setRoomName}
           placeholder="Room name…"
-          placeholderTextColor={theme.muted}
+          placeholderTextColor="#64748B"
         />
 
         {/* Type toggle */}
@@ -183,8 +161,7 @@ export default function JoinScreen() {
           <TouchableOpacity
             style={[
               styles.typeBtn,
-              { backgroundColor: theme.card, borderColor: theme.border },
-              roomType === RoomType.PRIVATE && { backgroundColor: accent.hex, borderColor: accent.hex },
+              roomType === RoomType.PRIVATE && styles.typeBtnActive,
             ]}
             onPress={() => setRoomType(RoomType.PRIVATE)}
             activeOpacity={0.8}
@@ -192,7 +169,6 @@ export default function JoinScreen() {
             <Text
               style={[
                 styles.typeBtnText,
-                { color: theme.muted },
                 roomType === RoomType.PRIVATE && styles.typeBtnTextActive,
               ]}
             >
@@ -202,8 +178,7 @@ export default function JoinScreen() {
           <TouchableOpacity
             style={[
               styles.typeBtn,
-              { backgroundColor: theme.card, borderColor: theme.border },
-              roomType === RoomType.GROUP && { backgroundColor: accent.hex, borderColor: accent.hex },
+              roomType === RoomType.GROUP && styles.typeBtnActive,
             ]}
             onPress={() => setRoomType(RoomType.GROUP)}
             activeOpacity={0.8}
@@ -211,7 +186,6 @@ export default function JoinScreen() {
             <Text
               style={[
                 styles.typeBtnText,
-                { color: theme.muted },
                 roomType === RoomType.GROUP && styles.typeBtnTextActive,
               ]}
             >
@@ -222,17 +196,17 @@ export default function JoinScreen() {
 
         {/* Requires approval toggle */}
         <View style={styles.approvalRow}>
-          <Text style={[styles.approvalLabel, { color: theme.text }]}>Requires approval</Text>
+          <Text style={styles.approvalLabel}>Requires approval</Text>
           <Switch
             value={requiresApproval}
             onValueChange={setRequiresApproval}
-            trackColor={{ false: theme.border, true: accent.hex }}
+            trackColor={{ false: '#1B273E', true: '#007BFF' }}
             thumbColor="#ffffff"
           />
         </View>
 
         <TouchableOpacity
-          style={[styles.primaryBtn, { backgroundColor: accent.hex }, createLoading && styles.primaryBtnDisabled]}
+          style={[styles.primaryBtn, createLoading && styles.primaryBtnDisabled]}
           onPress={handleCreate}
           disabled={createLoading}
           activeOpacity={0.85}
@@ -251,11 +225,13 @@ export default function JoinScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
+    backgroundColor: '#0a0f1e',
   },
   content: {
     paddingHorizontal: 20,
   },
   sectionTitle: {
+    color: '#ffffff',
     fontSize: 18,
     fontWeight: '700',
     marginBottom: 16,
@@ -265,19 +241,26 @@ const styles = StyleSheet.create({
     fontSize: 32,
     textAlign: 'center',
     letterSpacing: 8,
+    color: '#ffffff',
+    backgroundColor: '#131C2E',
     borderRadius: 12,
     padding: 16,
     borderWidth: 1,
+    borderColor: '#1B273E',
     marginBottom: 16,
   },
   textInput: {
+    color: '#ffffff',
+    backgroundColor: '#131C2E',
     borderRadius: 12,
     padding: 14,
     fontSize: 15,
     marginBottom: 14,
     borderWidth: 1,
+    borderColor: '#1B273E',
   },
   primaryBtn: {
+    backgroundColor: '#007BFF',
     borderRadius: 12,
     paddingVertical: 14,
     alignItems: 'center',
@@ -292,6 +275,7 @@ const styles = StyleSheet.create({
   },
   divider: {
     height: 1,
+    backgroundColor: '#1B273E',
     marginVertical: 24,
   },
   typeToggleRow: {
@@ -301,12 +285,19 @@ const styles = StyleSheet.create({
   },
   typeBtn: {
     flex: 1,
+    backgroundColor: '#131C2E',
     borderRadius: 12,
     paddingVertical: 12,
     alignItems: 'center',
     borderWidth: 1,
+    borderColor: '#1B273E',
+  },
+  typeBtnActive: {
+    backgroundColor: '#007BFF',
+    borderColor: '#007BFF',
   },
   typeBtnText: {
+    color: '#64748B',
     fontSize: 14,
     fontWeight: '600',
   },
@@ -321,6 +312,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
   },
   approvalLabel: {
+    color: '#ffffff',
     fontSize: 15,
   },
 });

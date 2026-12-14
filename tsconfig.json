@@ -15,6 +15,7 @@
       "vite/client",
       "vite-plugin-pwa/client"
     ],
+    "baseUrl": ".",
     "moduleResolution": "bundler",
     "isolatedModules": true,
     "moduleDetection": "force",
@@ -23,9 +24,13 @@
     "paths": {
       "@/*": [
         "./*"
+      ],
+      "@shared/*": [
+        "shared/*"
       ]
     },
     "allowImportingTsExtensions": true,
     "noEmit": true
-  }
+  },
+  "exclude": ["mobile/**", "node_modules"]
 }

@@ -1,8 +1,20 @@
-/**
- * Returns a DiceBear PNG avatar URL for a given seed string.
- * Uses the "initials" style which renders well and doesn't require SVG support.
- */
-export function getAvatarPngUrl(seed: string): string {
-  const encoded = encodeURIComponent(seed);
-  return `https://api.dicebear.com/7.x/initials/png?seed=${encoded}&size=128&backgroundColor=007BFF,10B981,F97316,E11D48,8B5CF6`;
+export function getDefaultAvatarUrl(seed?: string): string {
+  const cleanSeed = seed?.trim() || 'guest';
+  return `/api/avatars/dicebear/${encodeURIComponent(cleanSeed)}.svg`;
+}
+
+export function resolveAvatarUrl(avatarUrl?: string | null, seed?: string): string {
+  const trimmed = typeof avatarUrl === 'string' ? avatarUrl.trim() : '';
+  if (trimmed) return trimmed;
+  return getDefaultAvatarUrl(seed);
+}
+
+export function getAvatarPngUrl(seed?: string): string {
+  const cleanSeed = seed?.trim() || 'guest';
+  return `https://api.dicebear.com/9.x/avataaars/png?seed=${encodeURIComponent(cleanSeed)}`;
+}
+
+export function getDefaultAvatarUrlWithBase(seed: string | undefined, apiBase: string): string {
+  const cleanSeed = seed?.trim() || 'guest';
+  return `${apiBase}/api/avatars/dicebear/${encodeURIComponent(cleanSeed)}.svg`;
 }

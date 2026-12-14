@@ -5,8 +5,6 @@ type Listener = (data: WsMessage) => void;
 
 let ws: WebSocket | null = null;
 let _token: string | null = null;
-let isAuthenticated = false;
-let pendingQueue: WsMessage[] = [];
 let pingInterval: ReturnType<typeof setInterval> | null = null;
 let reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
 let backoffMs = 1000;
@@ -46,31 +44,13 @@ export function removeListener(type: string, cb: Listener): void {
 }
 
 export function send(msg: object): void {
-  const payload = msg as WsMessage;
-  if (ws?.readyState === WebSocket.OPEN && isAuthenticated) {
-    try {
-      ws.send(JSON.stringify(payload));
-      return;
-    } catch {
-      // fall through to queue
-    }
+  if (ws?.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(msg));
   }
-  // Never queue transient typing/pings, and keep only the latest JOIN_ROOM
-  if (payload.type === 'PING' || payload.type === 'TYPING_INDICATOR') return;
-  if (payload.type === 'JOIN_ROOM') {
-    pendingQueue = pendingQueue.filter((item) => item.type !== 'JOIN_ROOM' && item.type !== 'LEAVE_ROOM');
-  }
-  pendingQueue.push(payload);
-  if (pendingQueue.length > 25) pendingQueue = pendingQueue.slice(-25);
-}
-
-export function isConnected(): boolean {
-  return ws !== null && ws.readyState === WebSocket.OPEN && isAuthenticated;
 }
 
 export function connect(authToken: string): void {
   _token = authToken;
-  isAuthenticated = false;
   clearReconnect();
 
   const wsUrl = getWsUrl();
@@ -84,20 +64,13 @@ export function connect(authToken: string): void {
     ws.close();
   }
 
-  const socket = new WebSocket(wsUrl);
-  ws = socket;
+  ws = new WebSocket(wsUrl);
 
-  socket.onopen = () => {
-    if (ws !== socket || socket.readyState !== WebSocket.OPEN || !_token) return;
-    try {
-      socket.send(JSON.stringify({ type: 'AUTH', token: _token }));
-    } catch {
-      // ignore if socket transitioned out of OPEN mid-callback
-    }
+  ws.onopen = () => {
+    ws!.send(JSON.stringify({ type: 'AUTH', token: _token }));
   };
 
-  socket.onmessage = (event: MessageEvent<string>) => {
-    if (ws !== socket) return;
+  ws.onmessage = (event: MessageEvent<string>) => {
     let msg: WsMessage;
     try {
       msg = JSON.parse(event.data) as WsMessage;
@@ -106,43 +79,19 @@ export function connect(authToken: string): void {
     }
 
     if (msg.type === 'AUTH_OK') {
-      isAuthenticated = true;
       backoffMs = 1000; // reset backoff on successful auth
       clearPing();
-      pingInterval = setInterval(() => {
-        if (ws?.readyState === WebSocket.OPEN && isAuthenticated) {
-          try {
-            ws.send(JSON.stringify({ type: 'PING' }));
-          } catch {
-            // ignore
-          }
-        }
-      }, 25_000);
-
-      // Flush any messages (e.g. JOIN_ROOM) queued before AUTH_OK completed
-      if (pendingQueue.length > 0 && ws.readyState === WebSocket.OPEN) {
-        const queued = pendingQueue;
-        pendingQueue = [];
-        for (const item of queued) {
-          try {
-            ws.send(JSON.stringify(item));
-          } catch {
-            // ignore
-          }
-        }
-      }
+      pingInterval = setInterval(() => send({ type: 'PING' }), 25_000);
     }
 
     emit(msg.type, msg);
   };
 
-  socket.onerror = () => {
+  ws.onerror = () => {
     // onclose will follow; handle reconnect there
   };
 
-  socket.onclose = () => {
-    if (ws !== socket) return;
-    isAuthenticated = false;
+  ws.onclose = () => {
     clearPing();
     if (_token) {
       reconnectTimeout = setTimeout(() => {
@@ -155,8 +104,6 @@ export function connect(authToken: string): void {
 
 export function disconnect(): void {
   _token = null;
-  isAuthenticated = false;
-  pendingQueue = [];
   clearPing();
   clearReconnect();
   ws?.close();

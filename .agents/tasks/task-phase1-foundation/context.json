@@ -1,0 +1,28 @@
+{
+  "project_type": "React 19 + Vite + Tailwind web app (PWA + TWA) with Express 5 backend; migrating to Expo/React Native mobile app",
+  "language": "TypeScript (strict in mobile, bundler moduleResolution in web)",
+  "build_system": "Web: Vite 6, scripts in root package.json. Mobile: Expo SDK (latest stable), Metro bundler, expo-router file-based routing. Root and mobile/ are separate npm workspaces — mobile has its own node_modules. Metro watchFolders includes repo root so shared/ is visible.",
+  "test_framework": "No test framework configured in this repo. Verification is done by build commands only.",
+  "build_command": "npm run build (from repo root c:\\Mastermind\\ChezaDM)",
+  "test_command": "npx tsc --noEmit (from repo root for web; from mobile/ for mobile TypeScript)",
+  "verification_instructions": "1. From c:\\Mastermind\\ChezaDM run: npx tsc --noEmit — must exit 0. 2. From c:\\Mastermind\\ChezaDM run: npm run build — must exit 0 and produce dist/index.html. 3. For mobile TypeScript: cd mobile && npx tsc --noEmit. 4. Manual device test: cd mobile && npx expo run:android.",
+  "snapshot_or_generated_files": "dist/ produced by npm run build. Not committed. dev-dist/ produced by vite dev server. Not committed.",
+  "environment_constraints": "Windows (PowerShell). Never read or write .env files. Never modify server.ts or server/. Never modify components/, context/, hooks/ web files. Metro watchFolders on Windows must use path.resolve, not string literals. google-services.json must come from CI secret, never committed (Phase 4).",
+  "contribution_requirements": "No secrets in repo, logs, or app bundle. Only EXPO_PUBLIC_* non-secret config. Web build (npm run build + npx tsc --noEmit) must stay green after every change. shared/ files must have zero DOM / window / document / navigator references. Mobile TypeScript uses strict mode. No any types without explanatory comment.",
+  "key_patterns": "Web alias: '@' -> repo root (vite.config.ts resolve.alias + tsconfig.json paths). Adding '@shared' -> 'shared/' mirrors this pattern. Web uses Tailwind className strings; mobile uses NativeWind className props. Expo Router uses file-based routing under mobile/app/. Auth: bearer token in login response body, stored in expo-secure-store. WS auth: first-message { type: 'AUTH', token } handshake, server accepts with no Origin header.",
+  "relevant_files": [
+    "c:\\Mastermind\\ChezaDM\\types.ts",
+    "c:\\Mastermind\\ChezaDM\\constants.ts",
+    "c:\\Mastermind\\ChezaDM\\utils\\avatar.ts",
+    "c:\\Mastermind\\ChezaDM\\utils\\presence.ts",
+    "c:\\Mastermind\\ChezaDM\\utils\\mediaUpload.ts",
+    "c:\\Mastermind\\ChezaDM\\utils.ts",
+    "c:\\Mastermind\\ChezaDM\\services\\geminiService.ts",
+    "c:\\Mastermind\\ChezaDM\\vite.config.ts",
+    "c:\\Mastermind\\ChezaDM\\tsconfig.json",
+    "c:\\Mastermind\\ChezaDM\\package.json",
+    "c:\\Mastermind\\ChezaDM\\.agents\\tasks\\phase0-audit.md",
+    "c:\\Mastermind\\ChezaDM\\.agents\\tasks\\phase1-plan.md"
+  ],
+  "directory_structure": "c:\\Mastermind\\ChezaDM\\ — repo root (web source files flat: types.ts, constants.ts, utils.ts, vite.config.ts, tsconfig.json, package.json). components/ — React DOM components (do not touch). context/ — web React contexts (do not touch). hooks/ — web React hooks (do not touch). services/ — web services (geminiService.ts, etc). utils/ — web utilities (avatar.ts, presence.ts, mediaUpload.ts, etc). server/ and server.ts — Express backend (do not touch). android-twa/ — existing TWA (do not touch). .agents/tasks/ — planning artifacts. shared/ — TO BE CREATED: DOM-free shareable code. mobile/ — TO BE CREATED: Expo app."
+}

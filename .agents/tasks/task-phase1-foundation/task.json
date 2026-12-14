@@ -1,0 +1,7 @@
+{
+  "task_id": "task-phase1-foundation",
+  "task_description": "Phase 1 of ChezaDM React Native migration: extract DOM-free shared code into shared/, scaffold mobile/ with Expo SDK + TypeScript + Expo Router + new architecture, add auth service, WS client, and Windows setup doc. Web build must stay green throughout.",
+  "status": "pending",
+  "feature_order": ["FEAT-001", "FEAT-002", "FEAT-003"],
+  "blocked_reason": null
+}

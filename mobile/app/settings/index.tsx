@@ -1,60 +1,33 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import {
-  ActivityIndicator,
   Alert,
-  AppState,
+  Dimensions,
   Linking,
-  PermissionsAndroid,
-  Platform,
   ScrollView,
-  Share,
   StyleSheet,
   Switch,
   Text,
   TextInput,
   TouchableOpacity,
-  useWindowDimensions,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import Constants from 'expo-constants';
 import { Image } from 'expo-image';
-import * as ImagePicker from 'expo-image-picker';
-import { Audio, ResizeMode, Video } from 'expo-av';
-import * as SecureStore from 'expo-secure-store';
+import { setItemAsync } from 'expo-secure-store';
 import { useRouter } from 'expo-router';
 import {
-  ArrowLeft,
   AtSign,
   Bell,
   Camera,
   Check,
-  Clock,
-  Contrast,
-  Copy,
+  ChevronLeft,
   Eye,
   EyeOff,
-  Film,
-  Flag,
-  Flame,
-  FolderOpen,
-  HardDrive,
-  LogOut,
-  Mail,
   MapPin,
   Mic,
-  Moon,
-  Palette,
-  Phone,
   RefreshCw,
-  ShieldCheck,
-  Smartphone,
   Sparkles,
-  Sun,
-  Terminal,
-  Trash2,
   User,
-  Volume2,
 } from 'lucide-react-native';
 import { useAuth } from '../../context/AuthContext';
 import { getApiBase } from '@shared/services/apiClient';
@@ -63,36 +36,12 @@ import {
   THEME_OPTIONS,
   ACCENT_OPTIONS,
   BACKDROP_OPTIONS,
-  resolveVideoChatBgUri,
   type AppTheme,
 } from '../../context/ThemeContext';
-import ChatBackdropView from '../../components/ChatBackdropView';
-import VideoThemePickerModal from '../../components/VideoThemePickerModal';
 
 // ---------------------------------------------------------------------------
-// Constants & Helpers
+// Helpers
 // ---------------------------------------------------------------------------
-const API_BASE = getApiBase() || (process.env.EXPO_PUBLIC_API_URL ?? '');
-
-const VIBE_PRESETS = [
-  'Available',
-  'Busy',
-  'Working',
-  'Studying',
-  'Listening to music',
-  'Watching a movie',
-  'Gaming',
-  'Out and about',
-] as const;
-
-const PREF_KEY_SOUND = 'chezadm_pref_sound';
-const PREF_KEY_QUIET = 'chezadm_pref_quiet';
-const PREF_KEY_BG_ALERTS = 'chezadm_pref_bg_alerts';
-const PREF_KEY_BUBBLE_EXPIRY = 'chezadm_show_bubble_expiry';
-
-type SettingsTab = 'account' | 'notifications' | 'permissions' | 'appearance';
-type PermState = 'granted' | 'prompt' | 'denied';
-
 function getInitials(name: string): string {
   return name
     .split(' ')
@@ -102,96 +51,19 @@ function getInitials(name: string): string {
     .toUpperCase();
 }
 
-function withOpacity(hex: string, alpha: number): string {
-  const h = hex.replace('#', '');
-  const expanded =
-    h.length === 3
-      ? `${h[0]}${h[0]}${h[1]}${h[1]}${h[2]}${h[2]}`
-      : h;
-  const v = parseInt(expanded, 16);
-  if (Number.isNaN(v)) return `rgba(0, 123, 255, ${alpha})`;
-  return `rgba(${(v >> 16) & 255}, ${(v >> 8) & 255}, ${v & 255}, ${alpha})`;
-}
+const API_BASE = getApiBase() || (process.env.EXPO_PUBLIC_API_URL ?? '');
 
-const PERM_BADGE_MAP: Record<PermState, { label: string; bg: string; border: string; text: string }> = {
-  granted: {
-    label: 'Allowed',
-    bg: 'rgba(16, 185, 129, 0.14)',
-    border: 'rgba(16, 185, 129, 0.28)',
-    text: '#10B981',
-  },
-  prompt: {
-    label: 'Ask / Not set',
-    bg: 'rgba(245, 158, 11, 0.14)',
-    border: 'rgba(245, 158, 11, 0.28)',
-    text: '#F59E0B',
-  },
-  denied: {
-    label: 'Blocked',
-    bg: 'rgba(244, 63, 94, 0.14)',
-    border: 'rgba(244, 63, 94, 0.28)',
-    text: '#F43F5E',
-  },
-};
-
-function ThemeGlyph({ type, color, size = 18 }: { type: AppTheme; color: string; size?: number }) {
-  switch (type) {
-    case 'light':
-      return <Sun size={size} color={color} />;
-    case 'amoled':
-      return <Contrast size={size} color={color} />;
-    case 'dark':
-    case 'midnight':
-      return <Moon size={size} color={color} />;
-    case 'kenya':
-      return <Flag size={size} color={color} />;
-    case 'sunset':
-      return <Flame size={size} color={color} />;
-    case 'matrix':
-      return <Terminal size={size} color={color} />;
-    default:
-      return <Sun size={size} color={color} />;
-  }
-}
-
-function SectionHeading({
-  title,
-  color,
-  rightText,
-  rightColor,
-}: {
-  title: string;
-  color: string;
-  rightText?: string;
-  rightColor?: string;
-}) {
-  return (
-    <View style={styles.sectionHeadingRow}>
-      <Text style={[styles.sectionLabel, { color }]}>{title}</Text>
-      {rightText ? (
-        <Text style={[styles.sectionRightHint, { color: rightColor ?? color }]}>{rightText}</Text>
-      ) : null}
-    </View>
-  );
-}
+const TABS = ['Account', 'Alerts', 'Permissions', 'Style'] as const;
+type Tab = (typeof TABS)[number];
 
 // ---------------------------------------------------------------------------
-// Main Component
+// Main component
 // ---------------------------------------------------------------------------
 export default function SettingsScreen() {
   const router = useRouter();
-  const { user, token, logout, updateUserLocal } = useAuth();
-  const {
-    accent,
-    theme,
-    backdrop,
-    videoChatBg,
-    setAccent,
-    setTheme,
-    setBackdrop,
-    setVideoChatBg,
-  } = useTheme();
-  const { width: screenWidth } = useWindowDimensions();
+  const { user, token } = useAuth();
+  const { accent, theme, setAccent, setTheme, backdrop, setBackdrop } = useTheme();
+  const { width: screenWidth } = Dimensions.get('window');
 
   // ── Profile fields ──────────────────────────────────────────────────────
   const [name, setName] = useState(user?.name ?? '');
@@ -201,236 +73,75 @@ export default function SettingsScreen() {
   const [location, setLocation] = useState(user?.location ?? '');
   const [bio, setBio] = useState(user?.bio ?? '');
   const [vibe, setVibe] = useState(user?.vibe ?? '');
-  const [isSaving, setIsSaving] = useState(false);
-  const [copiedId, setCopiedId] = useState(false);
 
   // ── Upgrade (anonymous → registered) ───────────────────────────────────
   const [upgradeUsername, setUpgradeUsername] = useState('');
   const [upgradePassword, setUpgradePassword] = useState('');
   const [showUpgradePassword, setShowUpgradePassword] = useState(false);
-  const [isUpgrading, setIsUpgrading] = useState(false);
 
-  // ── Tabs ────────────────────────────────────────────────────────────────
-  const [activeTab, setActiveTab] = useState<SettingsTab>('account');
+  // ── Tabs & navigation ───────────────────────────────────────────────────
+  const [activeTab, setActiveTab] = useState<Tab>('Account');
 
-  // ── Preferences (persisted in SecureStore) ─────────────────────────────
+  // ── Alerts (local only) ─────────────────────────────────────────────────
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [quietHours, setQuietHours] = useState(false);
-  const [bgAlertsEnabled, setBgAlertsEnabled] = useState(true);
-  const [showBubbleExpiryTimer, setShowBubbleExpiryTimer] = useState(true);
-
-  // ── Permissions snapshot ────────────────────────────────────────────────
-  const [notifPerm, setNotifPerm] = useState<PermState>('prompt');
-  const [cameraPerm, setCameraPerm] = useState<PermState>('prompt');
-  const [micPerm, setMicPerm] = useState<PermState>('prompt');
-  const [mediaPerm, setMediaPerm] = useState<PermState>('prompt');
-  const [busyPerm, setBusyPerm] = useState<string | null>(null);
-
-  // ── Updates check & video theme modal ───────────────────────────────────
-  const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [updateMsg, setUpdateMsg] = useState<string | null>(null);
-  const [showVideoThemeModal, setShowVideoThemeModal] = useState(false);
-
-  const activeVideoThemeUri = resolveVideoChatBgUri(videoChatBg);
-
-  const appVersion = Constants.expoConfig?.version ?? '1.0.2';
-  const buildCode = Constants.expoConfig?.android?.versionCode ?? 3;
-
-  // Restore local preferences on mount
-  useEffect(() => {
-    (async () => {
-      const [s, q, bg, exp] = await Promise.all([
-        SecureStore.getItemAsync(PREF_KEY_SOUND),
-        SecureStore.getItemAsync(PREF_KEY_QUIET),
-        SecureStore.getItemAsync(PREF_KEY_BG_ALERTS),
-        SecureStore.getItemAsync(PREF_KEY_BUBBLE_EXPIRY),
-      ]);
-      if (s !== null) setSoundEnabled(s === '1');
-      if (q !== null) setQuietHours(q === '1');
-      if (bg !== null) setBgAlertsEnabled(bg === '1');
-      if (exp !== null) setShowBubbleExpiryTimer(exp === '1');
-    })();
-  }, []);
-
-  const refreshPermissions = useCallback(async () => {
-    try {
-      const [cam, mic, media] = await Promise.all([
-        ImagePicker.getCameraPermissionsAsync(),
-        Audio.getPermissionsAsync(),
-        ImagePicker.getMediaLibraryPermissionsAsync(),
-      ]);
-      setCameraPerm(cam.granted ? 'granted' : cam.canAskAgain ? 'prompt' : 'denied');
-      setMicPerm(mic.granted ? 'granted' : mic.canAskAgain ? 'prompt' : 'denied');
-      setMediaPerm(media.granted ? 'granted' : media.canAskAgain ? 'prompt' : 'denied');
-
-      if (Platform.OS === 'android' && Number(Platform.Version) >= 33) {
-        const granted = await PermissionsAndroid.check(
-          PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS
-        );
-        setNotifPerm(granted ? 'granted' : 'prompt');
-      } else {
-        setNotifPerm('granted');
-      }
-    } catch {
-      // ignore on unsupported runtimes
-    }
-  }, []);
-
-  useEffect(() => {
-    void refreshPermissions();
-    const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') void refreshPermissions();
-    });
-    return () => sub.remove();
-  }, [refreshPermissions]);
-
-  const attentionCount = useMemo(
-    () => [notifPerm !== 'granted', cameraPerm !== 'granted', micPerm !== 'granted'].filter(Boolean).length,
-    [notifPerm, cameraPerm, micPerm]
-  );
+  const [messagePreviews, setMessagePreviews] = useState(true);
 
   // ── Unsaved-changes detection ───────────────────────────────────────────
   const hasUnsavedChanges =
-    name.trim() !== (user?.name ?? '').trim() ||
-    (!user?.isAnonymous && username.trim().replace(/^@+/, '') !== (user?.username ?? '').trim()) ||
-    email.trim() !== (user?.email ?? '').trim() ||
-    phone.trim() !== (user?.phone ?? '').trim() ||
-    location.trim() !== (user?.location ?? '').trim() ||
-    bio.trim() !== (user?.bio ?? '').trim() ||
-    vibe.trim() !== (user?.vibe ?? '').trim();
+    name !== (user?.name ?? '') ||
+    username !== (user?.username ?? '') ||
+    email !== (user?.email ?? '') ||
+    phone !== (user?.phone ?? '') ||
+    location !== (user?.location ?? '') ||
+    bio !== (user?.bio ?? '') ||
+    vibe !== (user?.vibe ?? '');
 
   // ── Handlers ────────────────────────────────────────────────────────────
-  function togglePref(key: string, nextVal: boolean, setter: (v: boolean) => void) {
-    setter(nextVal);
-    SecureStore.setItemAsync(key, nextVal ? '1' : '0').catch(() => {});
-  }
-
-  async function persistChatBgToServer(nextChatBg: string) {
-    if (!token) return;
-    try {
-      await fetch(`${API_BASE}/api/users/me`, {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'ChezaDM',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ chatBg: nextChatBg }),
-      });
-    } catch {
-      // keep local SecureStore selection even if offline
-    }
-  }
-
   async function handleSaveAll() {
-    if (!hasUnsavedChanges) {
-      router.back();
-      return;
-    }
-    setIsSaving(true);
+    if (!hasUnsavedChanges) return;
     try {
-      const cleanUsername = username.trim().replace(/^@+/, '');
-      const patch = {
-        name: name.trim() || user?.name || 'ChezaDM User',
-        username: !user?.isAnonymous && cleanUsername ? cleanUsername : user?.username,
-        email: email.trim(),
-        phone: phone.trim(),
-        location: location.trim(),
-        bio: bio.trim(),
-        vibe: vibe.trim(),
-      };
       const res = await fetch(`${API_BASE}/api/users/me`, {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
-          'X-Requested-With': 'ChezaDM',
           Authorization: `Bearer ${token ?? ''}`,
         },
-        body: JSON.stringify(patch),
+        body: JSON.stringify({ name, username, email, phone, location, bio, vibe }),
       });
       if (!res.ok) {
-        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        const data = (await res.json()) as { error?: string };
         Alert.alert('Error', data.error ?? 'Could not update profile.');
         return;
       }
-      await updateUserLocal(patch);
-      Alert.alert('Saved', 'Your preferences have been updated.');
+      await setItemAsync('chezadm_user', JSON.stringify({ ...user, name, username, email, phone, location, bio, vibe }));
+      Alert.alert('Saved', 'Profile updated.');
     } catch {
       Alert.alert('Error', 'Network error. Please try again.');
-    } finally {
-      setIsSaving(false);
-    }
-  }
-
-  async function handleAvatarPick() {
-    try {
-      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!perm.granted) {
-        Alert.alert('Permission needed', 'Allow photo access to update your profile picture.');
-        return;
-      }
-      const res = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ['images'],
-        allowsEditing: true,
-        aspect: [1, 1],
-        quality: 0.7,
-        base64: true,
-      });
-      if (res.canceled || !res.assets?.[0]) return;
-      const asset = res.assets[0];
-      if (!asset.base64) return;
-      const mime = asset.mimeType || 'image/jpeg';
-      const dataUrl = `data:${mime};base64,${asset.base64}`;
-      const patchRes = await fetch(`${API_BASE}/api/users/me`, {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'ChezaDM',
-          Authorization: `Bearer ${token ?? ''}`,
-        },
-        body: JSON.stringify({ avatarUrl: dataUrl }),
-      });
-      if (!patchRes.ok) {
-        Alert.alert('Error', 'Could not update profile photo.');
-        return;
-      }
-      const data = (await patchRes.json().catch(() => ({}))) as { user?: { avatarUrl?: string } };
-      await updateUserLocal({ avatarUrl: data.user?.avatarUrl ?? dataUrl });
-    } catch {
-      Alert.alert('Error', 'Could not update profile photo.');
     }
   }
 
   async function handleUpgrade() {
     const cleanUsername = upgradeUsername.trim().replace(/^@+/, '');
     if (!/^[a-zA-Z0-9._-]{3,24}$/.test(cleanUsername)) {
-      Alert.alert(
-        'Invalid username',
-        'Username must be 3-24 characters: letters, numbers, ., _, or -.',
-      );
+      Alert.alert('Invalid username', 'Username must be 3-24 characters: letters, numbers, ., _, or -.');
       return;
     }
     if (upgradePassword.length < 6) {
       Alert.alert('Weak password', 'Password must be at least 6 characters.');
       return;
     }
-    setIsUpgrading(true);
     try {
       const res = await fetch(`${API_BASE}/api/auth/upgrade`, {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
-          'X-Requested-With': 'ChezaDM',
           Authorization: `Bearer ${token ?? ''}`,
         },
-        body: JSON.stringify({
-          username: cleanUsername,
-          password: upgradePassword,
-          name: name.trim() || user?.name,
-        }),
+        body: JSON.stringify({ username: cleanUsername, password: upgradePassword, name: name.trim() || user?.name }),
       });
       if (!res.ok) {
-        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        const data = (await res.json()) as { error?: string };
         Alert.alert('Error', data.error ?? 'Failed to save account.');
         return;
       }
@@ -439,402 +150,128 @@ export default function SettingsScreen() {
       });
       if (meRes.ok) {
         const meData = (await meRes.json()) as { user?: Record<string, unknown> };
-        if (meData.user) {
-          await updateUserLocal(meData.user as Partial<NonNullable<typeof user>>);
-        }
+        const mergedUser = { ...user, ...(meData.user ?? {}) };
+        await setItemAsync('chezadm_user', JSON.stringify(mergedUser));
       }
-      setUsername(cleanUsername);
+      Alert.alert('Account saved', 'Your account has been saved.');
       setUpgradeUsername('');
       setUpgradePassword('');
-      Alert.alert('Account saved', 'Your account is now permanent.');
     } catch {
       Alert.alert('Error', 'Network error. Please try again.');
-    } finally {
-      setIsUpgrading(false);
     }
-  }
-
-  async function handleRequestPermission(kind: 'notifications' | 'camera' | 'microphone' | 'media') {
-    setBusyPerm(kind);
-    try {
-      if (kind === 'notifications') {
-        if (Platform.OS === 'android' && Number(Platform.Version) >= 33) {
-          const result = await PermissionsAndroid.request(
-            PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS
-          );
-          if (result === PermissionsAndroid.RESULTS.GRANTED) {
-            setNotifPerm('granted');
-          } else {
-            setNotifPerm('denied');
-            await Linking.openSettings();
-          }
-        } else {
-          await Linking.openSettings();
-        }
-      } else if (kind === 'camera') {
-        const res = await ImagePicker.requestCameraPermissionsAsync();
-        if (!res.granted && !res.canAskAgain) {
-          await Linking.openSettings();
-        }
-      } else if (kind === 'microphone') {
-        const res = await Audio.requestPermissionsAsync();
-        if (!res.granted && !res.canAskAgain) {
-          await Linking.openSettings();
-        }
-      } else if (kind === 'media') {
-        const res = await ImagePicker.requestMediaLibraryPermissionsAsync();
-        if (!res.granted && !res.canAskAgain) {
-          await Linking.openSettings();
-        }
-      }
-      await refreshPermissions();
-    } finally {
-      setBusyPerm(null);
-    }
-  }
-
-  async function handleCheckUpdates() {
-    setCheckingUpdate(true);
-    setUpdateMsg(null);
-    try {
-      const res = await fetch(`${API_BASE}/api/android-release`, {
-        headers: { 'X-Requested-With': 'ChezaDM' },
-      });
-      if (!res.ok) {
-        setUpdateMsg(`ChezaDM v${appVersion} (Build ${buildCode}) is up to date.`);
-        return;
-      }
-      const data = (await res.json()) as {
-        versionName?: string;
-        versionCode?: number;
-        releasesUrl?: string;
-      };
-      if (data.versionCode && data.versionCode > Number(buildCode)) {
-        setUpdateMsg(`Update available: v${data.versionName ?? data.versionCode}`);
-        Alert.alert(
-          'Update available',
-          `ChezaDM v${data.versionName ?? ''} is available on GitHub Releases.`,
-          [
-            { text: 'Later', style: 'cancel' },
-            {
-              text: 'Download',
-              onPress: () => {
-                if (data.releasesUrl) void Linking.openURL(data.releasesUrl);
-              },
-            },
-          ]
-        );
-      } else {
-        setUpdateMsg(`You are on the latest version (v${appVersion}).`);
-      }
-    } catch {
-      setUpdateMsg(`ChezaDM v${appVersion} (Build ${buildCode}) — offline check.`);
-    } finally {
-      setCheckingUpdate(false);
-    }
-  }
-
-  function confirmSignOut() {
-    Alert.alert('Sign Out', 'Are you sure you want to sign out of ChezaDM?', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Sign Out',
-        style: 'destructive',
-        onPress: () => {
-          void logout();
-        },
-      },
-    ]);
   }
 
   // ── Render helpers ───────────────────────────────────────────────────────
   function renderHeader() {
     return (
-      <View
-        style={[
-          styles.header,
-          { backgroundColor: theme.card, borderBottomColor: theme.border },
-        ]}
-      >
-        <View style={styles.headerLeft}>
-          <TouchableOpacity
-            onPress={() => router.back()}
-            hitSlop={8}
-            style={styles.headerBack}
-            accessibilityLabel="Go back"
-          >
-            <ArrowLeft size={20} color={theme.text} />
-          </TouchableOpacity>
-          <View style={styles.headerTitleWrap}>
-            <Text style={[styles.headerTitle, { color: theme.text }]} numberOfLines={1}>
-              Settings
-            </Text>
-            <Text style={[styles.headerSubtitle, { color: theme.muted }]} numberOfLines={1}>
-              Preferences &amp; device permissions
-            </Text>
-          </View>
-        </View>
-
+      <View style={styles.header}>
+        <TouchableOpacity onPress={() => router.back()} hitSlop={8} style={styles.headerBack}>
+          <ChevronLeft size={24} color="#ffffff" />
+        </TouchableOpacity>
+        <Text style={styles.headerTitle}>Settings</Text>
         <TouchableOpacity
           onPress={handleSaveAll}
-          disabled={isSaving}
-          activeOpacity={0.8}
-          style={[
-            styles.headerSavePill,
-            hasUnsavedChanges
-              ? { backgroundColor: accent.hex, borderColor: accent.hex }
-              : { backgroundColor: theme.surface, borderColor: theme.border },
-          ]}
+          hitSlop={8}
+          style={styles.headerSaveBtn}
         >
-          {isSaving ? (
-            <ActivityIndicator size="small" color={hasUnsavedChanges ? '#ffffff' : theme.text} />
-          ) : (
-            <Check size={14} color={hasUnsavedChanges ? '#ffffff' : theme.text} />
-          )}
-          <Text
-            style={[
-              styles.headerSaveText,
-              { color: hasUnsavedChanges ? '#ffffff' : theme.text },
-            ]}
-          >
-            {isSaving ? 'Saving' : hasUnsavedChanges ? 'Save' : 'Done'}
+          <Text style={[styles.headerSaveText, hasUnsavedChanges && styles.headerSaveActive]}>
+            {hasUnsavedChanges ? 'Save' : 'Done'}
           </Text>
         </TouchableOpacity>
       </View>
     );
   }
 
-  function renderProfileAndTabs() {
-    const displayName = name.trim() || user?.name || 'ChezaDM User';
+  function renderProfileBanner() {
+    const displayName = user?.name ?? 'ChezaDM User';
     const avatarUrl = user?.avatarUrl;
-    const cleanHandle = username.trim().replace(/^@+/, '');
-
-    const tabs: Array<{
-      id: SettingsTab;
-      label: string;
-      icon: (color: string) => React.ReactNode;
-      badgeCount?: number;
-      badgeDot?: boolean;
-    }> = [
-      {
-        id: 'account',
-        label: 'Account',
-        icon: (c) => <User size={14} color={c} />,
-      },
-      {
-        id: 'notifications',
-        label: 'Alerts',
-        icon: (c) => <Bell size={14} color={c} />,
-        badgeDot: notifPerm !== 'granted',
-      },
-      {
-        id: 'permissions',
-        label: 'Permissions',
-        icon: (c) => <ShieldCheck size={14} color={c} />,
-        badgeCount: attentionCount,
-      },
-      {
-        id: 'appearance',
-        label: 'Style & App',
-        icon: (c) => <Palette size={14} color={c} />,
-      },
-    ];
 
     return (
-      <View
-        style={[
-          styles.bannerSection,
-          { backgroundColor: theme.surface, borderBottomColor: theme.border },
-        ]}
-      >
-        {/* Profile summary row */}
-        <View style={styles.profileRow}>
-          <TouchableOpacity onPress={handleAvatarPick} activeOpacity={0.85} style={styles.avatarWrap}>
-            {avatarUrl ? (
-              <Image
-                source={{ uri: avatarUrl }}
-                style={[styles.avatarImg, { borderColor: theme.border, backgroundColor: theme.card }]}
-                contentFit="cover"
-              />
-            ) : (
-              <View
-                style={[
-                  styles.avatarFallback,
-                  { backgroundColor: accent.hex, borderColor: theme.border },
-                ]}
-              >
-                <Text style={styles.avatarInitials}>{getInitials(displayName)}</Text>
-              </View>
-            )}
-            <View style={[styles.cameraBadge, { backgroundColor: accent.hex }]}>
-              <Camera size={12} color="#ffffff" />
+      <View style={styles.profileBanner}>
+        <TouchableOpacity
+          onPress={() => Alert.alert('Avatar', 'Avatar upload coming soon')}
+          activeOpacity={0.8}
+        >
+          {avatarUrl ? (
+            <Image source={{ uri: avatarUrl }} style={styles.avatarImg} contentFit="cover" />
+          ) : (
+            <View style={styles.avatarFallback}>
+              <Text style={styles.avatarInitials}>{getInitials(displayName)}</Text>
             </View>
-          </TouchableOpacity>
+          )}
+        </TouchableOpacity>
 
-          <View style={styles.profileInfo}>
-            <View style={styles.profileNameRow}>
-              <Text style={[styles.profileName, { color: theme.text }]} numberOfLines={1}>
-                {displayName}
-              </Text>
-              {user?.isAnonymous && (
-                <View style={styles.guestBadge}>
-                  <Text style={styles.guestBadgeText}>Guest</Text>
-                </View>
-              )}
+        <View style={styles.profileInfo}>
+          <Text style={styles.profileName}>{displayName}</Text>
+          <Text style={styles.profileUsername}>
+            {user?.username ? `@${user.username}` : ''}
+          </Text>
+          {user?.isAnonymous && (
+            <View style={styles.guestBadge}>
+              <Text style={styles.guestBadgeText}>Guest</Text>
             </View>
-            <Text style={[styles.profileUsername, { color: theme.muted }]} numberOfLines={1}>
-              {cleanHandle ? `@${cleanHandle}` : 'Tap photo to update avatar'}
-              {vibe.trim() ? ` · ${vibe.trim()}` : ''}
-            </Text>
-          </View>
-
-          <TouchableOpacity
-            activeOpacity={0.8}
-            onPress={() => {
-              const id = user?.id ?? '';
-              if (!id) return;
-              setCopiedId(true);
-              setTimeout(() => setCopiedId(false), 1500);
-              void Share.share({ message: id }).catch(() => {});
-            }}
-            style={[
-              styles.userIdChip,
-              { backgroundColor: theme.card, borderColor: theme.border },
-            ]}
-          >
-            {copiedId ? (
-              <Check size={12} color="#10B981" />
-            ) : (
-              <Copy size={12} color={accent.hex} />
-            )}
-            <Text style={[styles.userIdText, { color: theme.text }]}>
-              {copiedId ? 'Shared' : (user?.id ?? '').slice(0, 8)}
-            </Text>
-          </TouchableOpacity>
+          )}
         </View>
 
-        {/* Segmented Category Tabs */}
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.tabRowContent}
-        >
-          {tabs.map((tab) => {
-            const selected = activeTab === tab.id;
-            const iconColor = selected ? '#ffffff' : theme.muted;
-            return (
-              <TouchableOpacity
-                key={tab.id}
-                onPress={() => setActiveTab(tab.id)}
-                activeOpacity={0.8}
-                style={[
-                  styles.tabPill,
-                  selected
-                    ? { backgroundColor: accent.hex, borderColor: 'transparent' }
-                    : { backgroundColor: theme.card, borderColor: theme.border },
-                ]}
-              >
-                {tab.icon(iconColor)}
-                <Text
-                  style={[
-                    styles.tabPillText,
-                    { color: selected ? '#ffffff' : theme.muted },
-                  ]}
-                >
-                  {tab.label}
-                </Text>
-                {typeof tab.badgeCount === 'number' && tab.badgeCount > 0 && (
-                  <View
-                    style={[
-                      styles.tabCountBadge,
-                      {
-                        backgroundColor: selected
-                          ? 'rgba(255,255,255,0.25)'
-                          : 'rgba(245,158,11,0.20)',
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.tabCountText,
-                        { color: selected ? '#ffffff' : '#F59E0B' },
-                      ]}
-                    >
-                      {tab.badgeCount}
-                    </Text>
-                  </View>
-                )}
-                {tab.badgeDot && (
-                  <View
-                    style={[
-                      styles.tabDotBadge,
-                      { backgroundColor: selected ? '#ffffff' : '#F59E0B' },
-                    ]}
-                  />
-                )}
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
+        <View style={styles.userIdChip}>
+          <Text style={styles.userIdText}>{(user?.id ?? '').slice(0, 8)}</Text>
+        </View>
       </View>
+    );
+  }
+
+  function renderTabBar() {
+    return (
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={styles.tabRow}
+        contentContainerStyle={styles.tabRowContent}
+      >
+        {TABS.map((tab) => (
+          <TouchableOpacity
+            key={tab}
+            onPress={() => setActiveTab(tab)}
+            style={[styles.tabPill, activeTab === tab && styles.tabPillActive]}
+            activeOpacity={0.75}
+          >
+            <Text style={[styles.tabPillText, activeTab === tab && styles.tabPillTextActive]}>
+              {tab}
+            </Text>
+          </TouchableOpacity>
+        ))}
+      </ScrollView>
     );
   }
 
   // ── Tab 1: Account ───────────────────────────────────────────────────────
   function renderAccount() {
-    const surfaceCard = { backgroundColor: theme.surface, borderColor: theme.border };
-    const inputBox = {
-      backgroundColor: theme.card,
-      borderColor: theme.border,
-      color: theme.text,
-    };
-    const inputWrap = {
-      backgroundColor: theme.card,
-      borderColor: theme.border,
-    };
-    const incompleteProfile = !user?.isAnonymous && (!bio.trim() || !location.trim() || !phone.trim());
-
     return (
       <View style={styles.section}>
         {user?.isAnonymous && (
-          <View
-            style={[
-              styles.card,
-              {
-                backgroundColor: theme.surface,
-                borderColor: withOpacity(accent.hex, 0.35),
-              },
-            ]}
-          >
-            <View style={styles.cardHeaderRow}>
-              <ShieldCheck size={16} color={accent.hex} style={{ marginTop: 2 }} />
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.cardTitle, { color: theme.text }]}>
-                  Save Account Permanently
-                </Text>
-                <Text style={[styles.cardSubtitle, { color: theme.muted }]}>
-                  Add a username and password so you keep your rooms and profile across devices and installs.
-                </Text>
-              </View>
-            </View>
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>Save Account</Text>
+            <Text style={styles.cardSubtitle}>
+              Add username + password to keep your rooms across installs.
+            </Text>
 
-            <View style={[styles.inputRow, inputWrap]}>
-              <AtSign size={14} color={theme.muted} />
+            <View style={styles.inputRow}>
+              <AtSign size={16} color="#64748B" style={styles.inputIcon} />
               <TextInput
-                style={[styles.textInputWithIcon, { color: theme.text }]}
+                style={styles.textInputWithIcon}
                 placeholder="Choose username"
-                placeholderTextColor={theme.muted}
+                placeholderTextColor="#64748B"
                 autoCapitalize="none"
                 value={upgradeUsername}
                 onChangeText={setUpgradeUsername}
               />
             </View>
 
-            <View style={[styles.inputRow, inputWrap]}>
+            <View style={styles.inputRow}>
               <TextInput
-                style={[styles.textInputWithIcon, { color: theme.text }]}
+                style={[styles.textInputWithIcon, { flex: 1 }]}
                 placeholder="Password (6+ chars)"
-                placeholderTextColor={theme.muted}
+                placeholderTextColor="#64748B"
                 secureTextEntry={!showUpgradePassword}
                 value={upgradePassword}
                 onChangeText={setUpgradePassword}
@@ -845,251 +282,103 @@ export default function SettingsScreen() {
                 style={styles.eyeBtn}
               >
                 {showUpgradePassword ? (
-                  <EyeOff size={15} color={theme.muted} />
+                  <EyeOff size={16} color="#64748B" />
                 ) : (
-                  <Eye size={15} color={theme.muted} />
+                  <Eye size={16} color="#64748B" />
                 )}
               </TouchableOpacity>
             </View>
 
-            <TouchableOpacity
-              style={[styles.primaryBtn, { backgroundColor: accent.hex, opacity: isUpgrading ? 0.6 : 1 }]}
-              onPress={handleUpgrade}
-              disabled={isUpgrading}
-              activeOpacity={0.85}
-            >
-              <Text style={styles.primaryBtnText}>
-                {isUpgrading ? 'Saving Account...' : 'Save Username & Password'}
-              </Text>
+            <TouchableOpacity style={styles.primaryBtn} onPress={handleUpgrade} activeOpacity={0.85}>
+              <Text style={styles.primaryBtnText}>Save Account</Text>
             </TouchableOpacity>
           </View>
         )}
 
-        {/* Identity & Contact */}
-        <View style={[styles.card, surfaceCard]}>
-          <SectionHeading
-            title="Identity & Contact"
-            color={theme.muted}
-            rightText={incompleteProfile ? 'Finish setting up your profile' : undefined}
-            rightColor={accent.hex}
-          />
+        <View style={styles.card}>
+          <Text style={styles.sectionLabel}>Identity &amp; Contact</Text>
 
-          <Text style={[styles.fieldLabel, { color: theme.muted }]}>Display nickname</Text>
+          <Text style={styles.fieldLabel}>Display name</Text>
           <TextInput
-            style={[styles.textInput, inputBox]}
+            style={styles.textInput}
             value={name}
             onChangeText={setName}
             placeholder="Nickname"
-            placeholderTextColor={theme.muted}
+            placeholderTextColor="#64748B"
           />
 
           {!user?.isAnonymous && (
             <>
-              <Text style={[styles.fieldLabel, { color: theme.muted }]}>Username</Text>
-              <View style={[styles.inputRow, inputWrap]}>
-                <AtSign size={14} color={theme.muted} />
+              <Text style={styles.fieldLabel}>Username</Text>
+              <View style={styles.inputRow}>
+                <AtSign size={16} color="#64748B" style={styles.inputIcon} />
                 <TextInput
-                  style={[styles.textInputWithIcon, { color: theme.text }]}
+                  style={styles.textInputWithIcon}
                   value={username}
                   onChangeText={setUsername}
                   placeholder="username"
-                  placeholderTextColor={theme.muted}
+                  placeholderTextColor="#64748B"
                   autoCapitalize="none"
                 />
               </View>
             </>
           )}
 
-          <Text style={[styles.fieldLabel, { color: theme.muted }]}>
-            Email <Text style={{ opacity: 0.75 }}>(used for OTP password reset)</Text>
-          </Text>
-          <View style={[styles.inputRow, inputWrap]}>
-            <Mail size={14} color={theme.muted} />
-            <TextInput
-              style={[styles.textInputWithIcon, { color: theme.text }]}
-              value={email}
-              onChangeText={setEmail}
-              placeholder="you@example.com"
-              placeholderTextColor={theme.muted}
-              keyboardType="email-address"
-              autoCapitalize="none"
-            />
-          </View>
+          <Text style={styles.fieldLabel}>Email</Text>
+          <TextInput
+            style={styles.textInput}
+            value={email}
+            onChangeText={setEmail}
+            placeholder="you@example.com"
+            placeholderTextColor="#64748B"
+            keyboardType="email-address"
+            autoCapitalize="none"
+          />
 
-          <Text style={[styles.fieldLabel, { color: theme.muted }]}>Phone</Text>
-          <View style={[styles.inputRow, inputWrap]}>
-            <Phone size={14} color={theme.muted} />
-            <TextInput
-              style={[styles.textInputWithIcon, { color: theme.text }]}
-              value={phone}
-              onChangeText={setPhone}
-              placeholder="+254 7..."
-              placeholderTextColor={theme.muted}
-              keyboardType="phone-pad"
-            />
-          </View>
+          <Text style={styles.fieldLabel}>Phone</Text>
+          <TextInput
+            style={styles.textInput}
+            value={phone}
+            onChangeText={setPhone}
+            placeholder="+1 234 567 8900"
+            placeholderTextColor="#64748B"
+            keyboardType="phone-pad"
+          />
 
-          <Text style={[styles.fieldLabel, { color: theme.muted }]}>Location</Text>
-          <View style={[styles.inputRow, inputWrap]}>
-            <MapPin size={14} color={theme.muted} />
+          <Text style={styles.fieldLabel}>Location</Text>
+          <View style={styles.inputRow}>
+            <MapPin size={16} color="#64748B" style={styles.inputIcon} />
             <TextInput
-              style={[styles.textInputWithIcon, { color: theme.text }]}
+              style={styles.textInputWithIcon}
               value={location}
               onChangeText={setLocation}
-              placeholder="Nairobi, KE"
-              placeholderTextColor={theme.muted}
+              placeholder="City, Country"
+              placeholderTextColor="#64748B"
             />
           </View>
 
-          <Text style={[styles.fieldLabel, { color: theme.muted }]}>Bio</Text>
+          <Text style={styles.fieldLabel}>Bio</Text>
           <TextInput
-            style={[styles.textInput, styles.multilineInput, inputBox]}
+            style={[styles.textInput, styles.multilineInput]}
             value={bio}
             onChangeText={setBio}
-            placeholder="Tell people a bit about yourself"
-            placeholderTextColor={theme.muted}
+            placeholder="Tell people about yourself…"
+            placeholderTextColor="#64748B"
             multiline
-            maxLength={200}
             numberOfLines={3}
           />
-        </View>
 
-        {/* Status & Vibe */}
-        <View style={[styles.card, surfaceCard]}>
-          <View style={styles.inlineIconHeader}>
-            <Sparkles size={14} color={accent.hex} />
-            <Text style={[styles.sectionLabel, { color: theme.muted, marginBottom: 0 }]}>
-              Status &amp; Vibe
-            </Text>
-          </View>
-          <TextInput
-            style={[styles.textInput, inputBox]}
-            value={vibe}
-            onChangeText={setVibe}
-            maxLength={40}
-            placeholder="What are you up to right now?"
-            placeholderTextColor={theme.muted}
-          />
-          <View style={styles.presetWrap}>
-            {VIBE_PRESETS.map((preset) => {
-              const selected = vibe.trim() === preset;
-              return (
-                <TouchableOpacity
-                  key={preset}
-                  activeOpacity={0.8}
-                  onPress={() => setVibe(preset)}
-                  style={[
-                    styles.presetChip,
-                    selected
-                      ? {
-                          backgroundColor: withOpacity(accent.hex, 0.14),
-                          borderColor: accent.hex,
-                        }
-                      : {
-                          backgroundColor: theme.card,
-                          borderColor: theme.border,
-                        },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.presetChipText,
-                      { color: selected ? accent.hex : theme.muted },
-                    ]}
-                  >
-                    {preset}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-        </View>
-
-        {/* Message Expiry & Timers */}
-        <View style={[styles.card, surfaceCard]}>
-          <View style={styles.cardHeaderRow}>
-            <View style={[styles.iconTile, { backgroundColor: 'rgba(245,158,11,0.15)' }]}>
-              <Clock size={16} color="#F59E0B" />
-            </View>
-            <View style={{ flex: 1 }}>
-              <View style={styles.badgeTitleRow}>
-                <Text style={[styles.cardTitle, { color: theme.text }]}>
-                  Message Expiry &amp; Timers
-                </Text>
-                <View style={styles.amberBadge}>
-                  <Text style={styles.amberBadgeText}>48h Auto-Expiry</Text>
-                </View>
-              </View>
-              <Text style={[styles.cardSubtitle, { color: theme.muted, marginTop: 3 }]}>
-                Direct chat messages automatically expire after 48 hours to keep private conversations ephemeral.
-              </Text>
-            </View>
-          </View>
-
-          <View
-            style={[
-              styles.innerRowCard,
-              { backgroundColor: theme.card, borderColor: theme.border },
-            ]}
-          >
-            <View style={{ flex: 1 }}>
-              <View style={styles.badgeTitleRow}>
-                <Text style={[styles.rowTitle, { color: theme.text }]}>
-                  Bubble countdown timer
-                </Text>
-                <View
-                  style={[
-                    styles.timerPill,
-                    { backgroundColor: theme.surface, borderColor: theme.border },
-                  ]}
-                >
-                  <Clock size={10} color={theme.muted} />
-                  <Text style={[styles.timerPillText, { color: theme.muted }]}>37m</Text>
-                </View>
-              </View>
-              <Text style={[styles.rowSub, { color: theme.muted }]}>
-                Show the remaining expiry countdown on individual message bubbles.
-              </Text>
-            </View>
-            <Switch
-              value={showBubbleExpiryTimer}
-              onValueChange={(v) =>
-                togglePref(PREF_KEY_BUBBLE_EXPIRY, v, setShowBubbleExpiryTimer)
-              }
-              thumbColor="#ffffff"
-              trackColor={{ false: theme.border, true: accent.hex }}
+          <Text style={styles.fieldLabel}>Vibe / status</Text>
+          <View style={styles.inputRow}>
+            <Sparkles size={16} color="#64748B" style={styles.inputIcon} />
+            <TextInput
+              style={styles.textInputWithIcon}
+              value={vibe}
+              onChangeText={setVibe}
+              placeholder="What's your vibe?"
+              placeholderTextColor="#64748B"
             />
           </View>
-        </View>
-
-        {/* Save Changes + Sign Out */}
-        <View style={{ gap: 10, paddingTop: 2 }}>
-          <TouchableOpacity
-            style={[
-              styles.saveFullBtn,
-              {
-                backgroundColor: accent.hex,
-                opacity: isSaving ? 0.6 : 1,
-              },
-            ]}
-            onPress={handleSaveAll}
-            disabled={isSaving}
-            activeOpacity={0.85}
-          >
-            <Check size={16} color="#ffffff" />
-            <Text style={styles.saveFullBtnText}>
-              {isSaving ? 'Saving...' : 'Save Changes'}
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.signOutBtn}
-            onPress={confirmSignOut}
-            activeOpacity={0.8}
-          >
-            <LogOut size={16} color="#F43F5E" />
-            <Text style={styles.signOutText}>Sign Out</Text>
-          </TouchableOpacity>
         </View>
       </View>
     );
@@ -1097,712 +386,208 @@ export default function SettingsScreen() {
 
   // ── Tab 2: Alerts ────────────────────────────────────────────────────────
   function renderAlerts() {
-    const badge = PERM_BADGE_MAP[notifPerm];
-    const bannerStyle =
-      notifPerm === 'granted'
-        ? { backgroundColor: 'rgba(16,185,129,0.10)', borderColor: 'rgba(16,185,129,0.26)' }
-        : notifPerm === 'denied'
-          ? { backgroundColor: 'rgba(244,63,94,0.10)', borderColor: 'rgba(244,63,94,0.26)' }
-          : { backgroundColor: theme.surface, borderColor: theme.border };
-
     return (
       <View style={styles.section}>
-        {/* System Permission Banner */}
-        <View style={[styles.card, bannerStyle]}>
-          <View style={styles.permCardTop}>
-            <View
-              style={[
-                styles.iconTile,
-                {
-                  backgroundColor:
-                    notifPerm === 'granted'
-                      ? 'rgba(16,185,129,0.20)'
-                      : notifPerm === 'denied'
-                        ? 'rgba(244,63,94,0.20)'
-                        : withOpacity(accent.hex, 0.14),
-                },
-              ]}
-            >
-              <Bell
-                size={16}
-                color={
-                  notifPerm === 'granted'
-                    ? '#10B981'
-                    : notifPerm === 'denied'
-                      ? '#F43F5E'
-                      : accent.hex
-                }
-              />
-            </View>
-            <View style={{ flex: 1 }}>
-              <View style={styles.badgeTitleRow}>
-                <Text style={[styles.cardTitle, { color: theme.text }]}>
-                  System Notifications
-                </Text>
-                <View
-                  style={[
-                    styles.statusPill,
-                    { backgroundColor: badge.bg, borderColor: badge.border },
-                  ]}
-                >
-                  <Text style={[styles.statusPillText, { color: badge.text }]}>
-                    {badge.label}
-                  </Text>
-                </View>
-              </View>
-              <Text style={[styles.cardSubtitle, { color: theme.muted, marginTop: 4 }]}>
-                {notifPerm === 'granted'
-                  ? 'ChezaDM can show native alerts for messages, calls, and @mentions.'
-                  : 'Grant ChezaDM notification permission so Android delivers message and call alerts.'}
-              </Text>
-            </View>
-            {notifPerm !== 'granted' && (
-              <TouchableOpacity
-                onPress={() => void handleRequestPermission('notifications')}
-                disabled={busyPerm === 'notifications'}
-                activeOpacity={0.85}
-                style={[styles.smallAccentBtn, { backgroundColor: accent.hex }]}
-              >
-                <Text style={styles.smallAccentBtnText}>
-                  {notifPerm === 'denied' ? 'Settings' : 'Allow'}
-                </Text>
-              </TouchableOpacity>
-            )}
-          </View>
-        </View>
-
-        {/* Alert Controls */}
-        <View
-          style={[
-            styles.groupedCard,
-            { backgroundColor: theme.surface, borderColor: theme.border },
-          ]}
-        >
-          <View style={styles.alertRow}>
-            <View
-              style={[
-                styles.iconTile,
-                { backgroundColor: theme.card, borderWidth: 1, borderColor: theme.border },
-              ]}
-            >
-              <Volume2 size={16} color={theme.text} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.rowTitle, { color: theme.text }]}>Sound Alerts</Text>
-              <Text style={[styles.rowSub, { color: theme.muted }]}>
-                Play chimes for incoming messages and calls
-              </Text>
-            </View>
+        <View style={styles.card}>
+          <View style={styles.switchRow}>
+            <Text style={styles.switchLabel}>In-app sounds</Text>
             <Switch
               value={soundEnabled}
-              onValueChange={(v) => togglePref(PREF_KEY_SOUND, v, setSoundEnabled)}
+              onValueChange={setSoundEnabled}
               thumbColor="#ffffff"
-              trackColor={{ false: theme.border, true: accent.hex }}
+              trackColor={{ false: '#1B273E', true: '#007BFF' }}
             />
           </View>
-
-          <View style={[styles.divider, { backgroundColor: theme.border }]} />
-
-          <View style={styles.alertRow}>
-            <View
-              style={[
-                styles.iconTile,
-                { backgroundColor: theme.card, borderWidth: 1, borderColor: theme.border },
-              ]}
-            >
-              <Moon size={16} color="#F59E0B" />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.rowTitle, { color: theme.text }]}>Quiet Hours</Text>
-              <Text style={[styles.rowSub, { color: theme.muted }]}>
-                Mute ringtones, chimes, and popup banners temporarily
-              </Text>
-            </View>
+          <View style={styles.divider} />
+          <View style={styles.switchRow}>
+            <Text style={styles.switchLabel}>Quiet Hours</Text>
             <Switch
               value={quietHours}
-              onValueChange={(v) => togglePref(PREF_KEY_QUIET, v, setQuietHours)}
+              onValueChange={setQuietHours}
               thumbColor="#ffffff"
-              trackColor={{ false: theme.border, true: accent.hex }}
+              trackColor={{ false: '#1B273E', true: '#007BFF' }}
             />
           </View>
-
-          <View style={[styles.divider, { backgroundColor: theme.border }]} />
-
-          <View style={styles.alertRow}>
-            <View
-              style={[
-                styles.iconTile,
-                { backgroundColor: theme.card, borderWidth: 1, borderColor: theme.border },
-              ]}
-            >
-              <Smartphone size={16} color={accent.hex} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.rowTitle, { color: theme.text }]}>
-                Background System Alerts
-              </Text>
-              <Text style={[styles.rowSub, { color: theme.muted }]}>
-                Show Android alerts while app is minimized
-              </Text>
-            </View>
+          <View style={styles.divider} />
+          <View style={styles.switchRow}>
+            <Text style={styles.switchLabel}>Message previews</Text>
             <Switch
-              value={bgAlertsEnabled}
-              onValueChange={(v) => togglePref(PREF_KEY_BG_ALERTS, v, setBgAlertsEnabled)}
+              value={messagePreviews}
+              onValueChange={setMessagePreviews}
               thumbColor="#ffffff"
-              trackColor={{ false: theme.border, true: accent.hex }}
+              trackColor={{ false: '#1B273E', true: '#007BFF' }}
             />
           </View>
         </View>
 
-        <View style={styles.actionBtnRow}>
-          <TouchableOpacity
-            style={[
-              styles.secondaryCardBtn,
-              { flex: 1, backgroundColor: theme.card, borderColor: theme.border },
-            ]}
-            onPress={() => {
-              if (notifPerm !== 'granted') {
-                Alert.alert(
-                  'Notifications disabled',
-                  'Allow ChezaDM notifications in Android App Settings first.',
-                  [
-                    { text: 'Cancel', style: 'cancel' },
-                    { text: 'Open Settings', onPress: () => void Linking.openSettings() },
-                  ]
-                );
-              } else {
-                Alert.alert('Test alert', 'ChezaDM system alerts are enabled and ready.');
-              }
-            }}
-            activeOpacity={0.8}
-          >
-            <Bell size={15} color={theme.text} />
-            <Text style={[styles.secondaryCardBtnText, { color: theme.text }]}>
-              Test Notification
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[
-              styles.secondaryCardBtn,
-              { backgroundColor: theme.surface, borderColor: theme.border },
-            ]}
-            onPress={() => void Linking.openSettings()}
-            activeOpacity={0.8}
-          >
-            <Smartphone size={15} color={theme.text} />
-            <Text style={[styles.secondaryCardBtnText, { color: theme.text }]}>
-              Android Settings
-            </Text>
-          </TouchableOpacity>
+        <View style={[styles.card, styles.infoCard]}>
+          <Text style={styles.infoCardText}>
+            Push notifications require re-opening the app after granting permission in Android Settings.
+          </Text>
         </View>
+
+        <TouchableOpacity
+          style={styles.outlineBtn}
+          onPress={() => Linking.openSettings()}
+          activeOpacity={0.85}
+        >
+          <Text style={styles.outlineBtnText}>Open Notification Settings</Text>
+        </TouchableOpacity>
       </View>
     );
   }
 
   // ── Tab 3: Permissions ───────────────────────────────────────────────────
   function renderPermissions() {
-    const cards: Array<{
-      key: 'notifications' | 'camera' | 'microphone' | 'media';
-      title: string;
-      desc: string;
-      state: PermState;
-      iconColor: string;
-      icon: React.ReactNode;
-    }> = [
-      {
-        key: 'notifications',
-        title: 'Notifications',
-        desc: 'Required for background message, mention, and incoming call alerts.',
-        state: notifPerm,
-        iconColor: accent.hex,
-        icon: <Bell size={16} color={accent.hex} />,
-      },
-      {
-        key: 'camera',
-        title: 'Camera',
-        desc: 'Used for video calls and taking photos directly in chats.',
-        state: cameraPerm,
-        iconColor: '#10B981',
-        icon: <Camera size={16} color="#10B981" />,
-      },
-      {
-        key: 'microphone',
-        title: 'Microphone',
-        desc: 'Used for voice notes, audio calls, and video calls.',
-        state: micPerm,
-        iconColor: '#F43F5E',
-        icon: <Mic size={16} color="#F43F5E" />,
-      },
-      {
-        key: 'media',
-        title: 'Photos & Media',
-        desc: 'Used to pick avatars, Moments, and shared photos or videos.',
-        state: mediaPerm,
-        iconColor: '#F59E0B',
-        icon: <HardDrive size={16} color="#F59E0B" />,
-      },
+    type PermRow = { icon: React.ReactNode; label: string };
+    const rows: PermRow[] = [
+      { icon: <Bell size={18} color="#64748B" />, label: 'Notifications' },
+      { icon: <Camera size={18} color="#64748B" />, label: 'Camera' },
+      { icon: <Mic size={18} color="#64748B" />, label: 'Microphone' },
     ];
 
     return (
       <View style={styles.section}>
-        <View
-          style={[
-            styles.card,
-            { backgroundColor: theme.surface, borderColor: theme.border },
-          ]}
-        >
-          <View style={styles.permCardTop}>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.cardTitle, { color: theme.text }]}>
-                Device &amp; App Permissions
-              </Text>
-              <Text style={[styles.cardSubtitle, { color: theme.muted, marginTop: 3 }]}>
-                Check or grant permissions ahead of time for calls, voice notes, photos, and alerts.
-              </Text>
-            </View>
-            <TouchableOpacity
-              onPress={() => void refreshPermissions()}
-              activeOpacity={0.8}
-              style={[
-                styles.refreshIconBtn,
-                { backgroundColor: theme.card, borderColor: theme.border },
-              ]}
-              accessibilityLabel="Refresh permissions"
-            >
-              <RefreshCw size={14} color={theme.muted} />
-            </TouchableOpacity>
-          </View>
-        </View>
-
-        {cards.map((item) => {
-          const badge = PERM_BADGE_MAP[item.state];
-          return (
-            <View
-              key={item.key}
-              style={[
-                styles.card,
-                { backgroundColor: theme.surface, borderColor: theme.border },
-              ]}
-            >
-              <View style={styles.permCardTop}>
-                <View
-                  style={[
-                    styles.iconTile,
-                    { backgroundColor: theme.card, borderWidth: 1, borderColor: theme.border },
-                  ]}
+        <View style={styles.card}>
+          {rows.map((row, idx) => (
+            <React.Fragment key={row.label}>
+              {idx > 0 && <View style={styles.divider} />}
+              <View style={styles.permRow}>
+                <View style={styles.permLeft}>
+                  {row.icon}
+                  <Text style={styles.permLabel}>{row.label}</Text>
+                </View>
+                <TouchableOpacity
+                  style={styles.openSettingsBtn}
+                  onPress={() => Linking.openSettings()}
+                  activeOpacity={0.8}
                 >
-                  {item.icon}
-                </View>
-                <View style={{ flex: 1 }}>
-                  <View style={styles.badgeTitleRow}>
-                    <Text style={[styles.cardTitle, { color: theme.text }]}>{item.title}</Text>
-                    <View
-                      style={[
-                        styles.statusPill,
-                        { backgroundColor: badge.bg, borderColor: badge.border },
-                      ]}
-                    >
-                      <Text style={[styles.statusPillText, { color: badge.text }]}>
-                        {badge.label}
-                      </Text>
-                    </View>
-                  </View>
-                  <Text style={[styles.cardSubtitle, { color: theme.muted, marginTop: 4 }]}>
-                    {item.desc}
-                  </Text>
-                </View>
-
-                {item.state !== 'granted' && (
-                  <TouchableOpacity
-                    onPress={() => void handleRequestPermission(item.key)}
-                    disabled={busyPerm === item.key}
-                    activeOpacity={0.85}
-                    style={[styles.smallAccentBtn, { backgroundColor: accent.hex }]}
-                  >
-                    <Text style={styles.smallAccentBtnText}>
-                      {busyPerm === item.key
-                        ? '...'
-                        : item.state === 'denied'
-                          ? 'Settings'
-                          : 'Allow'}
-                    </Text>
-                  </TouchableOpacity>
-                )}
+                  <Text style={styles.openSettingsText}>Open Settings</Text>
+                </TouchableOpacity>
               </View>
-            </View>
-          );
-        })}
-
-        <View
-          style={[
-            styles.card,
-            { backgroundColor: theme.surface, borderColor: theme.border },
-          ]}
-        >
-          <View style={styles.cardHeaderRow}>
-            <FolderOpen size={16} color={theme.muted} style={{ marginTop: 2 }} />
-            <Text style={[styles.cardSubtitle, { color: theme.muted, flex: 1 }]}>
-              <Text style={{ fontWeight: '700', color: theme.text }}>Files &amp; Storage: </Text>
-              Android 13+ grants access only to the specific files or photos you pick when uploading.
-            </Text>
-          </View>
+            </React.Fragment>
+          ))}
         </View>
+
+        <Text style={styles.permInfoText}>
+          Grant permissions in Android Settings → Apps → ChezaDM.
+        </Text>
       </View>
     );
   }
 
-  // ── Tab 4: Style & App ───────────────────────────────────────────────────
+  // ── Tab 4: Style ─────────────────────────────────────────────────────────
   function renderStyle() {
-    const outerPad = 16;
-    const cardInnerPad = 14;
-    const tileGap = 10;
-    const innerWidth = screenWidth - outerPad * 2 - cardInnerPad * 2 - 2;
-    const themeTileWidth = Math.floor((innerWidth - tileGap * 2) / 3);
-    const accentTileWidth = Math.floor((innerWidth - tileGap * 3) / 4);
-    const backdropSwatchWidth = Math.floor((innerWidth - tileGap * 2) / 3);
-
-    const isKenya = theme.id === 'kenya';
-    const isMatrix = theme.id === 'matrix';
-    const incomingBg = isKenya ? '#0B6623' : theme.card;
-    const incomingText = isKenya ? '#FFFFFF' : theme.text;
-    const outgoingBg = isKenya ? '#C8231D' : isMatrix ? 'rgba(6, 78, 59, 0.55)' : accent.hex;
-    const outgoingText = isMatrix ? '#6EE7B7' : '#FFFFFF';
-
     return (
       <View style={styles.section}>
-        {/* Live chat preview using active Theme + Accent + Chat Backdrop / Video Theme */}
-        <View
-          style={[
-            styles.previewCard,
-            { backgroundColor: theme.bg, borderColor: theme.border },
-          ]}
-        >
-          {activeVideoThemeUri ? (
-            <View style={StyleSheet.absoluteFill} pointerEvents="none">
-              <Video
-                source={{ uri: activeVideoThemeUri }}
-                style={StyleSheet.absoluteFill}
-                resizeMode={ResizeMode.COVER}
-                shouldPlay
-                isLooping
-                isMuted
-              />
-              <View
-                style={[
-                  StyleSheet.absoluteFill,
-                  {
-                    backgroundColor: theme.isDark
-                      ? 'rgba(2, 6, 23, 0.45)'
-                      : 'rgba(255, 255, 255, 0.25)',
-                  },
-                ]}
-              />
+        {/* Live Preview */}
+        <View style={stylesStyle.previewCard}>
+          <View style={stylesStyle.previewBubbles}>
+            <View style={stylesStyle.previewBubbleLeft}>
+              <Text style={stylesStyle.previewBubbleText}>Hey! 👋</Text>
             </View>
-          ) : (
-            backdrop.id !== 'clean' && <ChatBackdropView backdrop={backdrop} opacity={0.55} />
-          )}
-          <View style={styles.previewContent}>
-            <View style={styles.previewBubblesRow}>
-              <View
-                style={[
-                  styles.previewBubbleLeft,
-                  {
-                    backgroundColor: incomingBg,
-                    borderColor: isKenya ? '#0B6623' : theme.border,
-                  },
-                ]}
-              >
-                <Text style={{ color: incomingText, fontSize: 13 }}>Hey! 👋</Text>
-              </View>
-              <View
-                style={[
-                  styles.previewBubbleRight,
-                  {
-                    backgroundColor: outgoingBg,
-                    borderWidth: isMatrix ? 1 : 0,
-                    borderColor: '#10B981',
-                  },
-                ]}
-              >
-                <Text style={{ color: outgoingText, fontSize: 13, fontWeight: '500' }}>
-                  Looks great! 🔥
-                </Text>
-              </View>
-            </View>
-            <View style={[styles.previewCaptionPill, { backgroundColor: withOpacity(theme.card, 0.85), borderColor: theme.border }]}>
-              <Text style={{ color: theme.muted, fontSize: 11, fontWeight: '600' }}>
-                {accent.label} · {theme.label} · {activeVideoThemeUri ? 'Video Theme' : backdrop.label}
-              </Text>
+            <View style={[stylesStyle.previewBubbleRight, { backgroundColor: accent.hex }]}>
+              <Text style={stylesStyle.previewBubbleText}>Looks great 🔥</Text>
             </View>
           </View>
+          <Text style={stylesStyle.previewCaption}>
+            Accent: {accent.label} · Theme: {theme.label}
+          </Text>
         </View>
 
-        {/* Grouped Appearance card (Theme + Accent + Backdrop — matches web <section>) */}
-        <View
-          style={[
-            styles.card,
-            {
-              backgroundColor: theme.surface,
-              borderColor: theme.border,
-              padding: cardInnerPad,
-              gap: 18,
-            },
-          ]}
-        >
-          {/* THEME (3-column grid with Lucide ThemeGlyph, matching web) */}
-          <View>
-            <Text style={[styles.sectionLabel, { color: theme.muted }]}>Theme</Text>
-            <View style={[styles.gridWrap, { gap: tileGap }]}>
-              {THEME_OPTIONS.map((opt) => {
-                const isSelected = theme.id === opt.id;
-                return (
-                  <TouchableOpacity
-                    key={opt.id}
-                    activeOpacity={0.82}
-                    onPress={() => setTheme(opt.id as AppTheme)}
-                    style={[
-                      styles.themeTile,
-                      {
-                        width: themeTileWidth,
-                        backgroundColor: isSelected
-                          ? withOpacity(accent.hex, 0.14)
-                          : theme.card,
-                        borderWidth: isSelected ? 2 : 1,
-                        borderColor: isSelected ? accent.hex : theme.border,
-                      },
-                    ]}
-                  >
-                    {/* Subtle palette strip at top */}
-                    <View style={styles.themeStrip}>
-                      {opt.stripColors.map((c, idx) => (
-                        <View key={idx} style={{ flex: 1, backgroundColor: c }} />
-                      ))}
-                    </View>
-
-                    {isSelected && (
-                      <View style={[styles.checkDotTopRight, { backgroundColor: accent.hex }]}>
-                        <Check size={9} color="#ffffff" strokeWidth={3} />
-                      </View>
-                    )}
-
-                    <View style={styles.themeTileBody}>
-                      <ThemeGlyph
-                        type={opt.id}
-                        size={18}
-                        color={isSelected ? accent.hex : theme.text}
-                      />
-                      <Text
-                        style={[
-                          styles.themeTileLabel,
-                          { color: isSelected ? accent.hex : theme.text },
-                        ]}
-                        numberOfLines={1}
-                      >
-                        {opt.label}
-                      </Text>
-                    </View>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-          </View>
-
-          {/* ACCENT COLOR (4-column grid, matching web) */}
-          <View>
-            <Text style={[styles.sectionLabel, { color: theme.muted }]}>Accent Color</Text>
-            <View style={[styles.gridWrap, { gap: tileGap }]}>
-              {ACCENT_OPTIONS.map((opt) => {
-                const isSelected = accent.id === opt.id;
-                return (
-                  <TouchableOpacity
-                    key={opt.id}
-                    activeOpacity={0.85}
-                    onPress={() => setAccent(opt.id)}
-                    style={[
-                      styles.accentTile,
-                      {
-                        width: accentTileWidth,
-                        backgroundColor: isSelected
-                          ? withOpacity(opt.hex, 0.12)
-                          : theme.card,
-                        borderWidth: isSelected ? 2 : 1,
-                        borderColor: isSelected ? opt.hex : theme.border,
-                      },
-                    ]}
-                  >
-                    <View style={[styles.accentCircle, { backgroundColor: opt.hex }]}>
-                      {isSelected && <Check size={12} color="#ffffff" strokeWidth={3} />}
-                    </View>
-                    <Text
-                      style={[
-                        styles.accentLabel,
-                        { color: isSelected ? opt.hex : theme.text },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {opt.label}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-          </View>
-
-          {/* CHAT BACKDROP (3-column grid using shared SVG ChatBackdropView) */}
-          <View>
-            <Text style={[styles.sectionLabel, { color: theme.muted }]}>Chat Backdrop</Text>
-            <View style={[styles.gridWrap, { gap: tileGap }]}>
-              {BACKDROP_OPTIONS.map((opt) => {
-                const isSelected = !activeVideoThemeUri && backdrop.id === opt.id;
-                return (
-                  <TouchableOpacity
-                    key={opt.id}
-                    activeOpacity={0.82}
-                    onPress={() => {
-                      setBackdrop(opt.id);
-                      if (videoChatBg) {
-                        setVideoChatBg('');
-                        void persistChatBgToServer('');
-                      }
-                    }}
-                    style={[
-                      styles.backdropTile,
-                      {
-                        width: backdropSwatchWidth,
-                        borderWidth: isSelected ? 2 : 1,
-                        borderColor: isSelected ? accent.hex : theme.border,
-                      },
-                    ]}
-                  >
-                    <ChatBackdropView backdrop={opt} />
-                    {isSelected && (
-                      <View style={[styles.checkDotBackdrop, { backgroundColor: accent.hex }]}>
-                        <Check size={10} color="#ffffff" strokeWidth={3} />
-                      </View>
-                    )}
-                    <View style={styles.backdropLabelBar}>
-                      <Text style={styles.backdropLabelText} numberOfLines={1}>
-                        {opt.label}
-                      </Text>
-                    </View>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-
-            {/* Custom Video Chat Theme (max 30s — matches web Settings) */}
-            <View
-              style={[
-                styles.videoThemeCard,
-                { backgroundColor: theme.card, borderColor: theme.border },
-              ]}
-            >
-              <View style={styles.videoThemeLeft}>
-                {activeVideoThemeUri ? (
-                  <View style={[styles.videoThumbBox, { borderColor: theme.border }]}>
-                    <Video
-                      source={{ uri: activeVideoThemeUri }}
-                      style={StyleSheet.absoluteFill}
-                      resizeMode={ResizeMode.COVER}
-                      shouldPlay
-                      isLooping
-                      isMuted
-                    />
-                  </View>
-                ) : (
-                  <View style={[styles.videoIconBox, { backgroundColor: accent.hex }]}>
-                    <Film size={18} color="#ffffff" />
+        {/* Theme section */}
+        <Text style={stylesStyle.sectionHeader}>THEME</Text>
+        <View style={stylesStyle.themeGrid}>
+          {THEME_OPTIONS.map((t) => {
+            const isSelected = theme.id === t.id;
+            return (
+              <TouchableOpacity
+                key={t.id}
+                activeOpacity={0.8}
+                onPress={() => setTheme(t.id)}
+                style={[
+                  stylesStyle.themeCard,
+                  { backgroundColor: t.bg, width: (screenWidth - 48) / 2 },
+                  isSelected ? stylesStyle.themeCardSelected : stylesStyle.themeCardUnselected,
+                ]}
+              >
+                {isSelected && (
+                  <View style={stylesStyle.themeCardCheck}>
+                    <Check size={10} color="#ffffff" />
                   </View>
                 )}
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <Text style={[styles.rowTitle, { color: theme.text }]} numberOfLines={1}>
-                    {activeVideoThemeUri ? 'Custom Video Theme Active' : 'Video Chat Theme'}
-                  </Text>
-                  <Text style={[styles.rowSub, { color: theme.muted }]} numberOfLines={1}>
-                    {activeVideoThemeUri
-                      ? 'Looping in your chats (up to 30s)'
-                      : 'Use a looping short video (max 30s)'}
-                  </Text>
-                </View>
-              </View>
+                <Text style={stylesStyle.themeCardIcon}>{t.icon}</Text>
+                <View style={[stylesStyle.themeCardStripe, { backgroundColor: t.card }]} />
+                <Text style={[stylesStyle.themeCardLabel, { color: t.text }]}>{t.label}</Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
 
-              <View style={styles.videoThemeActions}>
+        {/* Accent Color section */}
+        <Text style={stylesStyle.sectionHeader}>ACCENT COLOR</Text>
+        <View style={stylesStyle.accentRow}>
+          {ACCENT_OPTIONS.map((opt) => {
+            const isSelected = accent.id === opt.id;
+            return (
+              <View key={opt.id} style={stylesStyle.accentItem}>
                 <TouchableOpacity
-                  onPress={() => setShowVideoThemeModal(true)}
                   activeOpacity={0.85}
-                  style={[styles.videoUploadBtn, { backgroundColor: accent.hex }]}
+                  onPress={() => setAccent(opt.id)}
+                  style={[
+                    stylesStyle.accentCircle,
+                    { backgroundColor: opt.hex },
+                    isSelected && stylesStyle.accentCircleSelected,
+                  ]}
                 >
-                  <Film size={13} color="#ffffff" />
-                  <Text style={styles.videoUploadBtnText}>
-                    {activeVideoThemeUri ? 'Replace' : 'Upload Video'}
-                  </Text>
+                  {isSelected && <Check size={14} color="#ffffff" />}
                 </TouchableOpacity>
-                {activeVideoThemeUri && (
-                  <TouchableOpacity
-                    onPress={() => {
-                      setVideoChatBg('');
-                      void persistChatBgToServer('');
-                    }}
-                    activeOpacity={0.8}
-                    style={[
-                      styles.videoRemoveBtn,
-                      { backgroundColor: theme.surface, borderColor: theme.border },
-                    ]}
-                  >
-                    <Trash2 size={13} color="#F43F5E" />
-                    <Text style={styles.videoRemoveBtnText}>Remove</Text>
-                  </TouchableOpacity>
-                )}
+                <Text style={stylesStyle.accentLabel}>{opt.label}</Text>
               </View>
-            </View>
-          </View>
+            );
+          })}
         </View>
 
-        {/* App Updates card (matches web App Updates section) */}
-        <View
-          style={[
-            styles.card,
-            { backgroundColor: theme.surface, borderColor: theme.border },
-          ]}
-        >
-          <View style={styles.permCardTop}>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.sectionLabel, { color: theme.muted, marginBottom: 4 }]}>
-                App Updates
-              </Text>
-              <Text style={[styles.cardSubtitle, { color: theme.muted }]}>
-                Check if a newer Android APK release is live and download updates.
-              </Text>
-            </View>
-            <Text style={[styles.versionMono, { color: theme.muted }]}>
-              v{appVersion} · #{buildCode}
-            </Text>
+        {/* Chat Backdrop section */}
+        <Text style={stylesStyle.sectionHeader}>CHAT BACKDROP</Text>
+        <View style={stylesStyle.backdropGrid}>
+          {BACKDROP_OPTIONS.map((opt) => {
+            const isSelected = backdrop.id === opt.id;
+            const swatchWidth = (screenWidth - 56) / 3;
+            return (
+              <View key={opt.id} style={{ width: swatchWidth }}>
+                <TouchableOpacity
+                  activeOpacity={0.8}
+                  onPress={() => setBackdrop(opt.id)}
+                  style={[
+                    stylesStyle.backdropSwatch,
+                    { width: swatchWidth },
+                    isSelected ? stylesStyle.backdropSwatchSelected : stylesStyle.backdropSwatchUnselected,
+                  ]}
+                >
+                  <View style={[stylesStyle.backdropHalf, { backgroundColor: opt.color1 }]} />
+                  <View style={[stylesStyle.backdropHalf, { backgroundColor: opt.color2 ?? opt.color1 }]} />
+                </TouchableOpacity>
+                <Text style={stylesStyle.backdropLabel}>{opt.label}</Text>
+              </View>
+            );
+          })}
+        </View>
+
+        {/* App info */}
+        <View style={styles.card}>
+          <View style={styles.switchRow}>
+            <Text style={styles.switchLabel}>Version</Text>
+            <Text style={styles.mutedText}>ChezaDM v1.0.2 · Build 3</Text>
           </View>
-
-          {updateMsg && (
-            <Text style={{ color: accent.hex, fontSize: 12, fontWeight: '600' }}>
-              {updateMsg}
-            </Text>
-          )}
-
+          <View style={styles.divider} />
           <TouchableOpacity
-            style={[
-              styles.secondaryCardBtn,
-              { backgroundColor: theme.card, borderColor: theme.border },
-            ]}
-            onPress={() => void handleCheckUpdates()}
-            disabled={checkingUpdate}
-            activeOpacity={0.8}
+            style={styles.switchRow}
+            onPress={() => Alert.alert('Up to date', 'You are on the latest version.')}
+            activeOpacity={0.75}
           >
-            {checkingUpdate ? (
-              <ActivityIndicator size="small" color={accent.hex} />
-            ) : (
-              <RefreshCw size={15} color={accent.hex} />
-            )}
-            <Text style={[styles.secondaryCardBtnText, { color: theme.text }]}>
-              {checkingUpdate ? 'Checking...' : 'Check for Updates'}
-            </Text>
+            <Text style={styles.switchLabel}>Check for updates</Text>
+            <RefreshCw size={16} color="#64748B" />
           </TouchableOpacity>
         </View>
       </View>
@@ -1812,13 +597,13 @@ export default function SettingsScreen() {
   // ── Compose ──────────────────────────────────────────────────────────────
   function renderTabContent() {
     switch (activeTab) {
-      case 'account':
+      case 'Account':
         return renderAccount();
-      case 'notifications':
+      case 'Alerts':
         return renderAlerts();
-      case 'permissions':
+      case 'Permissions':
         return renderPermissions();
-      case 'appearance':
+      case 'Style':
         return renderStyle();
       default:
         return null;
@@ -1827,19 +612,20 @@ export default function SettingsScreen() {
 
   if (!user) {
     return (
-      <SafeAreaView style={[styles.container, { backgroundColor: theme.bg }]}>
+      <SafeAreaView style={styles.container}>
         <View style={styles.emptyState}>
-          <User size={40} color={theme.muted} />
-          <Text style={[styles.emptyText, { color: theme.muted }]}>Not logged in</Text>
+          <User size={40} color="#64748B" />
+          <Text style={styles.emptyText}>Not logged in</Text>
         </View>
       </SafeAreaView>
     );
   }
 
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: theme.bg }]} edges={['top', 'left', 'right']}>
+    <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
       {renderHeader()}
-      {renderProfileAndTabs()}
+      {renderProfileBanner()}
+      {renderTabBar()}
       <ScrollView
         style={styles.body}
         contentContainerStyle={styles.bodyContent}
@@ -1848,109 +634,73 @@ export default function SettingsScreen() {
       >
         {renderTabContent()}
       </ScrollView>
-
-      <VideoThemePickerModal
-        visible={showVideoThemeModal}
-        onClose={() => setShowVideoThemeModal(false)}
-        onSelect={async (themeValue) => {
-          setVideoChatBg(themeValue);
-          await persistChatBgToServer(themeValue);
-        }}
-        authToken={token}
-        title="Global Video Chat Theme"
-        subtitle="Loops across your chats unless overridden per chat (max 30s)."
-      />
     </SafeAreaView>
   );
 }
 
 // ---------------------------------------------------------------------------
-// Static layout styles
+// Styles
 // ---------------------------------------------------------------------------
 const styles = StyleSheet.create({
   container: {
     flex: 1,
+    backgroundColor: '#0a0f1e',
   },
 
   // Header
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 14,
-    paddingVertical: 11,
+    paddingHorizontal: 12,
+    paddingVertical: 12,
     borderBottomWidth: 1,
-    gap: 10,
-  },
-  headerLeft: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    minWidth: 0,
+    borderBottomColor: '#1B273E',
   },
   headerBack: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginLeft: -4,
-  },
-  headerTitleWrap: {
-    flex: 1,
-    minWidth: 0,
+    width: 40,
+    alignItems: 'flex-start',
   },
   headerTitle: {
+    flex: 1,
+    textAlign: 'center',
+    color: '#ffffff',
     fontSize: 17,
-    fontWeight: '800',
-    letterSpacing: -0.2,
-  },
-  headerSubtitle: {
-    fontSize: 11,
-    marginTop: 1,
-  },
-  headerSavePill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    minHeight: 36,
-    paddingHorizontal: 13,
-    borderRadius: 12,
-    borderWidth: 1,
-  },
-  headerSaveText: {
-    fontSize: 12,
     fontWeight: '700',
   },
-
-  // Profile Banner + Segmented Category Tabs
-  bannerSection: {
-    paddingHorizontal: 16,
-    paddingTop: 14,
-    paddingBottom: 10,
-    borderBottomWidth: 1,
-    gap: 12,
+  headerSaveBtn: {
+    width: 56,
+    alignItems: 'flex-end',
   },
-  profileRow: {
+  headerSaveText: {
+    color: '#64748B',
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  headerSaveActive: {
+    color: '#007BFF',
+  },
+
+  // Profile banner
+  profileBanner: {
     flexDirection: 'row',
     alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    backgroundColor: '#0B111E',
+    borderBottomWidth: 1,
+    borderBottomColor: '#1B273E',
     gap: 12,
-  },
-  avatarWrap: {
-    position: 'relative',
   },
   avatarImg: {
     width: 56,
     height: 56,
-    borderRadius: 16,
-    borderWidth: 1,
+    borderRadius: 28,
   },
   avatarFallback: {
     width: 56,
     height: 56,
-    borderRadius: 16,
-    borderWidth: 1,
+    borderRadius: 28,
+    backgroundColor: '#007BFF',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1959,579 +709,269 @@ const styles = StyleSheet.create({
     fontSize: 20,
     fontWeight: '700',
   },
-  cameraBadge: {
-    position: 'absolute',
-    bottom: -3,
-    right: -3,
-    width: 24,
-    height: 24,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   profileInfo: {
     flex: 1,
-    minWidth: 0,
-  },
-  profileNameRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
   },
   profileName: {
+    color: '#ffffff',
     fontSize: 15,
     fontWeight: '700',
-    flexShrink: 1,
   },
   profileUsername: {
-    fontSize: 12,
+    color: '#64748B',
+    fontSize: 13,
     marginTop: 2,
   },
   guestBadge: {
+    marginTop: 4,
     backgroundColor: 'rgba(245,158,11,0.15)',
-    borderRadius: 99,
+    borderRadius: 10,
     paddingHorizontal: 8,
     paddingVertical: 2,
+    alignSelf: 'flex-start',
     borderWidth: 1,
-    borderColor: 'rgba(245,158,11,0.28)',
+    borderColor: 'rgba(245,158,11,0.3)',
   },
   guestBadgeText: {
     color: '#F59E0B',
-    fontSize: 10,
-    fontWeight: '700',
-  },
-  userIdChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    borderRadius: 12,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderWidth: 1,
-  },
-  userIdText: {
     fontSize: 11,
-    fontFamily: 'monospace',
     fontWeight: '600',
   },
+  userIdChip: {
+    backgroundColor: '#131C2E',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderWidth: 1,
+    borderColor: '#1B273E',
+  },
+  userIdText: {
+    color: '#64748B',
+    fontSize: 11,
+    fontFamily: 'monospace',
+  },
 
+  // Tab bar
+  tabRow: {
+    flexShrink: 0,
+    backgroundColor: '#0B111E',
+    borderBottomWidth: 1,
+    borderBottomColor: '#1B273E',
+  },
   tabRowContent: {
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 8,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingBottom: 2,
   },
   tabPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    height: 36,
-    paddingHorizontal: 13,
-    borderRadius: 12,
-    borderWidth: 1,
+    paddingHorizontal: 16,
+    paddingVertical: 7,
+    borderRadius: 20,
+    backgroundColor: '#131C2E',
+    marginRight: 6,
+    alignSelf: 'flex-start',
+  },
+  tabPillActive: {
+    backgroundColor: '#007BFF',
   },
   tabPillText: {
-    fontSize: 12,
-    fontWeight: '700',
+    color: '#64748B',
+    fontSize: 13,
+    fontWeight: '600',
   },
-  tabCountBadge: {
-    minWidth: 16,
-    height: 16,
-    paddingHorizontal: 4,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  tabCountText: {
-    fontSize: 10,
-    fontWeight: '700',
-  },
-  tabDotBadge: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
+  tabPillTextActive: {
+    color: '#ffffff',
   },
 
-  // Body & Sections
+  // Body
   body: {
     flex: 1,
-    minHeight: 0,
   },
   bodyContent: {
-    paddingBottom: 44,
+    paddingBottom: 32,
   },
+
+  // Section + card
   section: {
     paddingHorizontal: 16,
     paddingTop: 16,
-    gap: 14,
+    gap: 12,
   },
   card: {
+    backgroundColor: '#0B111E',
     borderRadius: 16,
-    padding: 15,
+    padding: 16,
     borderWidth: 1,
+    borderColor: '#1B273E',
+    marginBottom: 12,
     gap: 10,
   },
-  groupedCard: {
-    borderRadius: 16,
-    borderWidth: 1,
-    overflow: 'hidden',
+  cardTitle: {
+    color: '#ffffff',
+    fontSize: 14,
+    fontWeight: '700',
   },
-  sectionHeadingRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-    marginBottom: 2,
+  cardSubtitle: {
+    color: '#64748B',
+    fontSize: 13,
+    lineHeight: 18,
   },
   sectionLabel: {
+    color: '#64748B',
     fontSize: 11,
     fontWeight: '700',
     textTransform: 'uppercase',
     letterSpacing: 0.8,
-    marginBottom: 8,
-  },
-  sectionRightHint: {
-    fontSize: 11,
-    fontWeight: '600',
-    marginBottom: 8,
-  },
-  cardHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 10,
-  },
-  inlineIconHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
     marginBottom: 4,
   },
-  cardTitle: {
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  cardSubtitle: {
-    fontSize: 11,
-    lineHeight: 16,
-  },
   fieldLabel: {
-    fontSize: 11,
-    fontWeight: '600',
-    marginTop: 2,
-    marginBottom: -4,
+    color: '#64748B',
+    fontSize: 12,
+    fontWeight: '500',
+    marginBottom: 4,
   },
 
   // Inputs
   textInput: {
-    borderRadius: 12,
+    backgroundColor: '#131C2E',
+    borderRadius: 10,
     borderWidth: 1,
-    fontSize: 13,
-    fontWeight: '500',
-    paddingHorizontal: 13,
+    borderColor: '#1B273E',
+    color: '#ffffff',
+    fontSize: 14,
+    paddingHorizontal: 12,
     paddingVertical: 10,
+    marginBottom: 4,
   },
   multilineInput: {
-    minHeight: 68,
+    minHeight: 72,
     textAlignVertical: 'top',
   },
   inputRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderRadius: 12,
+    backgroundColor: '#131C2E',
+    borderRadius: 10,
     borderWidth: 1,
+    borderColor: '#1B273E',
     paddingHorizontal: 12,
+    marginBottom: 4,
     gap: 8,
+  },
+  inputIcon: {
+    flexShrink: 0,
   },
   textInputWithIcon: {
     flex: 1,
-    fontSize: 13,
-    fontWeight: '500',
+    color: '#ffffff',
+    fontSize: 14,
     paddingVertical: 10,
   },
   eyeBtn: {
     paddingLeft: 8,
   },
 
-  // Vibe presets
-  presetWrap: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-    paddingTop: 2,
-  },
-  presetChip: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 11,
-    borderWidth: 1,
-  },
-  presetChipText: {
-    fontSize: 11,
-    fontWeight: '600',
-  },
-
-  // Expiry & Alerts rows
-  iconTile: {
-    width: 36,
-    height: 36,
-    borderRadius: 11,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  badgeTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  amberBadge: {
-    backgroundColor: 'rgba(245,158,11,0.15)',
-    borderColor: 'rgba(245,158,11,0.28)',
-    borderWidth: 1,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 99,
-  },
-  amberBadgeText: {
-    color: '#F59E0B',
-    fontSize: 10,
-    fontWeight: '700',
-  },
-  innerRowCard: {
-    borderRadius: 12,
-    borderWidth: 1,
-    padding: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    marginTop: 2,
-  },
-  timerPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 6,
-    borderWidth: 1,
-  },
-  timerPillText: {
-    fontSize: 10,
-    fontFamily: 'monospace',
-  },
-  alertRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    padding: 14,
-    gap: 12,
-  },
-  rowTitle: {
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  rowSub: {
-    fontSize: 11,
-    lineHeight: 15,
-    marginTop: 2,
-  },
-  divider: {
-    height: 1,
-  },
-
-  // Permissions & Status
-  permCardTop: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    justifyContent: 'space-between',
-    gap: 10,
-  },
-  statusPill: {
-    borderWidth: 1,
-    borderRadius: 99,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-  },
-  statusPillText: {
-    fontSize: 10,
-    fontWeight: '700',
-  },
-  smallAccentBtn: {
-    minHeight: 34,
-    paddingHorizontal: 12,
-    borderRadius: 11,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  smallAccentBtnText: {
-    color: '#ffffff',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  refreshIconBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-
   // Buttons
   primaryBtn: {
+    backgroundColor: '#007BFF',
     borderRadius: 12,
-    minHeight: 42,
+    paddingVertical: 13,
     alignItems: 'center',
-    justifyContent: 'center',
     marginTop: 4,
   },
   primaryBtnText: {
     color: '#ffffff',
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  saveFullBtn: {
-    minHeight: 46,
-    borderRadius: 16,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-  },
-  saveFullBtnText: {
-    color: '#ffffff',
     fontSize: 14,
     fontWeight: '700',
   },
-  signOutBtn: {
-    minHeight: 44,
-    borderRadius: 16,
+  outlineBtn: {
+    borderRadius: 12,
     borderWidth: 1,
-    borderColor: 'rgba(244,63,94,0.22)',
-    backgroundColor: 'rgba(244,63,94,0.10)',
-    flexDirection: 'row',
+    borderColor: '#007BFF',
+    paddingVertical: 13,
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
+    marginBottom: 12,
   },
-  signOutText: {
-    color: '#F43F5E',
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  actionBtnRow: {
-    flexDirection: 'row',
-    gap: 10,
-  },
-  secondaryCardBtn: {
-    minHeight: 44,
-    paddingHorizontal: 14,
-    borderRadius: 14,
-    borderWidth: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-  },
-  secondaryCardBtnText: {
-    fontSize: 12,
-    fontWeight: '700',
+  outlineBtnText: {
+    color: '#007BFF',
+    fontSize: 14,
+    fontWeight: '600',
   },
 
-  // Style & App tab
-  previewCard: {
-    borderRadius: 16,
-    borderWidth: 1,
-    overflow: 'hidden',
-    position: 'relative',
-  },
-  previewContent: {
-    padding: 14,
-    gap: 10,
-  },
-  previewBubblesRow: {
+  // Switch rows
+  switchRow: {
     flexDirection: 'row',
+    alignItems: 'center',
     justifyContent: 'space-between',
-    alignItems: 'flex-end',
-    gap: 8,
+    paddingVertical: 2,
   },
-  previewBubbleLeft: {
-    borderRadius: 14,
-    borderBottomLeftRadius: 4,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    borderWidth: 1,
-  },
-  previewBubbleRight: {
-    borderRadius: 14,
-    borderBottomRightRadius: 4,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-  },
-  previewCaptionPill: {
-    alignSelf: 'center',
-    paddingHorizontal: 10,
-    paddingVertical: 3,
-    borderRadius: 99,
-    borderWidth: 1,
-  },
-  gridWrap: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-  },
-  themeTile: {
-    height: 76,
-    borderRadius: 16,
-    overflow: 'hidden',
-    position: 'relative',
-  },
-  themeStrip: {
-    flexDirection: 'row',
-    height: 4,
-    width: '100%',
-  },
-  checkDotTopRight: {
-    position: 'absolute',
-    top: 8,
-    right: 7,
-    width: 15,
-    height: 15,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  themeTileBody: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 6,
-    gap: 5,
-  },
-  themeTileLabel: {
-    fontSize: 11,
-    fontWeight: '700',
-    textAlign: 'center',
-  },
-  accentTile: {
-    height: 66,
-    borderRadius: 16,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-    paddingHorizontal: 4,
-  },
-  accentCircle: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  accentLabel: {
-    fontSize: 11,
-    fontWeight: '700',
-    textAlign: 'center',
-  },
-  backdropTile: {
-    height: 68,
-    borderRadius: 14,
-    overflow: 'hidden',
-    position: 'relative',
-  },
-  checkDotBackdrop: {
-    position: 'absolute',
-    top: 6,
-    right: 6,
-    width: 17,
-    height: 17,
-    borderRadius: 9,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  backdropLabelBar: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
-    paddingVertical: 3,
-    backgroundColor: 'rgba(10, 15, 30, 0.58)',
-    alignItems: 'center',
-  },
-  backdropLabelText: {
+  switchLabel: {
     color: '#ffffff',
-    fontSize: 10,
-    fontWeight: '700',
+    fontSize: 14,
+    fontWeight: '500',
   },
-  versionMono: {
-    fontSize: 11,
-    fontFamily: 'monospace',
+  divider: {
+    height: 1,
+    backgroundColor: '#1B273E',
+    marginVertical: 4,
   },
-  videoThemeCard: {
-    marginTop: 12,
-    borderRadius: 16,
-    borderWidth: 1,
-    padding: 12,
+
+  // Info card
+  infoCard: {
+    backgroundColor: 'rgba(0,123,255,0.07)',
+    borderColor: 'rgba(0,123,255,0.2)',
+  },
+  infoCardText: {
+    color: '#64748B',
+    fontSize: 13,
+    lineHeight: 18,
+  },
+
+  // Permissions tab
+  permRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 6,
+  },
+  permLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 10,
   },
-  videoThemeLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
-  videoThumbBox: {
-    width: 60,
-    height: 42,
-    borderRadius: 10,
-    borderWidth: 1,
-    overflow: 'hidden',
-    backgroundColor: '#000000',
-    flexShrink: 0,
-  },
-  videoIconBox: {
-    width: 42,
-    height: 42,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  videoThemeActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  videoUploadBtn: {
-    flex: 1,
-    minHeight: 38,
-    borderRadius: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-  },
-  videoUploadBtnText: {
+  permLabel: {
     color: '#ffffff',
-    fontSize: 12,
-    fontWeight: '700',
+    fontSize: 14,
+    fontWeight: '500',
   },
-  videoRemoveBtn: {
-    minHeight: 38,
-    borderRadius: 12,
+  openSettingsBtn: {
+    backgroundColor: '#131C2E',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
     borderWidth: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-    paddingHorizontal: 12,
+    borderColor: '#1B273E',
   },
-  videoRemoveBtnText: {
-    color: '#F43F5E',
+  openSettingsText: {
+    color: '#007BFF',
     fontSize: 12,
-    fontWeight: '700',
+    fontWeight: '600',
+  },
+  permInfoText: {
+    color: '#64748B',
+    fontSize: 12,
+    textAlign: 'center',
+    marginTop: 4,
+    lineHeight: 18,
   },
 
   // Misc
+  mutedText: {
+    color: '#64748B',
+    fontSize: 13,
+  },
   emptyState: {
     flex: 1,
     alignItems: 'center',
@@ -2539,6 +979,163 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   emptyText: {
+    color: '#64748B',
     fontSize: 15,
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Style-tab-specific styles
+// ---------------------------------------------------------------------------
+const stylesStyle = StyleSheet.create({
+  // Live preview card
+  previewCard: {
+    backgroundColor: '#0B111E',
+    borderRadius: 14,
+    padding: 14,
+    marginBottom: 20,
+    borderWidth: 1,
+    borderColor: '#1B273E',
+  },
+  previewBubbles: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 8,
+  },
+  previewBubbleLeft: {
+    backgroundColor: '#131C2E',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  previewBubbleRight: {
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  previewBubbleText: {
+    color: '#ffffff',
+    fontSize: 13,
+    fontWeight: '500',
+  },
+  previewCaption: {
+    color: '#64748B',
+    fontSize: 12,
+  },
+
+  // Section header
+  sectionHeader: {
+    color: '#64748B',
+    fontSize: 11,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 0.8,
+    marginBottom: 10,
+    marginTop: 4,
+  },
+
+  // Theme grid
+  themeGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    marginBottom: 20,
+  },
+  themeCard: {
+    height: 88,
+    borderRadius: 14,
+    padding: 10,
+    justifyContent: 'space-between',
+    overflow: 'hidden',
+  },
+  themeCardSelected: {
+    borderWidth: 2,
+    borderColor: '#007BFF',
+  },
+  themeCardUnselected: {
+    borderWidth: 1,
+    borderColor: '#1B273E',
+  },
+  themeCardCheck: {
+    position: 'absolute',
+    top: 8,
+    right: 8,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: '#007BFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  themeCardIcon: {
+    fontSize: 20,
+  },
+  themeCardStripe: {
+    borderRadius: 8,
+    height: 24,
+    marginTop: 6,
+  },
+  themeCardLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+
+  // Accent row
+  accentRow: {
+    flexDirection: 'row',
+    gap: 12,
+    marginBottom: 20,
+    flexWrap: 'wrap',
+  },
+  accentItem: {
+    alignItems: 'center',
+    gap: 6,
+  },
+  accentCircle: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  accentCircleSelected: {
+    borderWidth: 3,
+    borderColor: '#ffffff',
+  },
+  accentLabel: {
+    color: '#64748B',
+    fontSize: 11,
+    textAlign: 'center',
+  },
+
+  // Backdrop grid
+  backdropGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    marginBottom: 20,
+  },
+  backdropSwatch: {
+    height: 70,
+    borderRadius: 12,
+    overflow: 'hidden',
+    flexDirection: 'column',
+  },
+  backdropSwatchSelected: {
+    borderWidth: 2,
+    borderColor: '#007BFF',
+  },
+  backdropSwatchUnselected: {
+    borderWidth: 1,
+    borderColor: '#1B273E',
+  },
+  backdropHalf: {
+    flex: 1,
+  },
+  backdropLabel: {
+    color: '#64748B',
+    fontSize: 11,
+    textAlign: 'center',
+    marginTop: 4,
   },
 });

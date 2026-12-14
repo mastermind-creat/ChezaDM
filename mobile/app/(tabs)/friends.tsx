@@ -1,27 +1,36 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  ActivityIndicator,
   Alert,
   FlatList,
-  Modal,
   StyleSheet,
   Text,
-  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
-import { Image as ExpoImage } from 'expo-image';
+import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
-import { Plus, Search, X } from 'lucide-react-native';
+import { Plus } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { formatLastSeen } from '@shared/utils/presence';
-import type { CommunityUser, FriendRequestSummary, FriendSummary } from '@shared/types';
+import type { FriendRequestSummary, FriendSummary } from '@shared/types';
 import { getApiBase } from '@shared/services/apiClient';
 import { useAuth } from '../../context/AuthContext';
-import { useTheme } from '../../context/ThemeContext';
 import { useWS } from '../../hooks/useWS';
-import AvatarWithRings from '../../components/AvatarWithRings';
-import TipModal, { TipTarget } from '../../components/TipModal';
+
+const ACCENT_COLORS = ['#007BFF', '#10B981', '#F97316', '#E11D48', '#8B5CF6'] as const;
+
+function getAvatarColor(id: string): string {
+  return ACCENT_COLORS[(id.charCodeAt(0) || 0) % ACCENT_COLORS.length];
+}
+
+function getInitials(name: string): string {
+  return name
+    .split(' ')
+    .slice(0, 2)
+    .map((w) => w[0] ?? '')
+    .join('')
+    .toUpperCase();
+}
 
 interface FriendsResponse {
   friends: FriendSummary[];
@@ -33,11 +42,9 @@ export default function FriendsScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { token } = useAuth();
-  const { theme, accent } = useTheme();
 
   const [friends, setFriends] = useState<FriendSummary[]>([]);
   const [incomingRequests, setIncomingRequests] = useState<FriendRequestSummary[]>([]);
-  const [outgoingRequests, setOutgoingRequests] = useState<FriendRequestSummary[]>([]);
   const [loading, setLoading] = useState(false);
   // Error state reserved for future use
   const [, setError] = useState<string | null>(null);
@@ -54,7 +61,6 @@ export default function FriendsScreen() {
       const data = (await res.json()) as FriendsResponse;
       setFriends(data.friends ?? []);
       setIncomingRequests(data.incomingRequests ?? []);
-      setOutgoingRequests(data.outgoingRequests ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load friends');
     } finally {
@@ -85,20 +91,6 @@ export default function FriendsScreen() {
     }
   }
 
-  async function cancelOutgoingRequest(userId: string) {
-    if (!token) return;
-    try {
-      const res = await fetch(`${getApiBase()}/api/friends/requests/${userId}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) throw new Error('Failed');
-      fetchFriends();
-    } catch {
-      Alert.alert('Error', 'Could not cancel request.');
-    }
-  }
-
   async function openChat(friendId: string) {
     if (!token) return;
     try {
@@ -114,96 +106,87 @@ export default function FriendsScreen() {
     }
   }
 
-  // ---------------------------------------------------------------------------
-  // Add-friend modal
-  // ---------------------------------------------------------------------------
-
-  const [addModalVisible, setAddModalVisible] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchResults, setSearchResults] = useState<CommunityUser[]>([]);
-  const [searchLoading, setSearchLoading] = useState(false);
-  const [sentIds, setSentIds] = useState<Set<string>>(new Set());
-  const [tipTarget, setTipTarget] = useState<TipTarget | null>(null);
-
-  async function searchUsers(q: string) {
-    setSearchQuery(q);
-    if (q.trim().length < 2) {
-      setSearchResults([]);
-      return;
-    }
-    if (!token) return;
-    setSearchLoading(true);
-    try {
-      const res = await fetch(
-        `${getApiBase()}/api/users/directory?q=${encodeURIComponent(q.trim())}&limit=60`,
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
-      if (!res.ok) return;
-      const data = (await res.json()) as { users: CommunityUser[] } | CommunityUser[];
-      const list = Array.isArray(data) ? data : (data as { users: CommunityUser[] }).users ?? [];
-      setSearchResults(list);
-    } catch {
-      // silent
-    } finally {
-      setSearchLoading(false);
-    }
-  }
-
-  async function sendRequest(userId: string) {
-    if (!token) return;
-    try {
-      const res = await fetch(`${getApiBase()}/api/friends/requests`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ recipientId: userId }),
-      });
-      if (res.ok || res.status === 409) {
-        setSentIds((prev) => new Set([...prev, userId]));
-      } else {
-        const data = (await res.json()) as { error?: string };
-        Alert.alert('Error', data.error ?? 'Could not send request.');
-      }
-    } catch {
-      Alert.alert('Error', 'Could not send friend request.');
-    }
-  }
-
-  function closeAddModal() {
-    setAddModalVisible(false);
-    setSearchQuery('');
-    setSearchResults([]);
-    setSentIds(new Set());
+  function AvatarOrInitials({
+    name,
+    avatarUrl,
+    id,
+    isOnline,
+    size,
+  }: {
+    name: string;
+    avatarUrl?: string;
+    id: string;
+    isOnline?: boolean;
+    size: number;
+  }) {
+    return (
+      <View style={{ width: size, height: size, marginRight: 12 }}>
+        {avatarUrl ? (
+          <Image
+            source={{ uri: avatarUrl }}
+            style={{ width: size, height: size, borderRadius: size / 2 }}
+            contentFit="cover"
+          />
+        ) : (
+          <View
+            style={{
+              width: size,
+              height: size,
+              borderRadius: size / 2,
+              backgroundColor: getAvatarColor(id),
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <Text style={{ color: '#ffffff', fontSize: size * 0.33, fontWeight: '700' }}>
+              {getInitials(name)}
+            </Text>
+          </View>
+        )}
+        {isOnline && (
+          <View
+            style={{
+              position: 'absolute',
+              bottom: 0,
+              right: 0,
+              width: 11,
+              height: 11,
+              borderRadius: 6,
+              backgroundColor: '#10B981',
+              borderWidth: 2,
+              borderColor: '#0a0f1e',
+            }}
+          />
+        )}
+      </View>
+    );
   }
 
   return (
-    <View style={[styles.container, { paddingTop: insets.top, backgroundColor: theme.bg }]}>
+    <View style={[styles.container, { paddingTop: insets.top }]}>
       {/* Header */}
-      <View style={[styles.header, { backgroundColor: theme.card, borderBottomColor: theme.border }]}>
-        <Text style={[styles.headerTitle, { color: theme.text }]}>Friends · {friends.length}</Text>
+      <View style={styles.header}>
+        <Text style={styles.headerTitle}>Friends · {friends.length}</Text>
       </View>
 
       <FlatList
         data={friends}
         keyExtractor={(item) => item.id}
         ListHeaderComponent={
-          <>
-          {incomingRequests.length > 0 ? (
+          incomingRequests.length > 0 ? (
             <View>
-              <Text style={[styles.sectionLabel, { color: theme.muted }]}>REQUESTS · {incomingRequests.length}</Text>
+              <Text style={styles.sectionLabel}>REQUESTS · {incomingRequests.length}</Text>
               {incomingRequests.map((req) => (
                 <View key={req.id} style={styles.requestRow}>
-                  <AvatarWithRings
+                  <AvatarOrInitials
                     name={req.name}
                     avatarUrl={req.avatarUrl}
-                    size="sm"
-                    style={{ marginRight: 12 }}
+                    id={req.id}
+                    size={40}
                   />
                   <View style={{ flex: 1 }}>
-                    <Text style={[styles.friendName, { color: theme.text }]}>{req.name}</Text>
-                    <Text style={[styles.friendUsername, { color: theme.muted }]}>@{req.username}</Text>
+                    <Text style={styles.friendName}>{req.name}</Text>
+                    <Text style={styles.friendUsername}>@{req.username}</Text>
                   </View>
                   <TouchableOpacity
                     style={styles.acceptBtn}
@@ -221,67 +204,34 @@ export default function FriendsScreen() {
                   </TouchableOpacity>
                 </View>
               ))}
-              <View style={[styles.divider, { backgroundColor: theme.border }]} />
+              <View style={styles.divider} />
             </View>
-          ) : null}
-          {outgoingRequests.length > 0 ? (
-            <View>
-              <Text style={[styles.sectionLabel, { color: theme.muted }]}>SENT · {outgoingRequests.length}</Text>
-              {outgoingRequests.map((req) => (
-                <View key={req.id} style={styles.requestRow}>
-                  <AvatarWithRings
-                    name={req.name}
-                    avatarUrl={req.avatarUrl}
-                    size="sm"
-                    style={{ marginRight: 12 }}
-                  />
-                  <View style={{ flex: 1 }}>
-                    <Text style={[styles.friendName, { color: theme.text }]}>{req.name}</Text>
-                    <Text style={[styles.friendUsername, { color: theme.muted }]}>@{req.username} · Waiting</Text>
-                  </View>
-                  <TouchableOpacity
-                    style={styles.declineBtn}
-                    onPress={() => cancelOutgoingRequest(req.id)}
-                    activeOpacity={0.8}
-                  >
-                    <Text style={styles.declineBtnText}>Cancel</Text>
-                  </TouchableOpacity>
-                </View>
-              ))}
-              <View style={[styles.divider, { backgroundColor: theme.border }]} />
-            </View>
-          ) : null}
-          </>
+          ) : null
         }
         renderItem={({ item }) => (
           <View style={styles.friendRow}>
-            <AvatarWithRings
+            <AvatarOrInitials
               name={item.name}
               avatarUrl={item.avatarUrl}
-              size="md"
+              id={item.id}
               isOnline={item.isOnline}
-              style={{ marginRight: 12 }}
+              size={48}
             />
             <View style={{ flex: 1 }}>
-              <Text style={[styles.friendName, { color: theme.text }]}>{item.name}</Text>
-              <Text style={[styles.friendSubtitle, { color: theme.muted }]}>
+              <Text style={styles.friendName}>{item.name}</Text>
+              <Text style={styles.friendSubtitle}>
                 {item.isOnline ? 'Online' : formatLastSeen(item.lastSeen)}
               </Text>
             </View>
             <TouchableOpacity
               style={styles.tipBtn}
-              onPress={() => setTipTarget({
-                id: item.id,
-                name: item.name,
-                username: item.username,
-                avatarUrl: item.avatarUrl,
-              })}
+              onPress={() => Alert.alert('Tip', 'Tip feature coming in Phase 4')}
               hitSlop={4}
             >
               <Text style={styles.tipBtnText}>💰 Tip</Text>
             </TouchableOpacity>
             <TouchableOpacity
-              style={[styles.chatBtn, { backgroundColor: accent.hex }]}
+              style={styles.chatBtn}
               onPress={() => openChat(item.id)}
               activeOpacity={0.8}
             >
@@ -289,11 +239,11 @@ export default function FriendsScreen() {
             </TouchableOpacity>
           </View>
         )}
-        ItemSeparatorComponent={() => <View style={[styles.separator, { backgroundColor: theme.border }]} />}
+        ItemSeparatorComponent={() => <View style={styles.separator} />}
         ListEmptyComponent={
           loading ? null : (
             <View style={styles.emptyState}>
-              <Text style={[styles.emptyText, { color: theme.muted }]}>No friends yet</Text>
+              <Text style={styles.emptyText}>No friends yet</Text>
             </View>
           )
         }
@@ -302,145 +252,17 @@ export default function FriendsScreen() {
 
       {/* FAB */}
       <TouchableOpacity
-        style={[styles.fab, { bottom: 20 + insets.bottom, backgroundColor: accent.hex, shadowColor: accent.hex }]}
-        onPress={() => setAddModalVisible(true)}
+        style={[styles.fab, { bottom: 20 + insets.bottom }]}
+        onPress={() =>
+          Alert.alert(
+            'Add Friend',
+            'Enter a username in the Join tab to send a friend request.'
+          )
+        }
         activeOpacity={0.85}
       >
         <Plus size={28} color="#ffffff" />
       </TouchableOpacity>
-
-      {/* Add Friend Modal */}
-      <Modal
-        visible={addModalVisible}
-        animationType="slide"
-        presentationStyle="pageSheet"
-        onRequestClose={closeAddModal}
-      >
-        <View style={[styles.modalContainer, { backgroundColor: theme.bg }]}>
-          {/* Modal header */}
-          <View style={[styles.modalHeader, { borderBottomColor: theme.border }]}>
-            <Text style={[styles.modalTitle, { color: theme.text }]}>Add Friend</Text>
-            <TouchableOpacity onPress={closeAddModal} hitSlop={8}>
-              <X size={22} color={theme.muted} />
-            </TouchableOpacity>
-          </View>
-
-          {/* Search bar */}
-          <View style={[styles.modalSearch, { backgroundColor: theme.card, borderColor: theme.border }]}>
-            <Search size={16} color={theme.muted} />
-            <TextInput
-              style={[styles.modalSearchInput, { color: theme.text }]}
-              placeholder="Search by username or name…"
-              placeholderTextColor={theme.muted}
-              value={searchQuery}
-              onChangeText={searchUsers}
-              autoCapitalize="none"
-              autoCorrect={false}
-              autoFocus
-              returnKeyType="search"
-            />
-            {searchLoading && <ActivityIndicator size="small" color={theme.muted} />}
-          </View>
-
-          {/* Results */}
-          <FlatList
-            data={searchResults}
-            keyExtractor={(item) => item.id}
-            renderItem={({ item }) => {
-              const alreadyFriend = item.relationship === 'FRIEND';
-              const requested =
-                sentIds.has(item.id) ||
-                item.relationship === 'OUTGOING_REQUEST' ||
-                outgoingRequests.some((r) => r.id === item.id);
-              const incoming = item.relationship === 'INCOMING_REQUEST';
-
-              return (
-                <View style={styles.resultRow}>
-                  {item.avatarUrl ? (
-                    <ExpoImage
-                      source={{ uri: item.avatarUrl }}
-                      style={styles.resultAvatar}
-                      contentFit="cover"
-                    />
-                  ) : (
-                    <View
-                      style={[
-                        styles.resultAvatar,
-                        {
-                          backgroundColor:
-                            ['#007BFF', '#10B981', '#F97316', '#E11D48', '#8B5CF6'][
-                              (item.id.charCodeAt(0) || 0) % 5
-                            ],
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                        },
-                      ]}
-                    >
-                      <Text style={styles.resultAvatarInitials}>
-                        {item.name
-                          .split(' ')
-                          .slice(0, 2)
-                          .map((w) => w[0] ?? '')
-                          .join('')
-                          .toUpperCase()}
-                      </Text>
-                    </View>
-                  )}
-                  <View style={{ flex: 1 }}>
-                    <Text style={[styles.resultName, { color: theme.text }]}>{item.name}</Text>
-                    <Text style={[styles.resultUsername, { color: theme.muted }]}>@{item.username}</Text>
-                  </View>
-                  {alreadyFriend ? (
-                    <View style={styles.alreadyFriendBadge}>
-                      <Text style={styles.alreadyFriendText}>Friends</Text>
-                    </View>
-                  ) : incoming ? (
-                    <TouchableOpacity
-                      style={styles.acceptBtn}
-                      onPress={() => respondToRequest(item.id, 'accept')}
-                      activeOpacity={0.8}
-                    >
-                      <Text style={styles.acceptBtnText}>Accept</Text>
-                    </TouchableOpacity>
-                  ) : requested ? (
-                    <View style={styles.sentBadge}>
-                      <Text style={styles.sentBadgeText}>Sent</Text>
-                    </View>
-                  ) : (
-                    <TouchableOpacity
-                      style={[styles.addBtn, { backgroundColor: accent.hex }]}
-                      onPress={() => sendRequest(item.id)}
-                      activeOpacity={0.8}
-                    >
-                      <Text style={styles.addBtnText}>Add</Text>
-                    </TouchableOpacity>
-                  )}
-                </View>
-              );
-            }}
-            ListEmptyComponent={
-              searchQuery.trim().length >= 2 && !searchLoading ? (
-                <View style={styles.emptyState}>
-                  <Text style={[styles.emptyText, { color: theme.muted }]}>No users found</Text>
-                </View>
-              ) : searchQuery.trim().length === 0 ? (
-                <View style={styles.emptyState}>
-                  <Text style={[styles.emptyText, { color: theme.muted }]}>
-                    Type a name or username to search
-                  </Text>
-                </View>
-              ) : null
-            }
-          />
-        </View>
-      </Modal>
-
-      <TipModal
-        visible={tipTarget !== null}
-        target={tipTarget}
-        token={token}
-        onClose={() => setTipTarget(null)}
-      />
     </View>
   );
 }
@@ -448,17 +270,21 @@ export default function FriendsScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
+    backgroundColor: '#0a0f1e',
   },
   header: {
     paddingHorizontal: 16,
     paddingVertical: 14,
     borderBottomWidth: 1,
+    borderBottomColor: '#1B273E',
   },
   headerTitle: {
+    color: '#ffffff',
     fontSize: 20,
     fontWeight: '700',
   },
   sectionLabel: {
+    color: '#64748B',
     fontSize: 11,
     fontWeight: '600',
     letterSpacing: 1,
@@ -479,14 +305,17 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
   },
   friendName: {
+    color: '#ffffff',
     fontSize: 15,
     fontWeight: '700',
     marginBottom: 2,
   },
   friendUsername: {
+    color: '#64748B',
     fontSize: 13,
   },
   friendSubtitle: {
+    color: '#64748B',
     fontSize: 12,
   },
   acceptBtn: {
@@ -525,6 +354,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   chatBtn: {
+    backgroundColor: '#007BFF',
     borderRadius: 8,
     paddingHorizontal: 10,
     paddingVertical: 6,
@@ -536,10 +366,12 @@ const styles = StyleSheet.create({
   },
   separator: {
     height: 1,
+    backgroundColor: '#1B273E',
     marginLeft: 76,
   },
   divider: {
     height: 1,
+    backgroundColor: '#1B273E',
     marginVertical: 8,
   },
   emptyState: {
@@ -549,6 +381,7 @@ const styles = StyleSheet.create({
     paddingTop: 80,
   },
   emptyText: {
+    color: '#64748B',
     fontSize: 15,
   },
   fab: {
@@ -557,99 +390,13 @@ const styles = StyleSheet.create({
     width: 56,
     height: 56,
     borderRadius: 28,
+    backgroundColor: '#007BFF',
     alignItems: 'center',
     justifyContent: 'center',
     elevation: 8,
+    shadowColor: '#007BFF',
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.4,
     shadowRadius: 8,
-  },
-  modalContainer: {
-    flex: 1,
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    borderBottomWidth: 1,
-  },
-  modalTitle: {
-    fontSize: 18,
-    fontWeight: '700',
-  },
-  modalSearch: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderRadius: 12,
-    marginHorizontal: 16,
-    marginVertical: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderWidth: 1,
-    gap: 8,
-  },
-  modalSearchInput: {
-    flex: 1,
-    fontSize: 15,
-    padding: 0,
-  },
-  resultRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    gap: 12,
-  },
-  resultAvatar: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-  },
-  resultAvatarInitials: {
-    color: '#ffffff',
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  resultName: {
-    fontSize: 15,
-    fontWeight: '600',
-    marginBottom: 2,
-  },
-  resultUsername: {
-    fontSize: 13,
-  },
-  addBtn: {
-    borderRadius: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-  },
-  addBtnText: {
-    color: '#ffffff',
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  sentBadge: {
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    backgroundColor: 'rgba(100,116,139,0.2)',
-  },
-  sentBadgeText: {
-    color: '#64748B',
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  alreadyFriendBadge: {
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    backgroundColor: 'rgba(16,185,129,0.15)',
-  },
-  alreadyFriendText: {
-    color: '#10B981',
-    fontSize: 13,
-    fontWeight: '600',
   },
 });
