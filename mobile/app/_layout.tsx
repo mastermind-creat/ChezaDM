@@ -4,9 +4,9 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import { setApiBase } from '@shared/services/apiClient';
-import { AuthProvider } from '../context/AuthContext';
-import { useAuth } from '../context/AuthContext';
+import { AuthProvider, useAuth } from '../context/AuthContext';
 import { ThemeProvider } from '../context/ThemeContext';
+import { WalletProvider } from '../context/WalletContext';
 import { connect, disconnect } from '../services/wsClient';
 
 // Set API base synchronously at module load time so it is available
@@ -53,7 +53,9 @@ export default function RootLayout() {
       <SafeAreaProvider>
         <ThemeProvider>
           <AuthProvider>
-            <AppShell />
+            <WalletProvider>
+              <AppShell />
+            </WalletProvider>
           </AuthProvider>
         </ThemeProvider>
       </SafeAreaProvider>

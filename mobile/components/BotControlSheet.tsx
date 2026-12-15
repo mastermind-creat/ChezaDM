@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Modal,
   ScrollView,
   StyleSheet,
@@ -18,6 +19,7 @@ import {
 } from 'lucide-react-native';
 import type { Room } from '@shared/types';
 import { BotType } from '@shared/types';
+import { getApiBase } from '@shared/services/apiClient';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 
@@ -25,6 +27,7 @@ export interface BotControlSheetProps {
   visible: boolean;
   room: Room;
   onClose: () => void;
+  onBotsUpdated?: (activeBots: BotType[]) => void;
 }
 
 interface BotDef {
@@ -83,7 +86,12 @@ function BotIcon({ type, color, size }: { type: BotType; color: string; size: nu
   }
 }
 
-export default function BotControlSheet({ visible, room, onClose }: BotControlSheetProps) {
+export default function BotControlSheet({
+  visible,
+  room,
+  onClose,
+  onBotsUpdated,
+}: BotControlSheetProps) {
   const { token } = useAuth();
   const { theme, accent } = useTheme();
 
@@ -102,17 +110,24 @@ export default function BotControlSheet({ visible, room, onClose }: BotControlSh
       : [...activeBots, botType];
 
     try {
-      const base = process.env.EXPO_PUBLIC_API_URL ?? '';
-      await fetch(`${base}/api/rooms/${room.id}/bots`, {
+      const base = getApiBase() || process.env.EXPO_PUBLIC_API_URL || '';
+      const res = await fetch(`${base}/api/rooms/${room.id}/bots`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${token ?? ''}`,
+          'X-Requested-With': 'ChezaDM',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
-        body: JSON.stringify({ bots: newBots }),
+        body: JSON.stringify({ activeBots: newBots }),
       });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        Alert.alert('AI Assistants', data?.error || 'Could not update assistants.');
+        return;
+      }
+      onBotsUpdated?.(data?.room?.activeBots ?? newBots);
     } catch {
-      // silently ignore — WS will sync state
+      Alert.alert('AI Assistants', 'Network error updating assistants.');
     } finally {
       setPending((prev) => {
         const next = new Set(prev);

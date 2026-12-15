@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import type { User } from '@shared/types';
 import * as auth from '../services/auth';
 
@@ -6,8 +6,10 @@ interface AuthContextValue {
   user: User | null;
   token: string | null;
   isLoading: boolean;
-  login: (username: string, password: string) => Promise<void>;
-  register: (username: string, password: string, name: string) => Promise<void>;
+  login: (identifier: string, password: string) => Promise<void>;
+  register: (username: string, password: string, name: string, email?: string) => Promise<void>;
+  setSession: (user: User, token: string) => Promise<void>;
+  refreshUser: () => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -18,7 +20,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [token, setToken] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
-  // Restore session from SecureStore on mount
   useEffect(() => {
     (async () => {
       try {
@@ -36,14 +37,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     })();
   }, []);
 
-  async function login(username: string, password: string) {
-    const result = await auth.login(username, password);
+  const setSession = useCallback(async (nextUser: User, nextToken: string) => {
+    await auth.saveSession(nextUser, nextToken);
+    setUser(nextUser);
+    setToken(nextToken);
+  }, []);
+
+  const refreshUser = useCallback(async () => {
+    if (!token) return;
+    const fresh = await auth.fetchMe(token);
+    if (fresh) setUser(fresh);
+  }, [token]);
+
+  async function login(identifier: string, password: string) {
+    const result = await auth.login(identifier, password);
     setUser(result.user);
     setToken(result.token);
   }
 
-  async function register(username: string, password: string, name: string) {
-    const result = await auth.register(username, password, name);
+  async function register(username: string, password: string, name: string, email?: string) {
+    const result = await auth.register(username, password, name, email);
     setUser(result.user);
     setToken(result.token);
   }
@@ -55,7 +68,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   return (
-    <AuthContext.Provider value={{ user, token, isLoading, login, register, logout }}>
+    <AuthContext.Provider
+      value={{ user, token, isLoading, login, register, setSession, refreshUser, logout }}
+    >
       {children}
     </AuthContext.Provider>
   );

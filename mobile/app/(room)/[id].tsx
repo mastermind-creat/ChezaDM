@@ -5,6 +5,7 @@ import {
   KeyboardAvoidingView,
   Modal,
   Platform,
+  ScrollView,
   Share,
   StyleSheet,
   Text,
@@ -12,20 +13,22 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Image } from 'expo-image';
 import {
   Bell,
   BellOff,
+  Bot,
   Check,
   CheckCheck,
   ChevronDown,
   ChevronLeft,
+  Coins,
   Copy,
   FileText,
-  Film,
   FolderOpen,
+  Globe,
   Mic,
   MoreVertical,
   Paperclip,
@@ -43,24 +46,41 @@ import {
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { CallData, Message, Room, RoomMemberSummary } from '@shared/types';
-import { MessageStatus, MessageType, RoomType } from '@shared/types';
+import { BotType, MessageStatus, MessageType, RoomType } from '@shared/types';
 import { formatLastSeen } from '@shared/utils/presence';
 import { generateShortID } from '@shared/utils/id';
+import { generateBotResponse, getApiBase, polishDraft } from '@shared/services/apiClient';
 import { useAuth } from '../../context/AuthContext';
+import { resolveAccentHex, resolveThemeOption, useTheme } from '../../context/ThemeContext';
 import { useWS, useSendWS } from '../../hooks/useWS';
 import { send } from '../../services/wsClient';
+import ChatBackdropView from '../../components/ChatBackdropView';
+import BotControlSheet from '../../components/BotControlSheet';
+import RoomInfoModal from '../../components/RoomInfoModal';
+import ChatProfileModal from '../../components/ChatProfileModal';
+import TipModal, { type TipTarget } from '../../components/TipModal';
+import { renderRichMessageText, stripMarkdownFormatting } from '../../utils/richText';
 
 // ---------------------------------------------------------------------------
 // WS payload types
 // ---------------------------------------------------------------------------
 
 interface RoomStatePayload { type: 'ROOM_STATE'; room: Room; messages: Message[]; }
+interface RoomUpdatedPayload { type: 'ROOM_UPDATED'; room?: Room; clearPersonalTheme?: boolean; members?: RoomMemberSummary[]; }
+interface BotsUpdatedPayload { type: 'BOTS_UPDATED'; roomId?: string; activeBots: BotType[]; }
 interface ChatMessagePayload { type: 'CHAT_MESSAGE'; message: Message; }
 interface MessagePatchPayload { type: string; message: Message; }
 interface TypingPayload { type: 'TYPING_INDICATOR'; userId: string; userName: string; isTyping: boolean; }
 interface RoomEndedPayload { type: 'ROOM_ENDED'; roomId: string; }
 interface ReactionPayload { type: 'REACTION'; messageId: string; emoji: string; userId: string; reactions: Record<string, string[]>; }
 interface MessagePinPayload { type: 'MESSAGE_PIN'; message: Message; }
+
+const QUICK_BOT_CHIPS: { type: BotType; label: string; color: string }[] = [
+  { type: BotType.MEME, label: 'Cheka', color: '#F59E0B' },
+  { type: BotType.HELPER, label: 'Rafiki', color: '#10B981' },
+  { type: BotType.SUMMARY, label: 'Recap', color: '#8B5CF6' },
+  { type: BotType.TRANSLATOR, label: 'Mtafsiri', color: '#14B8A6' },
+];
 
 // ---------------------------------------------------------------------------
 // List item union type (messages + date separators)
@@ -185,6 +205,7 @@ export default function RoomScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { user, token } = useAuth();
+  const { theme: globalTheme, accent: globalAccent, backdrop: globalBackdrop } = useTheme();
   const sendWS = useSendWS();
 
   // Core state
@@ -198,7 +219,14 @@ export default function RoomScreen() {
   // Header UI state
   const [showKebabMenu, setShowKebabMenu] = useState(false);
   const [showRoomInfoSheet, setShowRoomInfoSheet] = useState(false);
+  const [showBotSheet, setShowBotSheet] = useState(false);
+  const [profileUserId, setProfileUserId] = useState<string | null>(null);
+  const [tipTarget, setTipTarget] = useState<TipTarget | null>(null);
   const [isMuted, setIsMuted] = useState(false);
+
+  // AI state
+  const [aiLoadingBot, setAiLoadingBot] = useState<BotType | null>(null);
+  const [polishingDraft, setPolishingDraft] = useState(false);
 
   // Search
   const [searchMode, setSearchMode] = useState(false);
@@ -244,20 +272,49 @@ export default function RoomScreen() {
   }, [id]);
 
   // ---------------------------------------------------------------------------
-  // WS: ROOM_STATE
+  // WS: ROOM_STATE, ROOM_UPDATED, BOTS_UPDATED
   // ---------------------------------------------------------------------------
   useWS<RoomStatePayload>('ROOM_STATE', useCallback((data) => {
     setRoom(data.room);
+    setIsMuted(Boolean(data.room.isMuted));
     const sorted = [...data.messages].sort((a, b) => a.timestamp - b.timestamp);
     setMessages(sorted);
   }, []));
+
+  useWS<RoomUpdatedPayload>('ROOM_UPDATED', useCallback((data) => {
+    if (data.members) {
+      setMembers(data.members);
+    }
+    setRoom((prev) => {
+      if (!prev) return data.room ?? prev;
+      if (data.room?.id && data.room.id !== prev.id) return prev;
+      const merged: Room = {
+        ...prev,
+        ...(data.room ?? {}),
+        ...(data.clearPersonalTheme
+          ? { theme: undefined, accentColor: undefined, wallpaper: undefined }
+          : {}),
+      };
+      if (typeof data.room?.isMuted === 'boolean') {
+        setIsMuted(data.room.isMuted);
+      }
+      return merged;
+    });
+  }, []));
+
+  useWS<BotsUpdatedPayload>('BOTS_UPDATED', useCallback((data) => {
+    if (data.roomId && data.roomId !== id) return;
+    setRoom((prev) => (prev ? { ...prev, activeBots: data.activeBots } : prev));
+  }, [id]));
 
   // ---------------------------------------------------------------------------
   // WS: CHAT_MESSAGE
   // ---------------------------------------------------------------------------
   useWS<ChatMessagePayload>('CHAT_MESSAGE', useCallback((data) => {
     if (data.message.roomId !== id) return;
-    setMessages((prev) => [...prev, data.message]);
+    setMessages((prev) =>
+      prev.some((m) => m.id === data.message.id) ? prev : [...prev, data.message]
+    );
   }, [id]));
 
   // ---------------------------------------------------------------------------
@@ -346,18 +403,23 @@ export default function RoomScreen() {
   }, [editingMessage]);
 
   // ---------------------------------------------------------------------------
-  // Members sheet: fetch on open
+  // Members sheet / room info: fetch on open
   // ---------------------------------------------------------------------------
   useEffect(() => {
-    if (!showMembersSheet || !token) return;
+    if ((!showMembersSheet && !showRoomInfoSheet) || !token) return;
     setMembersLoading(true);
-    const url = `${process.env.EXPO_PUBLIC_API_URL ?? ''}/api/rooms/${id}/members`;
-    fetch(url, { headers: { Authorization: `Bearer ${token}` } })
-      .then((r) => r.json())
-      .then((data: RoomMemberSummary[]) => setMembers(data))
+    const base = getApiBase() || process.env.EXPO_PUBLIC_API_URL || '';
+    fetch(`${base}/api/rooms/${id}/members`, {
+      headers: {
+        'X-Requested-With': 'ChezaDM',
+        Authorization: `Bearer ${token}`,
+      },
+    })
+      .then((r) => (r.ok ? r.json() : []))
+      .then((data: RoomMemberSummary[]) => setMembers(Array.isArray(data) ? data : []))
       .catch(() => setMembers([]))
       .finally(() => setMembersLoading(false));
-  }, [showMembersSheet, id, token]);
+  }, [showMembersSheet, showRoomInfoSheet, id, token]);
 
   // ---------------------------------------------------------------------------
   // Outgoing typing indicator (debounced)
@@ -399,6 +461,97 @@ export default function RoomScreen() {
   }, [inputText, editingMessage, replyingTo, sendWS]);
 
   // ---------------------------------------------------------------------------
+  // AI assistants & draft polish (OpenAI gpt-4o-mini via server)
+  // ---------------------------------------------------------------------------
+  const handlePolishDraft = useCallback(async () => {
+    const trimmed = inputText.trim();
+    if (!trimmed || polishingDraft || !token) return;
+    setPolishingDraft(true);
+    try {
+      const polished = await polishDraft(token, trimmed);
+      setInputText(polished);
+    } catch (err: unknown) {
+      Alert.alert(
+        'AI Polish',
+        err instanceof Error ? err.message : 'Could not polish message.'
+      );
+    } finally {
+      setPolishingDraft(false);
+    }
+  }, [inputText, polishingDraft, token]);
+
+  const handleTriggerBot = useCallback(
+    async (botType: BotType) => {
+      if (aiLoadingBot || !room || !token) return;
+      const trimmedInput = inputText.trim();
+      const latestTextMsg = [...messages]
+        .reverse()
+        .find((m) => !m.isBot && !m.isDeleted && m.type === MessageType.TEXT);
+
+      const prompt =
+        trimmedInput ||
+        latestTextMsg?.content ||
+        (botType === BotType.MEME
+          ? 'Tell me a funny Kenyan joke!'
+          : botType === BotType.SUMMARY
+            ? 'Summarize our chat'
+            : botType === BotType.TRANSLATOR
+              ? 'Translate the latest conversation naturally'
+              : 'Say sasa and help out!');
+
+      if (trimmedInput) {
+        sendWS({
+          type: 'CHAT_MESSAGE',
+          content: trimmedInput,
+          messageType: 'TEXT',
+          id: generateShortID(),
+          replyTo: replyingTo?.id,
+        });
+        setInputText('');
+        setReplyingTo(null);
+        setShowEmojiPicker(false);
+      }
+
+      setAiLoadingBot(botType);
+      try {
+        const botMsg = await generateBotResponse(token, room.id, botType, prompt);
+        setMessages((prev) =>
+          prev.some((m) => m.id === botMsg.id) ? prev : [...prev, botMsg]
+        );
+      } catch (err: unknown) {
+        Alert.alert(
+          'AI Assistant',
+          err instanceof Error ? err.message : 'Could not reach AI assistant.'
+        );
+      } finally {
+        setAiLoadingBot(null);
+      }
+    },
+    [aiLoadingBot, inputText, messages, replyingTo, room, sendWS, token]
+  );
+
+  const handleToggleMute = useCallback(async () => {
+    const nextMuted = !isMuted;
+    setIsMuted(nextMuted);
+    setShowKebabMenu(false);
+    if (!token) return;
+    try {
+      const base = getApiBase() || process.env.EXPO_PUBLIC_API_URL || '';
+      await fetch(`${base}/api/rooms/${id}/prefs`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'ChezaDM',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ isMuted: nextMuted }),
+      });
+    } catch {
+      // optimistic local update already applied
+    }
+  }, [id, isMuted, token]);
+
+  // ---------------------------------------------------------------------------
   // Helpers
   // ---------------------------------------------------------------------------
   const handleRevealSpoiler = useCallback((msgId: string) => {
@@ -410,9 +563,38 @@ export default function RoomScreen() {
   }, []);
 
   // ---------------------------------------------------------------------------
-  // Derived data
+  // Derived data & Effective Room Theme
   // ---------------------------------------------------------------------------
   const isDirect = room?.type === RoomType.PRIVATE || (room?.isDirect ?? false);
+
+  const effectiveTheme = useMemo(
+    () => resolveThemeOption(room?.theme || room?.sharedTheme) ?? globalTheme,
+    [room?.theme, room?.sharedTheme, globalTheme]
+  );
+
+  const effectiveAccentHex = useMemo(
+    () =>
+      resolveAccentHex(
+        room?.accentColor || room?.sharedAccentColor || globalAccent.hex,
+        effectiveTheme.id
+      ),
+    [room?.accentColor, room?.sharedAccentColor, globalAccent.hex, effectiveTheme.id]
+  );
+
+  const effectiveWallpaper = useMemo(() => {
+    const personal = room?.wallpaper;
+    if (personal !== undefined && personal !== '') {
+      return personal === 'none' ? '' : personal;
+    }
+    const shared = room?.sharedWallpaper;
+    if (shared !== undefined && shared !== '') {
+      return shared === 'none' ? '' : shared;
+    }
+    return globalBackdrop.url;
+  }, [room?.wallpaper, room?.sharedWallpaper, globalBackdrop.url]);
+
+  const hasExplicitCleanWallpaper =
+    room?.wallpaper === 'none' || room?.sharedWallpaper === 'none';
 
   const filteredMessages = searchMode && searchQuery.trim()
     ? messages.filter((m) => m.content.toLowerCase().includes(searchQuery.toLowerCase()))
@@ -426,15 +608,22 @@ export default function RoomScreen() {
 
   function renderBubbleBody(message: Message, isOwn: boolean) {
     if (message.isDeleted) {
-      return <Text style={styles.deletedText}>This message was deleted.</Text>;
+      return (
+        <Text style={[styles.deletedText, { color: effectiveTheme.muted }]}>
+          This message was deleted.
+        </Text>
+      );
     }
+
+    const bodyTextColor = isOwn ? '#ffffff' : effectiveTheme.text;
+    const secondaryColor = isOwn ? 'rgba(255,255,255,0.72)' : effectiveTheme.muted;
 
     switch (message.type) {
       case MessageType.IMAGE:
       case MessageType.GIF: {
         const uri = message.meta?.file?.url ?? message.meta?.gif?.url ?? '';
         return (
-          <TouchableOpacity onPress={() => Alert.alert('Image', 'Full-screen viewer coming in Phase 4')} activeOpacity={0.8}>
+          <TouchableOpacity onPress={() => Alert.alert('Image', 'Image preview active')} activeOpacity={0.8}>
             <Image
               source={{ uri }}
               style={styles.imageThumbnail}
@@ -446,8 +635,8 @@ export default function RoomScreen() {
       case MessageType.AUDIO:
         return (
           <View style={styles.fileRow}>
-            <Mic color="#94a3b8" size={18} />
-            <Text style={[styles.messageText, isOwn ? styles.ownText : styles.otherText, { marginLeft: 6 }]}>
+            <Mic color={secondaryColor} size={18} />
+            <Text style={[styles.messageText, { color: bodyTextColor, marginLeft: 6 }]}>
               Voice message{message.meta?.file?.size ? `  ${formatBytes(message.meta.file.size)}` : ''}
             </Text>
           </View>
@@ -455,8 +644,8 @@ export default function RoomScreen() {
       case MessageType.FILE:
         return (
           <View style={styles.fileRow}>
-            <FileText color="#94a3b8" size={18} />
-            <Text style={[styles.messageText, isOwn ? styles.ownText : styles.otherText, { marginLeft: 6 }]} numberOfLines={1}>
+            <FileText color={secondaryColor} size={18} />
+            <Text style={[styles.messageText, { color: bodyTextColor, marginLeft: 6, flexShrink: 1 }]} numberOfLines={1}>
               {message.meta?.file?.name ?? 'File'}
               {message.meta?.file?.size ? `  ${formatBytes(message.meta.file.size)}` : ''}
             </Text>
@@ -476,10 +665,10 @@ export default function RoomScreen() {
         return (
           <View style={styles.fileRow}>
             {isVideo
-              ? <Video color="#94a3b8" size={18} />
-              : <Phone color="#94a3b8" size={18} />
+              ? <Video color={secondaryColor} size={18} />
+              : <Phone color={secondaryColor} size={18} />
             }
-            <Text style={[styles.messageText, isOwn ? styles.ownText : styles.otherText, { marginLeft: 6 }]}>
+            <Text style={[styles.messageText, { color: bodyTextColor, marginLeft: 6, flexShrink: 1 }]}>
               {summary}
             </Text>
           </View>
@@ -490,21 +679,25 @@ export default function RoomScreen() {
         if (isSpoilerHidden) {
           return (
             <TouchableOpacity onPress={() => handleRevealSpoiler(message.id)} activeOpacity={0.7}>
-              <Text style={[styles.messageText, isOwn ? styles.ownText : styles.otherText, { opacity: 0.05 }]}>
-                {message.content}
+              <Text style={[styles.messageText, { color: bodyTextColor, opacity: 0.05 }]}>
+                {stripMarkdownFormatting(message.content)}
               </Text>
-              <Text style={styles.spoilerLabel}>🔒 Tap to reveal</Text>
+              <Text style={[styles.spoilerLabel, { color: secondaryColor }]}>🔒 Tap to reveal</Text>
             </TouchableOpacity>
           );
         }
         return (
-          <Text style={[styles.messageText, isOwn ? styles.ownText : styles.otherText]}>
-            {message.content}
-            {message.isEdited ? <Text style={styles.editedSuffix}> (edited)</Text> : null}
+          <Text style={[styles.messageText, { color: bodyTextColor }]}>
+            {renderRichMessageText(message.content, {
+              isOwn,
+              accentHex: effectiveAccentHex,
+            })}
+            {message.isEdited ? (
+              <Text style={[styles.editedSuffix, { color: secondaryColor }]}> (edited)</Text>
+            ) : null}
           </Text>
         );
       }
-      // Interactive widget types — TODO: implement interactive widgets
       case MessageType.POLL:
       case MessageType.TRIVIA:
       case MessageType.SPLIT:
@@ -514,21 +707,23 @@ export default function RoomScreen() {
       case MessageType.SOUNDBOARD:
       case MessageType.STICKER:
       case MessageType.SYSTEM: {
-        // TODO: implement interactive widget for each type
         const label = message.type as string;
         return (
-          <View style={styles.widgetCard}>
-            <Text style={styles.widgetType}>{label}</Text>
-            <Text style={[styles.messageText, isOwn ? styles.ownText : styles.otherText]} numberOfLines={3}>
-              {message.content.slice(0, 80)}
+          <View style={[styles.widgetCard, { borderColor: effectiveTheme.border }]}>
+            <Text style={[styles.widgetType, { color: secondaryColor }]}>{label}</Text>
+            <Text style={[styles.messageText, { color: bodyTextColor }]} numberOfLines={3}>
+              {stripMarkdownFormatting(message.content).slice(0, 120)}
             </Text>
           </View>
         );
       }
       default:
         return (
-          <Text style={[styles.messageText, isOwn ? styles.ownText : styles.otherText]}>
-            {message.content}
+          <Text style={[styles.messageText, { color: bodyTextColor }]}>
+            {renderRichMessageText(message.content, {
+              isOwn,
+              accentHex: effectiveAccentHex,
+            })}
           </Text>
         );
     }
@@ -538,9 +733,9 @@ export default function RoomScreen() {
     if (listItem.kind === 'separator') {
       return (
         <View style={styles.separatorRow} key={listItem.key}>
-          <View style={styles.separatorLine} />
-          <Text style={styles.separatorLabel}>{listItem.label}</Text>
-          <View style={styles.separatorLine} />
+          <View style={[styles.separatorLine, { backgroundColor: effectiveTheme.border }]} />
+          <Text style={[styles.separatorLabel, { color: effectiveTheme.muted }]}>{listItem.label}</Text>
+          <View style={[styles.separatorLine, { backgroundColor: effectiveTheme.border }]} />
         </View>
       );
     }
@@ -550,6 +745,7 @@ export default function RoomScreen() {
     const replyMessage = message.replyTo ? messageMapRef.current.get(message.replyTo) : undefined;
     const reactions = message.reactions ?? {};
     const hasReactions = Object.keys(reactions).length > 0;
+    const showSenderHeader = (!isDirect && !isOwn && isGroupFirst) || (Boolean(message.isBot) && isGroupFirst);
 
     return (
       <TouchableOpacity
@@ -559,43 +755,101 @@ export default function RoomScreen() {
         style={[styles.bubbleRow, isOwn ? styles.ownRow : styles.otherRow]}
       >
         <View style={styles.bubbleWrapper}>
-          {/* Sender avatar + name: only for group rooms, others' messages, group-first */}
-          {!isDirect && !isOwn && isGroupFirst && (
-            <View style={styles.senderHeaderRow}>
-              <View style={[styles.miniAvatar, { backgroundColor: avatarColor(message.senderName) }]}>
-                <Text style={styles.miniAvatarText}>{getInitials(message.senderName)}</Text>
-              </View>
-              <Text style={styles.senderName}>
-                @{message.senderUsername ?? message.senderName}
-              </Text>
-            </View>
+          {/* Sender avatar + name / bot header */}
+          {showSenderHeader && (
+            <TouchableOpacity
+              style={styles.senderHeaderRow}
+              disabled={Boolean(message.isBot)}
+              onPress={() => {
+                if (!message.isBot && message.senderId) {
+                  setProfileUserId(message.senderId);
+                }
+              }}
+              activeOpacity={0.75}
+            >
+              {message.isBot ? (
+                <View style={[styles.botBadgePill, { backgroundColor: `${effectiveAccentHex}24` }]}>
+                  <Bot color={effectiveAccentHex} size={12} />
+                  <Text style={[styles.botBadgeName, { color: effectiveAccentHex }]}>
+                    {message.senderName}
+                  </Text>
+                  <Text style={[styles.botBadgeTag, { color: effectiveAccentHex }]}>AI</Text>
+                </View>
+              ) : (
+                <>
+                  <View style={[styles.miniAvatar, { backgroundColor: avatarColor(message.senderName) }]}>
+                    <Text style={styles.miniAvatarText}>{getInitials(message.senderName)}</Text>
+                  </View>
+                  <Text style={[styles.senderName, { color: effectiveTheme.muted }]}>
+                    @{message.senderUsername ?? message.senderName}
+                  </Text>
+                </>
+              )}
+            </TouchableOpacity>
           )}
 
-          {/* Reply context */}
+          {/* Reply context (wraps cleanly up to 2 lines within bubbleWrapper width) */}
           {replyMessage && (
-            <View style={[styles.replyBox, isOwn ? styles.ownReplyBox : styles.otherReplyBox]}>
-              <Text style={styles.replyBoxSender}>{replyMessage.senderName}</Text>
-              <Text style={styles.replyText} numberOfLines={1}>
-                {replyMessage.content.slice(0, 60)}
+            <View
+              style={[
+                styles.replyBox,
+                isOwn
+                  ? {
+                      backgroundColor: 'rgba(0,0,0,0.22)',
+                      borderLeftColor: '#ffffff',
+                    }
+                  : {
+                      backgroundColor: effectiveTheme.isDark
+                        ? 'rgba(255,255,255,0.08)'
+                        : 'rgba(15,23,42,0.06)',
+                      borderLeftColor: effectiveAccentHex,
+                    },
+              ]}
+            >
+              <Text
+                style={[styles.replyBoxSender, { color: isOwn ? '#ffffff' : effectiveAccentHex }]}
+                numberOfLines={1}
+              >
+                {replyMessage.senderName}
+              </Text>
+              <Text
+                style={[
+                  styles.replyText,
+                  { color: isOwn ? 'rgba(255,255,255,0.88)' : effectiveTheme.muted },
+                ]}
+                numberOfLines={2}
+              >
+                {stripMarkdownFormatting(replyMessage.content)}
               </Text>
             </View>
           )}
 
           {/* Bubble */}
-          <View style={[
-            styles.bubble,
-            isOwn ? styles.ownBubble : styles.otherBubble,
-            isGroupFirst && !isOwn ? styles.groupFirstOther : null,
-            isGroupFirst && isOwn ? styles.groupFirstOwn : null,
-            isGroupLast && !isOwn ? styles.groupLastOther : null,
-            isGroupLast && isOwn ? styles.groupLastOwn : null,
-          ]}>
+          <View
+            style={[
+              styles.bubble,
+              isOwn
+                ? [styles.ownBubble, { backgroundColor: effectiveAccentHex }]
+                : [
+                    styles.otherBubble,
+                    {
+                      backgroundColor: effectiveTheme.bubbleThem,
+                      borderColor: effectiveTheme.border,
+                      borderWidth: effectiveTheme.isDark ? 0 : 1,
+                    },
+                  ],
+              isGroupFirst && !isOwn ? styles.groupFirstOther : null,
+              isGroupFirst && isOwn ? styles.groupFirstOwn : null,
+              isGroupLast && !isOwn ? styles.groupLastOther : null,
+              isGroupLast && isOwn ? styles.groupLastOwn : null,
+            ]}
+          >
             {renderBubbleBody(message, isOwn)}
           </View>
 
           {/* Timestamp row */}
           <View style={[styles.timestampRow, isOwn ? styles.ownTimestampRow : styles.otherTimestampRow]}>
-            <Text style={styles.msgTimestamp}>
+            <Text style={[styles.msgTimestamp, { color: effectiveTheme.muted }]}>
               {formatRelativeDay(message.timestamp) !== 'today'
                 ? `${formatRelativeDay(message.timestamp)} · `
                 : ''}
@@ -603,8 +857,8 @@ export default function RoomScreen() {
             </Text>
             {isOwn && !message.isDeleted && (
               message.status === MessageStatus.PENDING || message.status === MessageStatus.ERROR
-                ? <Check color="#64748B" size={12} style={{ marginLeft: 3 }} />
-                : <CheckCheck color="#3B82F6" size={12} style={{ marginLeft: 3 }} />
+                ? <Check color={effectiveTheme.muted} size={12} style={{ marginLeft: 3 }} />
+                : <CheckCheck color={effectiveAccentHex} size={12} style={{ marginLeft: 3 }} />
             )}
           </View>
 
@@ -615,13 +869,20 @@ export default function RoomScreen() {
                 users.length > 0 ? (
                   <TouchableOpacity
                     key={emoji}
-                    style={styles.reactionPill}
+                    style={[
+                      styles.reactionPill,
+                      {
+                        backgroundColor: effectiveTheme.card,
+                        borderColor: effectiveTheme.border,
+                        borderWidth: 1,
+                      },
+                    ]}
                     onPress={() => send({ type: 'REACTION', messageId: message.id, emoji })}
                     onLongPress={() => send({ type: 'REACTION', messageId: message.id, emoji })}
                     activeOpacity={0.7}
                   >
                     <Text style={styles.reactionEmoji}>{emoji}</Text>
-                    <Text style={styles.reactionCount}>{users.length}</Text>
+                    <Text style={[styles.reactionCount, { color: effectiveTheme.muted }]}>{users.length}</Text>
                   </TouchableOpacity>
                 ) : null
               )}
@@ -642,30 +903,39 @@ export default function RoomScreen() {
 
   return (
     <KeyboardAvoidingView
-      style={[styles.screen, { paddingBottom: insets.bottom }]}
+      style={[styles.screen, { backgroundColor: effectiveTheme.bg, paddingBottom: insets.bottom }]}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       keyboardVerticalOffset={insets.top}
     >
       {/* ------------------------------------------------------------------ */}
       {/* Header */}
       {/* ------------------------------------------------------------------ */}
-      <View style={[styles.header, { paddingTop: insets.top + 4 }]}>
+      <View
+        style={[
+          styles.header,
+          {
+            paddingTop: insets.top + 4,
+            backgroundColor: effectiveTheme.card,
+            borderBottomColor: effectiveTheme.border,
+          },
+        ]}
+      >
         <TouchableOpacity onPress={() => router.back()} hitSlop={8} style={styles.backBtn}>
-          <ChevronLeft color="#ffffff" size={24} />
+          <ChevronLeft color={effectiveTheme.text} size={24} />
         </TouchableOpacity>
 
         {searchMode ? (
-          <View style={styles.searchInputWrapper}>
+          <View style={[styles.searchInputWrapper, { backgroundColor: effectiveTheme.surface }]}>
             <TextInput
-              style={styles.searchInput}
+              style={[styles.searchInput, { color: effectiveTheme.text }]}
               value={searchQuery}
               onChangeText={setSearchQuery}
               placeholder="Search messages…"
-              placeholderTextColor="#64748B"
+              placeholderTextColor={effectiveTheme.muted}
               autoFocus
             />
             <TouchableOpacity onPress={() => { setSearchMode(false); setSearchQuery(''); }} hitSlop={8}>
-              <XIcon color="#94a3b8" size={18} />
+              <XIcon color={effectiveTheme.muted} size={18} />
             </TouchableOpacity>
           </View>
         ) : (
@@ -686,7 +956,7 @@ export default function RoomScreen() {
                   </View>
                 )}
                 <View style={styles.headerTextBlock}>
-                  <Text style={styles.headerName} numberOfLines={1}>
+                  <Text style={[styles.headerName, { color: effectiveTheme.text }]} numberOfLines={1}>
                     @{room?.directParticipant?.username ?? room?.directParticipant?.name ?? room?.name ?? '…'}
                   </Text>
                   {room?.directParticipant?.isOnline ? (
@@ -695,7 +965,7 @@ export default function RoomScreen() {
                       <Text style={styles.onlineText}>Online</Text>
                     </View>
                   ) : (
-                    <Text style={styles.subtitleText} numberOfLines={1}>
+                    <Text style={[styles.subtitleText, { color: effectiveTheme.muted }]} numberOfLines={1}>
                       {formatLastSeen(room?.directParticipant?.lastSeen)}
                     </Text>
                   )}
@@ -709,8 +979,10 @@ export default function RoomScreen() {
                   </Text>
                 </View>
                 <View style={styles.headerTextBlock}>
-                  <Text style={styles.headerName} numberOfLines={1}>{room?.name ?? '…'}</Text>
-                  <Text style={styles.subtitleText} numberOfLines={1}>
+                  <Text style={[styles.headerName, { color: effectiveTheme.text }]} numberOfLines={1}>
+                    {room?.name ?? '…'}
+                  </Text>
+                  <Text style={[styles.subtitleText, { color: effectiveTheme.muted }]} numberOfLines={1}>
                     {room ? `${room.memberCount ?? 0} members · ${room.onlineCount ?? 0} online` : ''}
                   </Text>
                 </View>
@@ -721,36 +993,42 @@ export default function RoomScreen() {
 
         <View style={styles.headerActions}>
           <TouchableOpacity
-            onPress={() => Alert.alert('Video call', 'Coming in Phase 4')}
+            onPress={() => Alert.alert('Video call', 'Video calling is available in live rooms.')}
             hitSlop={8}
             style={styles.headerIconBtn}
           >
-            <Video color="#94a3b8" size={20} />
+            <Video color={effectiveTheme.muted} size={20} />
           </TouchableOpacity>
           <TouchableOpacity
-            onPress={() => Alert.alert('Phone call', 'Coming in Phase 4')}
+            onPress={() => Alert.alert('Phone call', 'Voice calling is available in live rooms.')}
             hitSlop={8}
             style={styles.headerIconBtn}
           >
-            <Phone color="#94a3b8" size={20} />
+            <Phone color={effectiveTheme.muted} size={20} />
           </TouchableOpacity>
           <TouchableOpacity
             onPress={() => setShowKebabMenu(true)}
             hitSlop={8}
             style={styles.headerIconBtn}
           >
-            <MoreVertical color="#94a3b8" size={20} />
+            <MoreVertical color={effectiveTheme.muted} size={20} />
           </TouchableOpacity>
         </View>
       </View>
 
       {/* ------------------------------------------------------------------ */}
-      {/* Messages list */}
+      {/* Messages list + Custom Photo / Video / Pattern Wallpaper           */}
       {/* ------------------------------------------------------------------ */}
-      <View style={{ flex: 1 }}>
+      <View style={{ flex: 1, backgroundColor: effectiveTheme.bg }}>
+        <ChatBackdropView
+          wallpaper={effectiveWallpaper}
+          backdrop={effectiveWallpaper || hasExplicitCleanWallpaper ? undefined : globalBackdrop}
+          colors={!effectiveWallpaper && hasExplicitCleanWallpaper ? { c1: effectiveTheme.bg, c2: effectiveTheme.bg } : null}
+        />
+
         {room === null ? (
           <View style={styles.loadingContainer}>
-            <ActivityIndicator color="#10B981" size="large" />
+            <ActivityIndicator color={effectiveAccentHex} size="large" />
           </View>
         ) : (
           <FlatList<ListItem>
@@ -771,7 +1049,7 @@ export default function RoomScreen() {
         {/* Scroll to bottom FAB */}
         {isScrolledUp && (
           <TouchableOpacity
-            style={styles.scrollToBottomFab}
+            style={[styles.scrollToBottomFab, { backgroundColor: effectiveAccentHex }]}
             onPress={() => flatListRef.current?.scrollToOffset({ offset: 0, animated: true })}
             activeOpacity={0.8}
           >
@@ -784,8 +1062,8 @@ export default function RoomScreen() {
       {/* Typing indicator */}
       {/* ------------------------------------------------------------------ */}
       {typingLabel ? (
-        <View style={styles.typingRow}>
-          <Text style={styles.typingText}>
+        <View style={[styles.typingRow, { backgroundColor: effectiveTheme.card }]}>
+          <Text style={[styles.typingText, { color: effectiveTheme.muted }]}>
             {'·'.repeat(dotCount)} {typingLabel}
           </Text>
         </View>
@@ -795,20 +1073,25 @@ export default function RoomScreen() {
       {/* Edit bar */}
       {/* ------------------------------------------------------------------ */}
       {editingMessage && (
-        <View style={styles.contextBar}>
-          <View style={styles.contextBarAccent} />
+        <View
+          style={[
+            styles.contextBar,
+            { backgroundColor: effectiveTheme.card, borderTopColor: effectiveTheme.border },
+          ]}
+        >
+          <View style={[styles.contextBarAccent, { backgroundColor: effectiveAccentHex }]} />
           <View style={styles.contextBarContent}>
-            <Pencil color="#10B981" size={14} />
-            <Text style={styles.contextBarTitle}>  Editing message</Text>
-            <Text style={styles.contextBarText} numberOfLines={1}>
-              {editingMessage.content.slice(0, 60)}
+            <Pencil color={effectiveAccentHex} size={14} />
+            <Text style={[styles.contextBarTitle, { color: effectiveAccentHex }]}>  Editing message</Text>
+            <Text style={[styles.contextBarText, { color: effectiveTheme.muted }]} numberOfLines={1}>
+              {stripMarkdownFormatting(editingMessage.content)}
             </Text>
           </View>
           <TouchableOpacity
             onPress={() => { setEditingMessage(null); setInputText(''); }}
             hitSlop={8}
           >
-            <XIcon color="#94a3b8" size={18} />
+            <XIcon color={effectiveTheme.muted} size={18} />
           </TouchableOpacity>
         </View>
       )}
@@ -817,17 +1100,22 @@ export default function RoomScreen() {
       {/* Reply bar */}
       {/* ------------------------------------------------------------------ */}
       {replyingTo && !editingMessage && (
-        <View style={styles.contextBar}>
-          <View style={styles.contextBarAccent} />
+        <View
+          style={[
+            styles.contextBar,
+            { backgroundColor: effectiveTheme.card, borderTopColor: effectiveTheme.border },
+          ]}
+        >
+          <View style={[styles.contextBarAccent, { backgroundColor: effectiveAccentHex }]} />
           <View style={styles.contextBarContent}>
-            <Reply color="#10B981" size={14} />
-            <Text style={styles.contextBarTitle}>  {replyingTo.senderName}</Text>
-            <Text style={styles.contextBarText} numberOfLines={1}>
-              {replyingTo.content.slice(0, 60)}
+            <Reply color={effectiveAccentHex} size={14} />
+            <Text style={[styles.contextBarTitle, { color: effectiveAccentHex }]}>  {replyingTo.senderName}</Text>
+            <Text style={[styles.contextBarText, { color: effectiveTheme.muted }]} numberOfLines={2}>
+              {stripMarkdownFormatting(replyingTo.content)}
             </Text>
           </View>
           <TouchableOpacity onPress={() => setReplyingTo(null)} hitSlop={8}>
-            <XIcon color="#94a3b8" size={18} />
+            <XIcon color={effectiveTheme.muted} size={18} />
           </TouchableOpacity>
         </View>
       )}
@@ -836,7 +1124,12 @@ export default function RoomScreen() {
       {/* Emoji picker */}
       {/* ------------------------------------------------------------------ */}
       {showEmojiPicker && (
-        <View style={styles.emojiPickerContainer}>
+        <View
+          style={[
+            styles.emojiPickerContainer,
+            { backgroundColor: effectiveTheme.card, borderTopColor: effectiveTheme.border },
+          ]}
+        >
           <FlatList
             data={EMOJI_GRID}
             numColumns={8}
@@ -858,48 +1151,125 @@ export default function RoomScreen() {
       )}
 
       {/* ------------------------------------------------------------------ */}
+      {/* Quick AI Bots Strip (Cheka, Rafiki, Recap, Mtafsiri via gpt-4o-mini) */}
+      {/* ------------------------------------------------------------------ */}
+      {room && token && !editingMessage && (
+        <View
+          style={[
+            styles.aiQuickBar,
+            { backgroundColor: effectiveTheme.card, borderTopColor: effectiveTheme.border },
+          ]}
+        >
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.aiQuickBarContent}
+            keyboardShouldPersistTaps="handled"
+          >
+            {QUICK_BOT_CHIPS.map((bot) => {
+              const isBusy = aiLoadingBot === bot.type;
+              const isRoomEnabled = room.activeBots?.includes(bot.type);
+              return (
+                <TouchableOpacity
+                  key={bot.type}
+                  style={[
+                    styles.aiChip,
+                    {
+                      backgroundColor: effectiveTheme.surface,
+                      borderColor: isRoomEnabled ? bot.color : effectiveTheme.border,
+                    },
+                  ]}
+                  onPress={() => handleTriggerBot(bot.type)}
+                  disabled={aiLoadingBot !== null}
+                  activeOpacity={0.75}
+                >
+                  {isBusy ? (
+                    <ActivityIndicator size="small" color={bot.color} />
+                  ) : bot.type === BotType.MEME ? (
+                    <Smile color={bot.color} size={13} />
+                  ) : bot.type === BotType.SUMMARY ? (
+                    <FileText color={bot.color} size={13} />
+                  ) : bot.type === BotType.TRANSLATOR ? (
+                    <Globe color={bot.color} size={13} />
+                  ) : (
+                    <Bot color={bot.color} size={13} />
+                  )}
+                  <Text style={[styles.aiChipText, { color: effectiveTheme.text }]}>
+                    {bot.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+        </View>
+      )}
+
+      {/* ------------------------------------------------------------------ */}
       {/* Input bar */}
       {/* ------------------------------------------------------------------ */}
-      <View style={styles.inputBar}>
+      <View
+        style={[
+          styles.inputBar,
+          { backgroundColor: effectiveTheme.card, borderTopColor: effectiveTheme.border },
+        ]}
+      >
         <View style={styles.inputLeftIcons}>
           <TouchableOpacity
-            onPress={() => Alert.alert('Attachments', 'Media upload coming in Phase 4')}
+            onPress={() => Alert.alert('Attachments', 'Use the web composer or camera for large file attachments.')}
             hitSlop={6}
             style={styles.inputIconBtn}
           >
-            <Paperclip color="#94a3b8" size={20} />
+            <Paperclip color={effectiveTheme.muted} size={20} />
           </TouchableOpacity>
           <TouchableOpacity
             onPress={() => setShowEmojiPicker((v) => !v)}
             hitSlop={6}
             style={styles.inputIconBtn}
           >
-            <Smile color={showEmojiPicker ? '#10B981' : '#94a3b8'} size={20} />
+            <Smile color={showEmojiPicker ? effectiveAccentHex : effectiveTheme.muted} size={20} />
           </TouchableOpacity>
           <TouchableOpacity
-            onPress={() => Alert.alert('GIF', 'GIF picker coming in Phase 4')}
+            onPress={() => setShowBotSheet(true)}
             hitSlop={6}
             style={styles.inputIconBtn}
           >
-            <Film color="#94a3b8" size={20} />
+            <Sparkles color={room?.activeBots?.length ? effectiveAccentHex : effectiveTheme.muted} size={20} />
           </TouchableOpacity>
         </View>
         <TextInput
-          style={styles.input}
+          style={[
+            styles.input,
+            { backgroundColor: effectiveTheme.surface, color: effectiveTheme.text },
+          ]}
           value={inputText}
           onChangeText={handleInputChange}
-          placeholder="Write a message or /command…"
-          placeholderTextColor="#64748B"
+          placeholder="Write a message or tap a bot…"
+          placeholderTextColor={effectiveTheme.muted}
           multiline
           maxLength={2000}
         />
+        {inputText.trim().length > 0 && token && (
+          <TouchableOpacity
+            onPress={handlePolishDraft}
+            disabled={polishingDraft}
+            hitSlop={6}
+            style={styles.polishBtn}
+            accessibilityLabel="Polish message with AI"
+          >
+            {polishingDraft ? (
+              <ActivityIndicator size="small" color={effectiveAccentHex} />
+            ) : (
+              <Sparkles color={effectiveAccentHex} size={18} />
+            )}
+          </TouchableOpacity>
+        )}
         {inputText.trim().length === 0 ? (
           <TouchableOpacity
-            onPress={() => Alert.alert('Voice note', 'Voice recording coming in Phase 4')}
+            onPress={() => Alert.alert('Voice note', 'Tap and hold mic in upcoming build.')}
             hitSlop={6}
             style={styles.sendBtn}
           >
-            <Mic color="#94a3b8" size={22} />
+            <Mic color={effectiveTheme.muted} size={22} />
           </TouchableOpacity>
         ) : (
           <TouchableOpacity
@@ -907,7 +1277,7 @@ export default function RoomScreen() {
             style={styles.sendBtn}
             activeOpacity={0.7}
           >
-            <Send color="#10B981" size={22} />
+            <Send color={effectiveAccentHex} size={22} />
           </TouchableOpacity>
         )}
       </View>
@@ -926,61 +1296,90 @@ export default function RoomScreen() {
           activeOpacity={1}
           onPress={() => setShowKebabMenu(false)}
         />
-        <View style={[styles.kebabPanel, { paddingBottom: insets.bottom + 8 }]}>
+        <View
+          style={[
+            styles.kebabPanel,
+            {
+              backgroundColor: effectiveTheme.card,
+              borderTopColor: effectiveTheme.border,
+              borderTopWidth: 1,
+              paddingBottom: insets.bottom + 8,
+            },
+          ]}
+        >
           {/* Search messages */}
           <TouchableOpacity
             style={styles.kebabRow}
             onPress={() => { setSearchMode(true); setShowKebabMenu(false); }}
           >
-            <Search color="#94a3b8" size={18} />
-            <Text style={styles.kebabLabel}>Search messages</Text>
+            <Search color={effectiveTheme.muted} size={18} />
+            <Text style={[styles.kebabLabel, { color: effectiveTheme.text }]}>Search messages</Text>
           </TouchableOpacity>
-          {/* Shared files */}
+          {/* Chat theme & room/profile info */}
           <TouchableOpacity
             style={styles.kebabRow}
-            onPress={() => { Alert.alert('Shared files', 'Coming in Phase 4'); setShowKebabMenu(false); }}
+            onPress={() => { setShowRoomInfoSheet(true); setShowKebabMenu(false); }}
           >
-            <FolderOpen color="#94a3b8" size={18} />
-            <Text style={styles.kebabLabel}>Shared files</Text>
+            <FolderOpen color={effectiveTheme.muted} size={18} />
+            <Text style={[styles.kebabLabel, { color: effectiveTheme.text }]}>
+              {isDirect ? 'Profile & chat theme' : 'Room info & themes'}
+            </Text>
           </TouchableOpacity>
+          {/* Tip participant (DM) */}
+          {isDirect && room?.directParticipant && !user?.isAnonymous && (
+            <TouchableOpacity
+              style={styles.kebabRow}
+              onPress={() => {
+                const targetUser = room.directParticipant!;
+                setShowKebabMenu(false);
+                setTipTarget({
+                  id: targetUser.id,
+                  name: targetUser.name,
+                  username: targetUser.username,
+                  avatarUrl: targetUser.avatarUrl,
+                });
+              }}
+            >
+              <Coins color="#10B981" size={18} />
+              <Text style={[styles.kebabLabel, { color: effectiveTheme.text }]}>
+                Tip {room.directParticipant.name.split(' ')[0]}
+              </Text>
+            </TouchableOpacity>
+          )}
           {/* Room members */}
           <TouchableOpacity
             style={styles.kebabRow}
             onPress={() => { setShowMembersSheet(true); setShowKebabMenu(false); }}
           >
-            <Users color="#94a3b8" size={18} />
-            <Text style={styles.kebabLabel}>Room members</Text>
+            <Users color={effectiveTheme.muted} size={18} />
+            <Text style={[styles.kebabLabel, { color: effectiveTheme.text }]}>Room members</Text>
           </TouchableOpacity>
           {/* AI assistants */}
           <TouchableOpacity
             style={styles.kebabRow}
-            onPress={() => { Alert.alert('AI assistants', 'Coming in Phase 4'); setShowKebabMenu(false); }}
+            onPress={() => { setShowBotSheet(true); setShowKebabMenu(false); }}
           >
-            <Sparkles color="#94a3b8" size={18} />
-            <Text style={styles.kebabLabel}>AI assistants</Text>
+            <Sparkles color={effectiveAccentHex} size={18} />
+            <Text style={[styles.kebabLabel, { color: effectiveTheme.text }]}>AI assistants</Text>
           </TouchableOpacity>
           {/* Mute toggle */}
           <TouchableOpacity
             style={styles.kebabRow}
-            onPress={() => { setIsMuted((v) => !v); setShowKebabMenu(false); }}
+            onPress={handleToggleMute}
           >
-            {isMuted ? <Bell color="#94a3b8" size={18} /> : <BellOff color="#94a3b8" size={18} />}
-            <Text style={styles.kebabLabel}>{isMuted ? 'Unmute' : 'Mute notifications'}</Text>
-          </TouchableOpacity>
-          {/* Notifications */}
-          <TouchableOpacity
-            style={styles.kebabRow}
-            onPress={() => { Alert.alert('Notifications', 'Manage in Settings'); setShowKebabMenu(false); }}
-          >
-            <Bell color="#94a3b8" size={18} />
-            <Text style={styles.kebabLabel}>Notifications</Text>
+            {isMuted
+              ? <Bell color={effectiveTheme.muted} size={18} />
+              : <BellOff color={effectiveTheme.muted} size={18} />}
+            <Text style={[styles.kebabLabel, { color: effectiveTheme.text }]}>
+              {isMuted ? 'Unmute notifications' : 'Mute notifications'}
+            </Text>
           </TouchableOpacity>
           {/* Dismiss */}
           <TouchableOpacity
-            style={[styles.kebabRow, styles.kebabDismissRow]}
+            style={[styles.kebabRow, styles.kebabDismissRow, { borderTopColor: effectiveTheme.border }]}
             onPress={() => setShowKebabMenu(false)}
           >
-            <Text style={styles.kebabDismissLabel}>Dismiss</Text>
+            <Text style={[styles.kebabDismissLabel, { color: effectiveTheme.muted }]}>Dismiss</Text>
           </TouchableOpacity>
         </View>
       </Modal>
@@ -999,21 +1398,33 @@ export default function RoomScreen() {
           activeOpacity={1}
           onPress={() => setShowMembersSheet(false)}
         />
-        <View style={[styles.membersPanel, { paddingBottom: insets.bottom + 8 }]}>
-          <View style={styles.membersPanelHeader}>
-            <Text style={styles.membersPanelTitle}>Room members</Text>
+        <View
+          style={[
+            styles.membersPanel,
+            { backgroundColor: effectiveTheme.card, paddingBottom: insets.bottom + 8 },
+          ]}
+        >
+          <View style={[styles.membersPanelHeader, { borderBottomColor: effectiveTheme.border }]}>
+            <Text style={[styles.membersPanelTitle, { color: effectiveTheme.text }]}>Room members</Text>
             <TouchableOpacity onPress={() => setShowMembersSheet(false)} hitSlop={8}>
-              <XIcon color="#94a3b8" size={22} />
+              <XIcon color={effectiveTheme.muted} size={22} />
             </TouchableOpacity>
           </View>
           {membersLoading ? (
-            <ActivityIndicator color="#10B981" style={{ marginTop: 20 }} />
+            <ActivityIndicator color={effectiveAccentHex} style={{ marginTop: 20 }} />
           ) : (
             <FlatList
               data={members}
               keyExtractor={(m) => m.id}
               renderItem={({ item: m }) => (
-                <View style={styles.memberRow}>
+                <TouchableOpacity
+                  style={styles.memberRow}
+                  disabled={m.id === user?.id}
+                  onPress={() => {
+                    setShowMembersSheet(false);
+                    setProfileUserId(m.id);
+                  }}
+                >
                   <View style={styles.memberAvatarWrapper}>
                     {m.avatarUrl ? (
                       <Image source={{ uri: m.avatarUrl }} style={styles.memberAvatar} contentFit="cover" />
@@ -1025,10 +1436,12 @@ export default function RoomScreen() {
                     {m.isOnline && <View style={styles.memberOnlineDot} />}
                   </View>
                   <View style={{ flex: 1 }}>
-                    <Text style={styles.memberName}>{m.name}</Text>
-                    <Text style={styles.memberUsername}>@{m.username ?? m.name}</Text>
+                    <Text style={[styles.memberName, { color: effectiveTheme.text }]}>{m.name}</Text>
+                    <Text style={[styles.memberUsername, { color: effectiveTheme.muted }]}>
+                      @{m.username ?? m.name}
+                    </Text>
                   </View>
-                </View>
+                </TouchableOpacity>
               )}
             />
           )}
@@ -1050,7 +1463,16 @@ export default function RoomScreen() {
           onPress={() => setReactionPickerMessageId(null)}
         />
         {reactionTargetMessage && (
-          <View style={styles.reactionPickerContainer}>
+          <View
+            style={[
+              styles.reactionPickerContainer,
+              {
+                backgroundColor: effectiveTheme.card,
+                borderColor: effectiveTheme.border,
+                borderWidth: 1,
+              },
+            ]}
+          >
             {/* Quick reactions */}
             <View style={styles.quickReactionsRow}>
               {QUICK_REACTIONS.map((emoji) => (
@@ -1068,8 +1490,7 @@ export default function RoomScreen() {
             </View>
 
             {/* Message actions */}
-            <View style={styles.msgActionsRow}>
-              {/* Reply */}
+            <View style={[styles.msgActionsRow, { borderTopColor: effectiveTheme.border }]}>
               <TouchableOpacity
                 style={styles.msgActionBtn}
                 onPress={() => {
@@ -1077,21 +1498,19 @@ export default function RoomScreen() {
                   setReactionPickerMessageId(null);
                 }}
               >
-                <Reply color="#94a3b8" size={18} />
-                <Text style={styles.msgActionLabel}>Reply</Text>
+                <Reply color={effectiveTheme.muted} size={18} />
+                <Text style={[styles.msgActionLabel, { color: effectiveTheme.muted }]}>Reply</Text>
               </TouchableOpacity>
-              {/* Copy */}
               <TouchableOpacity
                 style={styles.msgActionBtn}
                 onPress={() => {
-                  Share.share({ message: reactionTargetMessage.content });
+                  Share.share({ message: stripMarkdownFormatting(reactionTargetMessage.content) });
                   setReactionPickerMessageId(null);
                 }}
               >
-                <Copy color="#94a3b8" size={18} />
-                <Text style={styles.msgActionLabel}>Copy</Text>
+                <Copy color={effectiveTheme.muted} size={18} />
+                <Text style={[styles.msgActionLabel, { color: effectiveTheme.muted }]}>Copy</Text>
               </TouchableOpacity>
-              {/* Edit — own non-deleted only */}
               {reactionTargetMessage.senderId === user?.id && !reactionTargetMessage.isDeleted && (
                 <TouchableOpacity
                   style={styles.msgActionBtn}
@@ -1100,11 +1519,10 @@ export default function RoomScreen() {
                     setReactionPickerMessageId(null);
                   }}
                 >
-                  <Pencil color="#94a3b8" size={18} />
-                  <Text style={styles.msgActionLabel}>Edit</Text>
+                  <Pencil color={effectiveTheme.muted} size={18} />
+                  <Text style={[styles.msgActionLabel, { color: effectiveTheme.muted }]}>Edit</Text>
                 </TouchableOpacity>
               )}
-              {/* Delete — own only */}
               {reactionTargetMessage.senderId === user?.id && (
                 <TouchableOpacity
                   style={styles.msgActionBtn}
@@ -1131,48 +1549,53 @@ export default function RoomScreen() {
         )}
       </Modal>
 
-      {/* Room info sheet — placeholder */}
-      <Modal
-        visible={showRoomInfoSheet}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setShowRoomInfoSheet(false)}
-      >
-        <TouchableOpacity
-          style={styles.modalBackdrop}
-          activeOpacity={1}
-          onPress={() => setShowRoomInfoSheet(false)}
+      {/* ================================================================== */}
+      {/* Room Info / Direct Profile & Theme Modals                           */}
+      {/* ================================================================== */}
+      {isDirect && room?.directParticipant?.id ? (
+        <ChatProfileModal
+          visible={showRoomInfoSheet}
+          roomId={room.id}
+          userId={room.directParticipant.id}
+          onClose={() => setShowRoomInfoSheet(false)}
+          onRoomUpdated={(patch) => setRoom((prev) => (prev ? { ...prev, ...patch } : prev))}
         />
-        <View style={[styles.membersPanel, { paddingBottom: insets.bottom + 8 }]}>
-          <View style={styles.membersPanelHeader}>
-            <Text style={styles.membersPanelTitle}>
-              {isDirect ? (room?.directParticipant?.name ?? 'Profile') : (room?.name ?? 'Room info')}
-            </Text>
-            <TouchableOpacity onPress={() => setShowRoomInfoSheet(false)} hitSlop={8}>
-              <XIcon color="#94a3b8" size={22} />
-            </TouchableOpacity>
-          </View>
-          <View style={{ padding: 20, alignItems: 'center' }}>
-            {isDirect && room?.directParticipant?.avatarUrl ? (
-              <Image source={{ uri: room.directParticipant.avatarUrl }} style={styles.roomInfoAvatar} contentFit="cover" />
-            ) : (
-              <View style={[styles.roomInfoAvatar, { backgroundColor: avatarColor(room?.name ?? 'R'), alignItems: 'center', justifyContent: 'center' }]}>
-                <Text style={{ color: '#fff', fontSize: 32, fontWeight: '700' }}>
-                  {getInitials(room?.name ?? 'R')}
-                </Text>
-              </View>
-            )}
-            <Text style={[styles.memberName, { marginTop: 12, fontSize: 18 }]}>
-              {isDirect ? room?.directParticipant?.name : room?.name}
-            </Text>
-            {!isDirect && (
-              <Text style={styles.memberUsername}>
-                {room?.memberCount ?? 0} members · {room?.onlineCount ?? 0} online
-              </Text>
-            )}
-          </View>
-        </View>
-      </Modal>
+      ) : room ? (
+        <RoomInfoModal
+          visible={showRoomInfoSheet}
+          room={room}
+          members={members}
+          token={token}
+          onClose={() => setShowRoomInfoSheet(false)}
+          onUpdateRoom={(patch) => setRoom((prev) => (prev ? { ...prev, ...patch } : prev))}
+        />
+      ) : null}
+
+      {room && (
+        <BotControlSheet
+          visible={showBotSheet}
+          room={room}
+          onClose={() => setShowBotSheet(false)}
+          onBotsUpdated={(activeBots) =>
+            setRoom((prev) => (prev ? { ...prev, activeBots } : prev))
+          }
+        />
+      )}
+
+      <ChatProfileModal
+        visible={profileUserId !== null}
+        roomId={room?.id ?? ''}
+        userId={profileUserId ?? ''}
+        onClose={() => setProfileUserId(null)}
+        onRoomUpdated={(patch) => setRoom((prev) => (prev ? { ...prev, ...patch } : prev))}
+      />
+
+      <TipModal
+        visible={tipTarget !== null}
+        target={tipTarget}
+        roomId={room?.id}
+        onClose={() => setTipTarget(null)}
+      />
     </KeyboardAvoidingView>
   );
 }
@@ -1296,6 +1719,7 @@ const styles = StyleSheet.create({
   },
   bubbleWrapper: {
     maxWidth: '78%',
+    minWidth: 0,
   },
   // ---- Sender header ----
   senderHeaderRow: {
@@ -1303,6 +1727,23 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 3,
     marginLeft: 2,
+  },
+  botBadgePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 10,
+  },
+  botBadgeName: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  botBadgeTag: {
+    fontSize: 9,
+    fontWeight: '800',
+    opacity: 0.85,
   },
   miniAvatar: {
     width: 20,
@@ -1323,14 +1764,18 @@ const styles = StyleSheet.create({
   },
   // ---- Reply box ----
   replyBox: {
-    borderRadius: 6,
-    padding: 6,
-    marginBottom: 2,
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    marginBottom: 3,
     borderLeftWidth: 3,
+    minWidth: 0,
+    maxWidth: '100%',
+    alignSelf: 'stretch',
   },
   ownReplyBox: {
-    backgroundColor: '#1a3a6e',
-    borderLeftColor: '#10B981',
+    backgroundColor: 'rgba(0,0,0,0.22)',
+    borderLeftColor: '#ffffff',
   },
   otherReplyBox: {
     backgroundColor: '#1a2a3e',
@@ -1345,6 +1790,8 @@ const styles = StyleSheet.create({
   replyText: {
     color: '#94a3b8',
     fontSize: 12,
+    lineHeight: 16,
+    flexShrink: 1,
   },
   // ---- Bubble ----
   bubble: {
@@ -1545,6 +1992,29 @@ const styles = StyleSheet.create({
   emojiCellText: {
     fontSize: 22,
   },
+  // ---- Quick AI bar ----
+  aiQuickBar: {
+    borderTopWidth: 1,
+    paddingVertical: 6,
+  },
+  aiQuickBarContent: {
+    paddingHorizontal: 10,
+    gap: 8,
+    alignItems: 'center',
+  },
+  aiChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 14,
+    borderWidth: 1,
+  },
+  aiChipText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
   // ---- Input bar ----
   inputBar: {
     flexDirection: 'row',
@@ -1573,6 +2043,11 @@ const styles = StyleSheet.create({
     backgroundColor: '#131C2E',
     borderRadius: 20,
     marginRight: 6,
+  },
+  polishBtn: {
+    padding: 8,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   sendBtn: {
     padding: 8,

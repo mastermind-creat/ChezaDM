@@ -10,16 +10,18 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
+import { Image } from 'expo-image';
 import { ResizeMode, Video } from 'expo-av';
-import { ArrowLeft, Check, Film, Sparkles, Upload, X } from 'lucide-react-native';
+import { ArrowLeft, Check, Film, Image as ImageIcon, Sparkles, Upload, X } from 'lucide-react-native';
 import { getApiBase } from '@shared/services/apiClient';
 import { useTheme } from '../context/ThemeContext';
 import { extFromUri, readFileAsBytes } from '../utils/binary';
 
 const MAX_VIDEO_SECONDS = 30;
-const MAX_VIDEO_BYTES = 10 * 1024 * 1024;
+const MAX_MEDIA_BYTES = 10 * 1024 * 1024;
 const CHUNK_BYTES = 768 * 1024;
-const ALLOWED_MIMES = new Set(['video/mp4', 'video/webm', 'video/quicktime']);
+const ALLOWED_VIDEO_MIMES = new Set(['video/mp4', 'video/webm', 'video/quicktime']);
+const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
 
 interface VideoThemePickerModalProps {
   visible: boolean;
@@ -30,13 +32,32 @@ interface VideoThemePickerModalProps {
   subtitle?: string;
 }
 
-function inferVideoMime(mimeType?: string | null, uri?: string): string {
-  const lower = (mimeType || '').toLowerCase().split(';')[0].trim();
-  if (ALLOWED_MIMES.has(lower)) return lower;
-  const ext = uri ? extFromUri(uri, 'mp4') : 'mp4';
-  if (ext === 'webm') return 'video/webm';
-  if (ext === 'mov' || ext === 'qt') return 'video/quicktime';
-  return 'video/mp4';
+function detectMedia(
+  assetType?: string | null,
+  mimeType?: string | null,
+  uri?: string
+): { kind: 'image' | 'video'; mime: string } | null {
+  const lowerMime = (mimeType || '').toLowerCase().split(';')[0].trim();
+  const normalizedMime = lowerMime === 'image/jpg' ? 'image/jpeg' : lowerMime;
+  if (ALLOWED_IMAGE_MIMES.has(normalizedMime)) {
+    return { kind: 'image', mime: normalizedMime };
+  }
+  if (ALLOWED_VIDEO_MIMES.has(normalizedMime)) {
+    return { kind: 'video', mime: normalizedMime };
+  }
+
+  const ext = uri ? extFromUri(uri, '').toLowerCase() : '';
+  if (['jpg', 'jpeg'].includes(ext)) return { kind: 'image', mime: 'image/jpeg' };
+  if (ext === 'png') return { kind: 'image', mime: 'image/png' };
+  if (ext === 'webp') return { kind: 'image', mime: 'image/webp' };
+  if (ext === 'gif') return { kind: 'image', mime: 'image/gif' };
+  if (ext === 'webm') return { kind: 'video', mime: 'video/webm' };
+  if (ext === 'mov' || ext === 'qt') return { kind: 'video', mime: 'video/quicktime' };
+  if (ext === 'mp4' || ext === 'm4v') return { kind: 'video', mime: 'video/mp4' };
+
+  if (assetType === 'image') return { kind: 'image', mime: 'image/jpeg' };
+  if (assetType === 'video') return { kind: 'video', mime: 'video/mp4' };
+  return null;
 }
 
 function formatSize(bytes: number): string {
@@ -44,13 +65,13 @@ function formatSize(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
-function uploadChunkBinary(
+function uploadBinaryWithXhr(
   url: string,
   headers: Record<string, string>,
-  chunk: Uint8Array,
+  bytes: Uint8Array,
   signal: AbortSignal,
   onProgress: (fraction: number) => void
-): Promise<void> {
+): Promise<string> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', url);
@@ -77,7 +98,7 @@ function uploadChunkBinary(
       signal.removeEventListener('abort', onAbort);
       if (xhr.status >= 200 && xhr.status < 300) {
         onProgress(1);
-        resolve();
+        resolve(xhr.responseText || '{}');
         return;
       }
       let message = `Upload failed (${xhr.status})`;
@@ -92,17 +113,17 @@ function uploadChunkBinary(
 
     xhr.onerror = () => {
       signal.removeEventListener('abort', onAbort);
-      reject(new Error('Chunk transfer interrupted'));
+      reject(new Error('Upload transfer interrupted'));
     };
 
     xhr.ontimeout = () => {
       signal.removeEventListener('abort', onAbort);
-      reject(new Error('Chunk upload timed out'));
+      reject(new Error('Upload timed out'));
     };
 
-    const buffer = chunk.buffer.slice(
-      chunk.byteOffset,
-      chunk.byteOffset + chunk.byteLength
+    const buffer = bytes.buffer.slice(
+      bytes.byteOffset,
+      bytes.byteOffset + bytes.byteLength
     ) as ArrayBuffer;
     xhr.send(buffer);
   });
@@ -113,14 +134,15 @@ export default function VideoThemePickerModal({
   onClose,
   onSelect,
   authToken,
-  title = 'Video Chat Theme',
-  subtitle = 'Choose a looping short clip (max 30s, up to 10 MB)',
+  title = 'Photo or Video Theme',
+  subtitle = 'Choose a photo or looping video (up to 30s, max 10 MB)',
 }: VideoThemePickerModalProps) {
   const { theme, accent } = useTheme();
   const insets = useSafeAreaInsets();
   const abortRef = useRef<AbortController | null>(null);
 
   const [pickedUri, setPickedUri] = useState<string | null>(null);
+  const [mediaKind, setMediaKind] = useState<'image' | 'video'>('video');
   const [mimeType, setMimeType] = useState<string>('video/mp4');
   const [durationSec, setDurationSec] = useState<number>(10);
   const [fileBytes, setFileBytes] = useState<Uint8Array | null>(null);
@@ -135,6 +157,7 @@ export default function VideoThemePickerModal({
       abortRef.current = null;
     }
     setPickedUri(null);
+    setMediaKind('video');
     setMimeType('video/mp4');
     setDurationSec(10);
     setFileBytes(null);
@@ -153,65 +176,67 @@ export default function VideoThemePickerModal({
     onClose();
   };
 
-  const handlePickVideo = async () => {
+  const handlePickMedia = async () => {
     if (reading || uploading) return;
     setError(null);
     try {
       const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
       if (!perm.granted) {
-        Alert.alert('Permission needed', 'Allow photo library access to pick a video.');
+        Alert.alert('Permission needed', 'Allow photo library access to pick a photo or video.');
         return;
       }
       const res = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ['videos'],
+        mediaTypes: ['images', 'videos'],
         videoMaxDuration: MAX_VIDEO_SECONDS,
-        quality: 0.8,
+        quality: 0.85,
       });
       if (res.canceled || !res.assets?.[0]) return;
 
       const asset = res.assets[0];
-      const detectedMime = inferVideoMime(asset.mimeType, asset.fileName ?? asset.uri);
-      if (!ALLOWED_MIMES.has(detectedMime)) {
-        setError('Please pick an MP4, WebM, or MOV video file.');
+      const detected = detectMedia(asset.type, asset.mimeType, asset.fileName ?? asset.uri);
+      if (!detected) {
+        setError('Please pick a JPG, PNG, WebP, GIF picture or MP4, WebM, MOV video.');
         return;
       }
 
-      const rawDurSec =
-        typeof asset.duration === 'number' && asset.duration > 0
-          ? Math.round(asset.duration / 1000)
-          : 10;
-
-      if (rawDurSec > MAX_VIDEO_SECONDS) {
-        setError(
-          `Selected video is ${rawDurSec}s. Please select or trim a clip ${MAX_VIDEO_SECONDS}s or shorter.`
-        );
-        return;
+      if (detected.kind === 'video') {
+        const rawDurSec =
+          typeof asset.duration === 'number' && asset.duration > 0
+            ? Math.round(asset.duration / 1000)
+            : 10;
+        if (rawDurSec > MAX_VIDEO_SECONDS) {
+          setError(
+            `Selected video is ${rawDurSec}s. Please select or trim a clip ${MAX_VIDEO_SECONDS}s or shorter.`
+          );
+          return;
+        }
+        setDurationSec(Math.min(MAX_VIDEO_SECONDS, Math.max(1, rawDurSec)));
+      } else {
+        setDurationSec(0);
       }
 
-      if (typeof asset.fileSize === 'number' && asset.fileSize > MAX_VIDEO_BYTES) {
-        setError(
-          `Video is ${formatSize(asset.fileSize)}. Maximum allowed size is 10 MB.`
-        );
+      if (typeof asset.fileSize === 'number' && asset.fileSize > MAX_MEDIA_BYTES) {
+        setError(`Selected file is ${formatSize(asset.fileSize)}. Maximum allowed size is 10 MB.`);
         return;
       }
 
       setReading(true);
       const bytes = await readFileAsBytes(asset.uri);
       if (bytes.length === 0) {
-        setError('Selected video file is empty.');
+        setError('Selected media file is empty.');
         return;
       }
-      if (bytes.length > MAX_VIDEO_BYTES) {
-        setError(`Video is ${formatSize(bytes.length)}. Maximum allowed size is 10 MB.`);
+      if (bytes.length > MAX_MEDIA_BYTES) {
+        setError(`File is ${formatSize(bytes.length)}. Maximum allowed size is 10 MB.`);
         return;
       }
 
       setPickedUri(asset.uri);
-      setMimeType(detectedMime);
-      setDurationSec(Math.min(MAX_VIDEO_SECONDS, Math.max(1, rawDurSec)));
+      setMediaKind(detected.kind);
+      setMimeType(detected.mime);
       setFileBytes(bytes);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not load the selected video.');
+      setError(err instanceof Error ? err.message : 'Could not load the selected media.');
     } finally {
       setReading(false);
     }
@@ -221,7 +246,7 @@ export default function VideoThemePickerModal({
     if (!fileBytes || uploading || reading) return;
     setError(null);
     setUploading(true);
-    setProgressPct(4);
+    setProgressPct(5);
 
     const controller = new AbortController();
     abortRef.current = controller;
@@ -229,6 +254,32 @@ export default function VideoThemePickerModal({
     try {
       const baseUrl = (getApiBase() || process.env.EXPO_PUBLIC_API_URL || '').replace(/\/+$/, '');
       if (!baseUrl) throw new Error('API base URL is not configured.');
+
+      if (mediaKind === 'image') {
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/octet-stream',
+          'X-Requested-With': 'ChezaDM',
+          'X-File-Mime': mimeType,
+        };
+        if (authToken) headers.Authorization = `Bearer ${authToken}`;
+
+        const rawJson = await uploadBinaryWithXhr(
+          `${baseUrl}/api/chat-theme-images/upload`,
+          headers,
+          fileBytes,
+          controller.signal,
+          (frac) => setProgressPct(Math.min(96, Math.max(8, Math.round(frac * 90 + 5))))
+        );
+        const parsed = JSON.parse(rawJson) as { image?: { themeValue?: string }; error?: string };
+        if (!parsed.image?.themeValue) {
+          throw new Error(parsed.error || 'Could not save picture chat theme.');
+        }
+
+        setProgressPct(100);
+        await onSelect(parsed.image.themeValue);
+        handleClose();
+        return;
+      }
 
       const authHeaders: Record<string, string> = {
         'Content-Type': 'application/json',
@@ -277,7 +328,7 @@ export default function VideoThemePickerModal({
             };
             if (authToken) chunkHeaders.Authorization = `Bearer ${authToken}`;
 
-            await uploadChunkBinary(
+            await uploadBinaryWithXhr(
               `${baseUrl}/api/chat-theme-videos/upload/chunk`,
               chunkHeaders,
               chunk,
@@ -322,7 +373,7 @@ export default function VideoThemePickerModal({
       handleClose();
     } catch (err) {
       if (controller.signal.aborted) return;
-      setError(err instanceof Error ? err.message : 'Could not apply video chat theme.');
+      setError(err instanceof Error ? err.message : 'Could not apply media chat theme.');
       setUploading(false);
       setProgressPct(0);
     } finally {
@@ -371,35 +422,45 @@ export default function VideoThemePickerModal({
                   { backgroundColor: '#000000', borderColor: theme.border },
                 ]}
               >
-                <Video
-                  source={{ uri: pickedUri }}
-                  style={StyleSheet.absoluteFill}
-                  resizeMode={ResizeMode.COVER}
-                  shouldPlay
-                  isLooping
-                  isMuted
-                />
+                {mediaKind === 'image' ? (
+                  <Image
+                    source={{ uri: pickedUri }}
+                    style={StyleSheet.absoluteFill}
+                    contentFit="cover"
+                  />
+                ) : (
+                  <Video
+                    source={{ uri: pickedUri }}
+                    style={StyleSheet.absoluteFill}
+                    resizeMode={ResizeMode.COVER}
+                    shouldPlay
+                    isLooping
+                    isMuted
+                  />
+                )}
                 <View style={styles.previewOverlay}>
                   <View style={styles.metaBadge}>
                     <Sparkles size={11} color="#ffffff" />
                     <Text style={styles.metaBadgeText}>
-                      {durationSec}s · {formatSize(fileBytes.length)}
+                      {mediaKind === 'image'
+                        ? `Photo · ${formatSize(fileBytes.length)}`
+                        : `${durationSec}s · ${formatSize(fileBytes.length)}`}
                     </Text>
                   </View>
                   {!uploading && (
                     <TouchableOpacity
-                      onPress={handlePickVideo}
+                      onPress={handlePickMedia}
                       activeOpacity={0.85}
                       style={styles.changePill}
                     >
-                      <Text style={styles.changePillText}>Change video</Text>
+                      <Text style={styles.changePillText}>Change</Text>
                     </TouchableOpacity>
                   )}
                 </View>
               </View>
             ) : (
               <TouchableOpacity
-                onPress={handlePickVideo}
+                onPress={handlePickMedia}
                 disabled={reading}
                 activeOpacity={0.85}
                 style={[
@@ -411,14 +472,17 @@ export default function VideoThemePickerModal({
                   <ActivityIndicator size="small" color={accent.hex} />
                 ) : (
                   <View style={[styles.iconCircle, { backgroundColor: `${accent.hex}22` }]}>
-                    <Film size={24} color={accent.hex} />
+                    <View style={{ flexDirection: 'row', gap: 4 }}>
+                      <ImageIcon size={20} color={accent.hex} />
+                      <Film size={20} color={accent.hex} />
+                    </View>
                   </View>
                 )}
                 <Text style={[styles.dropTitle, { color: theme.text }]}>
-                  {reading ? 'Reading video...' : 'Pick a Video Clip'}
+                  {reading ? 'Reading media...' : 'Pick a Photo or Video'}
                 </Text>
                 <Text style={[styles.dropSub, { color: theme.muted }]}>
-                  MP4, WebM, or MOV · Muted auto-loop up to 30 seconds (max 10 MB)
+                  JPG, PNG, WebP, GIF or MP4, WebM, MOV up to 30s (max 10 MB)
                 </Text>
               </TouchableOpacity>
             )}
@@ -427,7 +491,7 @@ export default function VideoThemePickerModal({
               <View style={[styles.progressCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
                 <View style={styles.progressHeader}>
                   <Text style={[styles.progressLabel, { color: theme.text }]}>
-                    Uploading video theme...
+                    {mediaKind === 'image' ? 'Uploading photo theme...' : 'Uploading video theme...'}
                   </Text>
                   <Text style={[styles.progressPctText, { color: accent.hex }]}>
                     {progressPct}%
@@ -480,18 +544,22 @@ export default function VideoThemePickerModal({
                   <Check size={16} color="#ffffff" />
                 )}
                 <Text style={styles.applyText}>
-                  {uploading ? `Applying ${progressPct}%` : 'Apply Video Theme'}
+                  {uploading
+                    ? `Applying ${progressPct}%`
+                    : mediaKind === 'image'
+                      ? 'Apply Photo Theme'
+                      : 'Apply Video Theme'}
                 </Text>
               </TouchableOpacity>
             ) : (
               <TouchableOpacity
-                onPress={handlePickVideo}
+                onPress={handlePickMedia}
                 disabled={reading}
                 activeOpacity={0.85}
                 style={[styles.applyBtn, { backgroundColor: accent.hex }]}
               >
                 <Upload size={16} color="#ffffff" />
-                <Text style={styles.applyText}>Choose Video</Text>
+                <Text style={styles.applyText}>Choose Media</Text>
               </TouchableOpacity>
             )}
           </View>
@@ -550,7 +618,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   iconCircle: {
-    width: 52,
+    width: 64,
     height: 52,
     borderRadius: 16,
     alignItems: 'center',

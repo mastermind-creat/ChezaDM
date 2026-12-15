@@ -24,6 +24,7 @@ import {
   RefreshCw,
   Settings,
   Users,
+  Wallet,
   X,
 } from 'lucide-react-native';
 import type { Room, User } from '@shared/types';
@@ -34,6 +35,7 @@ interface DrawerProps {
   user: User;
   rooms: Room[];
   incomingRequestCount: number;
+  walletBalanceKes?: number;
   onNavigate: (dest: string) => void;
   onLogout: () => void;
 }
@@ -56,6 +58,7 @@ export default function Drawer({
   user,
   rooms,
   incomingRequestCount,
+  walletBalanceKes,
   onNavigate,
   onLogout,
 }: DrawerProps) {
@@ -78,11 +81,13 @@ export default function Drawer({
     iconEl,
     label,
     badge,
+    pillText,
     dest,
   }: {
     iconEl: React.ReactNode;
     label: string;
     badge?: number;
+    pillText?: string;
     dest: string;
   }) {
     return (
@@ -93,6 +98,11 @@ export default function Drawer({
       >
         <View style={styles.navIconWrap}>{iconEl}</View>
         <Text style={styles.navLabel}>{label}</Text>
+        {pillText ? (
+          <View style={[styles.badgePill, { backgroundColor: 'rgba(16,185,129,0.18)' }]}>
+            <Text style={[styles.badgeText, { color: '#10B981' }]}>{pillText}</Text>
+          </View>
+        ) : null}
         {badge !== undefined && badge > 0 && (
           <View style={styles.badgePill}>
             <Text style={styles.badgeText}>{badge > 99 ? '99+' : badge}</Text>
@@ -189,6 +199,16 @@ export default function Drawer({
             iconEl={<Bell size={16} color="#ffffff" />}
             label="Notifications Inbox"
             dest="notifications"
+          />
+          <NavRow
+            iconEl={<Wallet size={16} color="#10B981" />}
+            label="My Wallet"
+            pillText={
+              !user.isAnonymous && walletBalanceKes !== undefined
+                ? `KES ${walletBalanceKes.toLocaleString()}`
+                : undefined
+            }
+            dest="wallet"
           />
 
           {/* Divider */}

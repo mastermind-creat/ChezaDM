@@ -1,9 +1,11 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
+  AppState,
+  KeyboardAvoidingView,
   Linking,
   Modal,
+  Platform,
   StyleSheet,
   Text,
   TextInput,
@@ -11,8 +13,20 @@ import {
   View,
 } from 'react-native';
 import { Image } from 'expo-image';
-import { Coins, X } from 'lucide-react-native';
-import { getApiBase } from '@shared/services/apiClient';
+import {
+  CheckCircle2,
+  Coins,
+  CreditCard,
+  ExternalLink,
+  ShieldCheck,
+  Wallet,
+  X,
+} from 'lucide-react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { isPaystackCheckoutUrl } from '@shared/utils/safeUrl';
+import { useAuth } from '../context/AuthContext';
+import { useTheme } from '../context/ThemeContext';
+import { useWallet } from '../context/WalletContext';
 
 export interface TipTarget {
   id: string;
@@ -24,7 +38,8 @@ export interface TipTarget {
 interface TipModalProps {
   visible: boolean;
   target: TipTarget | null;
-  token: string | null;
+  token?: string | null;
+  roomId?: string;
   onClose: () => void;
 }
 
@@ -39,25 +54,102 @@ function getInitials(name: string): string {
     .toUpperCase();
 }
 
-export default function TipModal({ visible, target, token, onClose }: TipModalProps) {
+export default function TipModal({ visible, target, roomId, onClose }: TipModalProps) {
+  const insets = useSafeAreaInsets();
+  const { user } = useAuth();
+  const { accent } = useTheme();
+  const { wallet, initializeTip, sendTipFromWallet, verifyPaystackPayment } = useWallet();
+
   const [amount, setAmount] = useState('100');
   const [note, setNote] = useState('');
+  const [paymentSource, setPaymentSource] = useState<'paystack' | 'wallet'>('paystack');
   const [loading, setLoading] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+  const [openedCheckout, setOpenedCheckout] = useState(false);
   const [error, setError] = useState('');
+  const [delivered, setDelivered] = useState<{
+    amountKes: number;
+    recipientName: string;
+    reference?: string;
+    source: 'PAYSTACK' | 'WALLET';
+  } | null>(null);
+  const [result, setResult] = useState<{
+    configured: boolean;
+    authorizationUrl?: string;
+    reference?: string;
+    amountKes: number;
+    recipientName: string;
+    message?: string;
+  } | null>(null);
 
-  // Reset state when sheet opens
-  React.useEffect(() => {
+  const verifyingRef = useRef(false);
+
+  // Reset state whenever the modal opens for a target
+  useEffect(() => {
     if (visible) {
       setAmount('100');
       setNote('');
+      setPaymentSource('paystack');
       setError('');
+      setDelivered(null);
+      setResult(null);
+      setOpenedCheckout(false);
+      setVerifying(false);
     }
-  }, [visible]);
+  }, [visible, target?.id]);
+
+  const handleVerifyPaystack = useCallback(
+    async (silentIfPending = false) => {
+      const ref = result?.reference;
+      if (!ref || verifyingRef.current) return;
+      verifyingRef.current = true;
+      setVerifying(true);
+      setError('');
+      try {
+        const res = await verifyPaystackPayment(ref);
+        if (res.status === 'SUCCESS') {
+          setDelivered({
+            amountKes: res.amountKes ?? result.amountKes,
+            recipientName: res.recipientName || result.recipientName,
+            reference: ref,
+            source: 'PAYSTACK',
+          });
+        } else if (res.status === 'FAILED') {
+          setError(res.message || 'Paystack reported that this tip payment failed.');
+        } else if (!silentIfPending) {
+          setError(
+            res.message || 'Payment not confirmed yet. Complete checkout on Paystack, then tap Verify.'
+          );
+        }
+      } catch (err) {
+        if (!silentIfPending) {
+          setError(err instanceof Error ? err.message : 'Could not verify Paystack payment.');
+        }
+      } finally {
+        verifyingRef.current = false;
+        setVerifying(false);
+      }
+    },
+    [result, verifyPaystackPayment]
+  );
+
+  useEffect(() => {
+    if (!visible || !openedCheckout || !result?.reference || delivered) return;
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        void handleVerifyPaystack(true);
+      }
+    });
+    return () => sub.remove();
+  }, [visible, openedCheckout, result?.reference, delivered, handleVerifyPaystack]);
 
   if (!target) return null;
 
+  const walletBalanceKes = wallet?.balanceKes ?? 0;
+  const canUseWallet = Boolean(user && !user.isAnonymous && walletBalanceKes > 0);
   const numericAmount = Math.round(Number(amount));
   const amountValid = Number.isFinite(numericAmount) && numericAmount >= 10;
+  const walletEnough = amountValid && walletBalanceKes >= numericAmount;
 
   async function handleSend() {
     if (!target) return;
@@ -65,55 +157,61 @@ export default function TipModal({ visible, target, token, onClose }: TipModalPr
       setError('Enter an amount of at least KES 10.');
       return;
     }
-    if (!token) return;
+
+    if (paymentSource === 'wallet') {
+      if (!canUseWallet || !walletEnough) {
+        setError('Insufficient wallet balance for this amount.');
+        return;
+      }
+      setLoading(true);
+      setError('');
+      try {
+        const res = await sendTipFromWallet(
+          target.id,
+          numericAmount,
+          note.trim() || undefined,
+          roomId
+        );
+        setDelivered({
+          amountKes: res.amountKes,
+          recipientName: res.recipientName,
+          reference: res.reference,
+          source: 'WALLET',
+        });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to send wallet tip.');
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
     setLoading(true);
     setError('');
     try {
-      const res = await fetch(`${getApiBase()}/api/tips/initialize`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          recipientId: target.id,
-          amountKes: numericAmount,
-          note: note.trim() || undefined,
-        }),
-      });
-      const data = (await res.json()) as {
-        configured?: boolean;
-        authorizationUrl?: string;
-        reference?: string;
-        amountKes?: number;
-        recipientName?: string;
-        message?: string;
-        error?: string;
-      };
-
-      if (!res.ok) {
-        setError(data.error ?? 'Could not start tip.');
-        return;
-      }
-
-      if (data.configured && data.authorizationUrl) {
-        onClose();
-        // Open Paystack checkout in browser
-        await Linking.openURL(data.authorizationUrl);
-      } else {
-        // Paystack not configured on this server
-        Alert.alert(
-          'Paystack not configured',
-          data.message ??
-            'Add PAYSTACK_SECRET_KEY to your server environment to enable live KES checkout.',
-          [{ text: 'OK', onPress: onClose }]
-        );
-      }
-    } catch {
-      setError('Network error. Please try again.');
+      const data = await initializeTip(
+        target.id,
+        numericAmount,
+        note.trim() || undefined,
+        roomId
+      );
+      setResult(data);
+      setOpenedCheckout(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to start Paystack tip.');
     } finally {
       setLoading(false);
     }
+  }
+
+  async function handleOpenCheckoutUrl() {
+    const url = result?.authorizationUrl;
+    if (!url || !isPaystackCheckoutUrl(url)) {
+      setError('The payment URL returned did not match a verified Paystack checkout domain.');
+      return;
+    }
+    setOpenedCheckout(true);
+    await Linking.openURL(url);
   }
 
   return (
@@ -124,108 +222,275 @@ export default function TipModal({ visible, target, token, onClose }: TipModalPr
       onRequestClose={onClose}
       statusBarTranslucent
     >
-      {/* Backdrop */}
-      <TouchableOpacity
-        style={styles.backdrop}
-        activeOpacity={1}
-        onPress={onClose}
-      />
+      <KeyboardAvoidingView
+        style={{ flex: 1, justifyContent: 'flex-end' }}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <TouchableOpacity style={styles.backdrop} activeOpacity={1} onPress={onClose} />
 
-      {/* Sheet */}
-      <View style={styles.sheet}>
-        {/* Drag handle */}
-        <View style={styles.handle} />
+        <View style={[styles.sheet, { paddingBottom: Math.max(28, insets.bottom + 14) }]}>
+          <View style={styles.handle} />
 
-        {/* Header row */}
-        <View style={styles.headerRow}>
-          <View style={styles.headerLeft}>
-            {target.avatarUrl ? (
-              <Image
-                source={{ uri: target.avatarUrl }}
-                style={styles.avatar}
-                contentFit="cover"
-              />
-            ) : (
-              <View style={[styles.avatar, styles.avatarFallback]}>
-                <Text style={styles.avatarInitials}>{getInitials(target.name)}</Text>
-              </View>
-            )}
-            <View>
-              <Text style={styles.headerTitle}>Tip {target.name}</Text>
-              <Text style={styles.headerSub}>
-                {target.username ? `@${target.username} · ` : ''}Powered by Paystack (KES)
-              </Text>
-            </View>
-          </View>
-          <TouchableOpacity onPress={onClose} hitSlop={8} style={styles.closeBtn}>
-            <X size={18} color="#64748B" />
-          </TouchableOpacity>
-        </View>
-
-        {/* Preset amount pills */}
-        <View style={styles.presets}>
-          {PRESETS.map((p) => {
-            const selected = numericAmount === p;
-            return (
-              <TouchableOpacity
-                key={p}
-                style={[styles.presetBtn, selected && styles.presetBtnActive]}
-                onPress={() => setAmount(String(p))}
-                activeOpacity={0.75}
-              >
-                <Text style={[styles.presetText, selected && styles.presetTextActive]}>
-                  KES {p}
+          {/* Header row */}
+          <View style={styles.headerRow}>
+            <View style={styles.headerLeft}>
+              {target.avatarUrl ? (
+                <Image
+                  source={{ uri: target.avatarUrl }}
+                  style={styles.avatar}
+                  contentFit="cover"
+                />
+              ) : (
+                <View style={[styles.avatar, styles.avatarFallback, { backgroundColor: accent.hex }]}>
+                  <Text style={styles.avatarInitials}>{getInitials(target.name)}</Text>
+                </View>
+              )}
+              <View style={{ flex: 1 }}>
+                <Text style={styles.headerTitle} numberOfLines={1}>
+                  Tip {target.name}
                 </Text>
+                <Text style={styles.headerSub} numberOfLines={1}>
+                  {target.username ? `@${target.username} · ` : ''}
+                  {paymentSource === 'wallet'
+                    ? 'Instant Wallet Transfer (KES)'
+                    : 'Powered by Paystack (KES)'}
+                </Text>
+              </View>
+            </View>
+            <TouchableOpacity onPress={onClose} hitSlop={8} style={styles.closeBtn}>
+              <X size={18} color="#94A3B8" />
+            </TouchableOpacity>
+          </View>
+
+          {delivered ? (
+            <View style={{ gap: 14 }}>
+              <View style={styles.deliveredCard}>
+                <CheckCircle2 size={32} color="#10B981" />
+                <Text style={styles.deliveredTitle}>Tip Delivered!</Text>
+                <Text style={styles.deliveredCopy}>
+                  KES {delivered.amountKes.toLocaleString()} credited to {delivered.recipientName}'s
+                  wallet via {delivered.source === 'WALLET' ? 'ChezaDM Wallet' : 'Paystack'}.
+                </Text>
+                {delivered.reference ? (
+                  <Text style={styles.refText}>Ref: {delivered.reference}</Text>
+                ) : null}
+              </View>
+              <TouchableOpacity
+                style={[styles.sendBtn, { backgroundColor: accent.hex }]}
+                onPress={onClose}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.sendBtnText}>Done</Text>
               </TouchableOpacity>
-            );
-          })}
-        </View>
+            </View>
+          ) : result ? (
+            <View style={{ gap: 12 }}>
+              {result.configured &&
+              result.authorizationUrl &&
+              isPaystackCheckoutUrl(result.authorizationUrl) ? (
+                <>
+                  <View style={styles.checkoutCard}>
+                    <View style={styles.checkoutBadgeRow}>
+                      <ShieldCheck size={16} color="#10B981" />
+                      <Text style={styles.checkoutBadgeText}>Paystack checkout ready</Text>
+                    </View>
+                    <Text style={styles.checkoutDesc}>
+                      Tip of KES {result.amountKes.toLocaleString()} for {result.recipientName}.
+                    </Text>
+                    {result.reference ? (
+                      <Text style={styles.refText}>Ref: {result.reference}</Text>
+                    ) : null}
+                  </View>
 
-        {/* Custom amount input */}
-        <Text style={styles.label}>Amount (KES)</Text>
-        <TextInput
-          style={styles.amountInput}
-          value={amount}
-          onChangeText={(v) => setAmount(v.replace(/[^0-9]/g, ''))}
-          keyboardType="number-pad"
-          placeholder="100"
-          placeholderTextColor="#64748B"
-          maxLength={7}
-        />
+                  <TouchableOpacity
+                    style={[styles.sendBtn, { backgroundColor: accent.hex }]}
+                    onPress={() => void handleOpenCheckoutUrl()}
+                    activeOpacity={0.85}
+                  >
+                    <Text style={styles.sendBtnText}>
+                      Complete KES {result.amountKes.toLocaleString()} on Paystack
+                    </Text>
+                    <ExternalLink size={16} color="#ffffff" />
+                  </TouchableOpacity>
 
-        {/* Note input */}
-        <Text style={styles.label}>Note (optional)</Text>
-        <TextInput
-          style={styles.noteInput}
-          value={note}
-          onChangeText={setNote}
-          placeholder="Coffee, data bundles, or appreciation…"
-          placeholderTextColor="#64748B"
-          maxLength={120}
-        />
+                  {result.reference ? (
+                    <TouchableOpacity
+                      style={[styles.verifyBtn, verifying && { opacity: 0.6 }]}
+                      disabled={verifying}
+                      onPress={() => void handleVerifyPaystack(false)}
+                      activeOpacity={0.85}
+                    >
+                      {verifying ? (
+                        <ActivityIndicator size="small" color="#10B981" />
+                      ) : (
+                        <CheckCircle2 size={16} color="#10B981" />
+                      )}
+                      <Text style={styles.verifyBtnText}>
+                        {verifying ? 'Verifying payment...' : "I've Paid · Verify & Credit"}
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </>
+              ) : result.configured && result.authorizationUrl ? (
+                <View style={styles.blockedCard}>
+                  <Text style={styles.blockedTitle}>Blocked unexpected checkout link</Text>
+                  <Text style={styles.blockedCopy}>
+                    The payment URL returned did not match a verified Paystack checkout domain.
+                  </Text>
+                </View>
+              ) : (
+                <View style={styles.checkoutCard}>
+                  <Text style={styles.unconfiguredTitle}>Paystack keys not configured yet</Text>
+                  <Text style={styles.checkoutDesc}>
+                    {result.message ||
+                      'Add PAYSTACK_SECRET_KEY in your server environment to enable live KES checkout.'}
+                  </Text>
+                </View>
+              )}
 
-        {/* Error */}
-        {error ? <Text style={styles.errorText}>{error}</Text> : null}
+              {error ? <Text style={styles.errorText}>{error}</Text> : null}
 
-        {/* Send button */}
-        <TouchableOpacity
-          style={[styles.sendBtn, (!amountValid || loading) && styles.sendBtnDisabled]}
-          onPress={handleSend}
-          disabled={!amountValid || loading}
-          activeOpacity={0.85}
-        >
-          {loading ? (
-            <ActivityIndicator color="#ffffff" size="small" />
+              <TouchableOpacity style={styles.closeOutlineBtn} onPress={onClose}>
+                <Text style={styles.closeOutlineText}>Close</Text>
+              </TouchableOpacity>
+            </View>
           ) : (
-            <>
-              <Coins size={16} color="#ffffff" />
-              <Text style={styles.sendBtnText}>
-                Send KES {amountValid ? numericAmount.toLocaleString() : '—'} Tip
-              </Text>
-            </>
+            <View>
+              {canUseWallet && (
+                <View style={styles.sourceToggle}>
+                  <TouchableOpacity
+                    style={[
+                      styles.sourceBtn,
+                      paymentSource === 'paystack' && { backgroundColor: accent.hex },
+                    ]}
+                    onPress={() => {
+                      setPaymentSource('paystack');
+                      setError('');
+                    }}
+                    activeOpacity={0.8}
+                  >
+                    <CreditCard
+                      size={14}
+                      color={paymentSource === 'paystack' ? '#ffffff' : '#64748B'}
+                    />
+                    <Text
+                      style={[
+                        styles.sourceBtnText,
+                        paymentSource === 'paystack' && styles.sourceBtnTextActive,
+                      ]}
+                    >
+                      Paystack
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[
+                      styles.sourceBtn,
+                      paymentSource === 'wallet' && { backgroundColor: accent.hex },
+                    ]}
+                    onPress={() => {
+                      setPaymentSource('wallet');
+                      setError('');
+                    }}
+                    activeOpacity={0.8}
+                  >
+                    <Wallet
+                      size={14}
+                      color={paymentSource === 'wallet' ? '#ffffff' : '#64748B'}
+                    />
+                    <Text
+                      style={[
+                        styles.sourceBtnText,
+                        paymentSource === 'wallet' && styles.sourceBtnTextActive,
+                      ]}
+                      numberOfLines={1}
+                    >
+                      Wallet · KES {walletBalanceKes.toLocaleString()}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+
+              <View style={styles.presets}>
+                {PRESETS.map((p) => {
+                  const selected = numericAmount === p;
+                  return (
+                    <TouchableOpacity
+                      key={p}
+                      style={[
+                        styles.presetBtn,
+                        selected && { backgroundColor: accent.hex, borderColor: accent.hex },
+                      ]}
+                      onPress={() => setAmount(String(p))}
+                      activeOpacity={0.75}
+                    >
+                      <Text style={[styles.presetText, selected && styles.presetTextActive]}>
+                        KES {p}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              <Text style={styles.label}>Amount (KES)</Text>
+              <TextInput
+                style={styles.amountInput}
+                value={amount}
+                onChangeText={(v) => setAmount(v.replace(/[^0-9]/g, ''))}
+                keyboardType="number-pad"
+                placeholder="100"
+                placeholderTextColor="#64748B"
+                maxLength={7}
+              />
+              {paymentSource === 'wallet' && !walletEnough && numericAmount >= 10 && (
+                <Text style={styles.warnText}>
+                  Wallet balance is KES {walletBalanceKes.toLocaleString()}. Switch to Paystack or lower amount.
+                </Text>
+              )}
+
+              <Text style={[styles.label, { marginTop: 12 }]}>Note (optional)</Text>
+              <TextInput
+                style={styles.noteInput}
+                value={note}
+                onChangeText={setNote}
+                placeholder="Coffee, data bundles, or appreciation…"
+                placeholderTextColor="#64748B"
+                maxLength={120}
+              />
+
+              {error ? <Text style={styles.errorText}>{error}</Text> : null}
+
+              <TouchableOpacity
+                style={[
+                  styles.sendBtn,
+                  { backgroundColor: accent.hex },
+                  (!amountValid || loading || (paymentSource === 'wallet' && !walletEnough)) &&
+                    styles.sendBtnDisabled,
+                ]}
+                onPress={() => void handleSend()}
+                disabled={!amountValid || loading || (paymentSource === 'wallet' && !walletEnough)}
+                activeOpacity={0.85}
+              >
+                {loading ? (
+                  <ActivityIndicator color="#ffffff" size="small" />
+                ) : (
+                  <>
+                    {paymentSource === 'wallet' ? (
+                      <Wallet size={16} color="#ffffff" />
+                    ) : (
+                      <Coins size={16} color="#ffffff" />
+                    )}
+                    <Text style={styles.sendBtnText}>
+                      {paymentSource === 'wallet'
+                        ? `Send KES ${amountValid ? numericAmount.toLocaleString() : '0'} from Wallet`
+                        : `Send KES ${amountValid ? numericAmount.toLocaleString() : '—'} Tip`}
+                    </Text>
+                  </>
+                )}
+              </TouchableOpacity>
+            </View>
           )}
-        </TouchableOpacity>
-      </View>
+        </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
@@ -240,7 +505,6 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
     paddingHorizontal: 20,
-    paddingBottom: 36,
     borderTopWidth: 1,
     borderColor: '#1B273E',
   },
@@ -257,21 +521,20 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 20,
+    marginBottom: 18,
   },
   headerLeft: {
     flexDirection: 'row',
     alignItems: 'center',
+    flex: 1,
     gap: 12,
   },
   avatar: {
     width: 44,
     height: 44,
     borderRadius: 22,
-    marginRight: 12,
   },
   avatarFallback: {
-    backgroundColor: '#007BFF',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -293,10 +556,38 @@ const styles = StyleSheet.create({
   closeBtn: {
     padding: 6,
   },
+  sourceToggle: {
+    flexDirection: 'row',
+    backgroundColor: '#131C2E',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#1B273E',
+    padding: 4,
+    gap: 4,
+    marginBottom: 14,
+  },
+  sourceBtn: {
+    flex: 1,
+    minHeight: 38,
+    borderRadius: 9,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingHorizontal: 8,
+  },
+  sourceBtnText: {
+    color: '#64748B',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  sourceBtnTextActive: {
+    color: '#ffffff',
+  },
   presets: {
     flexDirection: 'row',
     gap: 8,
-    marginBottom: 20,
+    marginBottom: 16,
   },
   presetBtn: {
     flex: 1,
@@ -307,20 +598,16 @@ const styles = StyleSheet.create({
     borderColor: '#1B273E',
     alignItems: 'center',
   },
-  presetBtnActive: {
-    backgroundColor: '#007BFF',
-    borderColor: '#007BFF',
-  },
   presetText: {
-    color: '#64748B',
-    fontSize: 13,
+    color: '#94A3B8',
+    fontSize: 12,
     fontWeight: '700',
   },
   presetTextActive: {
     color: '#ffffff',
   },
   label: {
-    color: '#64748B',
+    color: '#94A3B8',
     fontSize: 12,
     fontWeight: '500',
     marginBottom: 6,
@@ -334,8 +621,12 @@ const styles = StyleSheet.create({
     fontSize: 20,
     fontWeight: '700',
     paddingHorizontal: 14,
-    paddingVertical: 12,
-    marginBottom: 16,
+    paddingVertical: 11,
+  },
+  warnText: {
+    color: '#F59E0B',
+    fontSize: 11,
+    marginTop: 6,
   },
   noteInput: {
     backgroundColor: '#131C2E',
@@ -345,29 +636,130 @@ const styles = StyleSheet.create({
     color: '#ffffff',
     fontSize: 14,
     paddingHorizontal: 14,
-    paddingVertical: 12,
-    marginBottom: 20,
+    paddingVertical: 11,
+    marginBottom: 16,
   },
   errorText: {
     color: '#E11D48',
-    fontSize: 13,
-    marginBottom: 12,
+    fontSize: 12,
+    marginBottom: 10,
   },
   sendBtn: {
-    backgroundColor: '#007BFF',
     borderRadius: 14,
-    paddingVertical: 15,
+    minHeight: 48,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
+    paddingHorizontal: 14,
   },
   sendBtnDisabled: {
     opacity: 0.5,
   },
   sendBtnText: {
     color: '#ffffff',
-    fontSize: 16,
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  deliveredCard: {
+    padding: 18,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: 'rgba(16,185,129,0.35)',
+    backgroundColor: 'rgba(16,185,129,0.12)',
+    alignItems: 'center',
+    gap: 8,
+  },
+  deliveredTitle: {
+    color: '#10B981',
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  deliveredCopy: {
+    color: '#E2E8F0',
+    fontSize: 12,
+    textAlign: 'center',
+    lineHeight: 18,
+  },
+  checkoutCard: {
+    padding: 14,
+    borderRadius: 14,
+    backgroundColor: '#131C2E',
+    borderWidth: 1,
+    borderColor: '#1B273E',
+    gap: 6,
+  },
+  checkoutBadgeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  checkoutBadgeText: {
+    color: '#10B981',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  checkoutDesc: {
+    color: '#CBD5E1',
+    fontSize: 12,
+    lineHeight: 18,
+  },
+  refText: {
+    color: '#64748B',
+    fontSize: 11,
+    fontFamily: Platform.OS === 'ios' ? 'Courier' : 'monospace',
+  },
+  verifyBtn: {
+    minHeight: 44,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#1B273E',
+    backgroundColor: '#131C2E',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  verifyBtnText: {
+    color: '#ffffff',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  blockedCard: {
+    padding: 14,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: 'rgba(225,29,72,0.35)',
+    backgroundColor: 'rgba(225,29,72,0.1)',
+    gap: 4,
+  },
+  blockedTitle: {
+    color: '#E11D48',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  blockedCopy: {
+    color: '#E2E8F0',
+    fontSize: 12,
+    lineHeight: 18,
+  },
+  unconfiguredTitle: {
+    color: '#ffffff',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  closeOutlineBtn: {
+    minHeight: 44,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#1B273E',
+    backgroundColor: '#131C2E',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  closeOutlineText: {
+    color: '#94A3B8',
+    fontSize: 13,
     fontWeight: '700',
   },
 });

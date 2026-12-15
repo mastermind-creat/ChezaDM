@@ -1,12 +1,12 @@
 /**
- * ThemeContext — app-wide accent colour and theme selection.
- * Values are persisted in AsyncStorage-free SecureStore.
- * Any component can read `useTheme()` to get the current accent hex and apply it.
+ * ThemeContext — app-wide accent colour, theme, and chat backdrop selection,
+ * plus shared helpers for per-room theme overrides and image/video backdrops.
  */
 import React, { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import * as SecureStore from 'expo-secure-store';
+import type { ThemeType } from '@shared/types';
+import { resolveApiMediaUrl } from '@shared/utils/safeUrl';
 
-// ─── Accent options (matches web ACCENT_THEMES) ───────────────────────────
 export interface AccentOption {
   id: string;
   label: string;
@@ -20,52 +20,232 @@ export const ACCENT_OPTIONS: AccentOption[] = [
   { id: 'rose',    label: 'Crimson',  hex: '#E11D48' },
 ];
 
-// ─── Theme options ─────────────────────────────────────────────────────────
-export type AppTheme = 'dark' | 'amoled' | 'light' | 'kenya' | 'midnight' | 'sunset' | 'matrix';
+export type AppTheme = ThemeType;
 
 export interface ThemeOption {
   id: AppTheme;
   label: string;
-  icon: string;   // emoji used in the pill
-  bg: string;     // screen background colour
+  icon: string;
+  bg: string;
   card: string;
+  surface: string;
   border: string;
   text: string;
   muted: string;
+  bubbleThem: string;
+  isDark: boolean;
 }
 
 export const THEME_OPTIONS: ThemeOption[] = [
-  { id: 'light',    label: 'Light',    icon: '☀️',  bg: '#F8FAFC', card: '#ffffff', border: '#E2E8F0', text: '#0F172A', muted: '#64748B' },
-  { id: 'dark',     label: 'Dark',     icon: '🌙',  bg: '#0a0f1e', card: '#0B111E', border: '#1B273E', text: '#ffffff', muted: '#64748B' },
-  { id: 'amoled',   label: 'AMOLED',   icon: '⬛',  bg: '#000000', card: '#0a0a0a', border: '#1a1a1a', text: '#ffffff', muted: '#555555' },
-  { id: 'kenya',    label: 'Kenya',    icon: '🏳️',  bg: '#F8F6F2', card: '#ffffff', border: '#E5E0D8', text: '#1a1a1a', muted: '#6B6260' },
-  { id: 'midnight', label: 'Midnight', icon: '🌙',  bg: '#050816', card: '#0C1230', border: '#1E2A50', text: '#E2E8F0', muted: '#6B7280' },
-  { id: 'sunset',   label: 'Sunset',   icon: '🌅',  bg: '#FFF8F5', card: '#ffffff', border: '#FDDCCC', text: '#1a1a1a', muted: '#9A6B5A' },
-  { id: 'matrix',   label: 'Matrix',   icon: '>_',  bg: '#000000', card: '#000000', border: '#003300', text: '#00FF41', muted: '#006600' },
+  {
+    id: 'light',
+    label: 'Light',
+    icon: '☀️',
+    bg: '#F8FAFC',
+    card: '#FFFFFF',
+    surface: '#F1F5F9',
+    border: '#E2E8F0',
+    text: '#0F172A',
+    muted: '#64748B',
+    bubbleThem: '#FFFFFF',
+    isDark: false,
+  },
+  {
+    id: 'dark',
+    label: 'Dark',
+    icon: '🌙',
+    bg: '#0B111E',
+    card: '#131C2E',
+    surface: '#1B273E',
+    border: '#1E293B',
+    text: '#F1F5F9',
+    muted: '#94A3B8',
+    bubbleThem: '#1B273E',
+    isDark: true,
+  },
+  {
+    id: 'amoled',
+    label: 'AMOLED',
+    icon: '⬛',
+    bg: '#000000',
+    card: '#09090B',
+    surface: '#141418',
+    border: '#27272A',
+    text: '#F4F4F5',
+    muted: '#A1A1AA',
+    bubbleThem: '#141418',
+    isDark: true,
+  },
+  {
+    id: 'kenya',
+    label: 'Kenya',
+    icon: '🇰🇪',
+    bg: '#F8F6F2',
+    card: '#FFFFFF',
+    surface: '#F5F5F4',
+    border: '#E7E5E4',
+    text: '#1C1917',
+    muted: '#78716C',
+    bubbleThem: '#0B6623',
+    isDark: false,
+  },
+  {
+    id: 'midnight',
+    label: 'Midnight',
+    icon: '🌌',
+    bg: '#050816',
+    card: '#0F172A',
+    surface: '#1E293B',
+    border: '#1E293B',
+    text: '#F1F5F9',
+    muted: '#94A3B8',
+    bubbleThem: '#1E293B',
+    isDark: true,
+  },
+  {
+    id: 'sunset',
+    label: 'Sunset',
+    icon: '🌅',
+    bg: '#FFF8F5',
+    card: '#FFFFFF',
+    surface: '#FFF7ED',
+    border: '#FED7AA',
+    text: '#431407',
+    muted: '#9A3412',
+    bubbleThem: '#FFEDD5',
+    isDark: false,
+  },
+  {
+    id: 'matrix',
+    label: 'Matrix',
+    icon: '>_',
+    bg: '#000000',
+    card: '#09090B',
+    surface: '#052E16',
+    border: '#064E3B',
+    text: '#34D399',
+    muted: '#059669',
+    bubbleThem: '#18181B',
+    isDark: true,
+  },
 ];
 
-// ─── Chat backdrop options ─────────────────────────────────────────────────
 export interface BackdropOption {
   id: string;
+  url: string;
   label: string;
-  color1: string;   // top/left gradient colour
-  color2?: string;  // optional second colour
+  color1: string;
+  color2?: string;
+  pattern?: 'grid' | 'dots';
 }
 
 export const BACKDROP_OPTIONS: BackdropOption[] = [
-  { id: 'clean',    label: 'Clean',   color1: '#0a0f1e' },
-  { id: 'savanna',  label: 'Savanna', color1: '#1a1200', color2: '#3d2b00' },
-  { id: 'cobalt',   label: 'Cobalt',  color1: '#001a3d', color2: '#003380' },
-  { id: 'dusk',     label: 'Dusk',    color1: '#1a0a1a', color2: '#3d1a3d' },
-  { id: 'snow',     label: 'Snow',    color1: '#f0f4f8', color2: '#ffffff' },
-  { id: 'forest',   label: 'Forest',  color1: '#001a0a', color2: '#003d1a' },
+  { id: 'clean',   url: '',                label: 'Clean',     color1: '#0B111E' },
+  { id: 'savanna', url: 'pattern:savanna', label: 'Savanna',   color1: '#0F172A', color2: '#132A2E' },
+  { id: 'grid',    url: 'pattern:grid',    label: 'Gridlines', color1: '#0F172A', color2: '#1E293B', pattern: 'grid' },
+  { id: 'cobalt',  url: 'pattern:cobalt',  label: 'Cobalt',    color1: '#001A3D', color2: '#1E1B4B' },
+  { id: 'dusk',    url: 'pattern:dusk',    label: 'Dusk',      color1: '#2A1019', color2: '#3B0F26' },
+  { id: 'dots',    url: 'pattern:dots',    label: 'Dotted',    color1: '#0B111E', color2: '#131C2E', pattern: 'dots' },
+  { id: 'snow',    url: 'pattern:snow',    label: 'Snow',      color1: '#F0F4F8', color2: '#FFFFFF' },
+  { id: 'forest',  url: 'pattern:forest',  label: 'Forest',    color1: '#001A0A', color2: '#052E16' },
 ];
 
-// ─── Context ───────────────────────────────────────────────────────────────
+export function resolveThemeOption(themeId?: string | null): ThemeOption | undefined {
+  if (!themeId) return undefined;
+  return THEME_OPTIONS.find((o) => o.id === themeId);
+}
+
+export function resolveAccentHex(accentIdOrHex?: string | null, fallbackTheme?: ThemeType): string {
+  if (accentIdOrHex) {
+    if (accentIdOrHex.startsWith('#') && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(accentIdOrHex.trim())) {
+      return accentIdOrHex.trim();
+    }
+    const found = ACCENT_OPTIONS.find((a) => a.id === accentIdOrHex);
+    if (found) return found.hex;
+  }
+  switch (fallbackTheme) {
+    case 'kenya':
+      return '#C8231D';
+    case 'midnight':
+      return '#4F46E5';
+    case 'sunset':
+      return '#EA580C';
+    case 'matrix':
+      return '#10B981';
+    default:
+      return '#007BFF';
+  }
+}
+
+export function extractVideoChatBgUrl(bgKey?: string | null): string | null {
+  if (!bgKey || typeof bgKey !== 'string') return null;
+  const trimmed = bgKey.trim();
+  if (!trimmed.startsWith('video:')) return null;
+  const rawUrl = trimmed.slice('video:'.length).trim();
+  if (!rawUrl) return null;
+  if (/^\/api\/chat-theme-videos\/[a-f0-9-]+(?:\?s=[a-f0-9]{32})?$/i.test(rawUrl)) {
+    return rawUrl;
+  }
+  if (rawUrl.startsWith('https://') && rawUrl.length <= 1000) {
+    return rawUrl;
+  }
+  return null;
+}
+
+export function extractImageChatBgUrl(bgKey?: string | null): string | null {
+  if (!bgKey || typeof bgKey !== 'string') return null;
+  const trimmed = bgKey.trim();
+  if (trimmed.startsWith('image:')) {
+    const rawUrl = trimmed.slice('image:'.length).trim();
+    if (!rawUrl) return null;
+    if (/^\/api\/chat-theme-images\/[a-f0-9-]+(?:\?s=[a-f0-9]{32})?$/i.test(rawUrl)) {
+      return rawUrl;
+    }
+    if (rawUrl.startsWith('https://') && rawUrl.length <= 1000) {
+      return rawUrl;
+    }
+    return null;
+  }
+  if (trimmed.startsWith('https://') && trimmed.length <= 1000) {
+    return trimmed;
+  }
+  return null;
+}
+
+export function extractChatBgMedia(
+  bgKey?: string | null,
+  apiBase?: string
+): { kind: 'video' | 'image'; url: string } | null {
+  const videoUrl = extractVideoChatBgUrl(bgKey);
+  if (videoUrl) {
+    return {
+      kind: 'video',
+      url: resolveApiMediaUrl(videoUrl, apiBase ?? (process.env.EXPO_PUBLIC_API_URL ?? '')),
+    };
+  }
+  const imageUrl = extractImageChatBgUrl(bgKey);
+  if (imageUrl) {
+    return {
+      kind: 'image',
+      url: resolveApiMediaUrl(imageUrl, apiBase ?? (process.env.EXPO_PUBLIC_API_URL ?? '')),
+    };
+  }
+  return null;
+}
+
+export function resolveBackdropOption(bgKey?: string | null): BackdropOption | undefined {
+  if (!bgKey || bgKey === 'none' || bgKey === 'default') return undefined;
+  const normalized = bgKey.replace(/^pattern:/, '');
+  return BACKDROP_OPTIONS.find(
+    (b) => b.id === bgKey || b.id === normalized || b.url === bgKey
+  );
+}
+
 interface ThemeContextValue {
   accent: AccentOption;
   theme: ThemeOption;
   backdrop: BackdropOption;
+  chatBg: string;
   setAccent: (id: string) => void;
   setTheme: (id: AppTheme) => void;
   setBackdrop: (id: string) => void;
@@ -82,7 +262,6 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const [themeId,    setThemeId]    = useState<AppTheme>('dark');
   const [backdropId, setBackdropId] = useState('clean');
 
-  // Restore from storage on mount
   useEffect(() => {
     (async () => {
       const [a, t, b] = await Promise.all([
@@ -96,9 +275,14 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     })();
   }, []);
 
-  const accent   = ACCENT_OPTIONS.find(o => o.id === accentId)   ?? ACCENT_OPTIONS[0];
-  const theme    = THEME_OPTIONS.find(o => o.id === themeId)     ?? THEME_OPTIONS[1];
-  const backdrop = BACKDROP_OPTIONS.find(o => o.id === backdropId) ?? BACKDROP_OPTIONS[0];
+  const theme    = THEME_OPTIONS.find((o) => o.id === themeId) ?? THEME_OPTIONS[1];
+  const presetAccent = ACCENT_OPTIONS.find((o) => o.id === accentId);
+  const accent: AccentOption = presetAccent
+    ? presetAccent
+    : accentId.startsWith('#')
+      ? { id: accentId, label: 'Custom', hex: accentId }
+      : ACCENT_OPTIONS[0];
+  const backdrop = BACKDROP_OPTIONS.find((o) => o.id === backdropId || o.url === backdropId) ?? BACKDROP_OPTIONS[0];
 
   function setAccent(id: string) {
     setAccentId(id);
@@ -114,7 +298,17 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }
 
   return (
-    <ThemeContext.Provider value={{ accent, theme, backdrop, setAccent, setTheme, setBackdrop }}>
+    <ThemeContext.Provider
+      value={{
+        accent,
+        theme,
+        backdrop,
+        chatBg: backdropId,
+        setAccent,
+        setTheme,
+        setBackdrop,
+      }}
+    >
       {children}
     </ThemeContext.Provider>
   );

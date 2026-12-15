@@ -16,6 +16,8 @@ import type { FriendRequestSummary, FriendSummary } from '@shared/types';
 import { getApiBase } from '@shared/services/apiClient';
 import { useAuth } from '../../context/AuthContext';
 import { useWS } from '../../hooks/useWS';
+import TipModal, { TipTarget } from '../../components/TipModal';
+import ChatProfileModal from '../../components/ChatProfileModal';
 
 const ACCENT_COLORS = ['#007BFF', '#10B981', '#F97316', '#E11D48', '#8B5CF6'] as const;
 
@@ -46,6 +48,8 @@ export default function FriendsScreen() {
   const [friends, setFriends] = useState<FriendSummary[]>([]);
   const [incomingRequests, setIncomingRequests] = useState<FriendRequestSummary[]>([]);
   const [loading, setLoading] = useState(false);
+  const [tipTarget, setTipTarget] = useState<TipTarget | null>(null);
+  const [profileUserId, setProfileUserId] = useState<string | null>(null);
   // Error state reserved for future use
   const [, setError] = useState<string | null>(null);
 
@@ -210,22 +214,35 @@ export default function FriendsScreen() {
         }
         renderItem={({ item }) => (
           <View style={styles.friendRow}>
-            <AvatarOrInitials
-              name={item.name}
-              avatarUrl={item.avatarUrl}
-              id={item.id}
-              isOnline={item.isOnline}
-              size={48}
-            />
-            <View style={{ flex: 1 }}>
-              <Text style={styles.friendName}>{item.name}</Text>
-              <Text style={styles.friendSubtitle}>
-                {item.isOnline ? 'Online' : formatLastSeen(item.lastSeen)}
-              </Text>
-            </View>
+            <TouchableOpacity
+              style={{ flex: 1, flexDirection: 'row', alignItems: 'center' }}
+              onPress={() => setProfileUserId(item.id)}
+              activeOpacity={0.75}
+            >
+              <AvatarOrInitials
+                name={item.name}
+                avatarUrl={item.avatarUrl}
+                id={item.id}
+                isOnline={item.isOnline}
+                size={48}
+              />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.friendName}>{item.name}</Text>
+                <Text style={styles.friendSubtitle}>
+                  {item.isOnline ? 'Online' : formatLastSeen(item.lastSeen)}
+                </Text>
+              </View>
+            </TouchableOpacity>
             <TouchableOpacity
               style={styles.tipBtn}
-              onPress={() => Alert.alert('Tip', 'Tip feature coming in Phase 4')}
+              onPress={() =>
+                setTipTarget({
+                  id: item.id,
+                  name: item.name,
+                  username: item.username,
+                  avatarUrl: item.avatarUrl,
+                })
+              }
               hitSlop={4}
             >
               <Text style={styles.tipBtnText}>💰 Tip</Text>
@@ -263,6 +280,22 @@ export default function FriendsScreen() {
       >
         <Plus size={28} color="#ffffff" />
       </TouchableOpacity>
+
+      <TipModal
+        visible={tipTarget !== null}
+        target={tipTarget}
+        token={token}
+        onClose={() => setTipTarget(null)}
+      />
+
+      {profileUserId ? (
+        <ChatProfileModal
+          visible={profileUserId !== null}
+          roomId=""
+          userId={profileUserId}
+          onClose={() => setProfileUserId(null)}
+        />
+      ) : null}
     </View>
   );
 }

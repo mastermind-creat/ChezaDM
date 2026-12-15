@@ -14,6 +14,10 @@ export interface User {
     webhookUrl: string;
     enabled: boolean;
   };
+  e2eePublicKey?: string;
+  e2eeKeyFingerprint?: string;
+  e2eeKeyUpdatedAt?: number;
+  seenChangelogId?: string;
 }
 
 export interface FriendSummary {
@@ -24,10 +28,27 @@ export interface FriendSummary {
   vibe?: string;
   isOnline?: boolean;
   lastSeen?: number;
+  e2eePublicKey?: string;
+  e2eeKeyFingerprint?: string;
 }
 
 export interface FriendRequestSummary extends FriendSummary {
   createdAt: number;
+}
+
+export interface MutualGroupSummary {
+  id: string;
+  name: string;
+  memberCount: number;
+  isBroadcast?: boolean;
+  expiresAt?: number;
+}
+
+export interface EligibleAddGroupSummary {
+  id: string;
+  name: string;
+  memberCount: number;
+  alreadyMember: boolean;
 }
 
 export interface ChatUserProfile {
@@ -41,6 +62,24 @@ export interface ChatUserProfile {
   isAnonymous: boolean;
   isOnline?: boolean;
   lastSeen?: number;
+  createdAt?: number;
+  e2eePublicKey?: string;
+  e2eeKeyFingerprint?: string;
+  isBlockedByMe?: boolean;
+  hasBlockedMe?: boolean;
+  isCloseFriend?: boolean;
+  directRoomId?: string;
+  directRoomMuted?: boolean;
+  directRoomPinned?: boolean;
+  directRoomTheme?: ThemeType;
+  directRoomAccentColor?: string;
+  directRoomWallpaper?: string;
+  directRoomSharedTheme?: ThemeType;
+  directRoomSharedAccentColor?: string;
+  directRoomSharedWallpaper?: string;
+  directRoomSharedBy?: string;
+  mutualGroups?: MutualGroupSummary[];
+  eligibleAddGroups?: EligibleAddGroupSummary[];
 }
 
 export interface RoomReadReceipt {
@@ -271,6 +310,7 @@ export interface RoomUserPrefs {
   roomId: string;
   isPinned: boolean;
   isMuted: boolean;
+  theme?: ThemeType | '';
   accentColor?: string;
   wallpaper?: string;
 }
@@ -318,6 +358,10 @@ export interface Room {
   isMuted?: boolean;
   accentColor?: string;
   wallpaper?: string;
+  sharedTheme?: ThemeType;
+  sharedAccentColor?: string;
+  sharedWallpaper?: string;
+  sharedThemeBy?: string;
 }
 
 export interface RoomJoinRequest {
@@ -366,3 +410,63 @@ export interface P2PSignal {
   senderId: string;
   senderName: string;
 }
+
+export type WalletPayoutMethod = 'MPESA' | 'BANK';
+
+export interface WalletPayoutSettings {
+  method: WalletPayoutMethod | '';
+  accountName: string;
+  accountNumber: string;
+  bankCode: string;
+}
+
+export interface WalletSummary {
+  userId: string;
+  currency: string;
+  balanceKobo: number;
+  balanceKes: number;
+  pendingKobo: number;
+  pendingKes: number;
+  totalReceivedKobo: number;
+  totalReceivedKes: number;
+  totalSentKobo: number;
+  totalSentKes: number;
+  totalWithdrawnKobo: number;
+  totalWithdrawnKes: number;
+  payoutSettings: WalletPayoutSettings;
+  paystackConfigured: boolean;
+  updatedAt: number;
+}
+
+export type WalletLedgerType =
+  | 'TIP_RECEIVED'
+  | 'TIP_SENT'
+  | 'TOPUP'
+  | 'WITHDRAWAL'
+  | 'WITHDRAWAL_REFUND';
+
+export interface WalletTransactionItem {
+  id: string;
+  txType: WalletLedgerType;
+  direction: 'CREDIT' | 'DEBIT';
+  source?: 'PAYSTACK' | 'WALLET';
+  amountKobo: number;
+  amountKes: number;
+  balanceAfterKobo: number;
+  balanceAfterKes: number;
+  currency: string;
+  counterpartyId?: string;
+  counterpartyName?: string;
+  counterpartyUsername?: string;
+  reference: string;
+  description: string;
+  status: 'COMPLETED' | 'PENDING' | 'FAILED';
+  createdAt: number;
+}
+
+export interface PaystackBankOption {
+  name: string;
+  code: string;
+  type: 'MPESA' | 'BANK';
+}
+

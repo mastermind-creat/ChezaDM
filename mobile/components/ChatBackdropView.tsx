@@ -1,10 +1,18 @@
 import React, { useId } from 'react';
 import { StyleSheet, View, type ViewStyle } from 'react-native';
+import { Image } from 'expo-image';
+import { ResizeMode, Video } from 'expo-av';
 import Svg, { Circle, Defs, LinearGradient, Path, Pattern, RadialGradient, Rect, Stop } from 'react-native-svg';
-import type { BackdropOption } from '../context/ThemeContext';
+import {
+  extractChatBgMedia,
+  resolveBackdropOption,
+  type BackdropOption,
+} from '../context/ThemeContext';
 
 interface Props {
   backdrop?: BackdropOption;
+  /** Optional explicit wallpaper string (pattern:, image:, video:, or backdrop id). */
+  wallpaper?: string;
   /** Optional explicit two-color override (e.g. per-room wallpaper). */
   colors?: { c1: string; c2: string } | null;
   opacity?: number;
@@ -12,15 +20,50 @@ interface Props {
 }
 
 /**
- * Shared SVG backdrop renderer for both Settings previews and live chat rooms.
- * Supports smooth linear/radial gradients as well as crisp gridline and dotted patterns.
+ * Shared backdrop renderer for both Settings previews and live chat rooms.
+ * Supports custom Photo/Video themes, smooth linear/radial gradients, and grid/dotted patterns.
  */
-export default function ChatBackdropView({ backdrop, colors, opacity = 1, style }: Props) {
+export default function ChatBackdropView({
+  backdrop,
+  wallpaper,
+  colors,
+  opacity = 1,
+  style,
+}: Props) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
-  const c1 = colors?.c1 ?? backdrop?.color1 ?? '#E2E8F0';
-  const c2 = colors?.c2 ?? backdrop?.color2 ?? c1;
-  const pattern = colors ? undefined : backdrop?.pattern;
-  const id = colors ? undefined : backdrop?.id;
+
+  const media = wallpaper ? extractChatBgMedia(wallpaper) : null;
+  if (media) {
+    return (
+      <View style={[StyleSheet.absoluteFill, { opacity }, style]} pointerEvents="none">
+        {media.kind === 'video' ? (
+          <Video
+            key={media.url}
+            source={{ uri: media.url }}
+            style={StyleSheet.absoluteFill}
+            resizeMode={ResizeMode.COVER}
+            shouldPlay
+            isLooping
+            isMuted
+          />
+        ) : (
+          <Image
+            key={media.url}
+            source={{ uri: media.url }}
+            style={StyleSheet.absoluteFill}
+            contentFit="cover"
+          />
+        )}
+        <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(2, 6, 23, 0.28)' }]} />
+      </View>
+    );
+  }
+
+  const resolvedBackdrop = (wallpaper ? resolveBackdropOption(wallpaper) : undefined) ?? backdrop;
+  const c1 = colors?.c1 ?? resolvedBackdrop?.color1 ?? '#0B111E';
+  const c2 = colors?.c2 ?? resolvedBackdrop?.color2 ?? c1;
+  const pattern = colors ? undefined : resolvedBackdrop?.pattern;
+  const id = colors ? undefined : resolvedBackdrop?.id;
 
   const gradId = `bg_grad_${uid}`;
   const patId = `bg_pat_${uid}`;

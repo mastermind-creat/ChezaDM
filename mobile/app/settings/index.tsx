@@ -26,10 +26,14 @@ import {
   MapPin,
   Mic,
   RefreshCw,
+  ShieldCheck,
   Sparkles,
   User,
+  Wallet,
 } from 'lucide-react-native';
 import { useAuth } from '../../context/AuthContext';
+import { useWallet } from '../../context/WalletContext';
+import WalletModal from '../../components/WalletModal';
 import { getApiBase } from '@shared/services/apiClient';
 import {
   useTheme,
@@ -61,7 +65,8 @@ type Tab = (typeof TABS)[number];
 // ---------------------------------------------------------------------------
 export default function SettingsScreen() {
   const router = useRouter();
-  const { user, token } = useAuth();
+  const { user, token, refreshUser } = useAuth();
+  const { wallet } = useWallet();
   const { accent, theme, setAccent, setTheme, backdrop, setBackdrop } = useTheme();
   const { width: screenWidth } = Dimensions.get('window');
 
@@ -81,6 +86,7 @@ export default function SettingsScreen() {
 
   // ── Tabs & navigation ───────────────────────────────────────────────────
   const [activeTab, setActiveTab] = useState<Tab>('Account');
+  const [walletOpen, setWalletOpen] = useState(false);
 
   // ── Alerts (local only) ─────────────────────────────────────────────────
   const [soundEnabled, setSoundEnabled] = useState(true);
@@ -105,6 +111,7 @@ export default function SettingsScreen() {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
+          'X-Requested-With': 'ChezaDM',
           Authorization: `Bearer ${token ?? ''}`,
         },
         body: JSON.stringify({ name, username, email, phone, location, bio, vibe }),
@@ -115,6 +122,7 @@ export default function SettingsScreen() {
         return;
       }
       await setItemAsync('chezadm_user', JSON.stringify({ ...user, name, username, email, phone, location, bio, vibe }));
+      await refreshUser();
       Alert.alert('Saved', 'Profile updated.');
     } catch {
       Alert.alert('Error', 'Network error. Please try again.');
@@ -136,6 +144,7 @@ export default function SettingsScreen() {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
+          'X-Requested-With': 'ChezaDM',
           Authorization: `Bearer ${token ?? ''}`,
         },
         body: JSON.stringify({ username: cleanUsername, password: upgradePassword, name: name.trim() || user?.name }),
@@ -145,14 +154,7 @@ export default function SettingsScreen() {
         Alert.alert('Error', data.error ?? 'Failed to save account.');
         return;
       }
-      const meRes = await fetch(`${API_BASE}/api/auth/me`, {
-        headers: { Authorization: `Bearer ${token ?? ''}` },
-      });
-      if (meRes.ok) {
-        const meData = (await meRes.json()) as { user?: Record<string, unknown> };
-        const mergedUser = { ...user, ...(meData.user ?? {}) };
-        await setItemAsync('chezadm_user', JSON.stringify(mergedUser));
-      }
+      await refreshUser();
       Alert.alert('Account saved', 'Your account has been saved.');
       setUpgradeUsername('');
       setUpgradePassword('');
@@ -246,8 +248,54 @@ export default function SettingsScreen() {
 
   // ── Tab 1: Account ───────────────────────────────────────────────────────
   function renderAccount() {
+    const balanceKes = wallet?.balanceKes ?? 0;
+    const pendingKes = wallet?.pendingKes ?? 0;
     return (
       <View style={styles.section}>
+        {!user?.isAnonymous && (
+          <View style={styles.card}>
+            <View style={styles.walletTopRow}>
+              <View style={styles.walletTitleWrap}>
+                <View style={styles.walletIconBox}>
+                  <Wallet size={18} color="#10B981" />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.cardTitle}>ChezaDM Wallet</Text>
+                  <Text style={styles.walletBalanceText}>
+                    KES {balanceKes.toLocaleString()} available
+                    {pendingKes > 0 ? ` · KES ${pendingKes.toLocaleString()} pending` : ''}
+                  </Text>
+                </View>
+              </View>
+              <View style={styles.walletStatusPill}>
+                <ShieldCheck
+                  size={13}
+                  color={wallet?.paystackConfigured ? '#10B981' : '#F59E0B'}
+                />
+                <Text
+                  style={[
+                    styles.walletStatusText,
+                    { color: wallet?.paystackConfigured ? '#10B981' : '#F59E0B' },
+                  ]}
+                >
+                  {wallet?.paystackConfigured ? 'Paystack live' : 'Setup'}
+                </Text>
+              </View>
+            </View>
+            <Text style={styles.cardSubtitle}>
+              Receive tips, send instant wallet tips, top up via Paystack, or withdraw to M-Pesa / Kenyan Bank.
+            </Text>
+            <TouchableOpacity
+              style={[styles.primaryBtn, { backgroundColor: accent.hex }]}
+              onPress={() => setWalletOpen(true)}
+              activeOpacity={0.85}
+            >
+              <Wallet size={15} color="#ffffff" />
+              <Text style={styles.primaryBtnText}>Open Wallet</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
         {user?.isAnonymous && (
           <View style={styles.card}>
             <Text style={styles.cardTitle}>Save Account</Text>
@@ -634,6 +682,8 @@ export default function SettingsScreen() {
       >
         {renderTabContent()}
       </ScrollView>
+
+      <WalletModal visible={walletOpen} onClose={() => setWalletOpen(false)} />
     </SafeAreaView>
   );
 }
@@ -981,6 +1031,47 @@ const styles = StyleSheet.create({
   emptyText: {
     color: '#64748B',
     fontSize: 15,
+  },
+  walletTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  walletTitleWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    flex: 1,
+  },
+  walletIconBox: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: 'rgba(16,185,129,0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  walletBalanceText: {
+    color: '#10B981',
+    fontSize: 12,
+    fontWeight: '700',
+    marginTop: 2,
+  },
+  walletStatusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#131C2E',
+    borderWidth: 1,
+    borderColor: '#1B273E',
+    borderRadius: 10,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  walletStatusText: {
+    fontSize: 11,
+    fontWeight: '600',
   },
 });
 

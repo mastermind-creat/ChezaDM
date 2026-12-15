@@ -1,5 +1,5 @@
 /**
- * ChatProfileModal — user profile bottom sheet shown when tapping a sender avatar.
+ * ChatProfileModal — user profile bottom sheet with tipping & per-person/shared DM themes.
  */
 import {
   ActivityIndicator,
@@ -11,15 +11,23 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'expo-router';
 import { Image } from 'expo-image';
 import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Coins,
+  Film,
+  Flag,
+  Globe,
+  Lock,
   MapPin,
   MessageSquare,
+  Palette,
   Shield,
   ShieldOff,
-  Flag,
   Star,
   UserCheck,
   UserMinus,
@@ -27,16 +35,25 @@ import {
   X,
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import type { ChatUserProfile } from '@shared/types';
+import type { ChatUserProfile, Room, ThemeType } from '@shared/types';
 import { formatLastSeen } from '@shared/utils/presence';
-import { useTheme } from '../context/ThemeContext';
+import { getApiBase } from '@shared/services/apiClient';
+import {
+  useTheme,
+  THEME_OPTIONS,
+  BACKDROP_OPTIONS,
+  extractChatBgMedia,
+} from '../context/ThemeContext';
 import { useAuth } from '../context/AuthContext';
+import VideoThemePickerModal from './VideoThemePickerModal';
+import TipModal from './TipModal';
 
 export interface ChatProfileModalProps {
   visible: boolean;
   roomId: string;
   userId: string;
   onClose: () => void;
+  onRoomUpdated?: (patch: Partial<Room>) => void;
 }
 
 type FriendStatus = 'none' | 'friends' | 'incoming' | 'outgoing';
@@ -48,6 +65,8 @@ const REPORT_REASONS = [
   'Impersonation',
   'Inappropriate content',
 ];
+
+const ACCENT_CHOICES = ['#007BFF', '#10B981', '#F97316', '#E11D48', '#8B5CF6'];
 
 function formatFingerprintShort(fingerprint?: string): string {
   if (!fingerprint) return 'Not set';
@@ -86,6 +105,7 @@ export default function ChatProfileModal({
   roomId,
   userId,
   onClose,
+  onRoomUpdated,
 }: ChatProfileModalProps) {
   const insets = useSafeAreaInsets();
   const router = useRouter();
@@ -103,7 +123,14 @@ export default function ChatProfileModal({
   const [showReport, setShowReport] = useState(false);
   const [reportReason, setReportReason] = useState(REPORT_REASONS[0]);
 
-  const baseUrl = process.env.EXPO_PUBLIC_API_URL ?? '';
+  // Per-person / shared DM theme customization
+  const [showThemePanel, setShowThemePanel] = useState(false);
+  const [themeAudience, setThemeAudience] = useState<'me' | 'shared'>('me');
+  const [savingTheme, setSavingTheme] = useState(false);
+  const [showMediaPicker, setShowMediaPicker] = useState(false);
+  const [showTipModal, setShowTipModal] = useState(false);
+
+  const baseUrl = (getApiBase() || process.env.EXPO_PUBLIC_API_URL || '').replace(/\/+$/, '');
 
   useEffect(() => {
     if (!visible || !userId || !token) return;
@@ -112,15 +139,27 @@ export default function ChatProfileModal({
     setLoading(true);
     setConfirmRemove(false);
     setShowReport(false);
+    setShowThemePanel(false);
+    setShowMediaPicker(false);
+    setShowTipModal(false);
 
     (async () => {
       try {
+        const profileUrl = roomId
+          ? `${baseUrl}/api/rooms/${encodeURIComponent(roomId)}/members/${encodeURIComponent(userId)}/profile`
+          : `${baseUrl}/api/users/${encodeURIComponent(userId)}/profile`;
         const [profileRes, friendsRes] = await Promise.all([
-          fetch(`${baseUrl}/api/rooms/${roomId}/members/${userId}/profile`, {
-            headers: { Authorization: `Bearer ${token}` },
+          fetch(profileUrl, {
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'X-Requested-With': 'ChezaDM',
+            },
           }),
           fetch(`${baseUrl}/api/friends`, {
-            headers: { Authorization: `Bearer ${token}` },
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'X-Requested-With': 'ChezaDM',
+            },
           }).catch(() => null),
         ]);
         if (!profileRes.ok) throw new Error(`${profileRes.status}`);
@@ -133,7 +172,16 @@ export default function ChatProfileModal({
         setIsBlocked(Boolean(data.isBlockedByMe));
         setIsCloseFriend(Boolean(data.isCloseFriend));
 
-        // Derive friend status from the friends lists (profile payload has no friendStatus).
+        if (
+          data.directRoomSharedTheme ||
+          data.directRoomSharedAccentColor ||
+          data.directRoomSharedWallpaper
+        ) {
+          setThemeAudience('shared');
+        } else {
+          setThemeAudience('me');
+        }
+
         let status: FriendStatus = 'none';
         if (friendsRes?.ok) {
           const lists = (await friendsRes.json()) as {
@@ -154,6 +202,336 @@ export default function ChatProfileModal({
     })();
   }, [visible, userId, roomId, token, baseUrl]);
 
+  const ensureDirectRoom = useCallback(
+    async (targetUserId: string): Promise<string | null> => {
+      if (profile?.directRoomId) return profile.directRoomId;
+      if (!token) return null;
+      const res = await fetch(`${baseUrl}/api/friends/${encodeURIComponent(targetUserId)}/chat`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'X-Requested-With': 'ChezaDM',
+        },
+      });
+      const data = (await res.json().catch(() => ({}))) as { roomId?: string; error?: string };
+      if (!res.ok || !data.roomId) {
+        throw new Error(data.error || 'Could not open private chat');
+      }
+      return data.roomId;
+    },
+    [profile?.directRoomId, token, baseUrl]
+  );
+
+  const hasSharedDmTheme = Boolean(
+    profile?.directRoomSharedTheme ||
+      profile?.directRoomSharedAccentColor ||
+      profile?.directRoomSharedWallpaper
+  );
+  const hasPersonalDmTheme = Boolean(
+    profile?.directRoomTheme ||
+      profile?.directRoomAccentColor ||
+      profile?.directRoomWallpaper
+  );
+
+  const displayedTheme =
+    themeAudience === 'shared'
+      ? profile?.directRoomSharedTheme || ''
+      : profile?.directRoomTheme || '';
+  const displayedAccent =
+    themeAudience === 'shared'
+      ? profile?.directRoomSharedAccentColor || ''
+      : profile?.directRoomAccentColor || '';
+  const displayedWallpaper =
+    themeAudience === 'shared'
+      ? profile?.directRoomSharedWallpaper || ''
+      : profile?.directRoomWallpaper || '';
+  const ownMedia = extractChatBgMedia(displayedWallpaper);
+
+  const dmThemeSummary = useMemo(() => {
+    const activeTheme = profile?.directRoomTheme || profile?.directRoomSharedTheme;
+    const activeAccent = profile?.directRoomAccentColor || profile?.directRoomSharedAccentColor;
+    const activeWall = profile?.directRoomWallpaper || profile?.directRoomSharedWallpaper;
+    const media = extractChatBgMedia(activeWall);
+    const parts: string[] = [];
+    if (hasSharedDmTheme && !hasPersonalDmTheme) parts.push('Shared');
+    if (activeTheme) {
+      parts.push(
+        activeTheme === 'amoled'
+          ? 'AMOLED'
+          : activeTheme.charAt(0).toUpperCase() + activeTheme.slice(1)
+      );
+    }
+    if (media?.kind === 'video') parts.push('Video');
+    else if (media?.kind === 'image') parts.push('Photo');
+    else if (activeWall && activeWall !== 'none') parts.push('Pattern');
+    if (activeAccent) parts.push('Custom accent');
+    return parts.length > 0 ? parts.join(' · ') : 'Global default';
+  }, [profile, hasSharedDmTheme, hasPersonalDmTheme]);
+
+  const applyPersonThemeUpdates = useCallback(
+    async (
+      updates: { theme?: ThemeType | ''; accentColor?: string; wallpaper?: string },
+      forceAudience?: 'me' | 'shared'
+    ) => {
+      if (!profile || savingTheme || !token) return;
+      const targetAudience = forceAudience ?? themeAudience;
+      setSavingTheme(true);
+      try {
+        const targetId =
+          profile.directRoomId || (friendStatus === 'friends' ? await ensureDirectRoom(profile.id) : null);
+        if (!targetId) {
+          Alert.alert(
+            'Add friend first',
+            `Add ${profile.name.split(' ')[0]} as a friend first to customize a private chat theme.`
+          );
+          return;
+        }
+        const code = encodeURIComponent(targetId.toUpperCase());
+
+        if (targetAudience === 'shared') {
+          const res = await fetch(`${baseUrl}/api/rooms/${code}/shared-theme`, {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'ChezaDM',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify(updates),
+          });
+          const data = (await res.json().catch(() => ({}))) as {
+            room?: Room;
+            clearPersonalTheme?: boolean;
+            error?: string;
+          };
+          if (!res.ok) throw new Error(data.error || 'Could not update shared chat theme');
+          setProfile((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  directRoomId: prev.directRoomId || targetId,
+                  directRoomSharedTheme:
+                    updates.theme !== undefined
+                      ? updates.theme || undefined
+                      : prev.directRoomSharedTheme,
+                  directRoomSharedAccentColor:
+                    updates.accentColor !== undefined
+                      ? updates.accentColor || undefined
+                      : prev.directRoomSharedAccentColor,
+                  directRoomSharedWallpaper:
+                    updates.wallpaper !== undefined
+                      ? updates.wallpaper || undefined
+                      : prev.directRoomSharedWallpaper,
+                  directRoomTheme: updates.theme ? undefined : prev.directRoomTheme,
+                  directRoomAccentColor: updates.accentColor
+                    ? undefined
+                    : prev.directRoomAccentColor,
+                  directRoomWallpaper: updates.wallpaper ? undefined : prev.directRoomWallpaper,
+                }
+              : prev
+          );
+          if (roomId && targetId === roomId && data.room) {
+            onRoomUpdated?.({
+              sharedTheme: data.room.sharedTheme,
+              sharedAccentColor: data.room.sharedAccentColor,
+              sharedWallpaper: data.room.sharedWallpaper,
+              ...(data.clearPersonalTheme
+                ? { theme: undefined, accentColor: undefined, wallpaper: undefined }
+                : {}),
+            });
+          }
+        } else {
+          const res = await fetch(`${baseUrl}/api/rooms/${code}/prefs`, {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'ChezaDM',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify(updates),
+          });
+          if (!res.ok) throw new Error('Could not update chat theme');
+          setProfile((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  directRoomId: prev.directRoomId || targetId,
+                  directRoomTheme:
+                    updates.theme !== undefined ? updates.theme || undefined : prev.directRoomTheme,
+                  directRoomAccentColor:
+                    updates.accentColor !== undefined
+                      ? updates.accentColor || undefined
+                      : prev.directRoomAccentColor,
+                  directRoomWallpaper:
+                    updates.wallpaper !== undefined
+                      ? updates.wallpaper || undefined
+                      : prev.directRoomWallpaper,
+                }
+              : prev
+          );
+          if (roomId && targetId === roomId) {
+            onRoomUpdated?.({
+              ...(updates.theme !== undefined ? { theme: updates.theme || undefined } : {}),
+              ...(updates.accentColor !== undefined
+                ? { accentColor: updates.accentColor || undefined }
+                : {}),
+              ...(updates.wallpaper !== undefined
+                ? { wallpaper: updates.wallpaper || undefined }
+                : {}),
+            });
+          }
+        }
+      } catch (err) {
+        Alert.alert('Theme error', err instanceof Error ? err.message : 'Could not update chat theme');
+      } finally {
+        setSavingTheme(false);
+      }
+    },
+    [
+      profile,
+      savingTheme,
+      token,
+      themeAudience,
+      friendStatus,
+      ensureDirectRoom,
+      baseUrl,
+      roomId,
+      onRoomUpdated,
+    ]
+  );
+
+  const handleSwitchAudience = useCallback(
+    async (next: 'me' | 'shared') => {
+      if (next === themeAudience || !profile || savingTheme || !token) return;
+      const targetId =
+        profile.directRoomId ||
+        (friendStatus === 'friends' ? await ensureDirectRoom(profile.id).catch(() => null) : null);
+
+      if (!targetId) {
+        setThemeAudience(next);
+        return;
+      }
+      const code = encodeURIComponent(targetId.toUpperCase());
+
+      if (next === 'shared') {
+        if (!hasSharedDmTheme && hasPersonalDmTheme) {
+          setSavingTheme(true);
+          try {
+            const res = await fetch(`${baseUrl}/api/rooms/${code}/shared-theme`, {
+              method: 'PATCH',
+              headers: {
+                'Content-Type': 'application/json',
+                'X-Requested-With': 'ChezaDM',
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify({
+                theme: profile.directRoomTheme || '',
+                accentColor: profile.directRoomAccentColor || '',
+                wallpaper: profile.directRoomWallpaper || '',
+              }),
+            });
+            if (!res.ok) throw new Error('Could not share theme');
+            setProfile((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    directRoomId: prev.directRoomId || targetId,
+                    directRoomSharedTheme: prev.directRoomTheme,
+                    directRoomSharedAccentColor: prev.directRoomAccentColor,
+                    directRoomSharedWallpaper: prev.directRoomWallpaper,
+                    directRoomTheme: undefined,
+                    directRoomAccentColor: undefined,
+                    directRoomWallpaper: undefined,
+                  }
+                : prev
+            );
+            if (roomId && targetId === roomId) {
+              onRoomUpdated?.({
+                sharedTheme: profile.directRoomTheme,
+                sharedAccentColor: profile.directRoomAccentColor,
+                sharedWallpaper: profile.directRoomWallpaper,
+                theme: undefined,
+                accentColor: undefined,
+                wallpaper: undefined,
+              });
+            }
+          } catch (err) {
+            Alert.alert('Error', err instanceof Error ? err.message : 'Could not share theme');
+            return;
+          } finally {
+            setSavingTheme(false);
+          }
+        }
+        setThemeAudience('shared');
+        return;
+      }
+
+      if (hasSharedDmTheme) {
+        setSavingTheme(true);
+        try {
+          const res = await fetch(`${baseUrl}/api/rooms/${code}/shared-theme`, {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'ChezaDM',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              theme: '',
+              accentColor: '',
+              wallpaper: '',
+              preserveCallerPrefs: true,
+            }),
+          });
+          if (!res.ok) throw new Error('Could not update visibility');
+          setProfile((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  directRoomId: prev.directRoomId || targetId,
+                  directRoomTheme: prev.directRoomSharedTheme || prev.directRoomTheme,
+                  directRoomAccentColor:
+                    prev.directRoomSharedAccentColor || prev.directRoomAccentColor,
+                  directRoomWallpaper: prev.directRoomSharedWallpaper || prev.directRoomWallpaper,
+                  directRoomSharedTheme: undefined,
+                  directRoomSharedAccentColor: undefined,
+                  directRoomSharedWallpaper: undefined,
+                }
+              : prev
+          );
+          if (roomId && targetId === roomId) {
+            onRoomUpdated?.({
+              theme: profile.directRoomSharedTheme || profile.directRoomTheme,
+              accentColor: profile.directRoomSharedAccentColor || profile.directRoomAccentColor,
+              wallpaper: profile.directRoomSharedWallpaper || profile.directRoomWallpaper,
+              sharedTheme: undefined,
+              sharedAccentColor: undefined,
+              sharedWallpaper: undefined,
+            });
+          }
+        } catch (err) {
+          Alert.alert('Error', err instanceof Error ? err.message : 'Could not switch visibility');
+          return;
+        } finally {
+          setSavingTheme(false);
+        }
+      }
+      setThemeAudience('me');
+    },
+    [
+      themeAudience,
+      profile,
+      savingTheme,
+      token,
+      friendStatus,
+      ensureDirectRoom,
+      hasSharedDmTheme,
+      hasPersonalDmTheme,
+      baseUrl,
+      roomId,
+      onRoomUpdated,
+    ]
+  );
+
   const handleSendRequest = useCallback(async () => {
     if (!profile || working) return;
     setWorking(true);
@@ -162,6 +540,7 @@ export default function ChatProfileModal({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          'X-Requested-With': 'ChezaDM',
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({ recipientId: profile.id }),
@@ -183,6 +562,7 @@ export default function ChatProfileModal({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          'X-Requested-With': 'ChezaDM',
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({ action: 'accept' }),
@@ -204,6 +584,7 @@ export default function ChatProfileModal({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          'X-Requested-With': 'ChezaDM',
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({ action: 'decline' }),
@@ -223,7 +604,10 @@ export default function ChatProfileModal({
     try {
       const res = await fetch(`${baseUrl}/api/friends/requests/${profile.id}`, {
         method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'X-Requested-With': 'ChezaDM',
+        },
       });
       if (!res.ok) throw new Error('Cancel failed');
       setFriendStatus('none');
@@ -240,7 +624,10 @@ export default function ChatProfileModal({
     try {
       const res = await fetch(`${baseUrl}/api/friends/${profile.id}`, {
         method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'X-Requested-With': 'ChezaDM',
+        },
       });
       if (!res.ok) throw new Error('Remove failed');
       setFriendStatus('none');
@@ -273,6 +660,7 @@ export default function ChatProfileModal({
                 method: nextBlocked ? 'POST' : 'DELETE',
                 headers: {
                   Authorization: `Bearer ${token}`,
+                  'X-Requested-With': 'ChezaDM',
                   'Content-Type': 'application/json',
                 },
                 body: nextBlocked ? JSON.stringify({}) : undefined,
@@ -286,7 +674,7 @@ export default function ChatProfileModal({
             }
           },
         },
-      ],
+      ]
     );
   }, [profile, working, isBlocked, token, baseUrl]);
 
@@ -295,7 +683,10 @@ export default function ChatProfileModal({
     setWorking(true);
     try {
       const listRes = await fetch(`${baseUrl}/api/close-friends`, {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'X-Requested-With': 'ChezaDM',
+        },
       });
       const listData = (await listRes.json().catch(() => ({}))) as {
         friendIds?: string[];
@@ -310,6 +701,7 @@ export default function ChatProfileModal({
         method: 'PUT',
         headers: {
           Authorization: `Bearer ${token}`,
+          'X-Requested-With': 'ChezaDM',
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({ friendIds: next }),
@@ -332,6 +724,7 @@ export default function ChatProfileModal({
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,
+          'X-Requested-With': 'ChezaDM',
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
@@ -354,309 +747,661 @@ export default function ChatProfileModal({
   }, [profile, working, reportReason, roomId, token, baseUrl]);
 
   const isSelf = profile?.id === user?.id;
+  const firstName = (profile?.name || 'User').split(' ')[0];
 
   return (
-    <Modal
-      visible={visible}
-      transparent
-      animationType="slide"
-      onRequestClose={onClose}
-    >
-      <TouchableOpacity
-        style={styles.backdrop}
-        activeOpacity={1}
-        onPress={onClose}
-      />
-      <View
-        style={[
-          styles.sheet,
-          {
-            paddingBottom: insets.bottom + 16,
-            backgroundColor: theme.card,
-          },
-        ]}
+    <>
+      <Modal
+        visible={visible && !showMediaPicker && !showTipModal}
+        transparent
+        animationType="slide"
+        onRequestClose={onClose}
       >
-        {/* Handle */}
-        <View style={[styles.handle, { backgroundColor: theme.border }]} />
-
-        {/* Close */}
-        <View style={styles.closeBtnRow}>
-          <TouchableOpacity onPress={onClose} hitSlop={8}>
-            <X color={theme.muted} size={20} />
-          </TouchableOpacity>
-        </View>
-
-        <ScrollView
-          contentContainerStyle={[styles.scrollContent, { paddingBottom: 24 }]}
-          showsVerticalScrollIndicator={false}
+        <TouchableOpacity style={styles.backdrop} activeOpacity={1} onPress={onClose} />
+        <View
+          style={[
+            styles.sheet,
+            {
+              paddingBottom: insets.bottom + 16,
+              backgroundColor: theme.card,
+            },
+          ]}
         >
-          {loading && !profile ? (
-            <ActivityIndicator color={accent.hex} style={{ marginVertical: 32 }} />
-          ) : error && !profile ? (
-            <Text style={[styles.errorText, { color: '#EF4444' }]}>{error}</Text>
-          ) : profile ? (
-            <>
-              {/* Avatar */}
-              <View style={styles.avatarBlock}>
-                {profile.avatarUrl ? (
-                  <Image
-                    source={{ uri: profile.avatarUrl }}
-                    style={styles.avatar}
-                    contentFit="cover"
-                  />
-                ) : (
-                  <View
-                    style={[
-                      styles.avatar,
-                      { backgroundColor: avatarColor(profile.name), alignItems: 'center', justifyContent: 'center' },
-                    ]}
-                  >
-                    <Text style={styles.avatarInitials}>{getInitials(profile.name)}</Text>
-                  </View>
+          {/* Handle */}
+          <View style={[styles.handle, { backgroundColor: theme.border }]} />
+
+          {/* Close */}
+          <View style={styles.closeBtnRow}>
+            <TouchableOpacity onPress={onClose} hitSlop={8}>
+              <X color={theme.muted} size={20} />
+            </TouchableOpacity>
+          </View>
+
+          <ScrollView
+            contentContainerStyle={[styles.scrollContent, { paddingBottom: 24 }]}
+            showsVerticalScrollIndicator={false}
+          >
+            {loading && !profile ? (
+              <ActivityIndicator color={accent.hex} style={{ marginVertical: 32 }} />
+            ) : error && !profile ? (
+              <Text style={[styles.errorText, { color: '#EF4444' }]}>{error}</Text>
+            ) : profile ? (
+              <>
+                {/* Avatar */}
+                <View style={styles.avatarBlock}>
+                  {profile.avatarUrl ? (
+                    <Image
+                      source={{ uri: profile.avatarUrl }}
+                      style={styles.avatar}
+                      contentFit="cover"
+                    />
+                  ) : (
+                    <View
+                      style={[
+                        styles.avatar,
+                        {
+                          backgroundColor: avatarColor(profile.name),
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        },
+                      ]}
+                    >
+                      <Text style={styles.avatarInitials}>{getInitials(profile.name)}</Text>
+                    </View>
+                  )}
+                  {!isSelf && (
+                    <View
+                      style={[
+                        styles.onlineDot,
+                        {
+                          backgroundColor: profile.isOnline ? '#10B981' : '#94A3B8',
+                          borderColor: theme.card,
+                        },
+                      ]}
+                    />
+                  )}
+                </View>
+
+                <Text style={[styles.name, { color: theme.text }]}>{profile.name}</Text>
+                {profile.username && (
+                  <Text style={[styles.username, { color: accent.hex }]}>@{profile.username}</Text>
                 )}
                 {!isSelf && (
-                  <View
-                    style={[
-                      styles.onlineDot,
-                      { backgroundColor: profile.isOnline ? '#10B981' : '#94A3B8', borderColor: theme.card },
-                    ]}
-                  />
+                  <Text style={[styles.lastSeen, { color: profile.isOnline ? '#10B981' : theme.muted }]}>
+                    {profile.isOnline ? 'Online' : formatLastSeen(profile.lastSeen)}
+                  </Text>
                 )}
-              </View>
+                {profile.vibe && (
+                  <Text style={[styles.vibe, { color: theme.muted }]}>{profile.vibe}</Text>
+                )}
+                {profile.bio && (
+                  <Text style={[styles.bio, { color: theme.text }]}>{profile.bio}</Text>
+                )}
+                {profile.location && (
+                  <View style={styles.locationRow}>
+                    <MapPin color={theme.muted} size={13} />
+                    <Text style={[styles.locationText, { color: theme.muted }]}>
+                      {profile.location}
+                    </Text>
+                  </View>
+                )}
 
-              <Text style={[styles.name, { color: theme.text }]}>{profile.name}</Text>
-              {profile.username && (
-                <Text style={[styles.username, { color: accent.hex }]}>@{profile.username}</Text>
-              )}
-              {!isSelf && (
-                <Text style={[styles.lastSeen, { color: profile.isOnline ? '#10B981' : theme.muted }]}>
-                  {profile.isOnline ? 'Online' : formatLastSeen(profile.lastSeen)}
-                </Text>
-              )}
-              {profile.vibe && (
-                <Text style={[styles.vibe, { color: theme.muted }]}>{profile.vibe}</Text>
-              )}
-              {profile.bio && (
-                <Text style={[styles.bio, { color: theme.text }]}>{profile.bio}</Text>
-              )}
-              {profile.location && (
-                <View style={styles.locationRow}>
-                  <MapPin color={theme.muted} size={13} />
-                  <Text style={[styles.locationText, { color: theme.muted }]}>{profile.location}</Text>
-                </View>
-              )}
-
-              {/* Friend action buttons */}
-              {!isSelf && (
-                <View style={styles.actionsBlock}>
-                  {friendStatus === 'friends' ? (
-                    confirmRemove ? (
+                {/* Friend action buttons */}
+                {!isSelf && (
+                  <View style={styles.actionsBlock}>
+                    {friendStatus === 'friends' ? (
+                      confirmRemove ? (
+                        <View style={styles.confirmRow}>
+                          <TouchableOpacity
+                            style={[
+                              styles.confirmCancelBtn,
+                              { borderColor: theme.border, backgroundColor: theme.bg },
+                            ]}
+                            onPress={() => setConfirmRemove(false)}
+                          >
+                            <Text style={[styles.confirmCancelText, { color: theme.text }]}>
+                              Keep friend
+                            </Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            style={styles.confirmRemoveBtn}
+                            onPress={handleRemoveFriend}
+                            disabled={working}
+                          >
+                            <Text style={styles.confirmRemoveText}>
+                              {working ? 'Removing…' : 'Remove'}
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+                      ) : (
+                        <View style={styles.confirmRow}>
+                          <View
+                            style={[
+                              styles.friendsChip,
+                              { borderColor: theme.border, backgroundColor: theme.bg },
+                            ]}
+                          >
+                            <UserCheck color="#10B981" size={16} />
+                            <Text style={[styles.friendsChipText, { color: theme.text }]}>
+                              Friends
+                            </Text>
+                          </View>
+                          <TouchableOpacity
+                            style={[
+                              styles.removeBtn,
+                              { borderColor: theme.border, backgroundColor: theme.bg },
+                            ]}
+                            onPress={() => setConfirmRemove(true)}
+                          >
+                            <UserMinus color="#EF4444" size={16} />
+                          </TouchableOpacity>
+                        </View>
+                      )
+                    ) : friendStatus === 'outgoing' ? (
                       <View style={styles.confirmRow}>
-                        <TouchableOpacity
-                          style={[styles.confirmCancelBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-                          onPress={() => setConfirmRemove(false)}
+                        <View
+                          style={[
+                            styles.sentChip,
+                            { borderColor: theme.border, backgroundColor: theme.bg },
+                          ]}
                         >
-                          <Text style={[styles.confirmCancelText, { color: theme.text }]}>Keep friend</Text>
-                        </TouchableOpacity>
+                          <Text style={[styles.sentChipText, { color: theme.muted }]}>
+                            Request sent
+                          </Text>
+                        </View>
                         <TouchableOpacity
-                          style={styles.confirmRemoveBtn}
-                          onPress={handleRemoveFriend}
+                          style={[
+                            styles.cancelBtn,
+                            { borderColor: theme.border, backgroundColor: theme.bg },
+                          ]}
+                          onPress={handleCancelRequest}
                           disabled={working}
                         >
-                          <Text style={styles.confirmRemoveText}>
-                            {working ? 'Removing…' : 'Remove'}
+                          <Text style={[styles.cancelBtnText, { color: '#EF4444' }]}>
+                            {working ? '…' : 'Cancel'}
                           </Text>
                         </TouchableOpacity>
                       </View>
-                    ) : (
+                    ) : friendStatus === 'incoming' ? (
                       <View style={styles.confirmRow}>
-                        <View style={[styles.friendsChip, { borderColor: theme.border, backgroundColor: theme.bg }]}>
-                          <UserCheck color="#10B981" size={16} />
-                          <Text style={[styles.friendsChipText, { color: theme.text }]}>Friends</Text>
-                        </View>
                         <TouchableOpacity
-                          style={[styles.removeBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-                          onPress={() => setConfirmRemove(true)}
+                          style={[styles.acceptBtn, { backgroundColor: '#10B981' }]}
+                          onPress={handleAcceptRequest}
+                          disabled={working}
                         >
-                          <UserMinus color="#EF4444" size={16} />
+                          <Text style={styles.acceptBtnText}>{working ? '…' : 'Accept'}</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={[
+                            styles.declineBtn,
+                            { borderColor: theme.border, backgroundColor: theme.bg },
+                          ]}
+                          onPress={handleDeclineRequest}
+                          disabled={working}
+                        >
+                          <Text style={[styles.declineBtnText, { color: '#EF4444' }]}>Decline</Text>
                         </TouchableOpacity>
                       </View>
-                    )
-                  ) : friendStatus === 'outgoing' ? (
-                    <View style={styles.confirmRow}>
-                      <View style={[styles.sentChip, { borderColor: theme.border, backgroundColor: theme.bg }]}>
-                        <Text style={[styles.sentChipText, { color: theme.muted }]}>Request sent</Text>
-                      </View>
+                    ) : (
                       <TouchableOpacity
-                        style={[styles.cancelBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-                        onPress={handleCancelRequest}
-                        disabled={working}
-                      >
-                        <Text style={[styles.cancelBtnText, { color: '#EF4444' }]}>
-                          {working ? '…' : 'Cancel'}
-                        </Text>
-                      </TouchableOpacity>
-                    </View>
-                  ) : friendStatus === 'incoming' ? (
-                    <View style={styles.confirmRow}>
-                      <TouchableOpacity
-                        style={[styles.acceptBtn, { backgroundColor: '#10B981' }]}
-                        onPress={handleAcceptRequest}
-                        disabled={working}
-                      >
-                        <Text style={styles.acceptBtnText}>
-                          {working ? '…' : 'Accept'}
-                        </Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        style={[styles.declineBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-                        onPress={handleDeclineRequest}
-                        disabled={working}
-                      >
-                        <Text style={[styles.declineBtnText, { color: '#EF4444' }]}>Decline</Text>
-                      </TouchableOpacity>
-                    </View>
-                  ) : (
-                    <TouchableOpacity
-                      style={[styles.addFriendBtn, { backgroundColor: accent.hex }]}
-                      onPress={handleSendRequest}
-                      disabled={working}
-                      activeOpacity={0.8}
-                    >
-                      {working ? (
-                        <ActivityIndicator color="#ffffff" size="small" />
-                      ) : (
-                        <UserPlus color="#ffffff" size={18} />
-                      )}
-                      <Text style={styles.addFriendText}>Add friend</Text>
-                    </TouchableOpacity>
-                  )}
-
-                  {/* Send DM */}
-                  {profile.directRoomId && (
-                    <TouchableOpacity
-                      style={[styles.dmBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-                      onPress={() => {
-                        onClose();
-                        router.push(`/(room)/${profile.directRoomId}`);
-                      }}
-                      activeOpacity={0.8}
-                    >
-                      <MessageSquare color={accent.hex} size={18} />
-                      <Text style={[styles.dmBtnText, { color: theme.text }]}>Send message</Text>
-                    </TouchableOpacity>
-                  )}
-
-                  {/* Close Friends (friends only) */}
-                  {friendStatus === 'friends' && (
-                    <TouchableOpacity
-                      style={[styles.dmBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-                      onPress={handleToggleCloseFriend}
-                      disabled={working}
-                      activeOpacity={0.8}
-                    >
-                      <Star color={isCloseFriend ? '#F59E0B' : theme.muted} size={18} />
-                      <Text style={[styles.dmBtnText, { color: theme.text }]}>
-                        {isCloseFriend ? 'Close Friend — sees Close Friends Moments' : 'Add to Close Friends'}
-                      </Text>
-                    </TouchableOpacity>
-                  )}
-
-                  {/* Safety fingerprint */}
-                  {profile.e2eeKeyFingerprint ? (
-                    <View style={[styles.safetyBox, { borderColor: theme.border, backgroundColor: theme.bg }]}>
-                      <Shield color={accent.hex} size={16} />
-                      <View style={{ flex: 1 }}>
-                        <Text style={[styles.safetyTitle, { color: theme.text }]}>Safety fingerprint</Text>
-                        <Text style={[styles.safetyValue, { color: theme.muted }]}>
-                          {formatFingerprintShort(profile.e2eeKeyFingerprint)}
-                        </Text>
-                      </View>
-                    </View>
-                  ) : null}
-
-                  {/* Mutual groups */}
-                  {profile.mutualGroups && profile.mutualGroups.length > 0 ? (
-                    <View style={styles.mutualBlock}>
-                      <Text style={[styles.mutualTitle, { color: theme.muted }]}>
-                        {profile.mutualGroups.length} mutual group{profile.mutualGroups.length === 1 ? '' : 's'}
-                      </Text>
-                      {profile.mutualGroups.slice(0, 5).map((g) => (
-                        <Text key={g.id} style={[styles.mutualItem, { color: theme.text }]} numberOfLines={1}>
-                          {g.name} · {g.memberCount} members{g.isBroadcast ? ' · Live' : ''}
-                        </Text>
-                      ))}
-                    </View>
-                  ) : null}
-
-                  {/* Block / Report */}
-                  <View style={styles.safetyRow}>
-                    <TouchableOpacity
-                      style={[styles.safetyBtn, { borderColor: '#EF444444', backgroundColor: '#EF444411' }]}
-                      onPress={handleToggleBlock}
-                      disabled={working}
-                      activeOpacity={0.8}
-                    >
-                      {isBlocked ? (
-                        <ShieldOff color="#EF4444" size={16} />
-                      ) : (
-                        <Shield color="#EF4444" size={16} />
-                      )}
-                      <Text style={[styles.safetyBtnText, { color: '#EF4444' }]}>
-                        {isBlocked ? 'Unblock' : 'Block'}
-                      </Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={[styles.safetyBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-                      onPress={() => setShowReport((v) => !v)}
-                      activeOpacity={0.8}
-                    >
-                      <Flag color={theme.muted} size={16} />
-                      <Text style={[styles.safetyBtnText, { color: theme.text }]}>Report</Text>
-                    </TouchableOpacity>
-                  </View>
-
-                  {showReport && (
-                    <View style={[styles.reportBox, { borderColor: theme.border, backgroundColor: theme.bg }]}>
-                      <Text style={[styles.reportTitle, { color: theme.text }]}>Why are you reporting this user?</Text>
-                      {REPORT_REASONS.map((reason) => (
-                        <TouchableOpacity
-                          key={reason}
-                          style={styles.reportOption}
-                          onPress={() => setReportReason(reason)}
-                          activeOpacity={0.7}
-                        >
-                          <View
-                            style={[
-                              styles.reportRadio,
-                              {
-                                borderColor: reportReason === reason ? accent.hex : theme.muted,
-                                backgroundColor: reportReason === reason ? accent.hex : 'transparent',
-                              },
-                            ]}
-                          />
-                          <Text style={[styles.reportOptionText, { color: theme.text }]}>{reason}</Text>
-                        </TouchableOpacity>
-                      ))}
-                      <TouchableOpacity
-                        style={[styles.reportSubmitBtn, { backgroundColor: '#EF4444' }]}
-                        onPress={handleSubmitReport}
+                        style={[styles.addFriendBtn, { backgroundColor: accent.hex }]}
+                        onPress={handleSendRequest}
                         disabled={working}
                         activeOpacity={0.8}
                       >
-                        <Text style={styles.reportSubmitText}>
-                          {working ? 'Submitting…' : 'Submit report'}
+                        {working ? (
+                          <ActivityIndicator color="#ffffff" size="small" />
+                        ) : (
+                          <UserPlus color="#ffffff" size={18} />
+                        )}
+                        <Text style={styles.addFriendText}>Add friend</Text>
+                      </TouchableOpacity>
+                    )}
+
+                    {/* Send DM */}
+                    {profile.directRoomId && (
+                      <TouchableOpacity
+                        style={[styles.dmBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                        onPress={() => {
+                          onClose();
+                          router.push(`/(room)/${profile.directRoomId}` as never);
+                        }}
+                        activeOpacity={0.8}
+                      >
+                        <MessageSquare color={accent.hex} size={18} />
+                        <Text style={[styles.dmBtnText, { color: theme.text }]}>Send message</Text>
+                      </TouchableOpacity>
+                    )}
+
+                    {/* Send Tip */}
+                    {!user?.isAnonymous && (
+                      <TouchableOpacity
+                        style={[
+                          styles.dmBtn,
+                          {
+                            borderColor: 'rgba(16,185,129,0.35)',
+                            backgroundColor: 'rgba(16,185,129,0.1)',
+                          },
+                        ]}
+                        onPress={() => setShowTipModal(true)}
+                        activeOpacity={0.8}
+                      >
+                        <Coins color="#10B981" size={18} />
+                        <Text style={[styles.dmBtnText, { color: '#10B981' }]}>
+                          Send tip to {firstName}
                         </Text>
                       </TouchableOpacity>
+                    )}
+
+                    {/* Per-person & shared Chat Theme */}
+                    {(profile.directRoomId || friendStatus === 'friends') && (
+                      <View
+                        style={[
+                          styles.themePanelContainer,
+                          { borderColor: theme.border, backgroundColor: theme.bg },
+                        ]}
+                      >
+                        <TouchableOpacity
+                          style={styles.themePanelHeader}
+                          onPress={() => setShowThemePanel((v) => !v)}
+                          activeOpacity={0.8}
+                        >
+                          <Palette size={17} color={accent.hex} />
+                          <View style={{ flex: 1 }}>
+                            <Text style={[styles.themePanelTitle, { color: theme.text }]}>
+                              Chat Theme & Wallpaper
+                            </Text>
+                            <Text style={[styles.themePanelSub, { color: theme.muted }]}>
+                              {dmThemeSummary}
+                            </Text>
+                          </View>
+                          {showThemePanel ? (
+                            <ChevronDown size={18} color={theme.muted} />
+                          ) : (
+                            <ChevronRight size={18} color={theme.muted} />
+                          )}
+                        </TouchableOpacity>
+
+                        {showThemePanel && (
+                          <View style={styles.themePanelBody}>
+                            <View
+                              style={[
+                                styles.audienceToggle,
+                                { backgroundColor: theme.card, borderColor: theme.border },
+                              ]}
+                            >
+                              <TouchableOpacity
+                                style={[
+                                  styles.audienceBtn,
+                                  themeAudience === 'me' && { backgroundColor: accent.hex },
+                                ]}
+                                onPress={() => void handleSwitchAudience('me')}
+                              >
+                                <Lock
+                                  size={12}
+                                  color={themeAudience === 'me' ? '#ffffff' : theme.muted}
+                                />
+                                <Text
+                                  style={[
+                                    styles.audienceText,
+                                    { color: themeAudience === 'me' ? '#ffffff' : theme.muted },
+                                  ]}
+                                >
+                                  Only for me
+                                </Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity
+                                style={[
+                                  styles.audienceBtn,
+                                  themeAudience === 'shared' && { backgroundColor: accent.hex },
+                                ]}
+                                onPress={() => void handleSwitchAudience('shared')}
+                              >
+                                <Globe
+                                  size={12}
+                                  color={themeAudience === 'shared' ? '#ffffff' : theme.muted}
+                                />
+                                <Text
+                                  style={[
+                                    styles.audienceText,
+                                    { color: themeAudience === 'shared' ? '#ffffff' : theme.muted },
+                                  ]}
+                                >
+                                  Both of us
+                                </Text>
+                              </TouchableOpacity>
+                            </View>
+
+                            <Text style={[styles.subLabel, { color: theme.muted }]}>
+                              {themeAudience === 'shared'
+                                ? `Both you and ${firstName} see this look in your DM.`
+                                : `Private chat look for your DM with ${firstName}.`}
+                            </Text>
+
+                            <ScrollView
+                              horizontal
+                              showsHorizontalScrollIndicator={false}
+                              contentContainerStyle={{ gap: 8 }}
+                            >
+                              <TouchableOpacity
+                                style={[
+                                  styles.chip,
+                                  {
+                                    backgroundColor: theme.card,
+                                    borderColor: !displayedTheme ? accent.hex : theme.border,
+                                  },
+                                ]}
+                                onPress={() => void applyPersonThemeUpdates({ theme: '' })}
+                              >
+                                <Text style={{ color: theme.text, fontSize: 11, fontWeight: '700' }}>
+                                  Default
+                                </Text>
+                              </TouchableOpacity>
+                              {THEME_OPTIONS.map((opt) => {
+                                const selected = displayedTheme === opt.id;
+                                return (
+                                  <TouchableOpacity
+                                    key={opt.id}
+                                    style={[
+                                      styles.chip,
+                                      {
+                                        backgroundColor: opt.bg,
+                                        borderColor: selected ? accent.hex : theme.border,
+                                      },
+                                    ]}
+                                    onPress={() => void applyPersonThemeUpdates({ theme: opt.id })}
+                                  >
+                                    <Text style={{ color: opt.text, fontSize: 11, fontWeight: '700' }}>
+                                      {opt.icon} {opt.label}
+                                    </Text>
+                                  </TouchableOpacity>
+                                );
+                              })}
+                            </ScrollView>
+
+                            <View style={styles.accentRow}>
+                              <TouchableOpacity
+                                style={[
+                                  styles.chip,
+                                  {
+                                    backgroundColor: theme.card,
+                                    borderColor: !displayedAccent ? accent.hex : theme.border,
+                                  },
+                                ]}
+                                onPress={() => void applyPersonThemeUpdates({ accentColor: '' })}
+                              >
+                                <Text style={{ color: theme.text, fontSize: 11, fontWeight: '700' }}>
+                                  Auto
+                                </Text>
+                              </TouchableOpacity>
+                              {ACCENT_CHOICES.map((hex) => {
+                                const selected = displayedAccent === hex;
+                                return (
+                                  <TouchableOpacity
+                                    key={hex}
+                                    style={[
+                                      styles.accentCircle,
+                                      { backgroundColor: hex },
+                                      selected && { borderWidth: 2.5, borderColor: '#ffffff' },
+                                    ]}
+                                    onPress={() => void applyPersonThemeUpdates({ accentColor: hex })}
+                                  >
+                                    {selected && <Check size={13} color="#ffffff" />}
+                                  </TouchableOpacity>
+                                );
+                              })}
+                            </View>
+
+                            <ScrollView
+                              horizontal
+                              showsHorizontalScrollIndicator={false}
+                              contentContainerStyle={{ gap: 8 }}
+                            >
+                              {BACKDROP_OPTIONS.map((opt) => {
+                                const selected =
+                                  (opt.url === '' && !displayedWallpaper) ||
+                                  displayedWallpaper === opt.url;
+                                return (
+                                  <TouchableOpacity
+                                    key={opt.id}
+                                    style={[
+                                      styles.chip,
+                                      {
+                                        backgroundColor: opt.url ? opt.color1 : theme.card,
+                                        borderColor: selected ? accent.hex : theme.border,
+                                      },
+                                    ]}
+                                    onPress={() => void applyPersonThemeUpdates({ wallpaper: opt.url })}
+                                  >
+                                    <Text
+                                      style={{
+                                        color:
+                                          opt.id === 'snow'
+                                            ? '#0F172A'
+                                            : opt.url
+                                              ? '#ffffff'
+                                              : theme.text,
+                                        fontSize: 11,
+                                        fontWeight: '700',
+                                      }}
+                                    >
+                                      {opt.label}
+                                    </Text>
+                                  </TouchableOpacity>
+                                );
+                              })}
+                              <TouchableOpacity
+                                style={[
+                                  styles.chip,
+                                  {
+                                    backgroundColor: ownMedia ? accent.hex : theme.card,
+                                    borderColor: ownMedia ? accent.hex : theme.border,
+                                    flexDirection: 'row',
+                                    alignItems: 'center',
+                                    gap: 4,
+                                  },
+                                ]}
+                                onPress={() => setShowMediaPicker(true)}
+                              >
+                                <Film size={13} color={ownMedia ? '#ffffff' : accent.hex} />
+                                <Text
+                                  style={{
+                                    color: ownMedia ? '#ffffff' : theme.text,
+                                    fontSize: 11,
+                                    fontWeight: '700',
+                                  }}
+                                >
+                                  {ownMedia
+                                    ? ownMedia.kind === 'image'
+                                      ? 'Photo Active'
+                                      : 'Video Active'
+                                    : 'Photo / Video'}
+                                </Text>
+                              </TouchableOpacity>
+                              {ownMedia ? (
+                                <TouchableOpacity
+                                  style={[
+                                    styles.chip,
+                                    { backgroundColor: theme.card, borderColor: '#EF444466' },
+                                  ]}
+                                  onPress={() => void applyPersonThemeUpdates({ wallpaper: '' })}
+                                >
+                                  <Text style={{ color: '#EF4444', fontSize: 11, fontWeight: '700' }}>
+                                    Clear
+                                  </Text>
+                                </TouchableOpacity>
+                              ) : null}
+                            </ScrollView>
+                          </View>
+                        )}
+                      </View>
+                    )}
+
+                    {/* Close Friends (friends only) */}
+                    {friendStatus === 'friends' && (
+                      <TouchableOpacity
+                        style={[styles.dmBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                        onPress={handleToggleCloseFriend}
+                        disabled={working}
+                        activeOpacity={0.8}
+                      >
+                        <Star color={isCloseFriend ? '#F59E0B' : theme.muted} size={18} />
+                        <Text style={[styles.dmBtnText, { color: theme.text }]}>
+                          {isCloseFriend
+                            ? 'Close Friend — sees Close Friends Moments'
+                            : 'Add to Close Friends'}
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+
+                    {/* Safety fingerprint */}
+                    {profile.e2eeKeyFingerprint ? (
+                      <View
+                        style={[styles.safetyBox, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                      >
+                        <Shield color={accent.hex} size={16} />
+                        <View style={{ flex: 1 }}>
+                          <Text style={[styles.safetyTitle, { color: theme.text }]}>
+                            Safety fingerprint
+                          </Text>
+                          <Text style={[styles.safetyValue, { color: theme.muted }]}>
+                            {formatFingerprintShort(profile.e2eeKeyFingerprint)}
+                          </Text>
+                        </View>
+                      </View>
+                    ) : null}
+
+                    {/* Mutual groups */}
+                    {profile.mutualGroups && profile.mutualGroups.length > 0 ? (
+                      <View style={styles.mutualBlock}>
+                        <Text style={[styles.mutualTitle, { color: theme.muted }]}>
+                          {profile.mutualGroups.length} mutual group
+                          {profile.mutualGroups.length === 1 ? '' : 's'}
+                        </Text>
+                        {profile.mutualGroups.slice(0, 5).map((g) => (
+                          <Text
+                            key={g.id}
+                            style={[styles.mutualItem, { color: theme.text }]}
+                            numberOfLines={1}
+                          >
+                            {g.name} · {g.memberCount} members{g.isBroadcast ? ' · Live' : ''}
+                          </Text>
+                        ))}
+                      </View>
+                    ) : null}
+
+                    {/* Block / Report */}
+                    <View style={styles.safetyRow}>
+                      <TouchableOpacity
+                        style={[
+                          styles.safetyBtn,
+                          { borderColor: '#EF444444', backgroundColor: '#EF444411' },
+                        ]}
+                        onPress={handleToggleBlock}
+                        disabled={working}
+                        activeOpacity={0.8}
+                      >
+                        {isBlocked ? (
+                          <ShieldOff color="#EF4444" size={16} />
+                        ) : (
+                          <Shield color="#EF4444" size={16} />
+                        )}
+                        <Text style={[styles.safetyBtnText, { color: '#EF4444' }]}>
+                          {isBlocked ? 'Unblock' : 'Block'}
+                        </Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={[styles.safetyBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                        onPress={() => setShowReport((v) => !v)}
+                        activeOpacity={0.8}
+                      >
+                        <Flag color={theme.muted} size={16} />
+                        <Text style={[styles.safetyBtnText, { color: theme.text }]}>Report</Text>
+                      </TouchableOpacity>
                     </View>
-                  )}
-                </View>
-              )}
-            </>
-          ) : null}
-        </ScrollView>
-      </View>
-    </Modal>
+
+                    {showReport && (
+                      <View
+                        style={[styles.reportBox, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                      >
+                        <Text style={[styles.reportTitle, { color: theme.text }]}>
+                          Why are you reporting this user?
+                        </Text>
+                        {REPORT_REASONS.map((reason) => (
+                          <TouchableOpacity
+                            key={reason}
+                            style={styles.reportOption}
+                            onPress={() => setReportReason(reason)}
+                            activeOpacity={0.7}
+                          >
+                            <View
+                              style={[
+                                styles.reportRadio,
+                                {
+                                  borderColor: reportReason === reason ? accent.hex : theme.muted,
+                                  backgroundColor:
+                                    reportReason === reason ? accent.hex : 'transparent',
+                                },
+                              ]}
+                            />
+                            <Text style={[styles.reportOptionText, { color: theme.text }]}>
+                              {reason}
+                            </Text>
+                          </TouchableOpacity>
+                        ))}
+                        <TouchableOpacity
+                          style={[styles.reportSubmitBtn, { backgroundColor: '#EF4444' }]}
+                          onPress={handleSubmitReport}
+                          disabled={working}
+                          activeOpacity={0.8}
+                        >
+                          <Text style={styles.reportSubmitText}>
+                            {working ? 'Submitting…' : 'Submit report'}
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+                    )}
+                  </View>
+                )}
+              </>
+            ) : null}
+          </ScrollView>
+        </View>
+      </Modal>
+
+      <VideoThemePickerModal
+        visible={showMediaPicker}
+        onClose={() => setShowMediaPicker(false)}
+        onSelect={async (themeValue) => {
+          await applyPersonThemeUpdates({ wallpaper: themeValue });
+        }}
+        authToken={token}
+        title={
+          themeAudience === 'shared'
+            ? `Shared theme with ${firstName}`
+            : `Theme with ${firstName}`
+        }
+        subtitle={
+          themeAudience === 'shared'
+            ? `Visible to both you and ${firstName}.`
+            : `Only you see this look with ${firstName}.`
+        }
+      />
+
+      {profile && (
+        <TipModal
+          visible={showTipModal}
+          target={{
+            id: profile.id,
+            name: profile.name,
+            username: profile.username,
+            avatarUrl: profile.avatarUrl,
+          }}
+          roomId={profile.directRoomId || roomId || undefined}
+          onClose={() => setShowTipModal(false)}
+        />
+      )}
+    </>
   );
 }
 
@@ -672,7 +1417,7 @@ const styles = StyleSheet.create({
     right: 0,
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
-    maxHeight: '80%',
+    maxHeight: '85%',
   },
   handle: {
     width: 40,
@@ -858,6 +1603,74 @@ const styles = StyleSheet.create({
   dmBtnText: {
     fontSize: 14,
     fontWeight: '600',
+  },
+  themePanelContainer: {
+    width: '100%',
+    borderWidth: 1,
+    borderRadius: 14,
+    overflow: 'hidden',
+  },
+  themePanelHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  themePanelTitle: {
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  themePanelSub: {
+    fontSize: 11,
+    marginTop: 1,
+  },
+  themePanelBody: {
+    paddingHorizontal: 14,
+    paddingBottom: 14,
+    gap: 10,
+  },
+  audienceToggle: {
+    flexDirection: 'row',
+    borderWidth: 1,
+    borderRadius: 10,
+    padding: 3,
+    gap: 4,
+  },
+  audienceBtn: {
+    flex: 1,
+    minHeight: 32,
+    borderRadius: 7,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+  },
+  audienceText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  subLabel: {
+    fontSize: 11,
+  },
+  chip: {
+    borderWidth: 1.5,
+    borderRadius: 999,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+  },
+  accentRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flexWrap: 'wrap',
+  },
+  accentCircle: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   confirmCancelBtn: {
     flex: 1,

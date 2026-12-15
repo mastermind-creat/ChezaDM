@@ -14,33 +14,37 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { router } from 'expo-router';
 
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 export default function RegisterScreen() {
   const { register } = useAuth();
 
   const [name, setName] = useState('');
   const [username, setUsername] = useState('');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [loading, setLoading] = useState(false);
 
   async function handleRegister() {
     const trimName = name.trim();
-    const trimUsername = username.trim();
+    const trimUsername = username.trim().replace(/^@+/, '');
+    const trimEmail = email.trim();
 
     if (!trimName) {
       Alert.alert('Required', 'Please enter your display name.');
-      return;
-    }
-    if (!trimUsername) {
-      Alert.alert('Required', 'Please choose a username.');
       return;
     }
     if (!/^[a-zA-Z0-9._-]{3,24}$/.test(trimUsername)) {
       Alert.alert('Invalid username', 'Username must be 3–24 characters: letters, numbers, . _ or -');
       return;
     }
-    if (password.length < 6) {
-      Alert.alert('Weak password', 'Password must be at least 6 characters.');
+    if (!EMAIL_REGEX.test(trimEmail)) {
+      Alert.alert('Valid email required', 'Enter a valid email address for password recovery OTP.');
+      return;
+    }
+    if (password.length < 6 || password.length > 128) {
+      Alert.alert('Invalid password', 'Password must be between 6 and 128 characters.');
       return;
     }
     if (password !== confirmPassword) {
@@ -50,7 +54,7 @@ export default function RegisterScreen() {
 
     setLoading(true);
     try {
-      await register(trimUsername, password, trimName);
+      await register(trimUsername, password, trimName, trimEmail);
       router.replace('/(tabs)/chats');
     } catch (err) {
       Alert.alert(
@@ -72,11 +76,9 @@ export default function RegisterScreen() {
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
-        {/* Title */}
         <Text style={styles.title}>Create Account</Text>
-        <Text style={styles.subtitle}>Join ChezaDM — it's free</Text>
+        <Text style={styles.subtitle}>Join ChezaDM in seconds — finish your profile anytime</Text>
 
-        {/* Display name */}
         <Text style={styles.label}>Display name</Text>
         <TextInput
           style={styles.input}
@@ -89,7 +91,6 @@ export default function RegisterScreen() {
           returnKeyType="next"
         />
 
-        {/* Username */}
         <Text style={styles.label}>Username</Text>
         <View style={styles.inputRow}>
           <Text style={styles.atSign}>@</Text>
@@ -105,7 +106,19 @@ export default function RegisterScreen() {
           />
         </View>
 
-        {/* Password */}
+        <Text style={styles.label}>Email (for password recovery OTP)</Text>
+        <TextInput
+          style={styles.input}
+          placeholder="you@example.com"
+          placeholderTextColor="#64748B"
+          value={email}
+          onChangeText={setEmail}
+          keyboardType="email-address"
+          autoCapitalize="none"
+          autoCorrect={false}
+          returnKeyType="next"
+        />
+
         <Text style={styles.label}>Password</Text>
         <TextInput
           style={styles.input}
@@ -117,7 +130,6 @@ export default function RegisterScreen() {
           returnKeyType="next"
         />
 
-        {/* Confirm password */}
         <Text style={styles.label}>Confirm password</Text>
         <TextInput
           style={styles.input}
@@ -130,7 +142,6 @@ export default function RegisterScreen() {
           onSubmitEditing={handleRegister}
         />
 
-        {/* Register button */}
         <TouchableOpacity
           style={[styles.btn, loading && styles.btnDisabled]}
           onPress={handleRegister}
@@ -144,7 +155,6 @@ export default function RegisterScreen() {
           )}
         </TouchableOpacity>
 
-        {/* Switch to login */}
         <View style={styles.switchRow}>
           <Text style={styles.switchText}>Already have an account? </Text>
           <TouchableOpacity onPress={() => router.replace('/(auth)/login')}>
@@ -175,8 +185,8 @@ const styles = StyleSheet.create({
   },
   subtitle: {
     color: '#64748B',
-    fontSize: 15,
-    marginBottom: 32,
+    fontSize: 14,
+    marginBottom: 28,
   },
   label: {
     color: '#94a3b8',
@@ -192,7 +202,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 14,
     fontSize: 15,
-    marginBottom: 18,
+    marginBottom: 16,
     borderWidth: 1,
     borderColor: '#1B273E',
   },
@@ -203,7 +213,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: 1,
     borderColor: '#1B273E',
-    marginBottom: 18,
+    marginBottom: 16,
     paddingLeft: 14,
   },
   atSign: {
@@ -223,7 +233,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     paddingVertical: 15,
     alignItems: 'center',
-    marginTop: 4,
+    marginTop: 6,
     marginBottom: 24,
   },
   btnDisabled: {

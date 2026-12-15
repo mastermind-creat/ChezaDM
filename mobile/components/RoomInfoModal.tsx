@@ -1,5 +1,5 @@
 /**
- * RoomInfoModal — bottom sheet with room details, members, and admin settings.
+ * RoomInfoModal — bottom sheet with room details, members, shared/personal themes, and admin controls.
  */
 import {
   ActivityIndicator,
@@ -7,6 +7,7 @@ import {
   FlatList,
   Modal,
   ScrollView,
+  Share,
   StyleSheet,
   Switch,
   Text,
@@ -21,19 +22,29 @@ import {
   BellOff,
   Check,
   Clock,
-  Copy,
   Film,
+  Globe,
+  Lock,
+  Palette,
   Pin,
   PinOff,
+  Share2,
+  ShieldCheck,
   Trash2,
   UserMinus,
   Users,
   X,
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import type { Room, RoomMemberSummary } from '@shared/types';
+import type { Room, RoomMemberSummary, ThemeType } from '@shared/types';
 import { RoomType } from '@shared/types';
-import { useTheme, extractVideoChatBgUrl } from '../context/ThemeContext';
+import { getApiBase } from '@shared/services/apiClient';
+import {
+  useTheme,
+  THEME_OPTIONS,
+  BACKDROP_OPTIONS,
+  extractChatBgMedia,
+} from '../context/ThemeContext';
 import { useAuth } from '../context/AuthContext';
 import VideoThemePickerModal from './VideoThemePickerModal';
 
@@ -46,21 +57,7 @@ export interface RoomInfoModalProps {
   token: string | null;
 }
 
-const ACCENT_OPTIONS = [
-  '#007BFF',
-  '#10B981',
-  '#F97316',
-  '#E11D48',
-  '#8B5CF6',
-];
-
-const WALLPAPER_OPTIONS: Array<{ id: string; label: string; color?: string }> = [
-  { id: 'default', label: 'Default' },
-  { id: 'midnight', label: 'Midnight', color: '#0F172A' },
-  { id: 'forest', label: 'Forest', color: '#052E22' },
-  { id: 'sunset', label: 'Sunset', color: '#4A1030' },
-  { id: 'ocean', label: 'Ocean', color: '#082F49' },
-];
+const ACCENT_OPTIONS = ['#007BFF', '#10B981', '#F97316', '#E11D48', '#8B5CF6'];
 
 const AVATAR_COLORS = [
   '#6366F1', '#8B5CF6', '#EC4899', '#F59E0B', '#10B981',
@@ -107,105 +104,305 @@ export default function RoomInfoModal({
   const [isPinned, setIsPinned] = useState(room.isPinned ?? false);
   const [joinRequests, setJoinRequests] = useState<JoinRequest[]>([]);
   const [confirmEnd, setConfirmEnd] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [accentColor, setAccentColor] = useState<string | undefined>(room.accentColor);
-  const [wallpaper, setWallpaper] = useState<string>(room.wallpaper ?? 'default');
+  const [sharedCopied, setSharedCopied] = useState(false);
   const [newMemberUsername, setNewMemberUsername] = useState('');
   const [addingMember, setAddingMember] = useState(false);
   const [requiresApproval, setRequiresApproval] = useState(room.requiresApproval ?? false);
   const [allowMemberApproval, setAllowMemberApproval] = useState(room.allowMemberApproval ?? false);
   const [broadcastNote, setBroadcastNote] = useState(room.broadcastNote ?? '');
-  const [showVideoPicker, setShowVideoPicker] = useState(false);
+  const [showMediaPicker, setShowMediaPicker] = useState(false);
+  const [togglingAdminId, setTogglingAdminId] = useState<string | null>(null);
+  const [adminActionError, setAdminActionError] = useState<string | null>(null);
+  const [localMembers, setLocalMembers] = useState<RoomMemberSummary[]>(members);
+
+  const isAdmin =
+    room.adminIds?.includes(user?.id ?? '') || room.createdBy === user?.id;
+  const isCreator = room.createdBy === user?.id;
+  const isLive = room.isBroadcast ?? false;
+
+  const hasSharedRoomTheme = Boolean(
+    room.sharedTheme || room.sharedAccentColor || room.sharedWallpaper
+  );
+  const hasPersonalRoomTheme = Boolean(
+    room.theme || room.accentColor || room.wallpaper
+  );
+  const canEditSharedTheme = Boolean(room.isDirect || isAdmin);
+
+  const [themeAudience, setThemeAudience] = useState<'me' | 'shared'>(() => {
+    if (room.isDirect) return hasSharedRoomTheme ? 'shared' : 'me';
+    if (isAdmin) return hasPersonalRoomTheme && !hasSharedRoomTheme ? 'me' : 'shared';
+    return 'me';
+  });
+
+  useEffect(() => {
+    setLocalMembers(members);
+  }, [members]);
 
   useEffect(() => {
     if (!visible) return;
-    setAccentColor(room.accentColor);
-    setWallpaper(room.wallpaper ?? 'default');
+    setRoomName(room.name);
     setRequiresApproval(room.requiresApproval ?? false);
     setAllowMemberApproval(room.allowMemberApproval ?? false);
     setBroadcastNote(room.broadcastNote ?? '');
     setIsMuted(room.isMuted ?? false);
     setIsPinned(room.isPinned ?? false);
-  }, [visible, room.id, room.accentColor, room.wallpaper, room.requiresApproval, room.allowMemberApproval, room.broadcastNote, room.isMuted, room.isPinned]);
+    setAdminActionError(null);
+    if (room.isDirect) {
+      setThemeAudience(hasSharedRoomTheme ? 'shared' : 'me');
+    } else if (isAdmin) {
+      setThemeAudience(hasPersonalRoomTheme && !hasSharedRoomTheme ? 'me' : 'shared');
+    } else {
+      setThemeAudience('me');
+    }
+  }, [
+    visible,
+    room.id,
+    room.name,
+    room.requiresApproval,
+    room.allowMemberApproval,
+    room.broadcastNote,
+    room.isMuted,
+    room.isPinned,
+    room.isDirect,
+    isAdmin,
+    hasSharedRoomTheme,
+    hasPersonalRoomTheme,
+  ]);
 
-  const isAdmin =
-    room.adminIds?.includes(user?.id ?? '') || room.createdBy === user?.id;
-  const isLive = room.isBroadcast ?? false;
+  const effectiveAudience: 'me' | 'shared' = canEditSharedTheme ? themeAudience : 'me';
+  const displayedTheme =
+    effectiveAudience === 'shared' ? room.sharedTheme || '' : room.theme || '';
+  const displayedAccent =
+    effectiveAudience === 'shared' ? room.sharedAccentColor || '' : room.accentColor || '';
+  const displayedWallpaper =
+    effectiveAudience === 'shared' ? room.sharedWallpaper || '' : room.wallpaper || '';
+
+  const ownRoomMedia = extractChatBgMedia(displayedWallpaper);
+
   const typeBadge =
     room.type === RoomType.GROUP
       ? 'Group'
       : room.isDirect
-      ? 'Private'
-      : isLive
-      ? 'Live'
-      : 'Room';
+        ? 'Private'
+        : isLive
+          ? 'Live'
+          : 'Room';
 
-  const baseUrl = process.env.EXPO_PUBLIC_API_URL ?? '';
+  const baseUrl = (getApiBase() || process.env.EXPO_PUBLIC_API_URL || '').replace(/\/+$/, '');
+  const roomCode = encodeURIComponent(String(room.id).toUpperCase());
 
   // Load join requests for admins.
   useEffect(() => {
     if (!visible || !isAdmin || !token) return;
-    fetch(`${baseUrl}/api/rooms/${room.id}/join-requests`, {
-      headers: { Authorization: `Bearer ${token}` },
+    fetch(`${baseUrl}/api/rooms/${roomCode}/join-requests`, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'X-Requested-With': 'ChezaDM',
+      },
     })
       .then((r) => r.json())
       .then((data: JoinRequest[]) => setJoinRequests(Array.isArray(data) ? data : []))
       .catch(() => setJoinRequests([]));
-  }, [visible, isAdmin, token, room.id, baseUrl]);
+  }, [visible, isAdmin, token, roomCode, baseUrl]);
 
-  const handleCopyCode = useCallback(() => {
-    // expo-clipboard not available; show alert with the code.
-    Alert.alert('Room code', room.id, [{ text: 'OK' }]);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
-  }, [room.id]);
+  const handleShareCode = useCallback(async () => {
+    try {
+      await Share.share({
+        message: `Join my ChezaDM room "${room.name}" using code: ${room.id}`,
+      });
+      setSharedCopied(true);
+      setTimeout(() => setSharedCopied(false), 1800);
+    } catch {
+      Alert.alert('Room code', room.id);
+    }
+  }, [room.id, room.name]);
 
   const patchPrefs = useCallback(
-    async (updates: { isPinned?: boolean; isMuted?: boolean; accentColor?: string; wallpaper?: string }) => {
-      const res = await fetch(
-        `${baseUrl}/api/rooms/${encodeURIComponent(String(room.id).toUpperCase())}/prefs`,
-        {
-          method: 'PATCH',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify(updates),
-        }
-      );
-      if (!res.ok) throw new Error('prefs failed');
+    async (updates: {
+      isPinned?: boolean;
+      isMuted?: boolean;
+      theme?: ThemeType | '';
+      accentColor?: string;
+      wallpaper?: string;
+    }) => {
+      const res = await fetch(`${baseUrl}/api/rooms/${roomCode}/prefs`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'ChezaDM',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(updates),
+      });
+      if (!res.ok) throw new Error('Could not update room preferences');
     },
-    [baseUrl, room.id, token]
+    [baseUrl, roomCode, token]
+  );
+
+  const patchSharedTheme = useCallback(
+    async (updates: {
+      theme?: ThemeType | '';
+      accentColor?: string;
+      wallpaper?: string;
+      preserveCallerPrefs?: boolean;
+    }) => {
+      const res = await fetch(`${baseUrl}/api/rooms/${roomCode}/shared-theme`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'ChezaDM',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(updates),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        room?: Room;
+        clearPersonalTheme?: boolean;
+        error?: string;
+      };
+      if (!res.ok) throw new Error(data.error || 'Could not update shared theme');
+      if (data.room) {
+        onUpdateRoom?.({
+          sharedTheme: data.room.sharedTheme,
+          sharedAccentColor: data.room.sharedAccentColor,
+          sharedWallpaper: data.room.sharedWallpaper,
+          sharedThemeBy: data.room.sharedThemeBy,
+          ...(data.clearPersonalTheme
+            ? { theme: undefined, accentColor: undefined, wallpaper: undefined }
+            : {}),
+        });
+      }
+    },
+    [baseUrl, roomCode, token, onUpdateRoom]
+  );
+
+  const applyThemeUpdate = useCallback(
+    async (updates: { theme?: ThemeType | ''; accentColor?: string; wallpaper?: string }) => {
+      try {
+        if (effectiveAudience === 'shared') {
+          onUpdateRoom?.({
+            ...(updates.theme !== undefined ? { sharedTheme: updates.theme || undefined } : {}),
+            ...(updates.accentColor !== undefined
+              ? { sharedAccentColor: updates.accentColor || undefined }
+              : {}),
+            ...(updates.wallpaper !== undefined
+              ? { sharedWallpaper: updates.wallpaper || undefined }
+              : {}),
+            ...(updates.theme ? { theme: undefined } : {}),
+            ...(updates.accentColor ? { accentColor: undefined } : {}),
+            ...(updates.wallpaper ? { wallpaper: undefined } : {}),
+          });
+          await patchSharedTheme(updates);
+        } else {
+          onUpdateRoom?.({
+            ...(updates.theme !== undefined ? { theme: updates.theme || undefined } : {}),
+            ...(updates.accentColor !== undefined
+              ? { accentColor: updates.accentColor || undefined }
+              : {}),
+            ...(updates.wallpaper !== undefined
+              ? { wallpaper: updates.wallpaper || undefined }
+              : {}),
+          });
+          await patchPrefs(updates);
+        }
+      } catch (err) {
+        Alert.alert('Theme error', err instanceof Error ? err.message : 'Could not update theme.');
+      }
+    },
+    [effectiveAudience, onUpdateRoom, patchSharedTheme, patchPrefs]
+  );
+
+  const handleSwitchAudience = useCallback(
+    async (next: 'me' | 'shared') => {
+      if (next === effectiveAudience || !canEditSharedTheme) return;
+      try {
+        if (next === 'shared') {
+          if (!hasSharedRoomTheme && hasPersonalRoomTheme) {
+            await patchSharedTheme({
+              theme: room.theme || '',
+              accentColor: room.accentColor || '',
+              wallpaper: room.wallpaper || '',
+            });
+          }
+          setThemeAudience('shared');
+          return;
+        }
+        if (room.isDirect && hasSharedRoomTheme) {
+          await patchSharedTheme({
+            theme: '',
+            accentColor: '',
+            wallpaper: '',
+            preserveCallerPrefs: true,
+          });
+          onUpdateRoom?.({
+            theme: room.sharedTheme || room.theme,
+            accentColor: room.sharedAccentColor || room.accentColor,
+            wallpaper: room.sharedWallpaper || room.wallpaper,
+            sharedTheme: undefined,
+            sharedAccentColor: undefined,
+            sharedWallpaper: undefined,
+          });
+        }
+        setThemeAudience('me');
+      } catch (err) {
+        Alert.alert('Error', err instanceof Error ? err.message : 'Could not switch theme visibility.');
+      }
+    },
+    [
+      effectiveAudience,
+      canEditSharedTheme,
+      hasSharedRoomTheme,
+      hasPersonalRoomTheme,
+      room.theme,
+      room.accentColor,
+      room.wallpaper,
+      room.isDirect,
+      room.sharedTheme,
+      room.sharedAccentColor,
+      room.sharedWallpaper,
+      patchSharedTheme,
+      onUpdateRoom,
+    ]
   );
 
   const togglePin = useCallback(() => {
     const next = !isPinned;
     setIsPinned(next);
-    patchPrefs({ isPinned: next }).catch(() => setIsPinned(!next));
-  }, [isPinned, patchPrefs]);
+    onUpdateRoom?.({ isPinned: next });
+    patchPrefs({ isPinned: next }).catch(() => {
+      setIsPinned(!next);
+      onUpdateRoom?.({ isPinned: !next });
+    });
+  }, [isPinned, patchPrefs, onUpdateRoom]);
 
   const toggleMute = useCallback(() => {
     const next = !isMuted;
     setIsMuted(next);
-    patchPrefs({ isMuted: next }).catch(() => setIsMuted(!next));
-  }, [isMuted, patchPrefs]);
+    onUpdateRoom?.({ isMuted: next });
+    patchPrefs({ isMuted: next }).catch(() => {
+      setIsMuted(!next);
+      onUpdateRoom?.({ isMuted: !next });
+    });
+  }, [isMuted, patchPrefs, onUpdateRoom]);
 
   const patchBroadcast = useCallback(
-    async (updates: { requiresApproval?: boolean; allowMemberApproval?: boolean; broadcastNote?: string }) => {
-      const res = await fetch(
-        `${baseUrl}/api/rooms/${encodeURIComponent(String(room.id).toUpperCase())}/broadcast`,
-        {
-          method: 'PATCH',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify(updates),
-        }
-      );
+    async (updates: {
+      requiresApproval?: boolean;
+      allowMemberApproval?: boolean;
+      broadcastNote?: string;
+    }) => {
+      const res = await fetch(`${baseUrl}/api/rooms/${roomCode}/broadcast`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'ChezaDM',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(updates),
+      });
       if (!res.ok) throw new Error('broadcast failed');
     },
-    [baseUrl, room.id, token]
+    [baseUrl, roomCode, token]
   );
 
   const handleAddMember = useCallback(async () => {
@@ -213,17 +410,15 @@ export default function RoomInfoModal({
     if (!username || addingMember) return;
     setAddingMember(true);
     try {
-      const res = await fetch(
-        `${baseUrl}/api/rooms/${encodeURIComponent(String(room.id).toUpperCase())}/members`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ username }),
-        }
-      );
+      const res = await fetch(`${baseUrl}/api/rooms/${roomCode}/members`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'ChezaDM',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ username }),
+      });
       const data = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) throw new Error(data.error ?? 'Could not add member');
       setNewMemberUsername('');
@@ -233,7 +428,50 @@ export default function RoomInfoModal({
     } finally {
       setAddingMember(false);
     }
-  }, [baseUrl, room.id, token, newMemberUsername, addingMember]);
+  }, [baseUrl, roomCode, token, newMemberUsername, addingMember]);
+
+  const handleToggleAdmin = useCallback(
+    async (memberId: string, makeAdmin: boolean) => {
+      if (togglingAdminId || !token) return;
+      setTogglingAdminId(memberId);
+      setAdminActionError(null);
+      try {
+        const res = await fetch(
+          `${baseUrl}/api/rooms/${roomCode}/members/${encodeURIComponent(memberId)}/admin`,
+          {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'ChezaDM',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ isAdmin: makeAdmin }),
+          }
+        );
+        const data = (await res.json().catch(() => ({}))) as {
+          room?: Room;
+          members?: RoomMemberSummary[];
+          error?: string;
+        };
+        if (!res.ok) throw new Error(data.error || 'Unable to update admin role');
+        if (Array.isArray(data.members)) {
+          setLocalMembers(data.members);
+        } else {
+          setLocalMembers((prev) =>
+            prev.map((m) => (m.id === memberId ? { ...m, isAdmin: makeAdmin } : m))
+          );
+        }
+        if (data.room) {
+          onUpdateRoom?.({ adminIds: data.room.adminIds });
+        }
+      } catch (err) {
+        setAdminActionError(err instanceof Error ? err.message : 'Unable to update admin role');
+      } finally {
+        setTogglingAdminId(null);
+      }
+    },
+    [togglingAdminId, token, baseUrl, roomCode, onUpdateRoom]
+  );
 
   const handleClearChat = useCallback(() => {
     Alert.alert('Clear chat history?', 'Messages will be cleared for everyone in this room.', [
@@ -243,13 +481,13 @@ export default function RoomInfoModal({
         style: 'destructive',
         onPress: async () => {
           try {
-            const res = await fetch(
-              `${baseUrl}/api/rooms/${encodeURIComponent(String(room.id).toUpperCase())}/clear`,
-              {
-                method: 'POST',
-                headers: { Authorization: `Bearer ${token}` },
-              }
-            );
+            const res = await fetch(`${baseUrl}/api/rooms/${roomCode}/clear`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${token}`,
+                'X-Requested-With': 'ChezaDM',
+              },
+            });
             if (!res.ok) throw new Error('clear failed');
             Alert.alert('Cleared', 'Chat history was cleared.');
           } catch {
@@ -258,49 +496,57 @@ export default function RoomInfoModal({
         },
       },
     ]);
-  }, [baseUrl, room.id, token]);
-
-  const isCreator = room.createdBy === user?.id;
+  }, [baseUrl, roomCode, token]);
 
   const handleRename = useCallback(async () => {
     if (!roomName.trim() || roomName.trim() === room.name) return;
     try {
-      await fetch(`${baseUrl}/api/rooms/${room.id}`, {
+      const res = await fetch(`${baseUrl}/api/rooms/${roomCode}`, {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
+          'X-Requested-With': 'ChezaDM',
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({ name: roomName.trim() }),
       });
+      if (res.ok) {
+        onUpdateRoom?.({ name: roomName.trim() });
+      }
     } catch {
       Alert.alert('Error', 'Could not rename room');
     }
-  }, [roomName, room.name, room.id, token, baseUrl]);
+  }, [roomName, room.name, roomCode, token, baseUrl, onUpdateRoom]);
 
   const handleExtend = useCallback(async () => {
     try {
-      await fetch(`${baseUrl}/api/rooms/${room.id}/extend`, {
+      await fetch(`${baseUrl}/api/rooms/${roomCode}/extend`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'X-Requested-With': 'ChezaDM',
+        },
       });
       Alert.alert('Extended', 'Room extended by 48 hours');
     } catch {
       Alert.alert('Error', 'Could not extend room');
     }
-  }, [room.id, token, baseUrl]);
+  }, [roomCode, token, baseUrl]);
 
   const handleEndSession = useCallback(async () => {
     try {
-      await fetch(`${baseUrl}/api/rooms/${room.id}/end`, {
+      await fetch(`${baseUrl}/api/rooms/${roomCode}/end`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'X-Requested-With': 'ChezaDM',
+        },
       });
       onClose();
     } catch {
       Alert.alert('Error', 'Could not end session');
     }
-  }, [room.id, token, baseUrl, onClose]);
+  }, [roomCode, token, baseUrl, onClose]);
 
   const handleRemoveMember = useCallback(
     (memberId: string, memberName: string) => {
@@ -311,10 +557,16 @@ export default function RoomInfoModal({
           style: 'destructive',
           onPress: async () => {
             try {
-              await fetch(`${baseUrl}/api/rooms/${room.id}/members/${memberId}`, {
+              const res = await fetch(`${baseUrl}/api/rooms/${roomCode}/members/${memberId}`, {
                 method: 'DELETE',
-                headers: { Authorization: `Bearer ${token}` },
+                headers: {
+                  Authorization: `Bearer ${token}`,
+                  'X-Requested-With': 'ChezaDM',
+                },
               });
+              if (res.ok) {
+                setLocalMembers((prev) => prev.filter((m) => m.id !== memberId));
+              }
             } catch {
               Alert.alert('Error', 'Could not remove member');
             }
@@ -322,16 +574,17 @@ export default function RoomInfoModal({
         },
       ]);
     },
-    [room.id, token, baseUrl],
+    [roomCode, token, baseUrl]
   );
 
   const handleRespondRequest = useCallback(
     async (requestId: string, action: 'approve' | 'reject') => {
       try {
-        await fetch(`${baseUrl}/api/rooms/${room.id}/join-requests/${requestId}`, {
+        await fetch(`${baseUrl}/api/rooms/${roomCode}/join-requests/${requestId}`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
+            'X-Requested-With': 'ChezaDM',
             Authorization: `Bearer ${token}`,
           },
           body: JSON.stringify({ action }),
@@ -341,504 +594,769 @@ export default function RoomInfoModal({
         Alert.alert('Error', 'Could not handle request');
       }
     },
-    [room.id, token, baseUrl],
+    [roomCode, token, baseUrl]
   );
 
   return (
     <>
-    <Modal
-      visible={visible && !showVideoPicker}
-      transparent
-      animationType="slide"
-      onRequestClose={onClose}
-    >
-      <TouchableOpacity
-        style={styles.backdrop}
-        activeOpacity={1}
-        onPress={onClose}
-      />
-      <View
-        style={[
-          styles.sheet,
-          {
-            paddingBottom: insets.bottom + 16,
-            backgroundColor: theme.card,
-          },
-        ]}
+      <Modal
+        visible={visible && !showMediaPicker}
+        transparent
+        animationType="slide"
+        onRequestClose={onClose}
       >
-        {/* Handle */}
-        <View style={[styles.handle, { backgroundColor: theme.border }]} />
-
-        {/* Header */}
-        <View style={[styles.header, { borderBottomColor: theme.border }]}>
-          <Users color={accent.hex} size={20} />
-          <Text style={[styles.headerTitle, { color: theme.text }]}>
-            {room.isDirect ? 'Chat Settings' : 'Room Details'}
-          </Text>
-          {isLive && (
-            <View style={styles.liveChip}>
-              <View style={styles.liveDot} />
-              <Text style={styles.liveText}>Live</Text>
-            </View>
-          )}
-          <TouchableOpacity onPress={onClose} hitSlop={8} style={{ marginLeft: 'auto' }}>
-            <X color={theme.muted} size={20} />
-          </TouchableOpacity>
-        </View>
-
-        <ScrollView
-          showsVerticalScrollIndicator={false}
-          contentContainerStyle={styles.scrollContent}
+        <TouchableOpacity style={styles.backdrop} activeOpacity={1} onPress={onClose} />
+        <View
+          style={[
+            styles.sheet,
+            {
+              paddingBottom: insets.bottom + 16,
+              backgroundColor: theme.card,
+            },
+          ]}
         >
-          {/* ── Room identity ── */}
-          {!room.isDirect && (
-            <View style={[styles.section, { borderColor: theme.border, backgroundColor: theme.bg }]}>
-              {isAdmin ? (
-                <View style={styles.renameRow}>
-                  <TextInput
-                    style={[styles.renameInput, { color: theme.text, borderColor: theme.border, backgroundColor: theme.card }]}
-                    value={roomName}
-                    onChangeText={setRoomName}
-                    onSubmitEditing={handleRename}
-                    returnKeyType="done"
-                    placeholder="Room name"
-                    placeholderTextColor={theme.muted}
-                  />
-                </View>
-              ) : (
-                <Text style={[styles.roomNameText, { color: theme.text }]}>{room.name}</Text>
-              )}
+          {/* Handle */}
+          <View style={[styles.handle, { backgroundColor: theme.border }]} />
 
-              <View style={styles.codeRow}>
-                <View style={styles.codeBlock}>
-                  <Text style={[styles.codeLabel, { color: theme.muted }]}>Invite code</Text>
-                  <Text style={[styles.codeText, { color: theme.text }]}>{room.id}</Text>
-                </View>
-                <TouchableOpacity
-                  style={[styles.copyBtn, { backgroundColor: copied ? '#10B981' : accent.hex }]}
-                  onPress={handleCopyCode}
-                  activeOpacity={0.8}
-                >
-                  {copied ? (
-                    <Check color="#ffffff" size={14} />
-                  ) : (
-                    <Copy color="#ffffff" size={14} />
-                  )}
-                  <Text style={styles.copyBtnText}>{copied ? 'Copied' : 'Copy'}</Text>
-                </TouchableOpacity>
+          {/* Header */}
+          <View style={[styles.header, { borderBottomColor: theme.border }]}>
+            <Users color={accent.hex} size={20} />
+            <Text style={[styles.headerTitle, { color: theme.text }]}>
+              {room.isDirect ? 'Chat Settings' : 'Room Details'}
+            </Text>
+            {isLive && (
+              <View style={styles.liveChip}>
+                <View style={styles.liveDot} />
+                <Text style={styles.liveText}>Live</Text>
               </View>
-
-              <View style={styles.badgeRow}>
-                <View style={[styles.badge, { backgroundColor: accent.hex + '22', borderColor: accent.hex + '44' }]}>
-                  <Text style={[styles.badgeText, { color: accent.hex }]}>{typeBadge}</Text>
-                </View>
-                {room.onlineCount !== undefined && (
-                  <Text style={[styles.onlineCount, { color: theme.muted }]}>
-                    {room.onlineCount} online
-                  </Text>
-                )}
-              </View>
-            </View>
-          )}
-
-          {/* ── Actions row ── */}
-          <View style={styles.actionsRow}>
-            <TouchableOpacity
-              style={[
-                styles.actionBtn,
-                {
-                  borderColor: isPinned ? '#F59E0B44' : theme.border,
-                  backgroundColor: isPinned ? '#F59E0B11' : theme.bg,
-                },
-              ]}
-              onPress={togglePin}
-              activeOpacity={0.8}
-            >
-              {isPinned ? (
-                <PinOff color="#F59E0B" size={16} />
-              ) : (
-                <Pin color={theme.muted} size={16} />
-              )}
-              <Text style={[styles.actionBtnText, { color: isPinned ? '#F59E0B' : theme.text }]}>
-                {isPinned ? 'Pinned' : 'Pin'}
-              </Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[
-                styles.actionBtn,
-                {
-                  borderColor: isMuted ? theme.border : theme.border,
-                  backgroundColor: theme.bg,
-                },
-              ]}
-              onPress={toggleMute}
-              activeOpacity={0.8}
-            >
-              {isMuted ? (
-                <BellOff color={theme.muted} size={16} />
-              ) : (
-                <Bell color={theme.muted} size={16} />
-              )}
-              <Text style={[styles.actionBtnText, { color: theme.text }]}>
-                {isMuted ? 'Muted' : 'Mute'}
-              </Text>
-            </TouchableOpacity>
-
-            {isAdmin && (
-              <TouchableOpacity
-                style={[styles.actionBtn, { borderColor: '#10B98144', backgroundColor: '#10B98111' }]}
-                onPress={handleExtend}
-                activeOpacity={0.8}
-              >
-                <Clock color="#10B981" size={16} />
-                <Text style={[styles.actionBtnText, { color: '#10B981' }]}>+48h</Text>
-              </TouchableOpacity>
             )}
-
-            <TouchableOpacity
-              style={[styles.actionBtn, { borderColor: '#EF444444', backgroundColor: '#EF444411' }]}
-              onPress={() => {
-                if (isAdmin) {
-                  setConfirmEnd(true);
-                } else {
-                  Alert.alert('Leave room', 'Leave this room?', [
-                    { text: 'Cancel', style: 'cancel' },
-                    { text: 'Leave', style: 'destructive', onPress: onClose },
-                  ]);
-                }
-              }}
-              activeOpacity={0.8}
-            >
-              <Trash2 color="#EF4444" size={16} />
-              <Text style={[styles.actionBtnText, { color: '#EF4444' }]}>
-                {isAdmin ? 'End' : 'Leave'}
-              </Text>
+            <TouchableOpacity onPress={onClose} hitSlop={8} style={{ marginLeft: 'auto' }}>
+              <X color={theme.muted} size={20} />
             </TouchableOpacity>
           </View>
 
-          {/* ── Confirm end session ── */}
-          {confirmEnd && (
-            <View style={[styles.section, { borderColor: '#EF444444', backgroundColor: '#EF444411' }]}>
-              <Text style={[styles.sectionTitle, { color: '#EF4444' }]}>
-                End session for everyone?
-              </Text>
-              <View style={styles.confirmRow}>
-                <TouchableOpacity
-                  style={[styles.confirmCancelBtn, { borderColor: theme.border, backgroundColor: theme.card }]}
-                  onPress={() => setConfirmEnd(false)}
-                >
-                  <Text style={[styles.confirmCancelText, { color: theme.text }]}>Cancel</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.confirmEndBtn}
-                  onPress={handleEndSession}
-                >
-                  <Text style={styles.confirmEndText}>End Session</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-          )}
-
-          {/* ── Add member (creator only, groups only) ── */}
-          {isCreator && !room.isDirect && room.type === RoomType.GROUP && (
-            <View style={[styles.section, { borderColor: theme.border, backgroundColor: theme.bg }]}>
-              <Text style={[styles.fieldLabel, { color: theme.muted }]}>Add member by username</Text>
-              <View style={styles.addMemberRow}>
-                <TextInput
-                  style={[styles.addMemberInput, { borderColor: theme.border, color: theme.text, backgroundColor: theme.card }]}
-                  placeholder="@username"
-                  placeholderTextColor={theme.muted}
-                  value={newMemberUsername}
-                  onChangeText={setNewMemberUsername}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  returnKeyType="done"
-                  onSubmitEditing={() => void handleAddMember()}
-                />
-                <TouchableOpacity
-                  style={[styles.addMemberBtn, { backgroundColor: accent.hex, opacity: newMemberUsername.trim() ? 1 : 0.5 }]}
-                  onPress={() => void handleAddMember()}
-                  disabled={addingMember || !newMemberUsername.trim()}
-                  activeOpacity={0.8}
-                >
-                  {addingMember ? (
-                    <ActivityIndicator color="#ffffff" size="small" />
-                  ) : (
-                    <Text style={styles.addMemberBtnText}>Add</Text>
-                  )}
-                </TouchableOpacity>
-              </View>
-            </View>
-          )}
-
-          {/* ── Members list (groups only) ── */}
-          {!room.isDirect && room.type === RoomType.GROUP && (
-            <>
-              <View style={[styles.sectionHeader]}>
-                <Text style={[styles.sectionTitle, { color: theme.text }]}>
-                  Members · {members.length}
-                </Text>
-              </View>
-              <FlatList
-                data={members}
-                keyExtractor={(m) => m.id}
-                scrollEnabled={false}
-                renderItem={({ item: m }) => (
-                  <View style={[styles.memberRow, { borderBottomColor: theme.border }]}>
-                    <View style={styles.memberAvatarWrap}>
-                      <View
-                        style={[
-                          styles.memberAvatar,
-                          { backgroundColor: avatarColor(m.name), alignItems: 'center', justifyContent: 'center' },
-                        ]}
-                      >
-                        <Text style={styles.memberAvatarInitials}>
-                          {getInitials(m.name)}
-                        </Text>
-                      </View>
-                      {m.avatarUrl ? (
-                        <Image
-                          source={{ uri: m.avatarUrl }}
-                          style={[styles.memberAvatar, { position: 'absolute', top: 0, left: 0 }]}
-                          contentFit="cover"
-                        />
-                      ) : null}
-                      {m.isOnline && (
-                        <View style={[styles.onlineDot, { borderColor: theme.card }]} />
-                      )}
-                    </View>
-
-                    <View style={{ flex: 1 }}>
-                      <Text style={[styles.memberName, { color: theme.text }]}>{m.name}</Text>
-                      <Text style={[styles.memberUsername, { color: theme.muted }]}>
-                        @{m.username ?? m.name}
-                      </Text>
-                    </View>
-
-                    {m.isAdmin && (
-                      <View style={[styles.roleBadge, { backgroundColor: accent.hex + '22', borderColor: accent.hex + '44' }]}>
-                        <Text style={[styles.roleBadgeText, { color: accent.hex }]}>Admin</Text>
-                      </View>
-                    )}
-
-                    {isAdmin && m.id !== user?.id && (
-                      <TouchableOpacity
-                        hitSlop={8}
-                        onPress={() => handleRemoveMember(m.id, m.name)}
-                      >
-                        <UserMinus color="#EF4444" size={18} />
-                      </TouchableOpacity>
-                    )}
+          <ScrollView
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={styles.scrollContent}
+          >
+            {/* ── Room identity ── */}
+            {!room.isDirect && (
+              <View style={[styles.section, { borderColor: theme.border, backgroundColor: theme.bg }]}>
+                {isAdmin ? (
+                  <View style={styles.renameRow}>
+                    <TextInput
+                      style={[
+                        styles.renameInput,
+                        { color: theme.text, borderColor: theme.border, backgroundColor: theme.card },
+                      ]}
+                      value={roomName}
+                      onChangeText={setRoomName}
+                      onSubmitEditing={handleRename}
+                      returnKeyType="done"
+                      placeholder="Room name"
+                      placeholderTextColor={theme.muted}
+                    />
                   </View>
+                ) : (
+                  <Text style={[styles.roomNameText, { color: theme.text }]}>{room.name}</Text>
                 )}
-              />
-            </>
-          )}
 
-          {/* ── Join requests ── */}
-          {isAdmin && joinRequests.length > 0 && (
-            <>
-              <View style={styles.sectionHeader}>
-                <Text style={[styles.sectionTitle, { color: theme.text }]}>
-                  Join requests · {joinRequests.length}
-                </Text>
-              </View>
-              {joinRequests.map((req) => (
-                <View key={req.id} style={[styles.requestRow, { borderColor: theme.border, backgroundColor: theme.bg }]}>
-                  <View style={[styles.reqAvatar, { backgroundColor: avatarColor(req.userName), alignItems: 'center', justifyContent: 'center' }]}>
-                    <Text style={styles.memberAvatarInitials}>{getInitials(req.userName)}</Text>
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={[styles.memberName, { color: theme.text }]}>{req.userName}</Text>
-                    {req.message ? (
-                      <Text style={[styles.memberUsername, { color: theme.muted }]} numberOfLines={1}>
-                        {req.message}
-                      </Text>
-                    ) : null}
+                <View style={styles.codeRow}>
+                  <View style={styles.codeBlock}>
+                    <Text style={[styles.codeLabel, { color: theme.muted }]}>Invite code</Text>
+                    <Text style={[styles.codeText, { color: theme.text }]}>{room.id}</Text>
                   </View>
                   <TouchableOpacity
-                    style={[styles.reqBtn, { backgroundColor: '#10B981' }]}
-                    onPress={() => handleRespondRequest(req.id, 'approve')}
+                    style={[styles.copyBtn, { backgroundColor: sharedCopied ? '#10B981' : accent.hex }]}
+                    onPress={() => void handleShareCode()}
+                    activeOpacity={0.8}
                   >
-                    <Text style={styles.reqBtnText}>Approve</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={[styles.reqBtn, { backgroundColor: '#EF4444', marginLeft: 6 }]}
-                    onPress={() => handleRespondRequest(req.id, 'reject')}
-                  >
-                    <Text style={styles.reqBtnText}>Decline</Text>
+                    {sharedCopied ? (
+                      <Check color="#ffffff" size={14} />
+                    ) : (
+                      <Share2 color="#ffffff" size={14} />
+                    )}
+                    <Text style={styles.copyBtnText}>{sharedCopied ? 'Shared' : 'Share'}</Text>
                   </TouchableOpacity>
                 </View>
-              ))}
-            </>
-          )}
 
-          {/* ── Appearance (per-user prefs) ── */}
-          <>
-            <View style={styles.sectionHeader}>
-              <Text style={[styles.sectionTitle, { color: theme.text }]}>Appearance</Text>
-            </View>
-            <View style={[styles.section, { borderColor: theme.border, backgroundColor: theme.bg }]}>
-              <Text style={[styles.fieldLabel, { color: theme.muted }]}>Accent color</Text>
-              <View style={styles.accentRow}>
-                {ACCENT_OPTIONS.map((hex) => (
-                  <TouchableOpacity
-                    key={hex}
+                <View style={styles.badgeRow}>
+                  <View
                     style={[
-                      styles.accentCircle,
-                      { backgroundColor: hex },
-                      (accentColor ?? accent.hex) === hex && styles.accentCircleSelected,
+                      styles.badge,
+                      { backgroundColor: accent.hex + '22', borderColor: accent.hex + '44' },
                     ]}
-                    onPress={() => {
-                      setAccentColor(hex);
-                      onUpdateRoom?.({ accentColor: hex });
-                      patchPrefs({ accentColor: hex }).catch(() => setAccentColor(undefined));
-                    }}
-                    activeOpacity={0.8}
                   >
-                    {(accentColor ?? accent.hex) === hex && <Check color="#ffffff" size={14} />}
-                  </TouchableOpacity>
-                ))}
-              </View>
-              <Text style={[styles.fieldLabel, { color: theme.muted, marginTop: 14 }]}>Wallpaper</Text>
-              <View style={styles.accentRow}>
-                {WALLPAPER_OPTIONS.map((opt) => (
-                  <TouchableOpacity
-                    key={opt.id}
-                    style={[
-                      styles.wallpaperChip,
-                      { backgroundColor: opt.color ?? theme.card, borderColor: theme.border },
-                      wallpaper === opt.id && styles.accentCircleSelected,
-                    ]}
-                    onPress={() => {
-                      setWallpaper(opt.id);
-                      onUpdateRoom?.({ wallpaper: opt.id });
-                      patchPrefs({ wallpaper: opt.id }).catch(() => setWallpaper('default'));
-                    }}
-                    activeOpacity={0.8}
-                  >
-                    <Text style={{ color: opt.color ? '#ffffff' : theme.text, fontSize: 11, fontWeight: '700' }}>
-                      {opt.label}
+                    <Text style={[styles.badgeText, { color: accent.hex }]}>{typeBadge}</Text>
+                  </View>
+                  {room.onlineCount !== undefined && (
+                    <Text style={[styles.onlineCount, { color: theme.muted }]}>
+                      {room.onlineCount} online
                     </Text>
-                  </TouchableOpacity>
-                ))}
+                  )}
+                </View>
+              </View>
+            )}
+
+            {/* ── Actions row ── */}
+            <View style={styles.actionsRow}>
+              <TouchableOpacity
+                style={[
+                  styles.actionBtn,
+                  {
+                    borderColor: isPinned ? '#F59E0B44' : theme.border,
+                    backgroundColor: isPinned ? '#F59E0B11' : theme.bg,
+                  },
+                ]}
+                onPress={togglePin}
+                activeOpacity={0.8}
+              >
+                {isPinned ? (
+                  <PinOff color="#F59E0B" size={16} />
+                ) : (
+                  <Pin color={theme.muted} size={16} />
+                )}
+                <Text style={[styles.actionBtnText, { color: isPinned ? '#F59E0B' : theme.text }]}>
+                  {isPinned ? 'Pinned' : 'Pin'}
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[
+                  styles.actionBtn,
+                  { borderColor: theme.border, backgroundColor: theme.bg },
+                ]}
+                onPress={toggleMute}
+                activeOpacity={0.8}
+              >
+                {isMuted ? (
+                  <BellOff color={theme.muted} size={16} />
+                ) : (
+                  <Bell color={theme.muted} size={16} />
+                )}
+                <Text style={[styles.actionBtnText, { color: theme.text }]}>
+                  {isMuted ? 'Muted' : 'Mute'}
+                </Text>
+              </TouchableOpacity>
+
+              {isAdmin && (
                 <TouchableOpacity
-                  style={[
-                    styles.wallpaperChip,
-                    {
-                      backgroundColor: extractVideoChatBgUrl(wallpaper) ? accent.hex : theme.card,
-                      borderColor: extractVideoChatBgUrl(wallpaper) ? accent.hex : theme.border,
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: 5,
-                    },
-                  ]}
-                  onPress={() => setShowVideoPicker(true)}
+                  style={[styles.actionBtn, { borderColor: '#10B98144', backgroundColor: '#10B98111' }]}
+                  onPress={handleExtend}
                   activeOpacity={0.8}
                 >
-                  <Film color={extractVideoChatBgUrl(wallpaper) ? '#ffffff' : accent.hex} size={13} />
-                  <Text
-                    style={{
-                      color: extractVideoChatBgUrl(wallpaper) ? '#ffffff' : theme.text,
-                      fontSize: 11,
-                      fontWeight: '700',
-                    }}
-                  >
-                    {extractVideoChatBgUrl(wallpaper) ? 'Video Active' : 'Video'}
-                  </Text>
+                  <Clock color="#10B981" size={16} />
+                  <Text style={[styles.actionBtnText, { color: '#10B981' }]}>+48h</Text>
                 </TouchableOpacity>
-              </View>
+              )}
+
               <TouchableOpacity
-                style={[styles.clearChatBtn, { borderColor: '#EF444444' }]}
-                onPress={handleClearChat}
+                style={[styles.actionBtn, { borderColor: '#EF444444', backgroundColor: '#EF444411' }]}
+                onPress={() => {
+                  if (isAdmin) {
+                    setConfirmEnd(true);
+                  } else {
+                    Alert.alert('Leave room', 'Leave this room?', [
+                      { text: 'Cancel', style: 'cancel' },
+                      { text: 'Leave', style: 'destructive', onPress: onClose },
+                    ]);
+                  }
+                }}
                 activeOpacity={0.8}
               >
                 <Trash2 color="#EF4444" size={16} />
-                <Text style={styles.clearChatText}>Clear chat history</Text>
+                <Text style={[styles.actionBtnText, { color: '#EF4444' }]}>
+                  {isAdmin ? 'End' : 'Leave'}
+                </Text>
               </TouchableOpacity>
             </View>
-          </>
 
-          {/* ── Broadcast settings (live rooms, creator/admin) ── */}
-          {isLive && isAdmin && (
-            <>
-              <View style={styles.sectionHeader}>
-                <Text style={[styles.sectionTitle, { color: theme.text }]}>Broadcast settings</Text>
+            {/* ── Confirm end session ── */}
+            {confirmEnd && (
+              <View style={[styles.section, { borderColor: '#EF444444', backgroundColor: '#EF444411' }]}>
+                <Text style={[styles.sectionTitle, { color: '#EF4444' }]}>
+                  End session for everyone?
+                </Text>
+                <View style={styles.confirmRow}>
+                  <TouchableOpacity
+                    style={[
+                      styles.confirmCancelBtn,
+                      { borderColor: theme.border, backgroundColor: theme.card },
+                    ]}
+                    onPress={() => setConfirmEnd(false)}
+                  >
+                    <Text style={[styles.confirmCancelText, { color: theme.text }]}>Cancel</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={styles.confirmEndBtn} onPress={handleEndSession}>
+                    <Text style={styles.confirmEndText}>End Session</Text>
+                  </TouchableOpacity>
+                </View>
               </View>
+            )}
+
+            {/* ── Add member (creator only, groups only) ── */}
+            {isCreator && !room.isDirect && room.type === RoomType.GROUP && (
               <View style={[styles.section, { borderColor: theme.border, backgroundColor: theme.bg }]}>
-                <View style={styles.switchRow}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={[styles.switchLabel, { color: theme.text }]}>Require approval to join</Text>
-                    <Text style={[styles.switchHint, { color: theme.muted }]}>
-                      New viewers must be approved before they can watch
-                    </Text>
-                  </View>
-                  <Switch
-                    value={requiresApproval}
-                    onValueChange={(v) => {
-                      setRequiresApproval(v);
-                      patchBroadcast({ requiresApproval: v }).catch(() => setRequiresApproval(!v));
-                    }}
-                    trackColor={{ false: theme.border, true: accent.hex }}
-                    thumbColor="#ffffff"
+                <Text style={[styles.fieldLabel, { color: theme.muted }]}>Add member by username</Text>
+                <View style={styles.addMemberRow}>
+                  <TextInput
+                    style={[
+                      styles.addMemberInput,
+                      { borderColor: theme.border, color: theme.text, backgroundColor: theme.card },
+                    ]}
+                    placeholder="@username"
+                    placeholderTextColor={theme.muted}
+                    value={newMemberUsername}
+                    onChangeText={setNewMemberUsername}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    returnKeyType="done"
+                    onSubmitEditing={() => void handleAddMember()}
                   />
+                  <TouchableOpacity
+                    style={[
+                      styles.addMemberBtn,
+                      { backgroundColor: accent.hex, opacity: newMemberUsername.trim() ? 1 : 0.5 },
+                    ]}
+                    onPress={() => void handleAddMember()}
+                    disabled={addingMember || !newMemberUsername.trim()}
+                    activeOpacity={0.8}
+                  >
+                    {addingMember ? (
+                      <ActivityIndicator color="#ffffff" size="small" />
+                    ) : (
+                      <Text style={styles.addMemberBtnText}>Add</Text>
+                    )}
+                  </TouchableOpacity>
                 </View>
-                <View style={[styles.switchRow, { marginTop: 12 }]}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={[styles.switchLabel, { color: theme.text }]}>Allow member approvals</Text>
-                    <Text style={[styles.switchHint, { color: theme.muted }]}>
-                      Room members can approve join requests too
-                    </Text>
-                  </View>
-                  <Switch
-                    value={allowMemberApproval}
-                    onValueChange={(v) => {
-                      setAllowMemberApproval(v);
-                      patchBroadcast({ allowMemberApproval: v }).catch(() => setAllowMemberApproval(!v));
-                    }}
-                    trackColor={{ false: theme.border, true: accent.hex }}
-                    thumbColor="#ffffff"
-                  />
+              </View>
+            )}
+
+            {/* ── Members list (groups only) ── */}
+            {!room.isDirect && room.type === RoomType.GROUP && (
+              <>
+                <View style={styles.sectionHeader}>
+                  <Text style={[styles.sectionTitle, { color: theme.text }]}>
+                    Members · {localMembers.length}
+                  </Text>
                 </View>
-                <Text style={[styles.fieldLabel, { color: theme.muted, marginTop: 14 }]}>Broadcast note</Text>
-                <TextInput
-                  style={[styles.broadcastNoteInput, { borderColor: theme.border, color: theme.text, backgroundColor: theme.card }]}
-                  placeholder="What is this live about?"
-                  placeholderTextColor={theme.muted}
-                  value={broadcastNote}
-                  onChangeText={setBroadcastNote}
-                  returnKeyType="done"
-                />
-                <TouchableOpacity
-                  style={[styles.broadcastSaveBtn, { backgroundColor: accent.hex }]}
-                  onPress={() => {
-                    patchBroadcast({ broadcastNote: broadcastNote.trim() })
-                      .then(() => Alert.alert('Saved', 'Broadcast note updated.'))
-                      .catch(() => Alert.alert('Error', 'Could not update broadcast note'));
+                <FlatList
+                  data={localMembers}
+                  keyExtractor={(m) => m.id}
+                  scrollEnabled={false}
+                  renderItem={({ item: m }) => {
+                    const memberIsCreator = Boolean(m.isCreator || m.id === room.createdBy);
+                    const memberIsAdmin = Boolean(m.isAdmin || room.adminIds?.includes(m.id));
+                    const busyAdmin = togglingAdminId === m.id;
+                    return (
+                      <View style={[styles.memberRow, { borderBottomColor: theme.border }]}>
+                        <View style={styles.memberAvatarWrap}>
+                          <View
+                            style={[
+                              styles.memberAvatar,
+                              {
+                                backgroundColor: avatarColor(m.name),
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                              },
+                            ]}
+                          >
+                            <Text style={styles.memberAvatarInitials}>{getInitials(m.name)}</Text>
+                          </View>
+                          {m.avatarUrl ? (
+                            <Image
+                              source={{ uri: m.avatarUrl }}
+                              style={[styles.memberAvatar, { position: 'absolute', top: 0, left: 0 }]}
+                              contentFit="cover"
+                            />
+                          ) : null}
+                          {m.isOnline && (
+                            <View style={[styles.onlineDot, { borderColor: theme.card }]} />
+                          )}
+                        </View>
+
+                        <View style={{ flex: 1 }}>
+                          <Text style={[styles.memberName, { color: theme.text }]} numberOfLines={1}>
+                            {m.name}
+                          </Text>
+                          <Text style={[styles.memberUsername, { color: theme.muted }]} numberOfLines={1}>
+                            @{m.username ?? m.name}
+                          </Text>
+                        </View>
+
+                        {memberIsCreator ? (
+                          <View
+                            style={[
+                              styles.roleBadge,
+                              { backgroundColor: accent.hex + '22', borderColor: accent.hex + '44' },
+                            ]}
+                          >
+                            <Text style={[styles.roleBadgeText, { color: accent.hex }]}>Creator</Text>
+                          </View>
+                        ) : memberIsAdmin ? (
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                            <View
+                              style={[
+                                styles.roleBadge,
+                                { backgroundColor: accent.hex + '22', borderColor: accent.hex + '44' },
+                              ]}
+                            >
+                              <Text style={[styles.roleBadgeText, { color: accent.hex }]}>Admin</Text>
+                            </View>
+                            {isAdmin && m.id !== user?.id && (
+                              <TouchableOpacity
+                                style={[
+                                  styles.adminToggleBtn,
+                                  { borderColor: theme.border, backgroundColor: theme.bg },
+                                ]}
+                                disabled={busyAdmin}
+                                onPress={() => void handleToggleAdmin(m.id, false)}
+                              >
+                                <Text style={[styles.adminToggleText, { color: '#EF4444' }]}>
+                                  {busyAdmin ? '...' : 'Demote'}
+                                </Text>
+                              </TouchableOpacity>
+                            )}
+                          </View>
+                        ) : isAdmin && m.id !== user?.id ? (
+                          <TouchableOpacity
+                            style={[
+                              styles.adminToggleBtn,
+                              { borderColor: accent.hex + '55', backgroundColor: accent.hex + '16' },
+                            ]}
+                            disabled={busyAdmin}
+                            onPress={() => void handleToggleAdmin(m.id, true)}
+                          >
+                            <ShieldCheck size={12} color={accent.hex} />
+                            <Text style={[styles.adminToggleText, { color: accent.hex }]}>
+                              {busyAdmin ? '...' : 'Make admin'}
+                            </Text>
+                          </TouchableOpacity>
+                        ) : null}
+
+                        {isAdmin && m.id !== user?.id && !memberIsCreator && (
+                          <TouchableOpacity hitSlop={8} onPress={() => handleRemoveMember(m.id, m.name)}>
+                            <UserMinus color="#EF4444" size={18} />
+                          </TouchableOpacity>
+                        )}
+                      </View>
+                    );
                   }}
+                />
+                {adminActionError ? (
+                  <Text style={{ color: '#EF4444', fontSize: 12, marginBottom: 10 }}>
+                    {adminActionError}
+                  </Text>
+                ) : null}
+              </>
+            )}
+
+            {/* ── Join requests ── */}
+            {isAdmin && joinRequests.length > 0 && (
+              <>
+                <View style={styles.sectionHeader}>
+                  <Text style={[styles.sectionTitle, { color: theme.text }]}>
+                    Join requests · {joinRequests.length}
+                  </Text>
+                </View>
+                {joinRequests.map((req) => (
+                  <View
+                    key={req.id}
+                    style={[styles.requestRow, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                  >
+                    <View
+                      style={[
+                        styles.reqAvatar,
+                        {
+                          backgroundColor: avatarColor(req.userName),
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        },
+                      ]}
+                    >
+                      <Text style={styles.memberAvatarInitials}>{getInitials(req.userName)}</Text>
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.memberName, { color: theme.text }]}>{req.userName}</Text>
+                      {req.message ? (
+                        <Text style={[styles.memberUsername, { color: theme.muted }]} numberOfLines={1}>
+                          {req.message}
+                        </Text>
+                      ) : null}
+                    </View>
+                    <TouchableOpacity
+                      style={[styles.reqBtn, { backgroundColor: '#10B981' }]}
+                      onPress={() => handleRespondRequest(req.id, 'approve')}
+                    >
+                      <Text style={styles.reqBtnText}>Approve</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[styles.reqBtn, { backgroundColor: '#EF4444', marginLeft: 6 }]}
+                      onPress={() => handleRespondRequest(req.id, 'reject')}
+                    >
+                      <Text style={styles.reqBtnText}>Decline</Text>
+                    </TouchableOpacity>
+                  </View>
+                ))}
+              </>
+            )}
+
+            {/* ── Appearance (per-user & shared themes) ── */}
+            <>
+              <View style={[styles.sectionHeader, { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }]}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <Palette size={15} color={accent.hex} />
+                  <Text style={[styles.sectionTitle, { color: theme.text }]}>
+                    Chat Theme & Appearance
+                  </Text>
+                </View>
+                {(displayedTheme || displayedAccent || displayedWallpaper) ? (
+                  <TouchableOpacity
+                    onPress={() =>
+                      void applyThemeUpdate({ theme: '', accentColor: '', wallpaper: '' })
+                    }
+                  >
+                    <Text style={{ color: '#EF4444', fontSize: 12, fontWeight: '700' }}>Reset</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+
+              <View style={[styles.section, { borderColor: theme.border, backgroundColor: theme.bg }]}>
+                {canEditSharedTheme ? (
+                  <View style={{ marginBottom: 14 }}>
+                    <View
+                      style={[
+                        styles.audienceToggle,
+                        { backgroundColor: theme.card, borderColor: theme.border },
+                      ]}
+                    >
+                      <TouchableOpacity
+                        style={[
+                          styles.audienceBtn,
+                          effectiveAudience === 'me' && { backgroundColor: accent.hex },
+                        ]}
+                        onPress={() => void handleSwitchAudience('me')}
+                        activeOpacity={0.8}
+                      >
+                        <Lock
+                          size={12}
+                          color={effectiveAudience === 'me' ? '#ffffff' : theme.muted}
+                        />
+                        <Text
+                          style={[
+                            styles.audienceBtnText,
+                            { color: effectiveAudience === 'me' ? '#ffffff' : theme.muted },
+                          ]}
+                        >
+                          Only for me
+                        </Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        style={[
+                          styles.audienceBtn,
+                          effectiveAudience === 'shared' && { backgroundColor: accent.hex },
+                        ]}
+                        onPress={() => void handleSwitchAudience('shared')}
+                        activeOpacity={0.8}
+                      >
+                        <Globe
+                          size={12}
+                          color={effectiveAudience === 'shared' ? '#ffffff' : theme.muted}
+                        />
+                        <Text
+                          style={[
+                            styles.audienceBtnText,
+                            { color: effectiveAudience === 'shared' ? '#ffffff' : theme.muted },
+                          ]}
+                        >
+                          {room.isDirect ? 'Both of us' : 'Everyone in group'}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                    <Text style={{ color: theme.muted, fontSize: 11, marginTop: 6 }}>
+                      {effectiveAudience === 'shared'
+                        ? room.isDirect
+                          ? 'Visible to both you and the person you are chatting with.'
+                          : 'Group admins can set a shared look seen by all members.'
+                        : 'Applies privately on your account only.'}
+                    </Text>
+                  </View>
+                ) : hasSharedRoomTheme ? (
+                  <Text style={{ color: accent.hex, fontSize: 11, fontWeight: '600', marginBottom: 10 }}>
+                    Group admin theme is active. Customizing here overrides it for you only.
+                  </Text>
+                ) : null}
+
+                <Text style={[styles.fieldLabel, { color: theme.muted }]}>Color theme</Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={{ gap: 8, paddingBottom: 12 }}
+                >
+                  <TouchableOpacity
+                    style={[
+                      styles.wallpaperChip,
+                      {
+                        backgroundColor: theme.card,
+                        borderColor: !displayedTheme ? accent.hex : theme.border,
+                      },
+                    ]}
+                    onPress={() => void applyThemeUpdate({ theme: '' })}
+                  >
+                    <Text style={{ color: theme.text, fontSize: 11, fontWeight: '700' }}>
+                      Default
+                    </Text>
+                  </TouchableOpacity>
+                  {THEME_OPTIONS.map((opt) => {
+                    const selected = displayedTheme === opt.id;
+                    return (
+                      <TouchableOpacity
+                        key={opt.id}
+                        style={[
+                          styles.wallpaperChip,
+                          {
+                            backgroundColor: opt.bg,
+                            borderColor: selected ? accent.hex : theme.border,
+                          },
+                        ]}
+                        onPress={() => void applyThemeUpdate({ theme: opt.id })}
+                      >
+                        <Text style={{ color: opt.text, fontSize: 11, fontWeight: '700' }}>
+                          {opt.icon} {opt.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+
+                <Text style={[styles.fieldLabel, { color: theme.muted }]}>Accent color</Text>
+                <View style={[styles.accentRow, { flexWrap: 'wrap' }]}>
+                  <TouchableOpacity
+                    style={[
+                      styles.wallpaperChip,
+                      {
+                        backgroundColor: theme.card,
+                        borderColor: !displayedAccent ? accent.hex : theme.border,
+                        justifyContent: 'center',
+                      },
+                    ]}
+                    onPress={() => void applyThemeUpdate({ accentColor: '' })}
+                  >
+                    <Text style={{ color: theme.text, fontSize: 11, fontWeight: '700' }}>Auto</Text>
+                  </TouchableOpacity>
+                  {ACCENT_OPTIONS.map((hex) => {
+                    const selected = displayedAccent === hex;
+                    return (
+                      <TouchableOpacity
+                        key={hex}
+                        style={[
+                          styles.accentCircle,
+                          { backgroundColor: hex },
+                          selected && styles.accentCircleSelected,
+                        ]}
+                        onPress={() => void applyThemeUpdate({ accentColor: hex })}
+                        activeOpacity={0.8}
+                      >
+                        {selected && <Check color="#ffffff" size={14} />}
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                <Text style={[styles.fieldLabel, { color: theme.muted, marginTop: 14 }]}>
+                  Wallpaper, Photo or Video
+                </Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={{ gap: 8, paddingBottom: 4 }}
+                >
+                  {BACKDROP_OPTIONS.map((opt) => {
+                    const selected =
+                      (opt.url === '' && !displayedWallpaper) || displayedWallpaper === opt.url;
+                    return (
+                      <TouchableOpacity
+                        key={opt.id}
+                        style={[
+                          styles.wallpaperChip,
+                          {
+                            backgroundColor: opt.url ? opt.color1 : theme.card,
+                            borderColor: selected ? accent.hex : theme.border,
+                          },
+                        ]}
+                        onPress={() => void applyThemeUpdate({ wallpaper: opt.url })}
+                        activeOpacity={0.8}
+                      >
+                        <Text
+                          style={{
+                            color: opt.id === 'snow' ? '#0F172A' : opt.url ? '#ffffff' : theme.text,
+                            fontSize: 11,
+                            fontWeight: '700',
+                          }}
+                        >
+                          {opt.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                  <TouchableOpacity
+                    style={[
+                      styles.wallpaperChip,
+                      {
+                        backgroundColor: ownRoomMedia ? accent.hex : theme.card,
+                        borderColor: ownRoomMedia ? accent.hex : theme.border,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 5,
+                      },
+                    ]}
+                    onPress={() => setShowMediaPicker(true)}
+                    activeOpacity={0.8}
+                  >
+                    <Film color={ownRoomMedia ? '#ffffff' : accent.hex} size={13} />
+                    <Text
+                      style={{
+                        color: ownRoomMedia ? '#ffffff' : theme.text,
+                        fontSize: 11,
+                        fontWeight: '700',
+                      }}
+                    >
+                      {ownRoomMedia
+                        ? ownRoomMedia.kind === 'image'
+                          ? 'Photo Active'
+                          : 'Video Active'
+                        : 'Photo / Video'}
+                    </Text>
+                  </TouchableOpacity>
+                  {ownRoomMedia ? (
+                    <TouchableOpacity
+                      style={[
+                        styles.wallpaperChip,
+                        { backgroundColor: theme.card, borderColor: '#EF444466' },
+                      ]}
+                      onPress={() => void applyThemeUpdate({ wallpaper: '' })}
+                    >
+                      <Text style={{ color: '#EF4444', fontSize: 11, fontWeight: '700' }}>
+                        Clear Media
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </ScrollView>
+
+                <TouchableOpacity
+                  style={[styles.clearChatBtn, { borderColor: '#EF444444' }]}
+                  onPress={handleClearChat}
                   activeOpacity={0.8}
                 >
-                  <Text style={styles.broadcastSaveText}>Save note</Text>
+                  <Trash2 color="#EF4444" size={16} />
+                  <Text style={styles.clearChatText}>Clear chat history</Text>
                 </TouchableOpacity>
               </View>
             </>
-          )}
-        </ScrollView>
-      </View>
-    </Modal>
-    <VideoThemePickerModal
-      visible={showVideoPicker}
-      onClose={() => setShowVideoPicker(false)}
-      onSelect={async (themeValue) => {
-        setWallpaper(themeValue);
-        onUpdateRoom?.({ wallpaper: themeValue });
-        await patchPrefs({ wallpaper: themeValue });
-      }}
-      authToken={token}
-      title="Chat Video Theme"
-      subtitle="Loops in this chat only (max 30s)."
-    />
+
+            {/* ── Broadcast settings (live rooms, creator/admin) ── */}
+            {isLive && isAdmin && (
+              <>
+                <View style={styles.sectionHeader}>
+                  <Text style={[styles.sectionTitle, { color: theme.text }]}>Broadcast settings</Text>
+                </View>
+                <View style={[styles.section, { borderColor: theme.border, backgroundColor: theme.bg }]}>
+                  <View style={styles.switchRow}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.switchLabel, { color: theme.text }]}>
+                        Require approval to join
+                      </Text>
+                      <Text style={[styles.switchHint, { color: theme.muted }]}>
+                        New viewers must be approved before they can watch
+                      </Text>
+                    </View>
+                    <Switch
+                      value={requiresApproval}
+                      onValueChange={(v) => {
+                        setRequiresApproval(v);
+                        patchBroadcast({ requiresApproval: v }).catch(() =>
+                          setRequiresApproval(!v)
+                        );
+                      }}
+                      trackColor={{ false: theme.border, true: accent.hex }}
+                      thumbColor="#ffffff"
+                    />
+                  </View>
+                  <View style={[styles.switchRow, { marginTop: 12 }]}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.switchLabel, { color: theme.text }]}>
+                        Allow member approvals
+                      </Text>
+                      <Text style={[styles.switchHint, { color: theme.muted }]}>
+                        Room members can approve join requests too
+                      </Text>
+                    </View>
+                    <Switch
+                      value={allowMemberApproval}
+                      onValueChange={(v) => {
+                        setAllowMemberApproval(v);
+                        patchBroadcast({ allowMemberApproval: v }).catch(() =>
+                          setAllowMemberApproval(!v)
+                        );
+                      }}
+                      trackColor={{ false: theme.border, true: accent.hex }}
+                      thumbColor="#ffffff"
+                    />
+                  </View>
+                  <Text style={[styles.fieldLabel, { color: theme.muted, marginTop: 14 }]}>
+                    Broadcast note
+                  </Text>
+                  <TextInput
+                    style={[
+                      styles.broadcastNoteInput,
+                      { borderColor: theme.border, color: theme.text, backgroundColor: theme.card },
+                    ]}
+                    placeholder="What is this live about?"
+                    placeholderTextColor={theme.muted}
+                    value={broadcastNote}
+                    onChangeText={setBroadcastNote}
+                    returnKeyType="done"
+                  />
+                  <TouchableOpacity
+                    style={[styles.broadcastSaveBtn, { backgroundColor: accent.hex }]}
+                    onPress={() => {
+                      patchBroadcast({ broadcastNote: broadcastNote.trim() })
+                        .then(() => Alert.alert('Saved', 'Broadcast note updated.'))
+                        .catch(() => Alert.alert('Error', 'Could not update broadcast note'));
+                    }}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={styles.broadcastSaveText}>Save note</Text>
+                  </TouchableOpacity>
+                </View>
+              </>
+            )}
+          </ScrollView>
+        </View>
+      </Modal>
+      <VideoThemePickerModal
+        visible={showMediaPicker}
+        onClose={() => setShowMediaPicker(false)}
+        onSelect={async (themeValue) => {
+          await applyThemeUpdate({ wallpaper: themeValue });
+        }}
+        authToken={token}
+        title={
+          effectiveAudience === 'shared'
+            ? room.isDirect
+              ? `Shared theme with ${room.name}`
+              : 'Group Photo or Video Theme'
+            : 'Chat Photo or Video Theme'
+        }
+        subtitle={
+          effectiveAudience === 'shared'
+            ? room.isDirect
+              ? 'Visible to both of you in this DM.'
+              : 'Visible to everyone in this group.'
+            : 'Visible to you in this chat.'
+        }
+      />
     </>
   );
 }
@@ -1071,10 +1589,22 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     paddingHorizontal: 7,
     paddingVertical: 2,
-    marginRight: 6,
   },
   roleBadgeText: {
     fontSize: 10,
+    fontWeight: '700',
+  },
+  adminToggleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  adminToggleText: {
+    fontSize: 11,
     fontWeight: '700',
   },
   requestRow: {
@@ -1099,6 +1629,26 @@ const styles = StyleSheet.create({
   reqBtnText: {
     color: '#ffffff',
     fontSize: 12,
+    fontWeight: '700',
+  },
+  audienceToggle: {
+    flexDirection: 'row',
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 4,
+    gap: 4,
+  },
+  audienceBtn: {
+    flex: 1,
+    minHeight: 34,
+    borderRadius: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  audienceBtnText: {
+    fontSize: 11,
     fontWeight: '700',
   },
   fieldLabel: {

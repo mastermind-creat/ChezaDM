@@ -1,4 +1,5 @@
 import { CallData, MessageType, RoomLastMessageSummary } from '@shared/types';
+import { stripMarkdownFormatting } from '@shared/utils/richText';
 
 export interface SmartPreview {
   text: string;
@@ -137,7 +138,7 @@ export function buildSmartPreview(
       }
     }
     default: {
-      const clean = last.content.replace(/\s+/g, ' ').trim() || 'New message';
+      const clean = stripMarkdownFormatting(last.content) || 'New message';
       return {
         text: `${senderPrefix}${clean}`,
         tone: 'default',
