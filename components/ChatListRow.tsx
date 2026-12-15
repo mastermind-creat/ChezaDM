@@ -31,6 +31,7 @@ import { THEMES } from '../constants';
 import { CallData, MessageStatus, MessageType, Room, RoomType, ThemeType } from '../types';
 import { formatLastSeen } from '../utils/presence';
 import { triggerHaptic } from '../utils/haptics';
+import { stripMarkdownFormatting } from '../utils/richText';
 import { AvatarWithRings, getExpiryStatus } from './AvatarWithRings';
 
 interface ChatListRowProps {
@@ -221,7 +222,7 @@ function buildSmartPreview(
       }
     }
     default: {
-      const clean = last.content.replace(/\s+/g, ' ').trim() || 'New message';
+      const clean = stripMarkdownFormatting(last.content) || 'New message';
       return {
         text: `${senderPrefix}${clean}`,
         tone: 'default',

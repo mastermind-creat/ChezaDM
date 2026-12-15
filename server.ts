@@ -2936,7 +2936,7 @@ app.delete('/api/rooms/:roomId/resources/:resourceId', requireAuth, async (req: 
   }
 });
 
-// Server-side Gemini AI endpoints
+// Server-side AI endpoints (OpenAI GPT-4o mini primary with Gemini fallback)
 app.post('/api/ai/bot-reply', requireAuth, aiRateLimit, async (req: AuthenticatedRequest, res) => {
   const roomId = typeof req.body?.roomId === 'string' ? req.body.roomId.trim().toUpperCase() : '';
   const botType = typeof req.body?.botType === 'string' ? req.body.botType : '';
@@ -2976,7 +2976,7 @@ app.post('/api/ai/bot-reply', requireAuth, aiRateLimit, async (req: Authenticate
     }
     res.json({ message: botMsg });
   } catch (err: any) {
-    console.error('Gemini bot error:', err);
+    console.error('AI bot error:', err);
     res.status(502).json({ error: err?.message || 'Failed to generate AI response' });
   }
 });
@@ -2992,7 +2992,7 @@ app.post('/api/ai/polish', requireAuth, aiRateLimit, async (req: AuthenticatedRe
     const polishedText = await polishDraft(text);
     res.json({ polishedText });
   } catch (err: any) {
-    console.error('Gemini polish error:', err);
+    console.error('AI polish error:', err);
     res.status(502).json({ error: err?.message || 'Failed to polish message' });
   }
 });
@@ -3008,7 +3008,7 @@ app.post('/api/ai/moderate', requireAuth, aiRateLimit, async (req: Authenticated
     const result = await checkModeration(text);
     res.json(result);
   } catch (err: any) {
-    console.error('Gemini moderation error:', err);
+    console.error('AI moderation error:', err);
     res.status(502).json({ error: err?.message || 'Moderation check failed' });
   }
 });

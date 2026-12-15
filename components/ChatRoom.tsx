@@ -101,7 +101,7 @@ import { playSoundEffect } from '../utils/soundEffects';
 import { getDefaultAvatarUrl } from '../utils/avatar';
 import { formatLastSeen } from '../utils/presence';
 import { triggerHaptic } from '../utils/haptics';
-import { sanitizeExternalUrl } from '../utils/safeUrl';
+import { renderRichMessageText, stripMarkdownFormatting } from '../utils/richText';
 import { formatFingerprintShort } from '../utils/e2ee';
 import { useShowBubbleExpiryTimer } from '../utils/chatPreferences';
 import {
@@ -320,11 +320,11 @@ function formatReplyPreview(msg: Message): string {
   if (msg.isSpoiler) return 'Hidden spoiler message';
   switch (msg.type) {
     case MessageType.IMAGE:
-      return msg.meta?.caption ? `Photo: ${msg.meta.caption}` : 'Photo';
+      return msg.meta?.caption ? `Photo: ${stripMarkdownFormatting(msg.meta.caption)}` : 'Photo';
     case MessageType.GIF:
       return 'GIF';
     case MessageType.VIDEO:
-      return msg.meta?.caption ? `Video: ${msg.meta.caption}` : 'Video';
+      return msg.meta?.caption ? `Video: ${stripMarkdownFormatting(msg.meta.caption)}` : 'Video';
     case MessageType.AUDIO:
       return 'Voice note';
     case MessageType.FILE:
@@ -389,7 +389,7 @@ function formatReplyPreview(msg: Message): string {
         return 'Call log';
       }
     default:
-      return msg.content;
+      return stripMarkdownFormatting(msg.content);
   }
 }
 
@@ -403,113 +403,12 @@ function formatMessageDateDivider(ts: number): string {
   return date.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
-function renderPlainTextWithHighlight(
-  segment: string,
-  isMe: boolean,
-  highlightQuery: string | undefined,
-  baseKey: string
-): React.ReactNode {
-  const needle = highlightQuery?.trim().toLowerCase() || '';
-  if (!needle) return segment;
-  const lower = segment.toLowerCase();
-  const nodes: React.ReactNode[] = [];
-  let cursor = 0;
-  let hitIdx = 0;
-
-  while (cursor < segment.length) {
-    const found = lower.indexOf(needle, cursor);
-    if (found === -1) {
-      nodes.push(segment.slice(cursor));
-      break;
-    }
-    if (found > cursor) {
-      nodes.push(segment.slice(cursor, found));
-    }
-    nodes.push(
-      <mark
-        key={`${baseKey}-h-${hitIdx++}`}
-        className={`rounded px-0.5 font-semibold ${
-          isMe
-            ? 'bg-amber-300 text-slate-950'
-            : 'bg-amber-300/80 dark:bg-amber-400/35 text-inherit'
-        }`}
-      >
-        {segment.slice(found, found + needle.length)}
-      </mark>
-    );
-    cursor = found + needle.length;
-  }
-  return nodes;
-}
-
 function renderTextWithMentions(
   text: string,
   isMe: boolean,
   highlightQuery?: string
 ): React.ReactNode {
-  const tokenRegex = /(https?:\/\/[^\s<>"'`]+|@[a-zA-Z0-9._-]{2,24})/g;
-  const parts: React.ReactNode[] = [];
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  let keyIdx = 0;
-
-  while ((match = tokenRegex.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      const plain = text.slice(lastIndex, match.index);
-      parts.push(
-        <React.Fragment key={`t-${keyIdx++}`}>
-          {renderPlainTextWithHighlight(plain, isMe, highlightQuery, `pt-${keyIdx}`)}
-        </React.Fragment>
-      );
-    }
-    const token = match[0];
-    if (token.startsWith('http://') || token.startsWith('https://')) {
-      const cleanUrl = token.replace(/[),.!?;:]+$/, '');
-      const safeHref = sanitizeExternalUrl(cleanUrl);
-      const trailing = token.slice(cleanUrl.length);
-      if (safeHref) {
-        parts.push(
-          <React.Fragment key={`u-${keyIdx++}`}>
-            <a
-              href={safeHref}
-              target="_blank"
-              rel="noopener noreferrer"
-              className={`underline break-all ${
-                isMe ? 'text-white decoration-white/80 hover:opacity-85' : 'text-[var(--cheza-accent,#007BFF)] dark:text-sky-400 hover:opacity-85'
-              }`}
-            >
-              {cleanUrl}
-            </a>
-            {trailing}
-          </React.Fragment>
-        );
-      } else {
-        parts.push(<React.Fragment key={`u-${keyIdx++}`}>{token}</React.Fragment>);
-      }
-    } else {
-      parts.push(
-        <span
-          key={`m-${keyIdx++}`}
-          className={`font-bold ${
-            isMe ? 'underline decoration-white/60' : 'text-[var(--cheza-accent,#007BFF)] dark:text-sky-400'
-          }`}
-        >
-          {renderPlainTextWithHighlight(token, isMe, highlightQuery, `pm-${keyIdx}`)}
-        </span>
-      );
-    }
-    lastIndex = match.index + token.length;
-  }
-
-  if (lastIndex < text.length) {
-    const rest = text.slice(lastIndex);
-    parts.push(
-      <React.Fragment key={`e-${keyIdx++}`}>
-        {renderPlainTextWithHighlight(rest, isMe, highlightQuery, `pe-${keyIdx}`)}
-      </React.Fragment>
-    );
-  }
-  return parts;
+  return renderRichMessageText(text, isMe, highlightQuery);
 }
 
 type CollapsedCallCategory = 'missed' | 'declined';
@@ -2925,8 +2824,8 @@ export const ChatRoom: React.FC = () => {
         }
         default:
           return (
-            <div>
-              <p className="whitespace-pre-wrap leading-relaxed text-sm font-medium break-words">
+            <div className="min-w-0">
+              <p className="whitespace-pre-wrap leading-relaxed text-sm font-medium break-words [overflow-wrap:anywhere]">
                 {renderTextWithMentions(msg.content, isMe, activeSearchQuery)}
                 {msg.isEdited && <span className="ml-1.5 text-[11px] opacity-65">(edited)</span>}
               </p>
@@ -3852,7 +3751,7 @@ export const ChatRoom: React.FC = () => {
                   transform: isSwiping ? `translateX(${swipeOffset}px)` : undefined,
                   WebkitTouchCallout: 'none',
                 }}
-                className={`max-w-[85%] sm:max-w-[70%] flex flex-col ${
+                className={`max-w-[85%] sm:max-w-[70%] min-w-0 flex flex-col ${
                   isMe ? 'items-end' : 'items-start'
                 } select-none sm:select-text ${isSwiping ? '' : 'transition-transform duration-150'}`}
                 onTouchStart={(e) => {
@@ -3975,7 +3874,7 @@ export const ChatRoom: React.FC = () => {
                 }}
               >
                 <div
-                  className={`relative ${isMediaType ? 'p-[3px]' : 'px-4 py-3'} rounded-2xl transition-shadow duration-300 ${
+                  className={`relative max-w-full min-w-0 ${isMediaType ? 'p-[3px]' : 'px-4 py-3'} rounded-2xl transition-shadow duration-300 ${
                     isMe ? t.bubbleMe : t.bubbleThem
                   } ${bubbleCornerClass} ${
                     highlightedMsgId === msg.id || activeSearchMatchId === msg.id
@@ -4030,13 +3929,13 @@ export const ChatRoom: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => scrollToMessage(repliedMsg.id)}
-                      className={`w-full text-left ${isMediaType ? 'mb-1 px-2.5 py-1.5 rounded-[12px]' : 'mb-2 px-3 py-2 rounded-xl'} border transition-colors block ${
+                      className={`w-full max-w-full min-w-0 overflow-hidden text-left ${isMediaType ? 'mb-1 px-2.5 py-1.5 rounded-[12px]' : 'mb-2 px-3 py-2 rounded-xl'} border transition-colors block ${
                         isMe
                           ? 'bg-black/15 hover:bg-black/25 border-white/20 text-white'
                           : `bg-black/5 dark:bg-white/5 hover:bg-black/10 border-black/10 dark:border-white/10 ${t.text}`
                       }`}
                     >
-                      <p className="text-[11px] font-bold flex items-center gap-1 opacity-90 truncate">
+                      <p className="text-[11px] font-bold flex items-center gap-1 opacity-90 min-w-0">
                         <Reply className="w-3 h-3 shrink-0" />
                         <span className="truncate">
                           {repliedMsg.senderUsername ? `@${repliedMsg.senderUsername}` : repliedMsg.senderName}
@@ -4047,14 +3946,14 @@ export const ChatRoom: React.FC = () => {
                           <Lock className="w-3 h-3 shrink-0" />
                         </p>
                       ) : (
-                        <p className="text-xs opacity-80 truncate mt-0.5">
+                        <p className="text-xs opacity-80 mt-0.5 line-clamp-2 break-words whitespace-normal [overflow-wrap:anywhere]">
                           {formatReplyPreview(repliedMsg)}
                         </p>
                       )}
                     </button>
                   )}
 
-                  <div className="relative">
+                  <div className="relative min-w-0">
                     {renderMessageContent(msg, isMe, item.collapsedCalls)}
 
                     {hasFloatingMediaMeta && (

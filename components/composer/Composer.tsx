@@ -509,10 +509,10 @@ export const Composer: React.FC<ComposerProps> = ({
 
       {replyTo && (
         <div
-          className={`mb-2 p-2.5 ${t.surface} rounded-xl border ${t.border} flex items-center justify-between gap-3 animate-slide-up`}
+          className={`mb-2 p-2.5 ${t.surface} rounded-xl border ${t.border} flex items-center justify-between gap-3 animate-slide-up min-w-0`}
         >
-          <div className="truncate flex-1">
-            <p className="text-xs font-semibold text-[var(--cheza-accent,#007BFF)]">
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-semibold truncate text-[var(--cheza-accent,#007BFF)]">
               Replying to {replyTo.senderUsername ? `@${replyTo.senderUsername}` : replyTo.senderName}
             </p>
             {replyTo.e2eeError ? (
