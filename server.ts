@@ -650,11 +650,28 @@ function getDeployedVersionInfo() {
   };
 }
 
+const ANDROID_RELEASES_URL = 'https://github.com/mastermind-creat/ChezaDM/releases';
+const ANDROID_DEFAULT_APK_URL = `${ANDROID_RELEASES_URL}/latest/download/ChezaDM.apk`;
+
 app.get('/api/version', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Expires', '0');
   res.json({ ...getDeployedVersionInfo(), android: getAndroidShellInfo() });
+});
+
+app.get('/api/app-version', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  res.json({
+    latest: (process.env.APP_LATEST_VERSION || '').trim() || '1.0.2',
+    minSupported: (process.env.APP_MIN_VERSION || '').trim() || '1.0.0',
+    apkUrl: (process.env.APP_APK_URL || '').trim() || ANDROID_DEFAULT_APK_URL,
+    notes:
+      (process.env.APP_UPDATE_NOTES || '').trim() ||
+      'Performance and stability improvements.',
+  });
 });
 
 // --- Android TWA shell release ---
@@ -663,8 +680,6 @@ app.get('/api/version', (_req, res) => {
 // a normal web deploy. So the shell version is the one declared in
 // android-twa/twa-manifest.json, and the web app compares it with the version
 // the running shell reports through its `?shell=` start-URL marker.
-const ANDROID_RELEASES_URL = 'https://github.com/mastermind-creat/ChezaDM/releases';
-const ANDROID_DEFAULT_APK_URL = `${ANDROID_RELEASES_URL}/latest/download/ChezaDM.apk`;
 
 interface AndroidShellInfo {
   versionName: string;
