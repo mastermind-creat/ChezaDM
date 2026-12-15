@@ -44,6 +44,15 @@ services:
         value: com.mastermind.chezadm
       - key: ANDROID_SHA256_CERT_FINGERPRINTS
         sync: false
+      # Native Expo APK update check (GET /api/app-version)
+      - key: APP_LATEST_VERSION
+        value: 1.0.2
+      - key: APP_MIN_VERSION
+        value: 1.0.0
+      - key: APP_APK_URL
+        value: https://github.com/mastermind-creat/ChezaDM/releases/latest/download/ChezaDM.apk
+      - key: APP_UPDATE_NOTES
+        value: Performance and stability improvements.
 
 databases:
   - name: chezadm-db

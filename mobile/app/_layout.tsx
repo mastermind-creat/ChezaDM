@@ -8,6 +8,8 @@ import { AuthProvider } from '../context/AuthContext';
 import { useAuth } from '../context/AuthContext';
 import { ThemeProvider } from '../context/ThemeContext';
 import { connect, disconnect } from '../services/wsClient';
+import { useAppUpdates } from '../hooks/useAppUpdates';
+import ForceUpdateScreen from '../components/ForceUpdateScreen';
 
 // Set API base synchronously at module load time so it is available
 // before any hook runs (avoids race with SecureStore token restore).
@@ -15,6 +17,7 @@ setApiBase(process.env.EXPO_PUBLIC_API_URL ?? '');
 
 function AppShell() {
   const { user, token, isLoading } = useAuth();
+  const { forcedUpdate } = useAppUpdates();
   const router = useRouter();
   const segments = useSegments();
 
@@ -32,7 +35,7 @@ function AppShell() {
 
   // Auth guard: redirect to login when unauthenticated, to chats when authenticated
   useEffect(() => {
-    if (isLoading) return;
+    if (isLoading || forcedUpdate) return;
 
     const firstSegment = segments[0] as string | undefined;
     const inAuthGroup = firstSegment === '(auth)';
@@ -42,7 +45,11 @@ function AppShell() {
     } else if (user && inAuthGroup) {
       router.replace('/(tabs)/chats');
     }
-  }, [user, isLoading, segments, router]);
+  }, [user, isLoading, forcedUpdate, segments, router]);
+
+  if (forcedUpdate) {
+    return <ForceUpdateScreen {...forcedUpdate} />;
+  }
 
   return <Stack screenOptions={{ headerShown: false }} />;
 }

@@ -12,6 +12,7 @@
   "dependencies": {
     "@shopify/flash-list": "1.7.6",
     "expo": "~53.0.0",
+    "expo-application": "~6.1.5",
     "expo-asset": "~11.1.7",
     "expo-constants": "~17.1.8",
     "expo-crypto": "~14.1.5",
@@ -25,6 +26,7 @@
     "expo-router": "~5.1.11",
     "expo-secure-store": "~14.2.4",
     "expo-status-bar": "~2.2.3",
+    "expo-updates": "~0.28.18",
     "lucide-react-native": "^1.88.0",
     "nativewind": "^4.1.23",
     "query-string": "~7.1.3",
