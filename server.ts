@@ -17,6 +17,7 @@ import {
   cancelScheduledMessage,
   checkDirectRoomBlockStatus,
   clearRoomHistory,
+  completePaystackPayment,
   countActiveMoments,
   countUnseenMissedCalls,
   checkDbConnection,
@@ -28,9 +29,11 @@ import {
   createJoinRequest,
   createMessage,
   createPasswordResetOtp,
+  createPendingPaystackPayment,
   createScheduledMessage,
   createRoom,
   createUserSession,
+  createWalletWithdrawalHold,
   deleteMessage,
   deleteMoment,
   deletePushSubscriptionByEndpoint,
@@ -42,12 +45,15 @@ import {
   endRoomSession,
   extendRoomExpiry,
   finalizeCallLog,
+  finalizeWalletWithdrawal,
+  findDirectRoomIdBetweenUsers,
   forwardMessageToRoom,
   completeScheduledMessage,
   claimScheduledMessages,
   getCachedLinkPreview,
   getChatThemeImage,
   getChatThemeVideo,
+  getPaystackPaymentByReference,
   getPushSubscriptionsForUsers,
   getRoomMemberProfile,
   getOrCreateFriendRoom,
@@ -60,6 +66,8 @@ import {
   getUserE2eeBackup,
   getUserProfileDetailed,
   getUserSummaryById,
+  getUserWallet,
+  getWalletPayoutRow,
   initDb,
   isPostgresMode,
   isRoomMember,
@@ -76,6 +84,7 @@ import {
   listFriends,
   listCloseFriends,
   listMoments,
+  listWalletTransactions,
   MAX_ACTIVE_MOMENTS,
   listUserCallLogs,
   listUserPresencePeerIds,
@@ -83,10 +92,12 @@ import {
   markAllUserRoomsDelivered,
   markCallAnswered,
   markCalleeDeclined,
+  markPaystackPaymentFailed,
   markRoomAsDelivered,
   markRoomAsRead,
   markRoomAsUnread,
   markUserCallsSeen,
+  markWalletWithdrawalProcessing,
   playDuelMove,
   purgeExpiredMessages,
   purgeExpiredPasswordResetOtps,
@@ -105,6 +116,7 @@ import {
   revokePasswordResetOtpById,
   saveCachedLinkPreview,
   sendFriendRequest,
+  sendTipFromWallet,
   setBroadcastEmptySince,
   storeViewOnceMedia,
   toggleMomentReaction,
@@ -133,6 +145,7 @@ import {
   updateUserLastSeen,
   updateUserProfile,
   updateUserRoomPrefs,
+  updateWalletPayoutSettings,
   upgradeGuestAccount,
   upsertPushSubscription,
   verifyPasswordResetOtp,
@@ -173,7 +186,17 @@ import {
   verifyFileMagicBytes,
   verifyUploadSignature,
 } from './server/mediaAndPush.ts';
-import { isPaystackCheckoutUrl } from './utils/safeUrl.ts';
+import {
+  createPaystackTransferRecipient,
+  initializePaystackTransaction,
+  initiatePaystackTransfer,
+  isPaystackConfigured,
+  listKenyaPaystackBanks,
+  normalizeKenyaPhoneForPaystack,
+  verifyPaystackTransaction,
+  verifyPaystackWebhookSignature,
+} from './server/paystack.ts';
+import type { WalletPayoutMethod } from './types.ts';
 
 const IS_PROD =
   process.env.NODE_ENV === 'production' ||
@@ -427,7 +450,8 @@ app.use((req, res, next) => {
     req.path === '/api/moments/upload' ||
     req.path === '/api/chat-theme-videos/upload' ||
     req.path === '/api/chat-theme-videos/upload/chunk' ||
-    req.path === '/api/chat-theme-images/upload'
+    req.path === '/api/chat-theme-images/upload' ||
+    req.path === '/api/payments/paystack/webhook'
   ) {
     next();
     return;
@@ -1934,6 +1958,387 @@ app.post(
   }
 );
 
+function resolveSafeAppOrigin(req: express.Request): string | undefined {
+  const configured = process.env.APP_URL?.trim();
+  if (configured) {
+    try {
+      const parsed = new URL(configured);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return parsed.origin;
+      }
+    } catch {
+      // fall back to request host
+    }
+  }
+  const host = getRequestHost(req);
+  if (!host) return undefined;
+  const proto = req.secure || req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http';
+  return `${proto}://${host}`;
+}
+
+async function notifyAndBroadcastTipSettled(input: {
+  senderId: string;
+  senderName: string;
+  senderUsername?: string;
+  recipientId: string;
+  recipientName: string;
+  recipientUsername?: string;
+  roomId?: string;
+  amountKes: number;
+  note?: string;
+  reference: string;
+  source: 'PAYSTACK' | 'WALLET';
+  senderWallet?: any;
+  recipientWallet?: any;
+}): Promise<void> {
+  if (input.recipientWallet) {
+    sendToUser(input.recipientId, {
+      type: 'WALLET_UPDATED',
+      wallet: input.recipientWallet,
+      event: {
+        kind: 'TIP_RECEIVED',
+        amountKes: input.amountKes,
+        senderId: input.senderId,
+        senderName: input.senderName,
+        senderUsername: input.senderUsername,
+        note: input.note || '',
+        reference: input.reference,
+        source: input.source,
+      },
+    });
+  }
+  if (input.senderWallet) {
+    sendToUser(input.senderId, {
+      type: 'WALLET_UPDATED',
+      wallet: input.senderWallet,
+    });
+  }
+
+  let targetRoomId = input.roomId;
+  if (targetRoomId) {
+    const memberOk =
+      (await isRoomMember(targetRoomId, input.senderId)) &&
+      (await isRoomMember(targetRoomId, input.recipientId));
+    if (!memberOk) targetRoomId = undefined;
+  }
+  if (!targetRoomId) {
+    targetRoomId = (await findDirectRoomIdBetweenUsers(input.senderId, input.recipientId)) || undefined;
+  }
+  if (targetRoomId) {
+    const noteSuffix = input.note ? ` — "${input.note}"` : '';
+    const tipMsg = await createMessage({
+      roomId: targetRoomId,
+      senderId: input.senderId,
+      senderName: input.senderName,
+      senderUsername: input.senderUsername,
+      content: `${input.senderName} sent a KES ${input.amountKes.toLocaleString()} tip to ${input.recipientName}${noteSuffix}`,
+      type: 'SYSTEM',
+    });
+    if (tipMsg) {
+      broadcastToRoom(targetRoomId, { type: 'CHAT_MESSAGE', message: tipMsg });
+    }
+  }
+}
+
+app.get('/api/wallet', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const configured = isPaystackConfigured();
+    if (req.auth!.user.isAnonymous) {
+      res.json({
+        requiresAccount: true,
+        paystackConfigured: configured,
+        wallet: null,
+        transactions: [],
+      });
+      return;
+    }
+    const [wallet, transactions] = await Promise.all([
+      getUserWallet(req.auth!.user.id, configured),
+      listWalletTransactions(req.auth!.user.id, 40),
+    ]);
+    res.json({
+      requiresAccount: false,
+      paystackConfigured: configured,
+      wallet,
+      transactions,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/payments/paystack/banks', requireAuth, async (_req, res, next) => {
+  try {
+    const banks = await listKenyaPaystackBanks();
+    res.json({ banks });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.put('/api/wallet/payout-settings', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    if (req.auth!.user.isAnonymous) {
+      res.status(403).json({ error: 'Register or sign in to save payout details.' });
+      return;
+    }
+
+    const rawMethod = typeof req.body?.method === 'string' ? req.body.method.trim().toUpperCase() : '';
+    if (rawMethod !== 'MPESA' && rawMethod !== 'BANK') {
+      res.status(400).json({ error: 'Select either M-Pesa or Bank account payout.' });
+      return;
+    }
+    const method = rawMethod as WalletPayoutMethod;
+    const accountName =
+      typeof req.body?.accountName === 'string' ? req.body.accountName.trim().slice(0, 80) : '';
+    const rawAccountNumber =
+      typeof req.body?.accountNumber === 'string' ? req.body.accountNumber.trim() : '';
+    const rawBankCode =
+      typeof req.body?.bankCode === 'string' ? req.body.bankCode.trim().slice(0, 24) : '';
+
+    if (accountName.length < 2) {
+      res.status(400).json({ error: 'Enter the account holder full name.' });
+      return;
+    }
+
+    let normalizedAccountNumber = rawAccountNumber;
+    let bankCode = rawBankCode;
+
+    if (method === 'MPESA') {
+      const phone = normalizeKenyaPhoneForPaystack(rawAccountNumber);
+      if (!phone) {
+        res.status(400).json({ error: 'Enter a valid Kenyan M-Pesa phone number (e.g. 0712345678).' });
+        return;
+      }
+      normalizedAccountNumber = phone;
+      bankCode = 'MPESA';
+    } else {
+      const cleaned = rawAccountNumber.replace(/\s+/g, '');
+      if (!/^[a-zA-Z0-9-]{5,24}$/.test(cleaned)) {
+        res.status(400).json({ error: 'Enter a valid bank account number.' });
+        return;
+      }
+      if (!bankCode || bankCode.toUpperCase() === 'MPESA') {
+        res.status(400).json({ error: 'Select your bank from the list.' });
+        return;
+      }
+      normalizedAccountNumber = cleaned;
+    }
+
+    const configured = isPaystackConfigured();
+    let recipientCode = '';
+    if (configured) {
+      try {
+        recipientCode = await createPaystackTransferRecipient({
+          method,
+          accountName,
+          accountNumber: normalizedAccountNumber,
+          bankCode,
+        });
+      } catch (err: any) {
+        res.status(400).json({
+          error: err?.message || 'Paystack could not verify those payout details.',
+        });
+        return;
+      }
+    }
+
+    const wallet = await updateWalletPayoutSettings(
+      req.auth!.user.id,
+      {
+        method,
+        accountName,
+        accountNumber: normalizedAccountNumber,
+        bankCode,
+        paystackRecipientCode: recipientCode,
+      },
+      configured
+    );
+    sendToUser(req.auth!.user.id, { type: 'WALLET_UPDATED', wallet });
+    res.json({ wallet });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/wallet/topup/initialize', requireAuth, tipRateLimit, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    if (req.auth!.user.isAnonymous) {
+      res.status(403).json({ error: 'Register or sign in to top up your wallet.' });
+      return;
+    }
+    const amountKes = Math.round(Number(req.body?.amountKes));
+    if (!Number.isFinite(amountKes) || amountKes < 10 || amountKes > 100000) {
+      res.status(400).json({ error: 'Top-up amount must be between KES 10 and KES 100,000.' });
+      return;
+    }
+
+    if (!isPaystackConfigured()) {
+      res.json({
+        configured: false,
+        amountKes,
+        message: 'Add PAYSTACK_SECRET_KEY on the server to enable live Paystack checkout.',
+      });
+      return;
+    }
+
+    const user = req.auth!.user;
+    const email =
+      user.email && user.email.includes('@')
+        ? user.email
+        : `${(user.username || user.id).replace(/[^a-zA-Z0-9._-]/g, '')}@chezadm.app`;
+    const reference = `CHZ_TOP_${crypto.randomUUID().replace(/-/g, '').slice(0, 16).toUpperCase()}`;
+    const appOrigin = resolveSafeAppOrigin(req);
+    const callbackUrl = appOrigin
+      ? `${appOrigin}/?paystack_ref=${encodeURIComponent(reference)}`
+      : undefined;
+
+    const init = await initializePaystackTransaction({
+      email,
+      amountKobo: amountKes * 100,
+      reference,
+      callbackUrl,
+      metadata: {
+        kind: 'TOPUP',
+        senderId: user.id,
+        recipientId: user.id,
+        senderName: user.name,
+      },
+    });
+
+    await createPendingPaystackPayment({
+      reference: init.reference,
+      kind: 'TOPUP',
+      senderId: user.id,
+      recipientId: user.id,
+      amountKobo: amountKes * 100,
+      currency: 'KES',
+      note: 'Wallet top-up',
+      accessCode: init.accessCode,
+      authorizationUrl: init.authorizationUrl,
+    });
+
+    res.json({
+      configured: true,
+      authorizationUrl: init.authorizationUrl,
+      accessCode: init.accessCode,
+      reference: init.reference,
+      amountKes,
+    });
+  } catch (err: any) {
+    res.status(502).json({ error: err?.message || 'Unable to initialize wallet top-up.' });
+  }
+});
+
+app.post('/api/wallet/withdraw', requireAuth, tipRateLimit, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    if (req.auth!.user.isAnonymous) {
+      res.status(403).json({ error: 'Register or sign in to withdraw wallet funds.' });
+      return;
+    }
+    const amountKes = Math.round(Number(req.body?.amountKes));
+    if (!Number.isFinite(amountKes) || amountKes < 50 || amountKes > 100000) {
+      res.status(400).json({ error: 'Withdrawal amount must be between KES 50 and KES 100,000.' });
+      return;
+    }
+
+    const configured = isPaystackConfigured();
+    if (!configured) {
+      res.status(400).json({
+        error: 'Add PAYSTACK_SECRET_KEY on the server to enable live M-Pesa & Bank withdrawals.',
+      });
+      return;
+    }
+
+    const userId = req.auth!.user.id;
+    const { wallet: rawWallet, recipientCode: savedCode } = await getWalletPayoutRow(userId);
+    const method = rawWallet?.payout_method === 'MPESA' || rawWallet?.payout_method === 'BANK'
+      ? (rawWallet.payout_method as WalletPayoutMethod)
+      : '';
+    const accountName = String(rawWallet?.payout_account_name || '');
+    const accountNumber = String(rawWallet?.payout_account_number || '');
+    const bankCode = String(rawWallet?.payout_bank_code || '');
+
+    if (!method || !accountName || !accountNumber || !bankCode) {
+      res.status(400).json({ error: 'Save your M-Pesa or Bank payout details first.' });
+      return;
+    }
+
+    let recipientCode = savedCode;
+    if (!recipientCode) {
+      recipientCode = await createPaystackTransferRecipient({
+        method,
+        accountName,
+        accountNumber,
+        bankCode,
+      });
+      await updateWalletPayoutSettings(
+        userId,
+        {
+          method,
+          accountName,
+          accountNumber,
+          bankCode,
+          paystackRecipientCode: recipientCode,
+        },
+        configured
+      );
+    }
+
+    const reference = `CHZ_WDL_${crypto.randomUUID().replace(/-/g, '').slice(0, 16).toUpperCase()}`;
+    const hold = await createWalletWithdrawalHold({
+      userId,
+      reference,
+      amountKobo: amountKes * 100,
+      payoutMethod: method,
+      accountName,
+      accountNumber,
+      bankCode,
+      paystackRecipientCode: recipientCode,
+      paystackConfigured: configured,
+    });
+    if ('error' in hold) {
+      res.status(400).json({ error: hold.error });
+      return;
+    }
+
+    try {
+      const transfer = await initiatePaystackTransfer({
+        amountKobo: amountKes * 100,
+        recipientCode,
+        reference,
+        reason: `ChezaDM wallet payout for ${req.auth!.user.username || req.auth!.user.name}`,
+      });
+      await markWalletWithdrawalProcessing(reference, transfer.transferCode);
+      const updatedWallet = await getUserWallet(userId, configured);
+      const transactions = await listWalletTransactions(userId, 40);
+      sendToUser(userId, { type: 'WALLET_UPDATED', wallet: updatedWallet });
+      res.json({
+        ok: true,
+        reference,
+        transferCode: transfer.transferCode,
+        status: transfer.status,
+        wallet: updatedWallet,
+        transactions,
+      });
+    } catch (transferErr: any) {
+      const reason = transferErr?.message || 'Paystack transfer could not be started.';
+      const reverted = await finalizeWalletWithdrawal({
+        reference,
+        success: false,
+        reason,
+        paystackConfigured: configured,
+      });
+      if (reverted.wallet) {
+        sendToUser(userId, { type: 'WALLET_UPDATED', wallet: reverted.wallet });
+      }
+      res.status(502).json({ error: reason });
+    }
+  } catch (err) {
+    next(err);
+  }
+});
+
 app.post('/api/tips/initialize', requireAuth, tipRateLimit, async (req: AuthenticatedRequest, res, next) => {
   try {
     if (req.auth!.user.isAnonymous) {
@@ -1943,6 +2348,8 @@ app.post('/api/tips/initialize', requireAuth, tipRateLimit, async (req: Authenti
     const recipientId = typeof req.body?.recipientId === 'string' ? req.body.recipientId.trim() : '';
     const amountKes = Math.round(Number(req.body?.amountKes));
     const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 120) : '';
+    const rawRoomId =
+      typeof req.body?.roomId === 'string' ? req.body.roomId.trim().toUpperCase() : '';
 
     if (!recipientId || recipientId === req.auth!.user.id) {
       res.status(400).json({ error: 'Choose a valid recipient to tip.' });
@@ -1953,14 +2360,21 @@ app.post('/api/tips/initialize', requireAuth, tipRateLimit, async (req: Authenti
       return;
     }
 
+    let validRoomId: string | undefined;
+    if (rawRoomId) {
+      const ok =
+        (await isRoomMember(rawRoomId, req.auth!.user.id)) &&
+        (await isRoomMember(rawRoomId, recipientId));
+      if (ok) validRoomId = rawRoomId;
+    }
+
     const recipient = await getUserSummaryById(recipientId);
     if (!recipient || !recipient.username) {
       res.status(404).json({ error: 'Recipient not found or cannot receive tips.' });
       return;
     }
 
-    const paystackSecret = process.env.PAYSTACK_SECRET_KEY?.trim();
-    if (!paystackSecret) {
+    if (!isPaystackConfigured()) {
       res.json({
         configured: false,
         amountKes,
@@ -1974,54 +2388,355 @@ app.post('/api/tips/initialize', requireAuth, tipRateLimit, async (req: Authenti
       req.auth!.user.email && req.auth!.user.email.includes('@')
         ? req.auth!.user.email
         : `${(req.auth!.user.username || req.auth!.user.id).replace(/[^a-zA-Z0-9._-]/g, '')}@chezadm.app`;
+    const reference = `CHZ_TIP_${crypto.randomUUID().replace(/-/g, '').slice(0, 16).toUpperCase()}`;
+    const appOrigin = resolveSafeAppOrigin(req);
+    const callbackUrl = appOrigin
+      ? `${appOrigin}/?paystack_ref=${encodeURIComponent(reference)}`
+      : undefined;
 
-    const initResp = await fetch('https://api.paystack.co/transaction/initialize', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${paystackSecret}`,
-        'Content-Type': 'application/json',
+    const init = await initializePaystackTransaction({
+      email: senderEmail,
+      amountKobo: amountKes * 100,
+      reference,
+      callbackUrl,
+      metadata: {
+        kind: 'TIP',
+        senderId: req.auth!.user.id,
+        senderName: req.auth!.user.name,
+        recipientId: recipient.id,
+        recipientName: recipient.name,
+        roomId: validRoomId || '',
+        note,
       },
-      body: JSON.stringify({
-        email: senderEmail,
-        amount: amountKes * 100,
-        currency: 'KES',
-        metadata: {
-          senderId: req.auth!.user.id,
-          senderName: req.auth!.user.name,
-          recipientId: recipient.id,
-          recipientName: recipient.name,
-          note,
-        },
-      }),
     });
 
-    const initData: any = await initResp.json().catch(() => null);
-    if (!initResp.ok || !initData?.status || !initData?.data?.authorization_url) {
-      res.status(502).json({
-        error: initData?.message || 'Unable to initialize Paystack checkout right now.',
-      });
-      return;
-    }
-
-    const checkoutUrl = String(initData.data.authorization_url);
-    if (!isPaystackCheckoutUrl(checkoutUrl)) {
-      res.status(502).json({
-        error: 'Paystack returned an unexpected checkout domain.',
-      });
-      return;
-    }
+    await createPendingPaystackPayment({
+      reference: init.reference,
+      kind: 'TIP',
+      senderId: req.auth!.user.id,
+      recipientId: recipient.id,
+      roomId: validRoomId,
+      amountKobo: amountKes * 100,
+      currency: 'KES',
+      note,
+      accessCode: init.accessCode,
+      authorizationUrl: init.authorizationUrl,
+    });
 
     res.json({
       configured: true,
-      authorizationUrl: checkoutUrl,
-      reference: String(initData.data.reference || ''),
+      authorizationUrl: init.authorizationUrl,
+      accessCode: init.accessCode,
+      reference: init.reference,
       amountKes,
       recipientName: recipient.name,
+      roomId: validRoomId,
+    });
+  } catch (err: any) {
+    if (err?.message?.includes('Paystack')) {
+      res.status(502).json({ error: err.message });
+      return;
+    }
+    next(err);
+  }
+});
+
+app.post('/api/tips/send-from-wallet', requireAuth, tipRateLimit, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    if (req.auth!.user.isAnonymous) {
+      res.status(403).json({ error: 'Register or sign in to send wallet tips.' });
+      return;
+    }
+    const recipientId = typeof req.body?.recipientId === 'string' ? req.body.recipientId.trim() : '';
+    const amountKes = Math.round(Number(req.body?.amountKes));
+    const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 120) : '';
+    const rawRoomId =
+      typeof req.body?.roomId === 'string' ? req.body.roomId.trim().toUpperCase() : '';
+
+    if (!recipientId || recipientId === req.auth!.user.id) {
+      res.status(400).json({ error: 'Choose a valid recipient to tip.' });
+      return;
+    }
+    if (!Number.isFinite(amountKes) || amountKes < 10 || amountKes > 100000) {
+      res.status(400).json({ error: 'Tip amount must be between KES 10 and KES 100,000.' });
+      return;
+    }
+
+    const result = await sendTipFromWallet({
+      senderId: req.auth!.user.id,
+      recipientId,
+      roomId: rawRoomId || undefined,
+      amountKobo: amountKes * 100,
+      note,
+      paystackConfigured: isPaystackConfigured(),
+    });
+
+    if ('error' in result) {
+      res.status(result.code === 'INSUFFICIENT_BALANCE' ? 400 : 404).json({ error: result.error });
+      return;
+    }
+
+    await notifyAndBroadcastTipSettled({
+      senderId: result.senderSummary.id,
+      senderName: result.senderSummary.name,
+      senderUsername: result.senderSummary.username,
+      recipientId: result.recipientSummary.id,
+      recipientName: result.recipientSummary.name,
+      recipientUsername: result.recipientSummary.username,
+      roomId: rawRoomId || undefined,
+      amountKes,
+      note,
+      reference: result.reference,
+      source: 'WALLET',
+      senderWallet: result.senderWallet,
+      recipientWallet: result.recipientWallet,
+    });
+
+    res.json({
+      ok: true,
+      reference: result.reference,
+      amountKes,
+      recipientName: result.recipientSummary.name,
+      wallet: result.senderWallet,
     });
   } catch (err) {
     next(err);
   }
 });
+
+app.post('/api/payments/paystack/verify', requireAuth, tipRateLimit, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const reference =
+      typeof req.body?.reference === 'string' ? req.body.reference.trim().slice(0, 120) : '';
+    if (!reference) {
+      res.status(400).json({ error: 'Payment reference is required.' });
+      return;
+    }
+
+    const existingTx = await getPaystackPaymentByReference(reference);
+    if (!existingTx) {
+      res.status(404).json({ error: 'Payment reference not found.' });
+      return;
+    }
+
+    const callerId = req.auth!.user.id;
+    if (existingTx.senderId !== callerId && existingTx.recipientId !== callerId) {
+      res.status(403).json({ error: 'You do not have access to this payment.' });
+      return;
+    }
+
+    const configured = isPaystackConfigured();
+    if (existingTx.creditedAt) {
+      const [wallet, recipientSummary] = await Promise.all([
+        getUserWallet(callerId, configured),
+        getUserSummaryById(existingTx.recipientId),
+      ]);
+      res.json({
+        status: 'SUCCESS',
+        alreadyCredited: true,
+        kind: existingTx.kind,
+        reference: existingTx.reference,
+        amountKes: existingTx.amountKobo / 100,
+        recipientName: recipientSummary?.name || '',
+        wallet,
+      });
+      return;
+    }
+
+    if (!configured) {
+      res.status(400).json({ error: 'PAYSTACK_SECRET_KEY is not configured on the server.' });
+      return;
+    }
+
+    const verified = await verifyPaystackTransaction(reference);
+    if (verified.status === 'failed' || verified.status === 'abandoned' || verified.status === 'reversed') {
+      await markPaystackPaymentFailed(reference);
+      res.json({
+        status: 'FAILED',
+        reference,
+        message: verified.gatewayResponse || 'Paystack payment was not completed.',
+      });
+      return;
+    }
+
+    if (verified.status !== 'success') {
+      res.json({
+        status: 'PENDING',
+        reference,
+        message: 'Payment is still pending. Complete checkout on Paystack and tap Verify again.',
+      });
+      return;
+    }
+
+    const settled = await completePaystackPayment({
+      reference,
+      verifiedAmountKobo: verified.amountKobo,
+      verifiedCurrency: verified.currency,
+      channel: verified.channel,
+      paystackConfigured: configured,
+    });
+    if ('error' in settled) {
+      res.status(400).json({ error: settled.error });
+      return;
+    }
+
+    if (!settled.alreadyCredited) {
+      if (settled.transaction.kind === 'TIP') {
+        await notifyAndBroadcastTipSettled({
+          senderId: settled.transaction.senderId,
+          senderName: settled.senderSummary?.name || 'Someone',
+          senderUsername: settled.senderSummary?.username,
+          recipientId: settled.transaction.recipientId,
+          recipientName: settled.recipientSummary?.name || 'Recipient',
+          recipientUsername: settled.recipientSummary?.username,
+          roomId: settled.transaction.roomId,
+          amountKes: settled.transaction.amountKobo / 100,
+          note: settled.transaction.note,
+          reference: settled.transaction.reference,
+          source: 'PAYSTACK',
+          senderWallet: settled.senderWallet,
+          recipientWallet: settled.recipientWallet,
+        });
+      } else {
+        sendToUser(settled.transaction.recipientId, {
+          type: 'WALLET_UPDATED',
+          wallet: settled.recipientWallet,
+          event: {
+            kind: 'TOPUP',
+            amountKes: settled.transaction.amountKobo / 100,
+            reference: settled.transaction.reference,
+          },
+        });
+      }
+    }
+
+    const callerWallet =
+      callerId === settled.transaction.recipientId
+        ? settled.recipientWallet
+        : settled.senderWallet || (await getUserWallet(callerId, configured));
+
+    res.json({
+      status: 'SUCCESS',
+      alreadyCredited: settled.alreadyCredited,
+      kind: settled.transaction.kind,
+      reference: settled.transaction.reference,
+      amountKes: settled.transaction.amountKobo / 100,
+      recipientName: settled.recipientSummary?.name || '',
+      wallet: callerWallet,
+    });
+  } catch (err: any) {
+    if (err?.message?.includes('Paystack')) {
+      res.status(502).json({ error: err.message });
+      return;
+    }
+    next(err);
+  }
+});
+
+app.post(
+  '/api/payments/paystack/webhook',
+  express.raw({ type: 'application/json', limit: '2mb' }),
+  async (req, res) => {
+    const signature =
+      typeof req.headers['x-paystack-signature'] === 'string'
+        ? req.headers['x-paystack-signature']
+        : undefined;
+    const rawBuffer = Buffer.isBuffer(req.body) ? req.body : Buffer.from('');
+
+    if (!verifyPaystackWebhookSignature(rawBuffer, signature)) {
+      res.status(401).json({ error: 'Invalid Paystack webhook signature' });
+      return;
+    }
+
+    let event: any;
+    try {
+      event = JSON.parse(rawBuffer.toString('utf8'));
+    } catch {
+      res.status(400).json({ error: 'Malformed webhook JSON' });
+      return;
+    }
+
+    const eventType = typeof event?.event === 'string' ? event.event : '';
+    const data = event?.data || {};
+    const configured = isPaystackConfigured();
+
+    try {
+      if (eventType === 'charge.success' && typeof data.reference === 'string') {
+        const reference = data.reference.trim();
+        const settled = await completePaystackPayment({
+          reference,
+          verifiedAmountKobo: Number(data.amount || 0),
+          verifiedCurrency: String(data.currency || 'KES'),
+          channel: typeof data.channel === 'string' ? data.channel : '',
+          paystackConfigured: configured,
+        });
+        if (settled.ok && !settled.alreadyCredited) {
+          if (settled.transaction.kind === 'TIP') {
+            await notifyAndBroadcastTipSettled({
+              senderId: settled.transaction.senderId,
+              senderName: settled.senderSummary?.name || 'Someone',
+              senderUsername: settled.senderSummary?.username,
+              recipientId: settled.transaction.recipientId,
+              recipientName: settled.recipientSummary?.name || 'Recipient',
+              recipientUsername: settled.recipientSummary?.username,
+              roomId: settled.transaction.roomId,
+              amountKes: settled.transaction.amountKobo / 100,
+              note: settled.transaction.note,
+              reference: settled.transaction.reference,
+              source: 'PAYSTACK',
+              senderWallet: settled.senderWallet,
+              recipientWallet: settled.recipientWallet,
+            });
+          } else {
+            sendToUser(settled.transaction.recipientId, {
+              type: 'WALLET_UPDATED',
+              wallet: settled.recipientWallet,
+              event: {
+                kind: 'TOPUP',
+                amountKes: settled.transaction.amountKobo / 100,
+                reference: settled.transaction.reference,
+              },
+            });
+          }
+        }
+      } else if (eventType === 'transfer.success' && typeof data.reference === 'string') {
+        const finalized = await finalizeWalletWithdrawal({
+          reference: data.reference.trim(),
+          success: true,
+          paystackConfigured: configured,
+        });
+        if (finalized.changed && finalized.userId && finalized.wallet) {
+          sendToUser(finalized.userId, {
+            type: 'WALLET_UPDATED',
+            wallet: finalized.wallet,
+            event: { kind: 'WITHDRAWAL_SUCCESS', reference: data.reference.trim() },
+          });
+        }
+      } else if (
+        (eventType === 'transfer.failed' || eventType === 'transfer.reversed') &&
+        typeof data.reference === 'string'
+      ) {
+        const finalized = await finalizeWalletWithdrawal({
+          reference: data.reference.trim(),
+          success: false,
+          reason: typeof data.reason === 'string' ? data.reason : 'Paystack transfer reversed',
+          paystackConfigured: configured,
+        });
+        if (finalized.changed && finalized.userId && finalized.wallet) {
+          sendToUser(finalized.userId, {
+            type: 'WALLET_UPDATED',
+            wallet: finalized.wallet,
+            event: { kind: 'WITHDRAWAL_FAILED', reference: data.reference.trim() },
+          });
+        }
+      }
+    } catch (err) {
+      console.error('Paystack webhook processing error:', err);
+    }
+
+    res.status(200).json({ received: true });
+  }
+);
 
 // Rooms
 app.get('/api/rooms', requireAuth, async (req: AuthenticatedRequest, res, next) => {

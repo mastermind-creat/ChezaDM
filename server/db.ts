@@ -41,6 +41,10 @@ import type {
   TimerData,
   TriviaData,
   User,
+  WalletLedgerType,
+  WalletPayoutMethod,
+  WalletSummary,
+  WalletTransactionItem,
 } from '../types.ts';
 
 export interface UserRecord {
@@ -552,6 +556,84 @@ export async function initDb(): Promise<void> {
           FOREIGN KEY (reported_id) REFERENCES users(id) ON DELETE CASCADE
         );
 
+        CREATE TABLE IF NOT EXISTS user_wallets (
+          user_id TEXT PRIMARY KEY,
+          currency TEXT NOT NULL DEFAULT 'KES',
+          balance_kobo BIGINT NOT NULL DEFAULT 0,
+          pending_kobo BIGINT NOT NULL DEFAULT 0,
+          total_received_kobo BIGINT NOT NULL DEFAULT 0,
+          total_sent_kobo BIGINT NOT NULL DEFAULT 0,
+          total_withdrawn_kobo BIGINT NOT NULL DEFAULT 0,
+          payout_method TEXT NOT NULL DEFAULT '',
+          payout_account_name TEXT NOT NULL DEFAULT '',
+          payout_account_number TEXT NOT NULL DEFAULT '',
+          payout_bank_code TEXT NOT NULL DEFAULT '',
+          paystack_recipient_code TEXT NOT NULL DEFAULT '',
+          created_at BIGINT NOT NULL,
+          updated_at BIGINT NOT NULL,
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS tip_transactions (
+          id TEXT PRIMARY KEY,
+          reference TEXT NOT NULL UNIQUE,
+          kind TEXT NOT NULL DEFAULT 'TIP',
+          provider TEXT NOT NULL DEFAULT 'PAYSTACK',
+          sender_id TEXT NOT NULL,
+          recipient_id TEXT NOT NULL,
+          room_id TEXT,
+          amount_kobo BIGINT NOT NULL,
+          currency TEXT NOT NULL DEFAULT 'KES',
+          note TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'PENDING',
+          channel TEXT NOT NULL DEFAULT '',
+          paystack_access_code TEXT NOT NULL DEFAULT '',
+          paystack_authorization_url TEXT NOT NULL DEFAULT '',
+          credited_at BIGINT,
+          created_at BIGINT NOT NULL,
+          updated_at BIGINT NOT NULL,
+          FOREIGN KEY (sender_id) REFERENCES users(id) ON DELETE CASCADE,
+          FOREIGN KEY (recipient_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS wallet_ledger (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          tx_type TEXT NOT NULL,
+          direction TEXT NOT NULL,
+          source TEXT NOT NULL DEFAULT 'WALLET',
+          amount_kobo BIGINT NOT NULL,
+          balance_after_kobo BIGINT NOT NULL,
+          currency TEXT NOT NULL DEFAULT 'KES',
+          counterparty_id TEXT,
+          counterparty_name TEXT NOT NULL DEFAULT '',
+          counterparty_username TEXT NOT NULL DEFAULT '',
+          reference TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'COMPLETED',
+          created_at BIGINT NOT NULL,
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS wallet_payouts (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          reference TEXT NOT NULL UNIQUE,
+          amount_kobo BIGINT NOT NULL,
+          currency TEXT NOT NULL DEFAULT 'KES',
+          payout_method TEXT NOT NULL,
+          account_name TEXT NOT NULL,
+          account_number TEXT NOT NULL,
+          bank_code TEXT NOT NULL DEFAULT '',
+          paystack_recipient_code TEXT NOT NULL DEFAULT '',
+          paystack_transfer_code TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'PENDING',
+          failure_reason TEXT NOT NULL DEFAULT '',
+          created_at BIGINT NOT NULL,
+          updated_at BIGINT NOT NULL,
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
         ALTER TABLE users ADD COLUMN IF NOT EXISTS vibe TEXT NOT NULL DEFAULT '';
         ALTER TABLE users ADD COLUMN IF NOT EXISTS username TEXT;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS username_lower TEXT;
@@ -628,6 +710,10 @@ export async function initDb(): Promise<void> {
         CREATE INDEX IF NOT EXISTS idx_chat_theme_images_user ON chat_theme_images(user_id, created_at);
         CREATE INDEX IF NOT EXISTS idx_blocked_users_blocked ON blocked_users(blocked_id);
         CREATE INDEX IF NOT EXISTS idx_user_reports_reported ON user_reports(reported_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_tip_transactions_sender ON tip_transactions(sender_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_tip_transactions_recipient ON tip_transactions(recipient_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_wallet_ledger_user_time ON wallet_ledger(user_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_wallet_payouts_user_time ON wallet_payouts(user_id, created_at);
       `);
           console.info(
             `PostgreSQL startup schema initialized in ${Date.now() - schemaStartedAt}ms (attempt ${attempt + 1}).`
@@ -1045,6 +1131,84 @@ export async function initDb(): Promise<void> {
         FOREIGN KEY (reported_id) REFERENCES users(id) ON DELETE CASCADE
       );
 
+      CREATE TABLE IF NOT EXISTS user_wallets (
+        user_id TEXT PRIMARY KEY,
+        currency TEXT NOT NULL DEFAULT 'KES',
+        balance_kobo BIGINT NOT NULL DEFAULT 0,
+        pending_kobo BIGINT NOT NULL DEFAULT 0,
+        total_received_kobo BIGINT NOT NULL DEFAULT 0,
+        total_sent_kobo BIGINT NOT NULL DEFAULT 0,
+        total_withdrawn_kobo BIGINT NOT NULL DEFAULT 0,
+        payout_method TEXT NOT NULL DEFAULT '',
+        payout_account_name TEXT NOT NULL DEFAULT '',
+        payout_account_number TEXT NOT NULL DEFAULT '',
+        payout_bank_code TEXT NOT NULL DEFAULT '',
+        paystack_recipient_code TEXT NOT NULL DEFAULT '',
+        created_at BIGINT NOT NULL,
+        updated_at BIGINT NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS tip_transactions (
+        id TEXT PRIMARY KEY,
+        reference TEXT NOT NULL UNIQUE,
+        kind TEXT NOT NULL DEFAULT 'TIP',
+        provider TEXT NOT NULL DEFAULT 'PAYSTACK',
+        sender_id TEXT NOT NULL,
+        recipient_id TEXT NOT NULL,
+        room_id TEXT,
+        amount_kobo BIGINT NOT NULL,
+        currency TEXT NOT NULL DEFAULT 'KES',
+        note TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'PENDING',
+        channel TEXT NOT NULL DEFAULT '',
+        paystack_access_code TEXT NOT NULL DEFAULT '',
+        paystack_authorization_url TEXT NOT NULL DEFAULT '',
+        credited_at BIGINT,
+        created_at BIGINT NOT NULL,
+        updated_at BIGINT NOT NULL,
+        FOREIGN KEY (sender_id) REFERENCES users(id) ON DELETE CASCADE,
+        FOREIGN KEY (recipient_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS wallet_ledger (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        tx_type TEXT NOT NULL,
+        direction TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'WALLET',
+        amount_kobo BIGINT NOT NULL,
+        balance_after_kobo BIGINT NOT NULL,
+        currency TEXT NOT NULL DEFAULT 'KES',
+        counterparty_id TEXT,
+        counterparty_name TEXT NOT NULL DEFAULT '',
+        counterparty_username TEXT NOT NULL DEFAULT '',
+        reference TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'COMPLETED',
+        created_at BIGINT NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS wallet_payouts (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        reference TEXT NOT NULL UNIQUE,
+        amount_kobo BIGINT NOT NULL,
+        currency TEXT NOT NULL DEFAULT 'KES',
+        payout_method TEXT NOT NULL,
+        account_name TEXT NOT NULL,
+        account_number TEXT NOT NULL,
+        bank_code TEXT NOT NULL DEFAULT '',
+        paystack_recipient_code TEXT NOT NULL DEFAULT '',
+        paystack_transfer_code TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'PENDING',
+        failure_reason TEXT NOT NULL DEFAULT '',
+        created_at BIGINT NOT NULL,
+        updated_at BIGINT NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+
       CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id);
       CREATE INDEX IF NOT EXISTS idx_password_reset_otps_email ON password_reset_otps(email_lower, created_at);
       CREATE INDEX IF NOT EXISTS idx_password_reset_otps_user ON password_reset_otps(user_id, created_at);
@@ -1073,6 +1237,10 @@ export async function initDb(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_chat_theme_images_user ON chat_theme_images(user_id, created_at);
       CREATE INDEX IF NOT EXISTS idx_blocked_users_blocked ON blocked_users(blocked_id);
       CREATE INDEX IF NOT EXISTS idx_user_reports_reported ON user_reports(reported_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_tip_transactions_sender ON tip_transactions(sender_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_tip_transactions_recipient ON tip_transactions(recipient_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_wallet_ledger_user_time ON wallet_ledger(user_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_wallet_payouts_user_time ON wallet_payouts(user_id, created_at);
     `);
 
     const userCols = sqliteDb.prepare("PRAGMA table_info('users')").all() as Array<{ name: string }>;
@@ -7258,6 +7426,866 @@ export async function purgeExpiredPasswordResetOtps(): Promise<number> {
   );
   return res.changes || 0;
 }
+
+// ==========================================
+// User Wallets & Paystack Tipping Ledger
+// ==========================================
+
+export interface StoredPaystackTransaction {
+  id: string;
+  reference: string;
+  kind: 'TIP' | 'TOPUP';
+  provider: 'PAYSTACK' | 'WALLET';
+  senderId: string;
+  recipientId: string;
+  roomId?: string;
+  amountKobo: number;
+  currency: string;
+  note: string;
+  status: 'PENDING' | 'SUCCESS' | 'FAILED';
+  channel: string;
+  creditedAt?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+function mapWalletRow(row: any, paystackConfigured: boolean): WalletSummary {
+  const balanceKobo = Number(row?.balance_kobo || 0);
+  const pendingKobo = Number(row?.pending_kobo || 0);
+  const totalReceivedKobo = Number(row?.total_received_kobo || 0);
+  const totalSentKobo = Number(row?.total_sent_kobo || 0);
+  const totalWithdrawnKobo = Number(row?.total_withdrawn_kobo || 0);
+  const method =
+    row?.payout_method === 'MPESA' || row?.payout_method === 'BANK'
+      ? (row.payout_method as WalletPayoutMethod)
+      : '';
+
+  return {
+    userId: String(row.user_id),
+    currency: String(row.currency || 'KES'),
+    balanceKobo,
+    balanceKes: Math.round(balanceKobo) / 100,
+    pendingKobo,
+    pendingKes: Math.round(pendingKobo) / 100,
+    totalReceivedKobo,
+    totalReceivedKes: Math.round(totalReceivedKobo) / 100,
+    totalSentKobo,
+    totalSentKes: Math.round(totalSentKobo) / 100,
+    totalWithdrawnKobo,
+    totalWithdrawnKes: Math.round(totalWithdrawnKobo) / 100,
+    payoutSettings: {
+      method,
+      accountName: String(row?.payout_account_name || ''),
+      accountNumber: String(row?.payout_account_number || ''),
+      bankCode: String(row?.payout_bank_code || ''),
+    },
+    paystackConfigured,
+    updatedAt: Number(row?.updated_at || Date.now()),
+  };
+}
+
+function mapWalletLedgerRow(row: any): WalletTransactionItem {
+  const amountKobo = Number(row.amount_kobo || 0);
+  const balanceAfterKobo = Number(row.balance_after_kobo || 0);
+  return {
+    id: String(row.id),
+    txType: String(row.tx_type) as WalletLedgerType,
+    direction: row.direction === 'CREDIT' ? 'CREDIT' : 'DEBIT',
+    source: row.source === 'PAYSTACK' ? 'PAYSTACK' : 'WALLET',
+    amountKobo,
+    amountKes: Math.round(amountKobo) / 100,
+    balanceAfterKobo,
+    balanceAfterKes: Math.round(balanceAfterKobo) / 100,
+    currency: String(row.currency || 'KES'),
+    counterpartyId: row.counterparty_id ? String(row.counterparty_id) : undefined,
+    counterpartyName: row.counterparty_name ? String(row.counterparty_name) : undefined,
+    counterpartyUsername: row.counterparty_username ? String(row.counterparty_username) : undefined,
+    reference: String(row.reference),
+    description: String(row.description || ''),
+    status:
+      row.status === 'PENDING'
+        ? 'PENDING'
+        : row.status === 'FAILED'
+          ? 'FAILED'
+          : 'COMPLETED',
+    createdAt: Number(row.created_at || 0),
+  };
+}
+
+function mapTipTransactionRow(row: any): StoredPaystackTransaction {
+  return {
+    id: String(row.id),
+    reference: String(row.reference),
+    kind: row.kind === 'TOPUP' ? 'TOPUP' : 'TIP',
+    provider: row.provider === 'WALLET' ? 'WALLET' : 'PAYSTACK',
+    senderId: String(row.sender_id),
+    recipientId: String(row.recipient_id),
+    roomId: row.room_id ? String(row.room_id) : undefined,
+    amountKobo: Number(row.amount_kobo || 0),
+    currency: String(row.currency || 'KES'),
+    note: String(row.note || ''),
+    status:
+      row.status === 'SUCCESS'
+        ? 'SUCCESS'
+        : row.status === 'FAILED'
+          ? 'FAILED'
+          : 'PENDING',
+    channel: String(row.channel || ''),
+    creditedAt: row.credited_at ? Number(row.credited_at) : undefined,
+    createdAt: Number(row.created_at || 0),
+    updatedAt: Number(row.updated_at || 0),
+  };
+}
+
+async function ensureWalletInExec(exec: SqlExecutor, userId: string, now = Date.now()): Promise<any> {
+  await exec.run(
+    `INSERT INTO user_wallets (
+       user_id, currency, balance_kobo, pending_kobo,
+       total_received_kobo, total_sent_kobo, total_withdrawn_kobo,
+       created_at, updated_at
+     ) VALUES (?, 'KES', 0, 0, 0, 0, 0, ?, ?)
+     ON CONFLICT (user_id) DO NOTHING`,
+    [userId, now, now]
+  );
+  return exec.get('SELECT * FROM user_wallets WHERE user_id = ?', [userId]);
+}
+
+export async function getUserWallet(
+  userId: string,
+  paystackConfigured: boolean
+): Promise<WalletSummary> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const row = await ensureWalletInExec(exec, userId);
+  return mapWalletRow(row, paystackConfigured);
+}
+
+export async function listWalletTransactions(
+  userId: string,
+  limit = 40
+): Promise<WalletTransactionItem[]> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const safeLimit = Math.max(1, Math.min(100, Math.round(limit)));
+  const rows = await exec.all(
+    `SELECT * FROM wallet_ledger
+     WHERE user_id = ?
+     ORDER BY created_at DESC
+     LIMIT ?`,
+    [userId, safeLimit]
+  );
+  return rows.map(mapWalletLedgerRow);
+}
+
+export async function updateWalletPayoutSettings(
+  userId: string,
+  input: {
+    method: WalletPayoutMethod;
+    accountName: string;
+    accountNumber: string;
+    bankCode: string;
+    paystackRecipientCode?: string;
+  },
+  paystackConfigured: boolean
+): Promise<WalletSummary> {
+  return withTransaction(async (exec) => {
+    const now = Date.now();
+    await ensureWalletInExec(exec, userId, now);
+    await exec.run(
+      `UPDATE user_wallets
+       SET payout_method = ?,
+           payout_account_name = ?,
+           payout_account_number = ?,
+           payout_bank_code = ?,
+           paystack_recipient_code = ?,
+           updated_at = ?
+       WHERE user_id = ?`,
+      [
+        input.method,
+        input.accountName,
+        input.accountNumber,
+        input.bankCode,
+        input.paystackRecipientCode ?? '',
+        now,
+        userId,
+      ]
+    );
+    const updated = await exec.get('SELECT * FROM user_wallets WHERE user_id = ?', [userId]);
+    return mapWalletRow(updated, paystackConfigured);
+  });
+}
+
+export async function getWalletPayoutRow(userId: string): Promise<{
+  wallet: any;
+  recipientCode: string;
+}> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const row = await ensureWalletInExec(exec, userId);
+  return {
+    wallet: row,
+    recipientCode: String(row?.paystack_recipient_code || ''),
+  };
+}
+
+export async function createPendingPaystackPayment(input: {
+  reference: string;
+  kind: 'TIP' | 'TOPUP';
+  senderId: string;
+  recipientId: string;
+  roomId?: string;
+  amountKobo: number;
+  currency?: string;
+  note?: string;
+  accessCode?: string;
+  authorizationUrl?: string;
+}): Promise<StoredPaystackTransaction> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const now = Date.now();
+  const id = crypto.randomUUID();
+  const currency = (input.currency || 'KES').toUpperCase();
+
+  await ensureWalletInExec(exec, input.recipientId, now);
+  if (input.senderId !== input.recipientId) {
+    await ensureWalletInExec(exec, input.senderId, now);
+  }
+
+  await exec.run(
+    `INSERT INTO tip_transactions (
+       id, reference, kind, provider, sender_id, recipient_id, room_id,
+       amount_kobo, currency, note, status, channel,
+       paystack_access_code, paystack_authorization_url,
+       credited_at, created_at, updated_at
+     ) VALUES (?, ?, ?, 'PAYSTACK', ?, ?, ?, ?, ?, ?, 'PENDING', '', ?, ?, NULL, ?, ?)`,
+    [
+      id,
+      input.reference,
+      input.kind,
+      input.senderId,
+      input.recipientId,
+      input.roomId || null,
+      Math.round(input.amountKobo),
+      currency,
+      input.note || '',
+      input.accessCode || '',
+      input.authorizationUrl || '',
+      now,
+      now,
+    ]
+  );
+
+  const row = await exec.get('SELECT * FROM tip_transactions WHERE id = ?', [id]);
+  return mapTipTransactionRow(row);
+}
+
+export async function getPaystackPaymentByReference(
+  reference: string
+): Promise<StoredPaystackTransaction | null> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const row = await exec.get('SELECT * FROM tip_transactions WHERE reference = ?', [reference]);
+  return row ? mapTipTransactionRow(row) : null;
+}
+
+export async function markPaystackPaymentFailed(reference: string): Promise<void> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  await exec.run(
+    `UPDATE tip_transactions
+     SET status = 'FAILED', updated_at = ?
+     WHERE reference = ? AND credited_at IS NULL AND status = 'PENDING'`,
+    [Date.now(), reference]
+  );
+}
+
+export async function completePaystackPayment(input: {
+  reference: string;
+  verifiedAmountKobo: number;
+  verifiedCurrency: string;
+  channel?: string;
+  paystackConfigured: boolean;
+}): Promise<
+  | {
+      ok: true;
+      alreadyCredited: boolean;
+      transaction: StoredPaystackTransaction;
+      recipientWallet: WalletSummary;
+      senderWallet?: WalletSummary;
+      senderSummary?: { id: string; name: string; username?: string };
+      recipientSummary?: { id: string; name: string; username?: string };
+    }
+  | { ok: false; code: 'NOT_FOUND' | 'AMOUNT_MISMATCH' | 'CURRENCY_MISMATCH'; error: string }
+> {
+  return withTransaction(async (exec) => {
+    const existingRow = await exec.get('SELECT * FROM tip_transactions WHERE reference = ?', [
+      input.reference,
+    ]);
+    if (!existingRow) {
+      return { ok: false, code: 'NOT_FOUND', error: 'Payment reference not found.' };
+    }
+    const tx = mapTipTransactionRow(existingRow);
+
+    if (tx.creditedAt) {
+      const recipientWalletRow = await ensureWalletInExec(exec, tx.recipientId);
+      const senderWalletRow =
+        tx.senderId !== tx.recipientId ? await ensureWalletInExec(exec, tx.senderId) : undefined;
+      return {
+        ok: true,
+        alreadyCredited: true,
+        transaction: tx,
+        recipientWallet: mapWalletRow(recipientWalletRow, input.paystackConfigured),
+        senderWallet: senderWalletRow
+          ? mapWalletRow(senderWalletRow, input.paystackConfigured)
+          : undefined,
+      };
+    }
+
+    if (input.verifiedCurrency.toUpperCase() !== tx.currency.toUpperCase()) {
+      return {
+        ok: false,
+        code: 'CURRENCY_MISMATCH',
+        error: `Currency mismatch (expected ${tx.currency}, got ${input.verifiedCurrency}).`,
+      };
+    }
+    if (Math.round(input.verifiedAmountKobo) < tx.amountKobo) {
+      return {
+        ok: false,
+        code: 'AMOUNT_MISMATCH',
+        error: 'Verified Paystack amount is less than the initialized amount.',
+      };
+    }
+
+    const now = Date.now();
+    // Atomic idempotency guard: only credit if credited_at is still NULL
+    const claim = await exec.run(
+      `UPDATE tip_transactions
+       SET status = 'SUCCESS',
+           channel = ?,
+           credited_at = ?,
+           updated_at = ?
+       WHERE id = ? AND credited_at IS NULL`,
+      [input.channel || '', now, now, tx.id]
+    );
+    if (claim.changes === 0) {
+      const refreshedRow = await exec.get('SELECT * FROM tip_transactions WHERE id = ?', [tx.id]);
+      const recipientWalletRow = await ensureWalletInExec(exec, tx.recipientId, now);
+      return {
+        ok: true,
+        alreadyCredited: true,
+        transaction: mapTipTransactionRow(refreshedRow),
+        recipientWallet: mapWalletRow(recipientWalletRow, input.paystackConfigured),
+      };
+    }
+
+    await ensureWalletInExec(exec, tx.recipientId, now);
+    if (tx.kind === 'TOPUP') {
+      await exec.run(
+        `UPDATE user_wallets
+         SET balance_kobo = balance_kobo + ?,
+             updated_at = ?
+         WHERE user_id = ?`,
+        [tx.amountKobo, now, tx.recipientId]
+      );
+      const updatedWalletRow = await exec.get('SELECT * FROM user_wallets WHERE user_id = ?', [
+        tx.recipientId,
+      ]);
+      const newBalanceKobo = Number(updatedWalletRow.balance_kobo || 0);
+      await exec.run(
+        `INSERT INTO wallet_ledger (
+           id, user_id, tx_type, direction, source, amount_kobo, balance_after_kobo,
+           currency, counterparty_id, counterparty_name, counterparty_username,
+           reference, description, status, created_at
+         ) VALUES (?, ?, 'TOPUP', 'CREDIT', 'PAYSTACK', ?, ?, ?, NULL, 'Paystack Checkout', '', ?, ?, 'COMPLETED', ?)`,
+        [
+          crypto.randomUUID(),
+          tx.recipientId,
+          tx.amountKobo,
+          newBalanceKobo,
+          tx.currency,
+          tx.reference,
+          input.channel ? `Wallet top-up via Paystack (${input.channel})` : 'Wallet top-up via Paystack',
+          now,
+        ]
+      );
+      const updatedTxRow = await exec.get('SELECT * FROM tip_transactions WHERE id = ?', [tx.id]);
+      return {
+        ok: true,
+        alreadyCredited: false,
+        transaction: mapTipTransactionRow(updatedTxRow),
+        recipientWallet: mapWalletRow(updatedWalletRow, input.paystackConfigured),
+      };
+    }
+
+    // TIP flow: credit recipient wallet and log both sides
+    await ensureWalletInExec(exec, tx.senderId, now);
+    const senderUser = await exec.get('SELECT id, name, username FROM users WHERE id = ?', [tx.senderId]);
+    const recipientUser = await exec.get('SELECT id, name, username FROM users WHERE id = ?', [
+      tx.recipientId,
+    ]);
+
+    await exec.run(
+      `UPDATE user_wallets
+       SET balance_kobo = balance_kobo + ?,
+           total_received_kobo = total_received_kobo + ?,
+           updated_at = ?
+       WHERE user_id = ?`,
+      [tx.amountKobo, tx.amountKobo, now, tx.recipientId]
+    );
+    await exec.run(
+      `UPDATE user_wallets
+       SET total_sent_kobo = total_sent_kobo + ?,
+           updated_at = ?
+       WHERE user_id = ?`,
+      [tx.amountKobo, now, tx.senderId]
+    );
+
+    const recipientWalletRow = await exec.get('SELECT * FROM user_wallets WHERE user_id = ?', [
+      tx.recipientId,
+    ]);
+    const senderWalletRow = await exec.get('SELECT * FROM user_wallets WHERE user_id = ?', [
+      tx.senderId,
+    ]);
+
+    const recipientNewBalance = Number(recipientWalletRow.balance_kobo || 0);
+    const senderCurrentBalance = Number(senderWalletRow.balance_kobo || 0);
+
+    await exec.run(
+      `INSERT INTO wallet_ledger (
+         id, user_id, tx_type, direction, source, amount_kobo, balance_after_kobo,
+         currency, counterparty_id, counterparty_name, counterparty_username,
+         reference, description, status, created_at
+       ) VALUES (?, ?, 'TIP_RECEIVED', 'CREDIT', 'PAYSTACK', ?, ?, ?, ?, ?, ?, ?, ?, 'COMPLETED', ?)`,
+      [
+        crypto.randomUUID(),
+        tx.recipientId,
+        tx.amountKobo,
+        recipientNewBalance,
+        tx.currency,
+        tx.senderId,
+        String(senderUser?.name || 'ChezaDM User'),
+        String(senderUser?.username || ''),
+        tx.reference,
+        tx.note ? `Paystack tip: ${tx.note}` : 'Paystack tip received',
+        now,
+      ]
+    );
+
+    await exec.run(
+      `INSERT INTO wallet_ledger (
+         id, user_id, tx_type, direction, source, amount_kobo, balance_after_kobo,
+         currency, counterparty_id, counterparty_name, counterparty_username,
+         reference, description, status, created_at
+       ) VALUES (?, ?, 'TIP_SENT', 'DEBIT', 'PAYSTACK', ?, ?, ?, ?, ?, ?, ?, ?, 'COMPLETED', ?)`,
+      [
+        crypto.randomUUID(),
+        tx.senderId,
+        tx.amountKobo,
+        senderCurrentBalance,
+        tx.currency,
+        tx.recipientId,
+        String(recipientUser?.name || 'ChezaDM User'),
+        String(recipientUser?.username || ''),
+        tx.reference,
+        tx.note ? `Paystack tip: ${tx.note}` : 'Paystack tip sent',
+        now,
+      ]
+    );
+
+    const updatedTxRow = await exec.get('SELECT * FROM tip_transactions WHERE id = ?', [tx.id]);
+    return {
+      ok: true,
+      alreadyCredited: false,
+      transaction: mapTipTransactionRow(updatedTxRow),
+      recipientWallet: mapWalletRow(recipientWalletRow, input.paystackConfigured),
+      senderWallet: mapWalletRow(senderWalletRow, input.paystackConfigured),
+      senderSummary: senderUser
+        ? {
+            id: String(senderUser.id),
+            name: String(senderUser.name),
+            username: senderUser.username ? String(senderUser.username) : undefined,
+          }
+        : undefined,
+      recipientSummary: recipientUser
+        ? {
+            id: String(recipientUser.id),
+            name: String(recipientUser.name),
+            username: recipientUser.username ? String(recipientUser.username) : undefined,
+          }
+        : undefined,
+    };
+  });
+}
+
+export async function sendTipFromWallet(input: {
+  senderId: string;
+  recipientId: string;
+  roomId?: string;
+  amountKobo: number;
+  note?: string;
+  paystackConfigured: boolean;
+}): Promise<
+  | {
+      ok: true;
+      reference: string;
+      senderWallet: WalletSummary;
+      recipientWallet: WalletSummary;
+      senderSummary: { id: string; name: string; username?: string };
+      recipientSummary: { id: string; name: string; username?: string };
+    }
+  | { ok: false; code: 'INSUFFICIENT_BALANCE' | 'INVALID_USERS'; error: string }
+> {
+  return withTransaction(async (exec) => {
+    const now = Date.now();
+    const amountKobo = Math.round(input.amountKobo);
+    const senderUser = await exec.get('SELECT id, name, username FROM users WHERE id = ?', [
+      input.senderId,
+    ]);
+    const recipientUser = await exec.get(
+      'SELECT id, name, username FROM users WHERE id = ? AND is_anonymous = 0',
+      [input.recipientId]
+    );
+    if (!senderUser || !recipientUser || input.senderId === input.recipientId) {
+      return { ok: false, code: 'INVALID_USERS', error: 'Recipient not found or cannot receive tips.' };
+    }
+
+    await ensureWalletInExec(exec, input.senderId, now);
+    await ensureWalletInExec(exec, input.recipientId, now);
+
+    // Atomic conditional balance debit prevents race-condition overdraft
+    const debit = await exec.run(
+      `UPDATE user_wallets
+       SET balance_kobo = balance_kobo - ?,
+           total_sent_kobo = total_sent_kobo + ?,
+           updated_at = ?
+       WHERE user_id = ? AND balance_kobo >= ?`,
+      [amountKobo, amountKobo, now, input.senderId, amountKobo]
+    );
+    if (debit.changes === 0) {
+      return {
+        ok: false,
+        code: 'INSUFFICIENT_BALANCE',
+        error: 'Insufficient wallet balance for this tip.',
+      };
+    }
+
+    await exec.run(
+      `UPDATE user_wallets
+       SET balance_kobo = balance_kobo + ?,
+           total_received_kobo = total_received_kobo + ?,
+           updated_at = ?
+       WHERE user_id = ?`,
+      [amountKobo, amountKobo, now, input.recipientId]
+    );
+
+    const reference = `CHZ_WLT_${crypto.randomUUID().replace(/-/g, '').slice(0, 14).toUpperCase()}`;
+    await exec.run(
+      `INSERT INTO tip_transactions (
+         id, reference, kind, provider, sender_id, recipient_id, room_id,
+         amount_kobo, currency, note, status, channel,
+         paystack_access_code, paystack_authorization_url,
+         credited_at, created_at, updated_at
+       ) VALUES (?, ?, 'TIP', 'WALLET', ?, ?, ?, ?, 'KES', ?, 'SUCCESS', 'wallet', '', '', ?, ?, ?)`,
+      [
+        crypto.randomUUID(),
+        reference,
+        input.senderId,
+        input.recipientId,
+        input.roomId || null,
+        amountKobo,
+        input.note || '',
+        now,
+        now,
+        now,
+      ]
+    );
+
+    const senderWalletRow = await exec.get('SELECT * FROM user_wallets WHERE user_id = ?', [
+      input.senderId,
+    ]);
+    const recipientWalletRow = await exec.get('SELECT * FROM user_wallets WHERE user_id = ?', [
+      input.recipientId,
+    ]);
+
+    await exec.run(
+      `INSERT INTO wallet_ledger (
+         id, user_id, tx_type, direction, source, amount_kobo, balance_after_kobo,
+         currency, counterparty_id, counterparty_name, counterparty_username,
+         reference, description, status, created_at
+       ) VALUES (?, ?, 'TIP_SENT', 'DEBIT', 'WALLET', ?, ?, 'KES', ?, ?, ?, ?, ?, 'COMPLETED', ?)`,
+      [
+        crypto.randomUUID(),
+        input.senderId,
+        amountKobo,
+        Number(senderWalletRow.balance_kobo || 0),
+        input.recipientId,
+        String(recipientUser.name),
+        String(recipientUser.username || ''),
+        reference,
+        input.note ? `Wallet tip: ${input.note}` : 'Wallet tip sent',
+        now,
+      ]
+    );
+
+    await exec.run(
+      `INSERT INTO wallet_ledger (
+         id, user_id, tx_type, direction, source, amount_kobo, balance_after_kobo,
+         currency, counterparty_id, counterparty_name, counterparty_username,
+         reference, description, status, created_at
+       ) VALUES (?, ?, 'TIP_RECEIVED', 'CREDIT', 'WALLET', ?, ?, 'KES', ?, ?, ?, ?, ?, 'COMPLETED', ?)`,
+      [
+        crypto.randomUUID(),
+        input.recipientId,
+        amountKobo,
+        Number(recipientWalletRow.balance_kobo || 0),
+        input.senderId,
+        String(senderUser.name),
+        String(senderUser.username || ''),
+        reference,
+        input.note ? `Wallet tip: ${input.note}` : 'Wallet tip received',
+        now,
+      ]
+    );
+
+    return {
+      ok: true,
+      reference,
+      senderWallet: mapWalletRow(senderWalletRow, input.paystackConfigured),
+      recipientWallet: mapWalletRow(recipientWalletRow, input.paystackConfigured),
+      senderSummary: {
+        id: String(senderUser.id),
+        name: String(senderUser.name),
+        username: senderUser.username ? String(senderUser.username) : undefined,
+      },
+      recipientSummary: {
+        id: String(recipientUser.id),
+        name: String(recipientUser.name),
+        username: recipientUser.username ? String(recipientUser.username) : undefined,
+      },
+    };
+  });
+}
+
+export async function createWalletWithdrawalHold(input: {
+  userId: string;
+  reference: string;
+  amountKobo: number;
+  payoutMethod: WalletPayoutMethod;
+  accountName: string;
+  accountNumber: string;
+  bankCode: string;
+  paystackRecipientCode: string;
+  paystackConfigured: boolean;
+}): Promise<
+  | { ok: true; wallet: WalletSummary; payoutId: string }
+  | { ok: false; code: 'INSUFFICIENT_BALANCE'; error: string }
+> {
+  return withTransaction(async (exec) => {
+    const now = Date.now();
+    const amountKobo = Math.round(input.amountKobo);
+    await ensureWalletInExec(exec, input.userId, now);
+
+    const debit = await exec.run(
+      `UPDATE user_wallets
+       SET balance_kobo = balance_kobo - ?,
+           pending_kobo = pending_kobo + ?,
+           updated_at = ?
+       WHERE user_id = ? AND balance_kobo >= ?`,
+      [amountKobo, amountKobo, now, input.userId, amountKobo]
+    );
+    if (debit.changes === 0) {
+      return {
+        ok: false,
+        code: 'INSUFFICIENT_BALANCE',
+        error: 'Insufficient available wallet balance for this withdrawal.',
+      };
+    }
+
+    const payoutId = crypto.randomUUID();
+    await exec.run(
+      `INSERT INTO wallet_payouts (
+         id, user_id, reference, amount_kobo, currency, payout_method,
+         account_name, account_number, bank_code, paystack_recipient_code,
+         paystack_transfer_code, status, failure_reason, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, 'KES', ?, ?, ?, ?, ?, '', 'PENDING', '', ?, ?)`,
+      [
+        payoutId,
+        input.userId,
+        input.reference,
+        amountKobo,
+        input.payoutMethod,
+        input.accountName,
+        input.accountNumber,
+        input.bankCode,
+        input.paystackRecipientCode,
+        now,
+        now,
+      ]
+    );
+
+    const walletRow = await exec.get('SELECT * FROM user_wallets WHERE user_id = ?', [input.userId]);
+    await exec.run(
+      `INSERT INTO wallet_ledger (
+         id, user_id, tx_type, direction, source, amount_kobo, balance_after_kobo,
+         currency, counterparty_id, counterparty_name, counterparty_username,
+         reference, description, status, created_at
+       ) VALUES (?, ?, 'WITHDRAWAL', 'DEBIT', 'WALLET', ?, ?, 'KES', NULL, ?, '', ?, ?, 'PENDING', ?)`,
+      [
+        crypto.randomUUID(),
+        input.userId,
+        amountKobo,
+        Number(walletRow.balance_kobo || 0),
+        `${input.payoutMethod === 'MPESA' ? 'M-Pesa' : 'Bank'} (${input.accountNumber})`,
+        input.reference,
+        `Withdrawal to ${input.accountName} (${input.accountNumber})`,
+        now,
+      ]
+    );
+
+    return {
+      ok: true,
+      payoutId,
+      wallet: mapWalletRow(walletRow, input.paystackConfigured),
+    };
+  });
+}
+
+export async function markWalletWithdrawalProcessing(
+  reference: string,
+  transferCode: string
+): Promise<void> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  await exec.run(
+    `UPDATE wallet_payouts
+     SET status = 'PROCESSING', paystack_transfer_code = ?, updated_at = ?
+     WHERE reference = ? AND status = 'PENDING'`,
+    [transferCode, Date.now(), reference]
+  );
+}
+
+export async function finalizeWalletWithdrawal(input: {
+  reference: string;
+  success: boolean;
+  reason?: string;
+  paystackConfigured: boolean;
+}): Promise<{
+  found: boolean;
+  changed: boolean;
+  userId?: string;
+  wallet?: WalletSummary;
+}> {
+  return withTransaction(async (exec) => {
+    const payout = await exec.get('SELECT * FROM wallet_payouts WHERE reference = ?', [
+      input.reference,
+    ]);
+    if (!payout) {
+      return { found: false, changed: false };
+    }
+    const userId = String(payout.user_id);
+    if (payout.status !== 'PENDING' && payout.status !== 'PROCESSING') {
+      const walletRow = await ensureWalletInExec(exec, userId);
+      return {
+        found: true,
+        changed: false,
+        userId,
+        wallet: mapWalletRow(walletRow, input.paystackConfigured),
+      };
+    }
+
+    const now = Date.now();
+    const amountKobo = Number(payout.amount_kobo || 0);
+    const nextStatus = input.success ? 'SUCCESS' : 'FAILED';
+    const claim = await exec.run(
+      `UPDATE wallet_payouts
+       SET status = ?, failure_reason = ?, updated_at = ?
+       WHERE id = ? AND status IN ('PENDING', 'PROCESSING')`,
+      [nextStatus, input.reason || '', now, payout.id]
+    );
+    if (claim.changes === 0) {
+      const walletRow = await ensureWalletInExec(exec, userId, now);
+      return {
+        found: true,
+        changed: false,
+        userId,
+        wallet: mapWalletRow(walletRow, input.paystackConfigured),
+      };
+    }
+
+    await ensureWalletInExec(exec, userId, now);
+    if (input.success) {
+      await exec.run(
+        `UPDATE user_wallets
+         SET pending_kobo = CASE WHEN pending_kobo >= ? THEN pending_kobo - ? ELSE 0 END,
+             total_withdrawn_kobo = total_withdrawn_kobo + ?,
+             updated_at = ?
+         WHERE user_id = ?`,
+        [amountKobo, amountKobo, amountKobo, now, userId]
+      );
+      await exec.run(
+        `UPDATE wallet_ledger
+         SET status = 'COMPLETED'
+         WHERE user_id = ? AND reference = ? AND tx_type = 'WITHDRAWAL'`,
+        [userId, input.reference]
+      );
+    } else {
+      await exec.run(
+        `UPDATE user_wallets
+         SET pending_kobo = CASE WHEN pending_kobo >= ? THEN pending_kobo - ? ELSE 0 END,
+             balance_kobo = balance_kobo + ?,
+             updated_at = ?
+         WHERE user_id = ?`,
+        [amountKobo, amountKobo, amountKobo, now, userId]
+      );
+      await exec.run(
+        `UPDATE wallet_ledger
+         SET status = 'FAILED'
+         WHERE user_id = ? AND reference = ? AND tx_type = 'WITHDRAWAL'`,
+        [userId, input.reference]
+      );
+      const restoredWallet = await exec.get('SELECT * FROM user_wallets WHERE user_id = ?', [userId]);
+      await exec.run(
+        `INSERT INTO wallet_ledger (
+           id, user_id, tx_type, direction, source, amount_kobo, balance_after_kobo,
+           currency, counterparty_id, counterparty_name, counterparty_username,
+           reference, description, status, created_at
+         ) VALUES (?, ?, 'WITHDRAWAL_REFUND', 'CREDIT', 'WALLET', ?, ?, 'KES', NULL, 'Wallet Refund', '', ?, ?, 'COMPLETED', ?)`,
+        [
+          crypto.randomUUID(),
+          userId,
+          amountKobo,
+          Number(restoredWallet.balance_kobo || 0),
+          `${input.reference}_REFUND`,
+          input.reason ? `Withdrawal reversed: ${input.reason}` : 'Withdrawal reversed to wallet',
+          now,
+        ]
+      );
+    }
+
+    const updatedWallet = await exec.get('SELECT * FROM user_wallets WHERE user_id = ?', [userId]);
+    return {
+      found: true,
+      changed: true,
+      userId,
+      wallet: mapWalletRow(updatedWallet, input.paystackConfigured),
+    };
+  });
+}
+
+export async function findDirectRoomIdBetweenUsers(
+  userIdA: string,
+  userIdB: string
+): Promise<string | null> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const [a, b] = userIdA < userIdB ? [userIdA, userIdB] : [userIdB, userIdA];
+  const row = await exec.get<{ id: string }>(
+    'SELECT id FROM rooms WHERE is_direct = 1 AND direct_user_a = ? AND direct_user_b = ?',
+    [a, b]
+  );
+  return row ? String(row.id) : null;
+}
+
 
 
 

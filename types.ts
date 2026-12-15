@@ -532,3 +532,61 @@ export interface DirectRoomSafetyInfo {
   syncedAt?: number;
 }
 
+export type WalletPayoutMethod = 'MPESA' | 'BANK';
+
+export interface WalletPayoutSettings {
+  method: WalletPayoutMethod | '';
+  accountName: string;
+  accountNumber: string;
+  bankCode: string;
+}
+
+export interface WalletSummary {
+  userId: string;
+  currency: string;
+  balanceKobo: number;
+  balanceKes: number;
+  pendingKobo: number;
+  pendingKes: number;
+  totalReceivedKobo: number;
+  totalReceivedKes: number;
+  totalSentKobo: number;
+  totalSentKes: number;
+  totalWithdrawnKobo: number;
+  totalWithdrawnKes: number;
+  payoutSettings: WalletPayoutSettings;
+  paystackConfigured: boolean;
+  updatedAt: number;
+}
+
+export type WalletLedgerType =
+  | 'TIP_RECEIVED'
+  | 'TIP_SENT'
+  | 'TOPUP'
+  | 'WITHDRAWAL'
+  | 'WITHDRAWAL_REFUND';
+
+export interface WalletTransactionItem {
+  id: string;
+  txType: WalletLedgerType;
+  direction: 'CREDIT' | 'DEBIT';
+  source?: 'PAYSTACK' | 'WALLET';
+  amountKobo: number;
+  amountKes: number;
+  balanceAfterKobo: number;
+  balanceAfterKes: number;
+  currency: string;
+  counterpartyId?: string;
+  counterpartyName?: string;
+  counterpartyUsername?: string;
+  reference: string;
+  description: string;
+  status: 'COMPLETED' | 'PENDING' | 'FAILED';
+  createdAt: number;
+}
+
+export interface PaystackBankOption {
+  name: string;
+  code: string;
+  type: 'MPESA' | 'BANK';
+}

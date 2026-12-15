@@ -37,6 +37,7 @@ import {
   UserPlus,
   Users,
   Video,
+  Wallet,
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'framer-motion';
@@ -53,6 +54,7 @@ import { AvatarWithRings, getExpiryStatus } from './AvatarWithRings';
 import { ChatListRow } from './ChatListRow';
 import { ChatPeekOverlay } from './ChatPeekOverlay';
 import { TipModal, TipTarget } from './TipModal';
+import { WalletModal } from './WalletModal';
 import { MomentsBar } from './MomentsBar';
 import { ChatProfileModal } from './ChatProfileModal';
 import { getDefaultAvatarUrl, resolveAvatarUrl } from '../utils/avatar';
@@ -133,6 +135,8 @@ export const Home: React.FC = () => {
     fetchPeekMessages,
     quickReplyToRoom,
     initializeTip,
+    wallet,
+    refreshWallet,
     requestedHomeTab,
     requestHomeTab,
     isConnecting,
@@ -161,7 +165,7 @@ export const Home: React.FC = () => {
   const [peekRoom, setPeekRoom] = useState<Room | null>(null);
   const [expiryRoom, setExpiryRoom] = useState<Room | null>(null);
   const [confirmActionRoom, setConfirmActionRoom] = useState<Room | null>(null);
-  const [tipTarget, setTipTarget] = useState<TipTarget | null>(null);
+  const [tipTarget, setTipTarget] = useState<(TipTarget & { roomId?: string }) | null>(null);
   const [roomActionBusy, setRoomActionBusy] = useState(false);
 
   const [showMobileDrawer, setShowMobileDrawer] = useState(false);
@@ -185,6 +189,7 @@ export const Home: React.FC = () => {
   const [createRoomType, setCreateRoomType] = useState<RoomType>(RoomType.PRIVATE);
 
   const [showSettings, setShowSettings] = useState(false);
+  const [showWallet, setShowWallet] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
   const [showStarredSheet, setShowStarredSheet] = useState(false);
   const [friendsSubTab, setFriendsSubTab] = useState<'all' | 'friends'>('all');
@@ -255,6 +260,7 @@ export const Home: React.FC = () => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (tipTarget) setTipTarget(null);
+      else if (showWallet) setShowWallet(false);
       else if (showStarredSheet) setShowStarredSheet(false);
       else if (confirmActionRoom) setConfirmActionRoom(null);
       else if (expiryRoom) setExpiryRoom(null);
@@ -267,6 +273,7 @@ export const Home: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     tipTarget,
+    showWallet,
     showStarredSheet,
     confirmActionRoom,
     expiryRoom,
@@ -284,6 +291,7 @@ export const Home: React.FC = () => {
   useBackHandler(Boolean(expiryRoom), () => setExpiryRoom(null));
   useBackHandler(Boolean(confirmActionRoom), () => setConfirmActionRoom(null));
   useBackHandler(Boolean(tipTarget), () => setTipTarget(null));
+  useBackHandler(showWallet, () => setShowWallet(false));
   useBackHandler(showStarredSheet, () => setShowStarredSheet(false));
 
   const pinnedRooms = useMemo(() => {
@@ -528,6 +536,19 @@ export const Home: React.FC = () => {
       accent: `bg-purple-500/15 ${t.isDark ? 'text-purple-400' : 'text-purple-600'}`,
       active: false,
       badge: unreadCount,
+      valueLabel: '',
+    },
+    {
+      id: 'wallet-balance' as const,
+      label: 'My Wallet',
+      icon: Wallet,
+      accent: `bg-emerald-500/15 ${t.isDark ? 'text-emerald-400' : 'text-emerald-600'}`,
+      active: showWallet,
+      badge: 0,
+      valueLabel:
+        !currentUser.isAnonymous && wallet && wallet.balanceKes > 0
+          ? `KES ${wallet.balanceKes.toLocaleString()}`
+          : '',
     },
   ];
 
@@ -559,6 +580,11 @@ export const Home: React.FC = () => {
       refreshStarredMessages();
     } else if (actionId === 'inbox-alerts') {
       setShowNotifications(true);
+    } else if (actionId === 'wallet-balance') {
+      setShowWallet(true);
+      if (!currentUser.isAnonymous) {
+        refreshWallet().catch(() => {});
+      }
     }
   };
 
@@ -678,14 +704,18 @@ export const Home: React.FC = () => {
               {!collapsed && (
                 <span className="flex-1 min-w-0 flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold truncate whitespace-nowrap">{action.label}</span>
-                  {action.badge > 0 && (
+                  {'valueLabel' in action && action.valueLabel ? (
+                    <span className="text-[11px] font-bold text-emerald-500 tabular-nums shrink-0">
+                      {action.valueLabel}
+                    </span>
+                  ) : action.badge > 0 ? (
                     <span
                       className="min-w-[20px] h-5 px-1.5 rounded-full text-white text-[10px] font-bold tabular-nums flex items-center justify-center shrink-0"
                       style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
                     >
                       {action.badge > 99 ? '99+' : action.badge}
                     </span>
-                  )}
+                  ) : null}
                 </span>
               )}
             </button>
@@ -3154,6 +3184,7 @@ export const Home: React.FC = () => {
                         name: r.directParticipant.name,
                         username: r.directParticipant.username,
                         avatarUrl: r.directParticipant.avatarUrl,
+                        roomId: r.id,
                       });
                     }
                   }
@@ -3169,11 +3200,17 @@ export const Home: React.FC = () => {
         {tipTarget && (
           <TipModal
             target={tipTarget}
+            roomId={tipTarget.roomId}
             theme={theme}
             onInitializeTip={initializeTip}
             onClose={() => setTipTarget(null)}
           />
         )}
+      </AnimatePresence>
+
+      {/* User KES Wallet Modal */}
+      <AnimatePresence>
+        {showWallet && <WalletModal onClose={() => setShowWallet(false)} />}
       </AnimatePresence>
 
       {selectedHomeProfileId && (
@@ -3308,7 +3345,18 @@ export const Home: React.FC = () => {
         )}
       </AnimatePresence>
 
-      {showSettings && <Settings onClose={() => setShowSettings(false)} />}
+      {showSettings && (
+        <Settings
+          onClose={() => setShowSettings(false)}
+          onOpenWallet={() => {
+            setShowSettings(false);
+            setShowWallet(true);
+            if (!currentUser.isAnonymous) {
+              refreshWallet().catch(() => {});
+            }
+          }}
+        />
+      )}
       {showNotifications && <NotificationCenter onClose={() => setShowNotifications(false)} />}
     </div>
   );

@@ -12,6 +12,7 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Coins,
   Copy,
   Download,
   Eye,
@@ -132,6 +133,7 @@ import { CircularUploadProgress } from './CircularUploadProgress';
 import { VoiceNoteBubble } from './VoiceNoteBubble';
 import { ViewOnceMediaBubble } from './ViewOnceMediaBubble';
 import { ScheduledMessageModal } from './ScheduledMessageModal';
+import { TipModal, TipTarget } from './TipModal';
 import { BotIcon, REACTION_ITEMS, ReactionIcon } from './Icons';
 import { useKeyboardInset } from '../hooks/useKeyboardInset';
 import { useBackHandler } from '../utils/backNavigation';
@@ -497,6 +499,7 @@ export const ChatRoom: React.FC = () => {
     syncDirectRoomKeys,
     blockedUserIds,
     unblockUser,
+    initializeTip,
   } = useApp();
   const { unreadCount, prefs, notify } = useNotifications();
   const prefersReducedMotion = useReducedMotion();
@@ -572,6 +575,7 @@ export const ChatRoom: React.FC = () => {
   const [showSafetyModal, setShowSafetyModal] = useState(false);
   const [syncingSafetyKeys, setSyncingSafetyKeys] = useState(false);
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
+  const [tipTarget, setTipTarget] = useState<TipTarget | null>(null);
   const [showSearch, setShowSearch] = useState(false);
   const [showScheduleModal, setShowScheduleModal] = useState(false);
   const [showSendOptions, setShowSendOptions] = useState(false);
@@ -3337,6 +3341,33 @@ export const ChatRoom: React.FC = () => {
                     </button>
                   )}
 
+                  {currentRoom?.isDirect &&
+                    currentRoom.directParticipant &&
+                    Boolean(currentRoom.directParticipant.username) &&
+                    !currentUser?.isAnonymous && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          const peer = currentRoom.directParticipant!;
+                          setHeaderMenuOpen(false);
+                          setTipTarget({
+                            id: peer.id,
+                            name: peer.name,
+                            username: peer.username,
+                            avatarUrl: peer.avatarUrl,
+                          });
+                        }}
+                        className={`w-full min-h-[40px] px-2.5 rounded-xl flex items-center gap-2.5 text-left text-xs font-semibold ${t.text} hover:bg-black/5 dark:hover:bg-white/5 transition-colors`}
+                      >
+                        <span className="inline-flex items-center justify-center w-5 h-5 shrink-0">
+                          <Coins className="w-4 h-4 text-emerald-500" />
+                        </span>
+                        <span className="truncate flex-1">Tip {currentRoom.directParticipant.name}</span>
+                        <span className={`text-[10px] font-semibold ${t.muted}`}>KES</span>
+                      </button>
+                    )}
+
                   {!currentRoom?.isDirect && (
                     <button
                       type="button"
@@ -5443,6 +5474,17 @@ export const ChatRoom: React.FC = () => {
           </div>
         </div>
       )}
+      <AnimatePresence>
+        {tipTarget && (
+          <TipModal
+            target={tipTarget}
+            roomId={currentRoom?.id}
+            theme={theme}
+            onInitializeTip={initializeTip}
+            onClose={() => setTipTarget(null)}
+          />
+        )}
+      </AnimatePresence>
     </div>
   );
 };

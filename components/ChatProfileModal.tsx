@@ -6,6 +6,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Coins,
   Copy,
   Download,
   ExternalLink,
@@ -53,6 +54,7 @@ import { formatLastSeen } from '../utils/presence';
 import { formatFingerprintShort } from '../utils/e2ee';
 import { triggerHaptic } from '../utils/haptics';
 import { VideoThemePickerModal } from './VideoThemePickerModal';
+import { TipModal } from './TipModal';
 
 interface ChatProfileModalProps {
   roomId?: string;
@@ -137,6 +139,7 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({
     updateRoomAppearance,
     updateRoomSharedTheme,
     setChatBg,
+    initializeTip,
     authToken,
     chatBg,
     theme,
@@ -183,6 +186,7 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({
   const [reportAlsoBlock, setReportAlsoBlock] = useState(true);
   const [reportAlsoClear, setReportAlsoClear] = useState(false);
   const [submittingReport, setSubmittingReport] = useState(false);
+  const [showTipModal, setShowTipModal] = useState(false);
 
   const t = THEMES[theme];
 
@@ -1846,6 +1850,30 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({
                           </button>
                         )}
 
+                        {!isSelf &&
+                          !profile.isAnonymous &&
+                          Boolean(profile.username) &&
+                          Boolean(currentUser && !currentUser.isAnonymous) &&
+                          !isBlockedByMe &&
+                          !hasBlockedMe && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                triggerHaptic('light');
+                                setShowTipModal(true);
+                              }}
+                              className="w-full min-h-[48px] px-3.5 flex items-center justify-between hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+                            >
+                              <div className="flex items-center gap-3">
+                                <Coins className="w-4 h-4 text-emerald-500" />
+                                <span className={`text-sm font-medium ${t.text}`}>
+                                  Send tip to {firstName}
+                                </span>
+                              </div>
+                              <span className={`text-xs font-semibold ${t.muted}`}>KES · Paystack</span>
+                            </button>
+                          )}
+
                         {/* Add to a Group */}
                         <div>
                           <button
@@ -2421,6 +2449,20 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({
           allowScopeChoice={themeAudience === 'me' && Boolean(directRoomId || isFriend)}
           defaultScope={directRoomId || isFriend ? 'chat' : 'all'}
           scopeChatLabel={firstName}
+        />
+      )}
+      {profile && showTipModal && (
+        <TipModal
+          target={{
+            id: profile.id,
+            name: profile.name,
+            username: profile.username,
+            avatarUrl: profile.avatarUrl,
+          }}
+          roomId={directRoomId || undefined}
+          theme={theme}
+          onInitializeTip={initializeTip}
+          onClose={() => setShowTipModal(false)}
         />
       )}
     </>

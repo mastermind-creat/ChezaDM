@@ -31,6 +31,10 @@ import {
   CallLogEntry,
   ScheduledMessage,
   DirectRoomSafetyInfo,
+  WalletSummary,
+  WalletTransactionItem,
+  WalletPayoutMethod,
+  PaystackBankOption,
 } from '../types';
 import { generateUUID } from '../utils';
 import { resolveAccentHex, THEMES, THEME_BACKDROP, withAlpha } from '../constants';
@@ -317,14 +321,62 @@ interface AppContextType {
   initializeTip: (
     recipientId: string,
     amountKes: number,
-    note?: string
+    note?: string,
+    roomId?: string
   ) => Promise<{
+    configured: boolean;
+    authorizationUrl?: string;
+    accessCode?: string;
+    reference?: string;
+    amountKes: number;
+    recipientName: string;
+    roomId?: string;
+    message?: string;
+  }>;
+  sendTipFromWallet: (
+    recipientId: string,
+    amountKes: number,
+    note?: string,
+    roomId?: string
+  ) => Promise<{
+    reference: string;
+    amountKes: number;
+    recipientName: string;
+    wallet: WalletSummary;
+  }>;
+  verifyPaystackPayment: (reference: string) => Promise<{
+    status: 'SUCCESS' | 'PENDING' | 'FAILED';
+    alreadyCredited?: boolean;
+    kind?: 'TIP' | 'TOPUP';
+    reference?: string;
+    amountKes?: number;
+    recipientName?: string;
+    message?: string;
+    wallet?: WalletSummary;
+  }>;
+  wallet: WalletSummary | null;
+  walletTransactions: WalletTransactionItem[];
+  walletLoading: boolean;
+  refreshWallet: () => Promise<WalletSummary | null>;
+  initializeWalletTopup: (amountKes: number) => Promise<{
     configured: boolean;
     authorizationUrl?: string;
     reference?: string;
     amountKes: number;
-    recipientName: string;
     message?: string;
+  }>;
+  listPaystackBanks: () => Promise<PaystackBankOption[]>;
+  saveWalletPayoutSettings: (input: {
+    method: WalletPayoutMethod;
+    accountName: string;
+    accountNumber: string;
+    bankCode: string;
+  }) => Promise<WalletSummary>;
+  withdrawWalletFunds: (amountKes: number) => Promise<{
+    ok: boolean;
+    reference: string;
+    status: string;
+    wallet: WalletSummary;
   }>;
   authToken: string | null;
   push: UsePushNotificationsResult;
@@ -490,6 +542,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const [incomingCall, setIncomingCall] = useState<IncomingCallState | null>(null);
   const [callLogs, setCallLogs] = useState<CallLogEntry[]>([]);
   const [unseenMissedCalls, setUnseenMissedCalls] = useState(0);
+  const [wallet, setWallet] = useState<WalletSummary | null>(null);
+  const [walletTransactions, setWalletTransactions] = useState<WalletTransactionItem[]>([]);
+  const [walletLoading, setWalletLoading] = useState(false);
 
   const push = usePushNotifications(authToken, Boolean(currentUser));
 
@@ -2364,6 +2419,45 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             }
             break;
           }
+          case 'WALLET_UPDATED': {
+            if (data.wallet) {
+              setWallet(data.wallet as WalletSummary);
+            }
+            refreshWallet().catch(() => {});
+            if (data.event?.kind === 'TIP_RECEIVED') {
+              const amt = Number(data.event.amountKes || 0);
+              const fromLabel = data.event.senderUsername
+                ? `@${data.event.senderUsername}`
+                : data.event.senderName || 'Someone';
+              notify({
+                kind: 'success',
+                title: `Tip received: KES ${amt.toLocaleString()}`,
+                body: `${fromLabel} sent KES ${amt.toLocaleString()} to your ChezaDM wallet${
+                  data.event.note ? `: "${data.event.note}"` : '.'
+                }`,
+              });
+            } else if (data.event?.kind === 'TOPUP') {
+              const amt = Number(data.event.amountKes || 0);
+              notify({
+                kind: 'success',
+                title: 'Wallet topped up',
+                body: `KES ${amt.toLocaleString()} was added to your wallet.`,
+              });
+            } else if (data.event?.kind === 'WITHDRAWAL_SUCCESS') {
+              notify({
+                kind: 'success',
+                title: 'Withdrawal completed',
+                body: 'Your Paystack payout was delivered.',
+              });
+            } else if (data.event?.kind === 'WITHDRAWAL_FAILED') {
+              notify({
+                kind: 'error',
+                title: 'Withdrawal reversed',
+                body: 'Your payout failed and funds were returned to your wallet.',
+              });
+            }
+            break;
+          }
           case 'ERROR': {
             if (data.error) {
               setConnectionError(data.error);
@@ -2534,6 +2628,8 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       }
       setWsConnected(false);
       setBlockedUserIds([]);
+      setWallet(null);
+      setWalletTransactions([]);
       return;
     }
 
@@ -2543,6 +2639,10 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     refreshBlockedUsers();
     if (!currentUser.isAnonymous) {
       refreshFriends().catch(() => {});
+      refreshWallet().catch(() => {});
+    } else {
+      setWallet(null);
+      setWalletTransactions([]);
     }
     try {
       const raw = localStorage.getItem(`chezadm_drafts_${uid}`);
@@ -3822,12 +3922,46 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     return saved;
   };
 
-  const initializeTip = async (recipientId: string, amountKes: number, note?: string) => {
+  const refreshWallet = useCallback(async (): Promise<WalletSummary | null> => {
+    if (!currentUserIdRef.current || currentUserRef.current?.isAnonymous) {
+      setWallet(null);
+      setWalletTransactions([]);
+      return null;
+    }
+    setWalletLoading(true);
+    try {
+      const res = await fetch('/api/wallet', {
+        credentials: 'include',
+        headers: buildAuthHeaders(authTokenRef.current, false),
+        cache: 'no-store',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not load wallet.');
+      }
+      const nextWallet = (data.wallet || null) as WalletSummary | null;
+      const nextTxs = Array.isArray(data.transactions)
+        ? (data.transactions as WalletTransactionItem[])
+        : [];
+      setWallet(nextWallet);
+      setWalletTransactions(nextTxs);
+      return nextWallet;
+    } finally {
+      setWalletLoading(false);
+    }
+  }, []);
+
+  const initializeTip = async (
+    recipientId: string,
+    amountKes: number,
+    note?: string,
+    roomId?: string
+  ) => {
     const res = await fetch('/api/tips/initialize', {
       method: 'POST',
       credentials: 'include',
       headers: buildAuthHeaders(authTokenRef.current, true),
-      body: JSON.stringify({ recipientId, amountKes, note }),
+      body: JSON.stringify({ recipientId, amountKes, note, roomId }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -3836,12 +3970,191 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     return data as {
       configured: boolean;
       authorizationUrl?: string;
+      accessCode?: string;
       reference?: string;
       amountKes: number;
       recipientName: string;
+      roomId?: string;
       message?: string;
     };
   };
+
+  const sendTipFromWallet = async (
+    recipientId: string,
+    amountKes: number,
+    note?: string,
+    roomId?: string
+  ) => {
+    const res = await fetch('/api/tips/send-from-wallet', {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildAuthHeaders(authTokenRef.current, true),
+      body: JSON.stringify({ recipientId, amountKes, note, roomId }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Could not send wallet tip');
+    }
+    if (data.wallet) {
+      setWallet(data.wallet as WalletSummary);
+    }
+    refreshWallet().catch(() => {});
+    return data as {
+      reference: string;
+      amountKes: number;
+      recipientName: string;
+      wallet: WalletSummary;
+    };
+  };
+
+  const verifyPaystackPayment = useCallback(
+    async (reference: string) => {
+      const res = await fetch('/api/payments/paystack/verify', {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildAuthHeaders(authTokenRef.current, true),
+        body: JSON.stringify({ reference }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not verify Paystack payment');
+      }
+      if (data.wallet) {
+        setWallet(data.wallet as WalletSummary);
+      }
+      if (data.status === 'SUCCESS') {
+        refreshWallet().catch(() => {});
+      }
+      return data as {
+        status: 'SUCCESS' | 'PENDING' | 'FAILED';
+        alreadyCredited?: boolean;
+        kind?: 'TIP' | 'TOPUP';
+        reference?: string;
+        amountKes?: number;
+        recipientName?: string;
+        message?: string;
+        wallet?: WalletSummary;
+      };
+    },
+    [refreshWallet]
+  );
+
+  const initializeWalletTopup = async (amountKes: number) => {
+    const res = await fetch('/api/wallet/topup/initialize', {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildAuthHeaders(authTokenRef.current, true),
+      body: JSON.stringify({ amountKes }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Could not start wallet top-up');
+    }
+    return data as {
+      configured: boolean;
+      authorizationUrl?: string;
+      reference?: string;
+      amountKes: number;
+      message?: string;
+    };
+  };
+
+  const listPaystackBanks = async (): Promise<PaystackBankOption[]> => {
+    const res = await fetch('/api/payments/paystack/banks', {
+      credentials: 'include',
+      headers: buildAuthHeaders(authTokenRef.current, false),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Could not load Kenya banks');
+    }
+    return Array.isArray(data.banks) ? (data.banks as PaystackBankOption[]) : [];
+  };
+
+  const saveWalletPayoutSettings = async (input: {
+    method: WalletPayoutMethod;
+    accountName: string;
+    accountNumber: string;
+    bankCode: string;
+  }): Promise<WalletSummary> => {
+    const res = await fetch('/api/wallet/payout-settings', {
+      method: 'PUT',
+      credentials: 'include',
+      headers: buildAuthHeaders(authTokenRef.current, true),
+      body: JSON.stringify(input),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.wallet) {
+      throw new Error(data.error || 'Could not save payout details');
+    }
+    setWallet(data.wallet as WalletSummary);
+    return data.wallet as WalletSummary;
+  };
+
+  const withdrawWalletFunds = async (amountKes: number) => {
+    const res = await fetch('/api/wallet/withdraw', {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildAuthHeaders(authTokenRef.current, true),
+      body: JSON.stringify({ amountKes }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Withdrawal could not be processed');
+    }
+    if (data.wallet) {
+      setWallet(data.wallet as WalletSummary);
+    }
+    if (Array.isArray(data.transactions)) {
+      setWalletTransactions(data.transactions as WalletTransactionItem[]);
+    } else {
+      refreshWallet().catch(() => {});
+    }
+    return data as {
+      ok: boolean;
+      reference: string;
+      status: string;
+      wallet: WalletSummary;
+    };
+  };
+
+  // Auto-verify Paystack redirect callback (?paystack_ref=... or ?reference=...)
+  useEffect(() => {
+    if (!currentUser?.id || currentUser.isAnonymous || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const ref = params.get('paystack_ref') || params.get('reference') || params.get('trxref');
+    if (!ref || (!ref.startsWith('CHZ_') && !params.has('trxref'))) return;
+
+    params.delete('paystack_ref');
+    params.delete('reference');
+    params.delete('trxref');
+    const cleanSearch = params.toString();
+    const nextUrl = `${window.location.pathname}${cleanSearch ? `?${cleanSearch}` : ''}${window.location.hash}`;
+    window.history.replaceState(null, '', nextUrl);
+
+    verifyPaystackPayment(ref)
+      .then((res) => {
+        if (res.status === 'SUCCESS') {
+          notify({
+            kind: 'success',
+            title: res.kind === 'TOPUP' ? 'Wallet topped up!' : 'Tip confirmed!',
+            body:
+              res.kind === 'TOPUP'
+                ? `KES ${(res.amountKes || 0).toLocaleString()} added to your wallet.`
+                : `KES ${(res.amountKes || 0).toLocaleString()} tip delivered to ${
+                    res.recipientName || 'recipient'
+                  }.`,
+          });
+        } else if (res.status === 'FAILED') {
+          notify({
+            kind: 'error',
+            title: 'Payment not completed',
+            body: res.message || 'Paystack checkout was cancelled or declined.',
+          });
+        }
+      })
+      .catch(() => {});
+  }, [currentUser?.id, currentUser?.isAnonymous, verifyPaystackPayment, notify]);
 
   const applyLocalRoomClear = useCallback((cleanId: string) => {
     if (currentRoomIdRef.current === cleanId) {
@@ -5979,6 +6292,16 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         fetchPeekMessages,
         quickReplyToRoom,
         initializeTip,
+        sendTipFromWallet,
+        verifyPaystackPayment,
+        wallet,
+        walletTransactions,
+        walletLoading,
+        refreshWallet,
+        initializeWalletTopup,
+        listPaystackBanks,
+        saveWalletPayoutSettings,
+        withdrawWalletFunds,
         authToken,
         push,
         activeCall,

@@ -1,10 +1,21 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
-import { Coins, ExternalLink, Loader2, ShieldCheck, X } from 'lucide-react';
+import {
+  CheckCircle2,
+  Coins,
+  CreditCard,
+  ExternalLink,
+  Loader2,
+  ShieldCheck,
+  Wallet,
+  X,
+} from 'lucide-react';
 import { THEMES } from '../constants';
 import { ThemeType } from '../types';
+import { useApp } from '../context/AppContext';
 import { triggerHaptic } from '../utils/haptics';
 import { isPaystackCheckoutUrl } from '../utils/safeUrl';
+import { useBackHandler } from '../utils/backNavigation';
 import { AvatarWithRings } from './AvatarWithRings';
 
 export interface TipTarget {
@@ -17,10 +28,12 @@ export interface TipTarget {
 interface TipModalProps {
   target: TipTarget;
   theme: ThemeType;
+  roomId?: string;
   onInitializeTip: (
     recipientId: string,
     amountKes: number,
-    note?: string
+    note?: string,
+    roomId?: string
   ) => Promise<{
     configured: boolean;
     authorizationUrl?: string;
@@ -37,14 +50,27 @@ const PRESET_AMOUNTS = [50, 100, 250, 500];
 export const TipModal: React.FC<TipModalProps> = ({
   target,
   theme,
+  roomId,
   onInitializeTip,
   onClose,
 }) => {
+  const { currentUser, wallet, sendTipFromWallet, verifyPaystackPayment } = useApp();
   const t = THEMES[theme] || THEMES.dark;
+  useBackHandler(true, onClose);
+
   const [amount, setAmount] = useState<string>('100');
   const [note, setNote] = useState('');
+  const [paymentSource, setPaymentSource] = useState<'paystack' | 'wallet'>('paystack');
   const [loading, setLoading] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+  const [openedCheckout, setOpenedCheckout] = useState(false);
   const [error, setError] = useState('');
+  const [delivered, setDelivered] = useState<{
+    amountKes: number;
+    recipientName: string;
+    reference?: string;
+    source: 'PAYSTACK' | 'WALLET';
+  } | null>(null);
   const [result, setResult] = useState<{
     configured: boolean;
     authorizationUrl?: string;
@@ -54,6 +80,71 @@ export const TipModal: React.FC<TipModalProps> = ({
     message?: string;
   } | null>(null);
 
+  const verifyingRef = useRef(false);
+  const walletBalanceKes = wallet?.balanceKes ?? 0;
+  const canUseWallet = Boolean(currentUser && !currentUser.isAnonymous && walletBalanceKes > 0);
+  const numericAmount = Math.round(Number(amount));
+  const walletEnough = Number.isFinite(numericAmount) && numericAmount >= 10 && walletBalanceKes >= numericAmount;
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  const handleVerifyPaystack = useCallback(
+    async (silentIfPending = false) => {
+      const ref = result?.reference;
+      if (!ref || verifyingRef.current) return;
+      verifyingRef.current = true;
+      setVerifying(true);
+      setError('');
+      try {
+        const res = await verifyPaystackPayment(ref);
+        if (res.status === 'SUCCESS') {
+          triggerHaptic('success');
+          setDelivered({
+            amountKes: res.amountKes ?? result.amountKes,
+            recipientName: res.recipientName || result.recipientName,
+            reference: ref,
+            source: 'PAYSTACK',
+          });
+        } else if (res.status === 'FAILED') {
+          triggerHaptic('warning');
+          setError(res.message || 'Paystack reported that this tip payment failed.');
+        } else if (!silentIfPending) {
+          setError(
+            res.message || 'Payment not confirmed yet. Complete checkout on Paystack, then tap Verify.'
+          );
+        }
+      } catch (err: any) {
+        if (!silentIfPending) {
+          setError(err?.message || 'Could not verify Paystack payment.');
+        }
+      } finally {
+        verifyingRef.current = false;
+        setVerifying(false);
+      }
+    },
+    [result, verifyPaystackPayment]
+  );
+
+  useEffect(() => {
+    if (!openedCheckout || !result?.reference || delivered) return;
+    const onReturn = () => {
+      if (document.visibilityState && document.visibilityState !== 'visible') return;
+      void handleVerifyPaystack(true);
+    };
+    window.addEventListener('focus', onReturn);
+    document.addEventListener('visibilitychange', onReturn);
+    return () => {
+      window.removeEventListener('focus', onReturn);
+      document.removeEventListener('visibilitychange', onReturn);
+    };
+  }, [openedCheckout, result?.reference, delivered, handleVerifyPaystack]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const numeric = Math.round(Number(amount));
@@ -61,12 +152,49 @@ export const TipModal: React.FC<TipModalProps> = ({
       setError('Enter an amount of at least KES 10.');
       return;
     }
+
+    if (paymentSource === 'wallet') {
+      if (!canUseWallet || walletBalanceKes < numeric) {
+        setError('Insufficient wallet balance for this amount.');
+        return;
+      }
+      setLoading(true);
+      setError('');
+      try {
+        const res = await sendTipFromWallet(
+          target.id,
+          numeric,
+          note.trim() || undefined,
+          roomId
+        );
+        triggerHaptic('success');
+        setDelivered({
+          amountKes: res.amountKes,
+          recipientName: res.recipientName,
+          reference: res.reference,
+          source: 'WALLET',
+        });
+      } catch (err: any) {
+        triggerHaptic('warning');
+        setError(err?.message || 'Unable to send wallet tip');
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
     setLoading(true);
     setError('');
     try {
-      const data = await onInitializeTip(target.id, numeric, note.trim() || undefined);
+      const data = await onInitializeTip(
+        target.id,
+        numeric,
+        note.trim() || undefined,
+        roomId
+      );
       triggerHaptic('success');
       setResult(data);
+      setOpenedCheckout(false);
     } catch (err: any) {
       triggerHaptic('warning');
       setError(err?.message || 'Unable to start Paystack tip');
@@ -81,7 +209,10 @@ export const TipModal: React.FC<TipModalProps> = ({
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       onClick={onClose}
-      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-[240] bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Tip ${target.name}`}
     >
       <motion.div
         initial={{ y: 40, opacity: 0, scale: 0.96 }}
@@ -89,10 +220,10 @@ export const TipModal: React.FC<TipModalProps> = ({
         exit={{ y: 40, opacity: 0, scale: 0.96 }}
         transition={{ type: 'spring', stiffness: 360, damping: 28 }}
         onClick={(e) => e.stopPropagation()}
-        className={`w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl border shadow-2xl p-5 ${t.card} ${t.border} ${t.text}`}
+        className={`w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl border shadow-2xl p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] ${t.card} ${t.border} ${t.text}`}
       >
         <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             <AvatarWithRings
               name={target.name}
               avatarUrl={target.avatarUrl}
@@ -101,10 +232,11 @@ export const TipModal: React.FC<TipModalProps> = ({
               isDirect
               showExpiryRing={false}
             />
-            <div>
-              <h3 className="text-base font-bold leading-tight">Tip {target.name}</h3>
-              <p className={`text-xs ${t.muted}`}>
-                {target.username ? `@${target.username} · ` : ''}Powered by Paystack (KES)
+            <div className="min-w-0">
+              <h3 className="text-base font-bold leading-tight truncate">Tip {target.name}</h3>
+              <p className={`text-xs truncate ${t.muted}`}>
+                {target.username ? `@${target.username} · ` : ''}
+                {paymentSource === 'wallet' ? 'Instant Wallet Transfer (KES)' : 'Powered by Paystack (KES)'}
               </p>
             </div>
           </div>
@@ -112,22 +244,44 @@ export const TipModal: React.FC<TipModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close tip modal"
-            className={`w-9 h-9 rounded-xl flex items-center justify-center ${t.muted}`}
+            className={`min-w-[44px] min-h-[44px] -mr-2 rounded-xl flex items-center justify-center ${t.muted}`}
           >
             <X size={18} />
           </button>
         </div>
 
-        {result ? (
+        {delivered ? (
           <div className="space-y-4">
+            <div className="p-4 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 space-y-1.5 text-center">
+              <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto" />
+              <p className="text-sm font-bold text-emerald-500">Tip Delivered!</p>
+              <p className="text-xs font-medium tabular-nums">
+                KES {delivered.amountKes.toLocaleString()} credited to {delivered.recipientName}&apos;s wallet via{' '}
+                {delivered.source === 'WALLET' ? 'ChezaDM Wallet' : 'Paystack'}.
+              </p>
+              {delivered.reference && (
+                <p className={`text-[11px] font-mono ${t.muted}`}>Ref: {delivered.reference}</p>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-full min-h-[44px] rounded-xl text-white font-semibold text-sm"
+              style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
+            >
+              Done
+            </button>
+          </div>
+        ) : result ? (
+          <div className="space-y-3.5">
             {result.configured && result.authorizationUrl && isPaystackCheckoutUrl(result.authorizationUrl) ? (
               <>
-                <div className={`p-3.5 rounded-xl border ${t.card} ${t.border} space-y-1`}>
+                <div className={`p-3.5 rounded-xl border ${t.surface} ${t.border} space-y-1`}>
                   <div className="flex items-center gap-2 text-emerald-500 font-semibold text-sm">
                     <ShieldCheck size={16} />
                     <span>Paystack checkout ready</span>
                   </div>
-                  <p className={`text-xs ${t.muted}`}>
+                  <p className={`text-xs ${t.muted} tabular-nums`}>
                     Tip of KES {result.amountKes.toLocaleString()} for {result.recipientName}.
                   </p>
                   {result.reference && (
@@ -140,23 +294,41 @@ export const TipModal: React.FC<TipModalProps> = ({
                   href={result.authorizationUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  onClick={() => triggerHaptic('success')}
-                  className="w-full h-12 rounded-xl text-white font-semibold text-sm flex items-center justify-center gap-2 transition-opacity"
+                  onClick={() => {
+                    triggerHaptic('success');
+                    setOpenedCheckout(true);
+                  }}
+                  className="w-full min-h-[48px] rounded-xl text-white font-semibold text-sm flex items-center justify-center gap-2 transition-opacity"
                   style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
                 >
                   <span>Complete KES {result.amountKes.toLocaleString()} on Paystack</span>
                   <ExternalLink size={15} />
                 </a>
+                {result.reference && (
+                  <button
+                    type="button"
+                    disabled={verifying}
+                    onClick={() => void handleVerifyPaystack(false)}
+                    className={`w-full min-h-[44px] rounded-xl border ${t.border} ${t.surface} font-semibold text-xs flex items-center justify-center gap-2 disabled:opacity-60`}
+                  >
+                    {verifying ? (
+                      <Loader2 size={15} className="animate-spin" />
+                    ) : (
+                      <CheckCircle2 size={15} className="text-emerald-500" />
+                    )}
+                    <span>{verifying ? 'Verifying payment...' : "I've Paid · Verify & Credit"}</span>
+                  </button>
+                )}
               </>
             ) : result.configured && result.authorizationUrl ? (
-              <div className={`p-3.5 rounded-xl border border-rose-500/30 bg-rose-500/10 space-y-1.5`}>
+              <div className="p-3.5 rounded-xl border border-rose-500/30 bg-rose-500/10 space-y-1.5">
                 <p className="text-sm font-semibold text-rose-500">Blocked unexpected checkout link</p>
                 <p className={`text-xs leading-relaxed ${t.muted}`}>
                   The payment URL returned did not match a verified Paystack checkout domain.
                 </p>
               </div>
             ) : (
-              <div className={`p-3.5 rounded-xl border ${t.card} ${t.border} space-y-1.5`}>
+              <div className={`p-3.5 rounded-xl border ${t.surface} ${t.border} space-y-1.5`}>
                 <p className="text-sm font-semibold">Paystack keys not configured yet</p>
                 <p className={`text-xs leading-relaxed ${t.muted}`}>
                   {result.message ||
@@ -164,16 +336,62 @@ export const TipModal: React.FC<TipModalProps> = ({
                 </p>
               </div>
             )}
+
+            {error && <p className="text-xs text-rose-500">{error}</p>}
+
             <button
               type="button"
               onClick={onClose}
-              className={`w-full h-11 rounded-xl font-semibold text-sm border ${t.border} ${t.card}`}
+              className={`w-full min-h-[44px] rounded-xl font-semibold text-sm border ${t.border} ${t.card}`}
             >
-              Done
+              Close
             </button>
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="space-y-4">
+            {canUseWallet && (
+              <div className={`grid grid-cols-2 gap-1 p-1 rounded-xl border ${t.border} ${t.surface}`}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('selection');
+                    setPaymentSource('paystack');
+                    setError('');
+                  }}
+                  className={`min-h-[40px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                    paymentSource === 'paystack' ? 'text-white shadow-sm' : t.muted
+                  }`}
+                  style={
+                    paymentSource === 'paystack'
+                      ? { backgroundColor: 'var(--cheza-accent, #007BFF)' }
+                      : undefined
+                  }
+                >
+                  <CreditCard className="w-3.5 h-3.5" />
+                  <span>Paystack</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('selection');
+                    setPaymentSource('wallet');
+                    setError('');
+                  }}
+                  className={`min-h-[40px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors tabular-nums ${
+                    paymentSource === 'wallet' ? 'text-white shadow-sm' : t.muted
+                  }`}
+                  style={
+                    paymentSource === 'wallet'
+                      ? { backgroundColor: 'var(--cheza-accent, #007BFF)' }
+                      : undefined
+                  }
+                >
+                  <Wallet className="w-3.5 h-3.5" />
+                  <span>Wallet · KES {walletBalanceKes.toLocaleString()}</span>
+                </button>
+              </div>
+            )}
+
             <div className="grid grid-cols-4 gap-2">
               {PRESET_AMOUNTS.map((preset) => {
                 const selected = Number(amount) === preset;
@@ -185,7 +403,7 @@ export const TipModal: React.FC<TipModalProps> = ({
                       triggerHaptic('light');
                       setAmount(String(preset));
                     }}
-                    className={`h-11 rounded-xl text-xs font-bold border transition-all tabular-nums ${
+                    className={`min-h-[44px] rounded-xl text-xs font-bold border transition-all tabular-nums ${
                       selected
                         ? 'text-white border-transparent'
                         : `${t.card} ${t.border} ${t.text}`
@@ -210,8 +428,13 @@ export const TipModal: React.FC<TipModalProps> = ({
                 max={100000}
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}
-                className={`w-full h-11 px-3.5 rounded-xl border text-sm font-semibold tabular-nums outline-none ${t.card} ${t.border} ${t.text}`}
+                className={`w-full min-h-[44px] px-3.5 rounded-xl border text-sm font-semibold tabular-nums outline-none ${t.card} ${t.border} ${t.text}`}
               />
+              {paymentSource === 'wallet' && !walletEnough && Number(amount) >= 10 && (
+                <p className="mt-1 text-[11px] text-amber-500">
+                  Wallet balance is KES {walletBalanceKes.toLocaleString()}. Switch to Paystack or lower amount.
+                </p>
+              )}
             </div>
 
             <div>
@@ -224,7 +447,7 @@ export const TipModal: React.FC<TipModalProps> = ({
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
                 placeholder="Coffee, data bundles, or appreciation…"
-                className={`w-full h-11 px-3.5 rounded-xl border text-sm outline-none ${t.card} ${t.border} ${t.text}`}
+                className={`w-full min-h-[44px] px-3.5 rounded-xl border text-sm outline-none ${t.card} ${t.border} ${t.text}`}
               />
             </div>
 
@@ -232,17 +455,21 @@ export const TipModal: React.FC<TipModalProps> = ({
 
             <button
               type="submit"
-              disabled={loading}
-              className="w-full h-12 rounded-xl text-white font-semibold text-sm flex items-center justify-center gap-2 disabled:opacity-60 active:scale-[0.99] transition-transform"
+              disabled={loading || (paymentSource === 'wallet' && !walletEnough)}
+              className="w-full min-h-[48px] rounded-xl text-white font-semibold text-sm flex items-center justify-center gap-2 disabled:opacity-60 active:scale-[0.99] transition-transform"
               style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
             >
               {loading ? (
                 <Loader2 size={16} className="animate-spin" />
+              ) : paymentSource === 'wallet' ? (
+                <Wallet size={16} />
               ) : (
                 <Coins size={16} />
               )}
               <span>
-                Send KES {Number(amount) > 0 ? Math.round(Number(amount)).toLocaleString() : '0'} Tip
+                {paymentSource === 'wallet'
+                  ? `Send KES ${Number(amount) > 0 ? Math.round(Number(amount)).toLocaleString() : '0'} from Wallet`
+                  : `Send KES ${Number(amount) > 0 ? Math.round(Number(amount)).toLocaleString() : '0'} Tip`}
               </span>
             </button>
           </form>

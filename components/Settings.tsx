@@ -37,6 +37,7 @@ import {
   User,
   Users,
   Volume2,
+  Wallet,
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
@@ -72,6 +73,7 @@ import {
 
 interface SettingsProps {
   onClose: () => void;
+  onOpenWallet?: () => void;
 }
 
 type SettingsTab = 'account' | 'notifications' | 'permissions' | 'appearance';
@@ -136,7 +138,7 @@ const ToggleSwitch: React.FC<ToggleSwitchProps> = ({ checked, disabled, label, o
   </button>
 );
 
-export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
+export const Settings: React.FC<SettingsProps> = ({ onClose, onOpenWallet }) => {
   const {
     theme,
     setAppTheme,
@@ -158,6 +160,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
     backupE2eeKey,
     restoreE2eeKey,
     rotateE2eeKey,
+    wallet,
   } = useApp();
   const {
     prefs,
@@ -875,6 +878,38 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                     {isUpgrading ? 'Saving Account...' : 'Save Username & Password'}
                   </button>
                 </form>
+              )}
+
+              {!currentUser?.isAnonymous && (
+                <section className={`p-4 rounded-2xl ${t.surface} border ${t.border} flex items-center justify-between gap-3 flex-wrap`}>
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
+                      <Wallet className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className={`text-xs font-bold ${t.text} tabular-nums`}>
+                        Wallet · KES {(wallet?.balanceKes ?? 0).toLocaleString()}
+                      </p>
+                      <p className={`text-[11px] truncate ${t.muted} tabular-nums`}>
+                        Received KES {(wallet?.totalReceivedKes ?? 0).toLocaleString()} · Withdrawn KES{' '}
+                        {(wallet?.totalWithdrawnKes ?? 0).toLocaleString()}
+                      </p>
+                    </div>
+                  </div>
+                  {onOpenWallet && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('light');
+                        onOpenWallet();
+                      }}
+                      className="min-h-[40px] px-3.5 rounded-xl text-white text-xs font-semibold shrink-0"
+                      style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
+                    >
+                      Open Wallet
+                    </button>
+                  )}
+                </section>
               )}
 
               <section className={`p-4 rounded-2xl ${t.surface} border ${t.border} space-y-3.5`}>
