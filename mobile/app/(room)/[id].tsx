@@ -2196,6 +2196,82 @@ export default function RoomScreen() {
             isGroupLast && !isOwn ? styles.groupLastOther : null,
             isGroupLast && isOwn ? styles.groupLastOwn : null,
           ]}>
+            {/* Structured status reply preview nested cleanly inside bubble */}
+            {message.meta?.momentReply && (() => {
+              const mr = message.meta.momentReply;
+              const isOwnStatus = Boolean(user?.id && mr.authorId === user.id);
+              const authorLabel = isOwnStatus
+                ? 'Your status'
+                : mr.authorUsername
+                  ? `@${mr.authorUsername}'s status`
+                  : `${mr.authorName}'s status`;
+              const fallbackText =
+                mr.mediaKind === 'video'
+                  ? 'Video status'
+                  : mr.mediaKind === 'image'
+                    ? 'Photo status'
+                    : 'Status update';
+              const swatchMap: Record<string, string> = {
+                aurora: '#7C3AED',
+                sunset: '#F43F5E',
+                ocean: '#0EA5E9',
+                midnight: '#1E293B',
+                forest: '#059669',
+                royal: '#9333EA',
+                violet: '#7C3AED',
+                amber: '#D97706',
+                slate: '#334155',
+              };
+              const swatchColor =
+                (mr.bgColor && swatchMap[mr.bgColor]) ||
+                (mr.bgColor?.startsWith('#') ? mr.bgColor : '#4F46E5');
+              return (
+                <View
+                  style={[
+                    styles.momentReplyCard,
+                    {
+                      backgroundColor: isOwn ? 'rgba(0,0,0,0.18)' : theme.bg,
+                      borderColor: isOwn ? 'rgba(255,255,255,0.22)' : theme.border,
+                    },
+                  ]}
+                >
+                  <View
+                    style={[
+                      styles.momentReplyThumb,
+                      { backgroundColor: mr.mediaKind === 'video' ? '#0F172A' : swatchColor },
+                    ]}
+                  >
+                    {mr.mediaKind === 'video' ? (
+                      <Film color="#ffffff" size={16} />
+                    ) : mr.mediaKind === 'image' ? (
+                      <ImageIcon color="#ffffff" size={16} />
+                    ) : (
+                      <Sparkles color="#ffffff" size={16} />
+                    )}
+                  </View>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text
+                      style={[
+                        styles.momentReplyAuthor,
+                        { color: isOwn ? '#ffffff' : roomAccentHex },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {authorLabel}
+                    </Text>
+                    <Text
+                      style={[
+                        styles.momentReplySnippet,
+                        { color: isOwn ? 'rgba(255,255,255,0.9)' : theme.muted },
+                      ]}
+                      numberOfLines={2}
+                    >
+                      {mr.text || fallbackText}
+                    </Text>
+                  </View>
+                </View>
+              );
+            })()}
             {/* Reply quote nested cleanly inside bubble */}
             {replyMessage && (() => {
               const replyPrev = formatSafeMessagePreview(replyMessage);
@@ -4014,6 +4090,31 @@ const styles = StyleSheet.create({
   },
   replyText: {
     fontSize: 12,
+  },
+  momentReplyCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 8,
+    marginBottom: 8,
+  },
+  momentReplyThumb: {
+    width: 38,
+    height: 38,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  momentReplyAuthor: {
+    fontSize: 11,
+    fontWeight: '700',
+    marginBottom: 2,
+  },
+  momentReplySnippet: {
+    fontSize: 12,
+    lineHeight: 16,
   },
   // ---- Bubble ----
   bubble: {

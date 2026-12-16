@@ -46,6 +46,7 @@ import {
   E2EE_PREFIX,
   StoredIdentityBundle,
   buildEncryptedMediaEnvelope,
+  buildEncryptedMomentReplyEnvelope,
   computeSafetyNumber,
   decryptAndRestoreIdentityBackup,
   decryptEnvelope,
@@ -317,7 +318,7 @@ interface AppContextType {
   ) => Promise<void>;
   setRoomMemberAdmin: (roomId: string, targetUserId: string, isAdmin: boolean) => Promise<void>;
   fetchPeekMessages: (roomId: string) => Promise<Message[]>;
-  quickReplyToRoom: (roomId: string, content: string) => Promise<Message>;
+  quickReplyToRoom: (roomId: string, content: string, extraMeta?: MessageMeta | null) => Promise<Message>;
   initializeTip: (
     recipientId: string,
     amountKes: number,
@@ -1779,6 +1780,27 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             window.dispatchEvent(new Event('chezadm:moments-updated'));
             break;
           }
+          case 'MOMENT_REACTION': {
+            window.dispatchEvent(new Event('chezadm:moments-updated'));
+            const reactorLabel = data.reactorUsername
+              ? `@${data.reactorUsername}`
+              : data.reactorName || 'Someone';
+            const emoji = typeof data.emoji === 'string' ? data.emoji : '❤️';
+            const snippet = typeof data.momentText === 'string' ? data.momentText.trim() : '';
+            const mediaType = typeof data.momentMediaType === 'string' ? data.momentMediaType : '';
+            notify({
+              kind: 'info',
+              title: `${reactorLabel} reacted ${emoji} to your status`,
+              body: snippet
+                ? `"${snippet}"`
+                : mediaType.startsWith('video')
+                  ? 'On your video status'
+                  : mediaType
+                    ? 'On your photo status'
+                    : 'Tap Moments to see reactions',
+            });
+            break;
+          }
           case 'JOIN_REQUEST_RECEIVED': {
             const reqItem = data.request as RoomJoinRequest | undefined;
             if (!reqItem) break;
@@ -2172,7 +2194,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                 const preview = incomingMsg.e2eeError
                   ? 'Encrypted message'
                   : incomingMsg.type === MessageType.TEXT
-                    ? incomingMsg.content
+                    ? incomingMsg.meta?.momentReply
+                      ? `Status reply: ${incomingMsg.content}`
+                      : incomingMsg.content
                     : incomingMsg.type === MessageType.POLL
                       ? 'Created a poll'
                       : incomingMsg.type === MessageType.TRIVIA
@@ -3880,7 +3904,11 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     return msgs.filter((m) => !m.isDeleted).slice(-6);
   };
 
-  const quickReplyToRoom = async (roomId: string, content: string): Promise<Message> => {
+  const quickReplyToRoom = async (
+    roomId: string,
+    content: string,
+    extraMeta?: MessageMeta | null
+  ): Promise<Message> => {
     const cleanId = roomId.trim().toUpperCase();
     const plainText = content.trim();
     const targetRoom =
@@ -3889,6 +3917,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     const bundle = e2eeBundleRef.current;
 
     let wireContent = plainText;
+    let wireMeta: MessageMeta | null = extraMeta ? { ...extraMeta } : null;
     let encryptedLocally = false;
     if (targetRoom?.isDirect && peerKey && bundle && isE2eeSupported()) {
       wireContent = await encryptTextForDirectRoom({
@@ -3898,6 +3927,16 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         peerPublicKey: peerKey,
         peerFingerprint: targetRoom.directParticipant?.e2eeKeyFingerprint,
       });
+      if (extraMeta?.momentReply) {
+        const e2eeEnvelope = await buildEncryptedMomentReplyEnvelope({
+          momentReply: extraMeta.momentReply,
+          roomId: cleanId,
+          senderBundle: bundle,
+          peerPublicKey: peerKey,
+          peerFingerprint: targetRoom.directParticipant?.e2eeKeyFingerprint,
+        });
+        wireMeta = { e2ee: e2eeEnvelope };
+      }
       encryptedLocally = true;
     }
 
@@ -3905,7 +3944,11 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       method: 'POST',
       credentials: 'include',
       headers: buildAuthHeaders(authTokenRef.current, true),
-      body: JSON.stringify({ content: wireContent, messageType: 'TEXT' }),
+      body: JSON.stringify({
+        content: wireContent,
+        messageType: 'TEXT',
+        ...(wireMeta ? { meta: wireMeta } : {}),
+      }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.message) {
@@ -3913,7 +3956,14 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     }
     const rawSaved = data.message as Message;
     const saved: Message = encryptedLocally
-      ? { ...rawSaved, content: plainText, e2eeEncrypted: true }
+      ? {
+          ...rawSaved,
+          content: plainText,
+          meta: extraMeta?.momentReply
+            ? { ...(rawSaved.meta || {}), momentReply: extraMeta.momentReply }
+            : rawSaved.meta,
+          e2eeEncrypted: true,
+        }
       : await decryptMessageItem(rawSaved, cleanId, peerKey);
     const summary = toRoomLastMessage(saved);
     setRecentRooms((prev) =>

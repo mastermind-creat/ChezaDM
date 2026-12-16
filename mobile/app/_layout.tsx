@@ -45,6 +45,15 @@ interface AddedToRoomPayload {
   room?: { name?: string; id?: string };
 }
 
+interface MomentReactionPayload {
+  momentId?: string;
+  emoji?: string;
+  reactorName?: string;
+  reactorUsername?: string;
+  momentText?: string;
+  momentMediaType?: string | null;
+}
+
 function AppShell() {
   const { user, token, isLoading } = useAuth();
   const router = useRouter();
@@ -137,6 +146,31 @@ function AppShell() {
         });
       },
       [addNotification]
+    )
+  );
+
+  // MOMENT_REACTION — add to inbox AND show toast
+  useWS<MomentReactionPayload>(
+    'MOMENT_REACTION',
+    useCallback(
+      (data) => {
+        const reactorLabel = data.reactorUsername
+          ? `@${data.reactorUsername}`
+          : data.reactorName ?? 'Someone';
+        const emoji = data.emoji ?? '❤️';
+        const snippet = typeof data.momentText === 'string' ? data.momentText.trim() : '';
+        const body = snippet
+          ? `"${snippet}"`
+          : data.momentMediaType?.startsWith('video')
+            ? 'On your video status'
+            : data.momentMediaType
+              ? 'On your photo status'
+              : 'Tap Moments to see reactions';
+        const title = `${reactorLabel} reacted ${emoji} to your status`;
+        addNotification({ kind: 'info', title, body });
+        showToast({ kind: 'info', title, body });
+      },
+      [addNotification, showToast]
     )
   );
 

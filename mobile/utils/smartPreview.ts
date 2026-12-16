@@ -139,6 +139,13 @@ export function buildSmartPreview(
     }
     default: {
       const clean = stripMarkdownFormatting(last.content) || 'New message';
+      if (last.meta?.momentReply) {
+        return {
+          icon: 'Sparkles',
+          text: `${senderPrefix}Status reply · ${clean}`,
+          tone: 'default',
+        };
+      }
       return {
         text: `${senderPrefix}${clean}`,
         tone: 'default',

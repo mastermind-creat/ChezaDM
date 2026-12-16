@@ -1772,14 +1772,61 @@ app.post('/api/moments/:momentId/reactions', requireAuth, async (req: Authentica
     }
     const momentId = String(req.params.momentId || '');
     const moment = (await listMoments(req.auth!.user.id)).find((item) => item.id === momentId);
-    if (!moment || !(await toggleMomentReaction(momentId, req.auth!.user.id, emoji))) {
+    const reactionResult = moment ? await toggleMomentReaction(momentId, req.auth!.user.id, emoji) : null;
+    if (!moment || !reactionResult?.ok) {
       res.status(404).json({ error: 'Moment is unavailable.' });
       return;
     }
     if (moment.userId !== req.auth!.user.id) {
       sendToUser(moment.userId, { type: 'MOMENTS_UPDATED' });
+      if (reactionResult.action !== 'removed') {
+        const reactorLabel = req.auth!.user.username
+          ? `@${req.auth!.user.username}`
+          : req.auth!.user.name;
+        const snippet = moment.text ? moment.text.trim().slice(0, 80) : '';
+        sendToUser(moment.userId, {
+          type: 'MOMENT_REACTION',
+          momentId: moment.id,
+          emoji,
+          action: reactionResult.action,
+          reactorId: req.auth!.user.id,
+          reactorName: req.auth!.user.name,
+          reactorUsername: req.auth!.user.username,
+          reactorAvatarUrl: req.auth!.user.avatarUrl,
+          momentText: snippet,
+          momentMediaType: moment.mediaType || null,
+          reactedAt: Date.now(),
+        });
+        if (!hasOpenUserSocket(moment.userId) && getVapidPublicKey()) {
+          getPushSubscriptionsForUsers([moment.userId])
+            .then((subs) => {
+              if (!subs.length) return;
+              const body = snippet
+                ? `"${snippet}"`
+                : moment.mediaType?.startsWith('video')
+                  ? 'On your video status'
+                  : moment.mediaType
+                    ? 'On your photo status'
+                    : 'Reacted to your status update';
+              return sendWebPushBatch(
+                subs,
+                {
+                  title: `${reactorLabel} reacted ${emoji} to your status`,
+                  body,
+                  roomId: '',
+                  messageId: `moment:${moment.id}`,
+                  url: '/',
+                },
+                async (expiredEndpoint) => {
+                  await deletePushSubscriptionByEndpoint(expiredEndpoint);
+                }
+              );
+            })
+            .catch(() => {});
+        }
+      }
     }
-    res.json({ ok: true });
+    res.json({ ok: true, action: reactionResult.action });
   } catch (err) {
     next(err);
   }
@@ -5152,6 +5199,42 @@ function sanitizeMessageMeta(raw: any): MessageMeta | null {
     }
   }
 
+  if (raw.momentReply && typeof raw.momentReply === 'object') {
+    const momentId =
+      typeof raw.momentReply.momentId === 'string' ? raw.momentReply.momentId.trim().slice(0, 80) : '';
+    const authorId =
+      typeof raw.momentReply.authorId === 'string' ? raw.momentReply.authorId.trim().slice(0, 80) : '';
+    const authorName =
+      typeof raw.momentReply.authorName === 'string' ? raw.momentReply.authorName.trim().slice(0, 80) : '';
+    if (momentId && authorId && authorName) {
+      const mediaKind =
+        raw.momentReply.mediaKind === 'image' ||
+        raw.momentReply.mediaKind === 'video' ||
+        raw.momentReply.mediaKind === 'text'
+          ? raw.momentReply.mediaKind
+          : undefined;
+      out.momentReply = {
+        momentId,
+        authorId,
+        authorName,
+        authorUsername:
+          typeof raw.momentReply.authorUsername === 'string' && raw.momentReply.authorUsername.trim()
+            ? raw.momentReply.authorUsername.trim().slice(0, 40)
+            : undefined,
+        text:
+          typeof raw.momentReply.text === 'string' && raw.momentReply.text.trim()
+            ? raw.momentReply.text.trim().slice(0, 220)
+            : undefined,
+        bgColor:
+          typeof raw.momentReply.bgColor === 'string' && raw.momentReply.bgColor.trim()
+            ? raw.momentReply.bgColor.trim().slice(0, 24)
+            : undefined,
+        mediaKind,
+        mediaUrl: isSafeMetaUrl(raw.momentReply.mediaUrl) ? raw.momentReply.mediaUrl.trim() : undefined,
+      };
+    }
+  }
+
   return Object.keys(out).length > 0 ? out : null;
 }
 
@@ -5223,15 +5306,17 @@ async function dispatchOfflinePushNotifications(room: Room, message: any, sender
     ? 'New encrypted message'
     : message.isSpoiler
       ? 'Sent a spoiler message'
-      : message.type === 'IMAGE'
-        ? 'Sent a photo'
-        : message.type === 'GIF'
-          ? 'Sent a GIF'
-          : message.type === 'AUDIO'
-            ? 'Sent a voice note'
-            : message.type === 'FILE'
-              ? `Shared a file: ${message.meta?.file?.name || 'Attachment'}`
-              : String(message.content || '').slice(0, 140);
+      : message.meta?.momentReply
+        ? `Replied to your status: ${String(message.content || '').slice(0, 115)}`
+        : message.type === 'IMAGE'
+          ? 'Sent a photo'
+          : message.type === 'GIF'
+            ? 'Sent a GIF'
+            : message.type === 'AUDIO'
+              ? 'Sent a voice note'
+              : message.type === 'FILE'
+                ? `Shared a file: ${message.meta?.file?.name || 'Attachment'}`
+                : String(message.content || '').slice(0, 140);
 
   const title = room.isDirect ? senderLabel : `${senderLabel} mentioned you in ${room.name}`;
 

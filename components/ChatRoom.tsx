@@ -51,6 +51,7 @@ import {
   Send,
   Share2,
   ShieldCheck,
+  Sparkles,
   Square,
   Star,
   Swords,
@@ -104,6 +105,7 @@ import { formatLastSeen } from '../utils/presence';
 import { triggerHaptic } from '../utils/haptics';
 import { renderRichMessageText, stripMarkdownFormatting } from '../utils/richText';
 import { formatFingerprintShort } from '../utils/e2ee';
+import { getMomentBgGradient } from '../utils/videoTrim';
 import { useShowBubbleExpiryTimer } from '../utils/chatPreferences';
 import {
   ALLOWED_CLIENT_MEDIA_MIMES,
@@ -391,6 +393,9 @@ function formatReplyPreview(msg: Message): string {
         return 'Call log';
       }
     default:
+      if (msg.meta?.momentReply) {
+        return `Status reply: ${stripMarkdownFormatting(msg.content)}`;
+      }
       return stripMarkdownFormatting(msg.content);
   }
 }
@@ -3955,6 +3960,63 @@ export const ChatRoom: React.FC = () => {
                       </button>
                     </div>
                   )}
+
+                  {msg.meta?.momentReply && (() => {
+                    const mr = msg.meta.momentReply!;
+                    const [bg1, bg2, bg3] = getMomentBgGradient(mr.bgColor);
+                    const isReplyToOwnStatus = currentUser?.id && mr.authorId === currentUser.id;
+                    const authorLabel = isReplyToOwnStatus
+                      ? 'Your status'
+                      : mr.authorUsername
+                        ? `@${mr.authorUsername}'s status`
+                        : `${mr.authorName}'s status`;
+                    const fallbackSnippet =
+                      mr.mediaKind === 'video'
+                        ? 'Video status'
+                        : mr.mediaKind === 'image'
+                          ? 'Photo status'
+                          : 'Status update';
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          window.dispatchEvent(
+                            new CustomEvent('chezadm:open-moment', {
+                              detail: { userId: mr.authorId, momentId: mr.momentId },
+                            })
+                          );
+                        }}
+                        className={`w-full max-w-full min-w-0 text-left mb-2 p-2 rounded-xl border transition-colors flex items-center gap-2.5 ${
+                          isMe
+                            ? 'bg-black/15 hover:bg-black/25 border-white/20 text-white'
+                            : `bg-black/[0.04] dark:bg-white/[0.05] hover:bg-black/[0.08] border-black/10 dark:border-white/10 ${t.text}`
+                        }`}
+                      >
+                        <div
+                          className="w-10 h-10 rounded-lg shrink-0 flex items-center justify-center overflow-hidden shadow-inner"
+                          style={{
+                            background: `linear-gradient(135deg, ${bg1}, ${bg2}, ${bg3})`,
+                          }}
+                        >
+                          {mr.mediaKind === 'video' ? (
+                            <Film className="w-4 h-4 text-white drop-shadow" />
+                          ) : mr.mediaKind === 'image' ? (
+                            <ImageIcon className="w-4 h-4 text-white drop-shadow" />
+                          ) : (
+                            <Sparkles className="w-4 h-4 text-white drop-shadow" />
+                          )}
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <p className="text-[11px] font-bold flex items-center gap-1 opacity-90 truncate">
+                            <span className="truncate">{authorLabel}</span>
+                          </p>
+                          <p className="text-xs opacity-80 mt-0.5 line-clamp-2 break-words whitespace-normal [overflow-wrap:anywhere]">
+                            {mr.text || fallbackSnippet}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })()}
 
                   {repliedMsg && (
                     <button

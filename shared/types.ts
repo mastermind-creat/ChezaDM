@@ -256,11 +256,23 @@ export interface MediaFileData {
   waveform?: number[];
 }
 
+export interface MomentReplyMeta {
+  momentId: string;
+  authorId: string;
+  authorName: string;
+  authorUsername?: string;
+  text?: string;
+  bgColor?: string;
+  mediaKind?: 'image' | 'video' | 'text';
+  mediaUrl?: string;
+}
+
 export interface MessageMeta {
   gif?: GifData;
   linkPreview?: LinkPreviewData;
   file?: MediaFileData;
   caption?: string;
+  momentReply?: MomentReplyMeta;
 }
 
 export interface Message {

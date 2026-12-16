@@ -1,4 +1,4 @@
-import type { E2eeMeta, Message, MessageMeta, MessageType } from '../types';
+import type { E2eeMeta, Message, MessageMeta, MessageType, MomentReplyMeta } from '../types';
 
 export const E2EE_PREFIX = 'e2ee:v1:';
 const E2EE_BACKUP_PREFIX = 'chezadm-e2ee-backup:v1:';
@@ -30,14 +30,15 @@ export interface E2eeTextEnvelope {
 
 export interface E2eeMediaPayload {
   v: 1;
-  k: string;
-  iv: string;
-  mimeType: string;
-  name: string;
-  size: number;
+  k?: string;
+  iv?: string;
+  mimeType?: string;
+  name?: string;
+  size?: number;
   caption?: string;
   durationSec?: number;
   waveform?: number[];
+  momentReply?: MomentReplyMeta;
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -650,6 +651,29 @@ export async function buildEncryptedMediaEnvelope(params: {
   };
 }
 
+export async function buildEncryptedMomentReplyEnvelope(params: {
+  momentReply: MomentReplyMeta;
+  roomId: string;
+  senderBundle: StoredIdentityBundle;
+  peerPublicKey: string;
+  peerFingerprint?: string;
+}): Promise<E2eeMeta> {
+  const env = await encryptTextForDirectRoom({
+    plaintext: JSON.stringify({ v: 1, momentReply: params.momentReply }),
+    roomId: params.roomId,
+    senderBundle: params.senderBundle,
+    peerPublicKey: params.peerPublicKey,
+    peerFingerprint: params.peerFingerprint,
+  });
+  return {
+    v: 1,
+    sk: params.senderBundle.active.fingerprint,
+    rp: params.peerFingerprint,
+    pk: serializePublicJwk(params.senderBundle.active.publicKeyJwk),
+    encMeta: env,
+  };
+}
+
 const decryptedMediaObjectUrlCache = new Map<string, string>();
 const decryptedMediaInFlight = new Map<string, Promise<string>>();
 
@@ -770,32 +794,45 @@ export async function decryptMessageForRoom(params: {
     if (decryptedMetaStr) {
       try {
         const mediaPayload = JSON.parse(decryptedMetaStr) as E2eeMediaPayload;
-        const encryptedUrl = nextMeta?.file?.url || (!hasTextEnvelope ? rawContent : '');
-        const nextFile = {
-          ...(nextMeta?.file || { name: mediaPayload.name, size: mediaPayload.size, mimeType: mediaPayload.mimeType, url: encryptedUrl }),
-          name: mediaPayload.name,
-          size: mediaPayload.size,
-          mimeType: mediaPayload.mimeType,
-          url: encryptedUrl,
-          durationSec: mediaPayload.durationSec ?? nextMeta?.file?.durationSec,
-          waveform: mediaPayload.waveform ?? nextMeta?.file?.waveform,
-          e2eeKey: mediaPayload.k,
-          e2eeIv: mediaPayload.iv,
-        };
-        nextMeta = {
-          ...(nextMeta || {}),
-          file: nextFile,
-          caption: mediaPayload.caption ?? nextMeta?.caption,
-        };
-        if (msg.type === ('FILE' as MessageType)) {
-          nextContent = JSON.stringify({
-            name: nextFile.name,
-            size: nextFile.size,
-            mimeType: nextFile.mimeType,
-            url: nextFile.url,
-          });
-        } else if (encryptedUrl) {
-          nextContent = encryptedUrl;
+        if (mediaPayload.k && mediaPayload.iv && mediaPayload.name && mediaPayload.mimeType !== undefined) {
+          const encryptedUrl = nextMeta?.file?.url || (!hasTextEnvelope ? rawContent : '');
+          const nextFile = {
+            ...(nextMeta?.file || {
+              name: mediaPayload.name,
+              size: mediaPayload.size || 0,
+              mimeType: mediaPayload.mimeType,
+              url: encryptedUrl,
+            }),
+            name: mediaPayload.name,
+            size: mediaPayload.size || 0,
+            mimeType: mediaPayload.mimeType,
+            url: encryptedUrl,
+            durationSec: mediaPayload.durationSec ?? nextMeta?.file?.durationSec,
+            waveform: mediaPayload.waveform ?? nextMeta?.file?.waveform,
+            e2eeKey: mediaPayload.k,
+            e2eeIv: mediaPayload.iv,
+          };
+          nextMeta = {
+            ...(nextMeta || {}),
+            file: nextFile,
+            caption: mediaPayload.caption ?? nextMeta?.caption,
+            momentReply: mediaPayload.momentReply ?? nextMeta?.momentReply,
+          };
+          if (msg.type === ('FILE' as MessageType)) {
+            nextContent = JSON.stringify({
+              name: nextFile.name,
+              size: nextFile.size,
+              mimeType: nextFile.mimeType,
+              url: nextFile.url,
+            });
+          } else if (encryptedUrl) {
+            nextContent = encryptedUrl;
+          }
+        } else if (mediaPayload.momentReply) {
+          nextMeta = {
+            ...(nextMeta || {}),
+            momentReply: mediaPayload.momentReply,
+          };
         }
       } catch {
         decryptError = true;
