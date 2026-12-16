@@ -196,7 +196,7 @@ export default function LiveScreen() {
           {canEnter ? (
             <TouchableOpacity
               style={[styles.actionBtn, { backgroundColor: accent.hex }]}
-              onPress={() => router.push(`/(room)/${item.id}` as never)}
+              onPress={() => router.push(`/${item.id}` as never)}
             >
               <Text style={styles.actionBtnText}>Enter</Text>
             </TouchableOpacity>

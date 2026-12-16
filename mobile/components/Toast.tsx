@@ -61,7 +61,7 @@ export default function ToastContainer() {
             onPress={() => {
               if (item.roomId) {
                 dismissToast(item.id);
-                router.push(`/(room)/${item.roomId}` as never);
+                router.push(`/${item.roomId}` as never);
               } else {
                 dismissToast(item.id);
               }
@@ -84,7 +84,7 @@ export default function ToastContainer() {
                 <TouchableOpacity
                   onPress={() => {
                     dismissToast(item.id);
-                    router.push(`/(room)/${item.roomId}` as never);
+                    router.push(`/${item.roomId}` as never);
                   }}
                   hitSlop={4}
                 >

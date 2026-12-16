@@ -19,7 +19,7 @@ import {
 } from 'lucide-react-native';
 import { generateShortID } from '@shared/utils/id';
 import { useTheme } from '../context/ThemeContext';
-import { TRIVIA_BANK, ICEBREAKER_BANK } from '../../data/funPrompts';
+import { TRIVIA_BANK, ICEBREAKER_BANK } from '../data/funPrompts';
 
 export type FunActivityTab = 'trivia' | 'split' | 'icebreaker' | 'duel' | 'timer';
 

@@ -61,7 +61,7 @@ export default function NotificationInbox({ visible, onClose }: Props) {
     markRead(item.id);
     if (item.roomId) {
       onClose();
-      router.push(`/(room)/${item.roomId}` as never);
+      router.push(`/${item.roomId}` as never);
     }
   }
 

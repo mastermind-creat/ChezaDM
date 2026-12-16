@@ -964,7 +964,7 @@ export default function ChatProfileModal({
                         style={[styles.dmBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
                         onPress={() => {
                           onClose();
-                          router.push(`/(room)/${profile.directRoomId}` as never);
+                          router.push(`/${profile.directRoomId}` as never);
                         }}
                         activeOpacity={0.8}
                       >

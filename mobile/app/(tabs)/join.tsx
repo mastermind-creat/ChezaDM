@@ -59,7 +59,7 @@ export default function JoinScreen() {
         if (data.requiresPermission) {
           Alert.alert('Request Sent', 'Approval required — your request has been sent.');
         } else if (data.id) {
-          router.push(`/(room)/${data.id}` as never);
+          router.push(`/${data.id}` as never);
         }
       } else if (res.status === 404) {
         Alert.alert('Not Found', 'Room not found. Check the code and try again.');
@@ -97,7 +97,7 @@ export default function JoinScreen() {
       });
       const data = (await res.json()) as { id?: string; error?: string };
       if (res.ok && data.id) {
-        router.push(`/(room)/${data.id}` as never);
+        router.push(`/${data.id}` as never);
       } else {
         Alert.alert('Error', data.error ?? 'Could not create room.');
       }

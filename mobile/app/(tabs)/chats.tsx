@@ -229,7 +229,7 @@ export default function ChatsScreen() {
       setFabMode(null);
       setNewRoomName('');
       setNewRoomNote('');
-      if (room.id) router.push(`/(room)/${room.id}` as never);
+      if (room.id) router.push(`/${room.id}` as never);
     } catch (err) {
       Alert.alert('Error', err instanceof Error ? err.message : 'Failed to create room');
     } finally {
@@ -294,7 +294,7 @@ export default function ChatsScreen() {
         onPressIn={() => {
           if (token) void prefetchRoom(item.id, token);
         }}
-        onPress={() => router.push(`/(room)/${item.id}` as never)}
+        onPress={() => router.push(`/${item.id}` as never)}
         onLongPress={() => setPeekRoom(item)}
         activeOpacity={0.75}
       >
@@ -514,7 +514,7 @@ export default function ChatsScreen() {
                 <TouchableOpacity
                   key={r.id}
                   style={styles.stripItem}
-                  onPress={() => router.push(`/(room)/${r.id}` as never)}
+                  onPress={() => router.push(`/${r.id}` as never)}
                   activeOpacity={0.75}
                 >
                   <AvatarWithRings
@@ -555,7 +555,7 @@ export default function ChatsScreen() {
                   <TouchableOpacity
                     key={r.id}
                     style={styles.stripItem}
-                    onPress={() => router.push(`/(room)/${r.id}` as never)}
+                    onPress={() => router.push(`/${r.id}` as never)}
                     activeOpacity={0.75}
                   >
                     <AvatarWithRings
@@ -836,7 +836,7 @@ export default function ChatsScreen() {
               onPress={() => {
                 const target = peekRoom;
                 setPeekRoom(null);
-                router.push(`/(room)/${target.id}` as never);
+                router.push(`/${target.id}` as never);
               }}
               activeOpacity={0.7}
             >

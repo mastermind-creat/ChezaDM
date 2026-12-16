@@ -8,5 +8,5 @@ import { Redirect, useLocalSearchParams } from 'expo-router';
 export default function LegacyChatRedirect() {
   const { roomId } = useLocalSearchParams<{ roomId: string }>();
   if (!roomId) return <Redirect href="/(tabs)/chats" />;
-  return <Redirect href={`/(room)/${roomId}` as never} />;
+  return <Redirect href={`/${roomId}` as never} />;
 }

@@ -197,7 +197,7 @@ export default function CallsScreen() {
           return (
             <TouchableOpacity
               style={[styles.row, isMissed && styles.rowMissed]}
-              onPress={() => router.push(`/(room)/${item.roomId}` as never)}
+              onPress={() => router.push(`/${item.roomId}` as never)}
               activeOpacity={0.75}
             >
               {/* Avatar */}

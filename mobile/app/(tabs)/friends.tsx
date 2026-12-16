@@ -110,7 +110,7 @@ export default function FriendsScreen() {
       });
       const data = (await res.json()) as { roomId?: string; error?: string };
       if (!res.ok) throw new Error(data.error ?? 'Failed');
-      if (data.roomId) router.push(`/(room)/${data.roomId}` as never);
+      if (data.roomId) router.push(`/${data.roomId}` as never);
     } catch (err) {
       Alert.alert('Error', err instanceof Error ? err.message : 'Could not open chat.');
     }
