@@ -223,6 +223,13 @@ function buildSmartPreview(
     }
     default: {
       const clean = stripMarkdownFormatting(last.content) || 'New message';
+      if (last.meta?.momentReply) {
+        return {
+          icon: <Sparkles size={13} className={`shrink-0 ${mutedClass}`} />,
+          text: `${senderPrefix}Status reply · ${clean}`,
+          tone: 'default',
+        };
+      }
       return {
         text: `${senderPrefix}${clean}`,
         tone: 'default',

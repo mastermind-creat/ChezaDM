@@ -1,22 +1,29 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  ChevronLeft,
+  ChevronRight,
   Download,
   Eye,
   Film,
   ImagePlus,
   Loader2,
   LockKeyhole,
+  Pause,
+  Play,
   Plus,
   Repeat2,
   Scissors,
   Send,
+  Sparkles,
+  Star,
   Trash2,
+  Users,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
-import { Moment, MomentAudience, MomentViewer } from '../types';
+import { Moment, MomentAudience, MomentReplyMeta, MomentViewer } from '../types';
 import { THEMES } from '../constants';
 import { getDefaultAvatarUrl } from '../utils/avatar';
 import {
@@ -184,6 +191,9 @@ export const MomentsBar: React.FC = () => {
   const trimAbortRef = useRef<AbortController | null>(null);
   const activeAccountIdRef = useRef<string | null>(currentUser?.id || null);
   const viewedReportedIdsRef = useRef<Set<string>>(new Set());
+  const thumbCacheRef = useRef<Map<string, string>>(new Map());
+  const [thumbUrls, setThumbUrls] = useState<Record<string, string>>({});
+  const [reactionPulseEmoji, setReactionPulseEmoji] = useState<string | null>(null);
 
   const headers = useCallback(
     (json = false) => {
@@ -287,6 +297,43 @@ export const MomentsBar: React.FC = () => {
       window.removeEventListener('chezadm:close-friends-updated', refreshCloseFriends);
     };
   }, [currentUser?.id, currentUser?.isAnonymous, loadCloseFriends, notify, refreshMoments]);
+
+  // Clean up cached card thumbnail object URLs on unmount or user switch
+  useEffect(() => {
+    return () => {
+      thumbCacheRef.current.forEach((url) => URL.revokeObjectURL(url));
+      thumbCacheRef.current.clear();
+    };
+  }, [currentUser?.id]);
+
+  // Fetch lightweight preview thumbnails for image moments shown in tray cards
+  useEffect(() => {
+    let active = true;
+    const imageMoments = moments.filter(
+      (m) => m.mediaUrl && m.mediaType && m.mediaType.startsWith('image/') && !thumbCacheRef.current.has(m.id)
+    );
+    if (imageMoments.length === 0) return;
+
+    imageMoments.forEach((m) => {
+      fetch(m.mediaUrl!, {
+        credentials: 'include',
+        headers: headers(),
+        cache: 'force-cache',
+      })
+        .then((res) => (res.ok ? res.blob() : null))
+        .then((blob) => {
+          if (!blob || !active) return;
+          const url = URL.createObjectURL(blob);
+          thumbCacheRef.current.set(m.id, url);
+          setThumbUrls((prev) => ({ ...prev, [m.id]: url }));
+        })
+        .catch(() => {});
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [moments, headers]);
 
   const visibleMoments = momentsOwnerId === currentUser?.id ? moments : [];
 
@@ -775,6 +822,11 @@ export const MomentsBar: React.FC = () => {
   };
 
   const reactToMoment = async (moment: Moment, emoji: string) => {
+    const wasRemoving = moment.myReaction === emoji;
+    setReactionPulseEmoji(wasRemoving ? null : emoji);
+    if (!wasRemoving) {
+      window.setTimeout(() => setReactionPulseEmoji((cur) => (cur === emoji ? null : cur)), 1100);
+    }
     // Optimistic update for responsive feedback
     setMoments((prev) =>
       prev.map((m) => {
@@ -862,10 +914,17 @@ export const MomentsBar: React.FC = () => {
         }
         roomId = data.room.id;
       }
-      const snippet = activeMoment.text
-        ? `Replied to status ("${activeMoment.text.slice(0, 48)}${activeMoment.text.length > 48 ? '…' : ''}"): ${replyText.trim()}`
-        : `Replied to your status: ${replyText.trim()}`;
-      await quickReplyToRoom(roomId, snippet);
+      const momentReply: MomentReplyMeta = {
+        momentId: activeMoment.id,
+        authorId: activeMoment.userId,
+        authorName: activeMoment.userName,
+        authorUsername: activeMoment.username,
+        text: activeMoment.text ? activeMoment.text.trim().slice(0, 180) : undefined,
+        bgColor: activeMoment.bgColor,
+        mediaKind: activeIsVideo ? 'video' : activeMoment.mediaUrl ? 'image' : 'text',
+        mediaUrl: activeMoment.mediaUrl || undefined,
+      };
+      await quickReplyToRoom(roomId, replyText.trim(), { momentReply });
       await refreshRooms();
       setReplyText('');
       notify({
@@ -992,21 +1051,96 @@ export const MomentsBar: React.FC = () => {
     }
   };
 
-  const openMomentGroup = (userId: string) => {
-    const group = momentGroups.get(userId) || [];
-    const firstUnviewedIdx =
-      userId === currentUser?.id ? 0 : group.findIndex((m) => !m.viewedByMe);
-    setActiveUserId(userId);
-    setActiveIndex(firstUnviewedIdx >= 0 ? firstUnviewedIdx : 0);
-    setProgressFraction(0);
-    setShowViewersSheet(false);
-    setRepostTarget(null);
-    setReplyText('');
-  };
+  const openMomentGroup = useCallback(
+    (userId: string, preferredMomentId?: string) => {
+      const group = momentGroups.get(userId) || [];
+      if (group.length === 0) {
+        notify({
+          kind: 'info',
+          title: 'Status unavailable',
+          body: 'This status update has expired or been removed.',
+          skipInbox: true,
+        });
+        return;
+      }
+      const preferredIdx = preferredMomentId
+        ? group.findIndex((m) => m.id === preferredMomentId)
+        : -1;
+      const firstUnviewedIdx =
+        userId === currentUser?.id ? 0 : group.findIndex((m) => !m.viewedByMe);
+      setActiveUserId(userId);
+      setActiveIndex(preferredIdx >= 0 ? preferredIdx : firstUnviewedIdx >= 0 ? firstUnviewedIdx : 0);
+      setProgressFraction(0);
+      setIsViewerPaused(false);
+      setShowViewersSheet(false);
+      setRepostTarget(null);
+      setReplyText('');
+    },
+    [currentUser?.id, momentGroups, notify]
+  );
+
+  // Allow chat status-reply cards to jump directly to an active Moment
+  useEffect(() => {
+    const onOpenMoment = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ userId?: string; momentId?: string }>).detail;
+      if (!detail?.userId) return;
+      openMomentGroup(detail.userId, detail.momentId);
+    };
+    window.addEventListener('chezadm:open-moment', onOpenMoment);
+    return () => window.removeEventListener('chezadm:open-moment', onOpenMoment);
+  }, [openMomentGroup]);
+
+  // Keyboard navigation in full-screen viewer
+  useEffect(() => {
+    if (!activeMoment) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') {
+        if (e.key === 'Escape') {
+          (e.target as HTMLElement).blur();
+        }
+        return;
+      }
+      if (e.key === 'Escape') {
+        if (showViewersSheet) setShowViewersSheet(false);
+        else if (repostTarget) setRepostTarget(null);
+        else {
+          setActiveUserId(null);
+          setShowViewersSheet(false);
+        }
+      } else if (e.key === 'ArrowRight') {
+        advanceToNextMoment();
+      } else if (e.key === 'ArrowLeft') {
+        setProgressFraction(0);
+        setActiveIndex((idx) => Math.max(0, idx - 1));
+      } else if (e.key === ' ') {
+        e.preventDefault();
+        setIsViewerPaused((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeMoment, advanceToNextMoment, repostTarget, showViewersSheet]);
 
   const ownMoments = momentGroups.get(currentUser?.id || '') || [];
   const ownMomentCount = ownMoments.length;
+  const ownLatest = ownMoments[ownMoments.length - 1];
+  const ownTotalViews = ownMoments.reduce((sum, m) => sum + (m.viewCount || 0), 0);
+  const ownTotalReactions = ownMoments.reduce(
+    (sum, m) =>
+      sum + Object.values(m.reactions || {}).reduce((acc, n) => acc + (Number(n) || 0), 0),
+    0
+  );
+  const totalFriendMoments = orderedFriendGroups.reduce((sum, g) => sum + g.group.length, 0);
+  const totalUnviewedFriends = orderedFriendGroups.filter((g) => g.hasUnviewed).length;
   const isRegistered = Boolean(currentUser && !currentUser.isAnonymous);
+
+  const viewersReactionSummary = useMemo(() => {
+    if (!activeMoment) return [];
+    return Object.entries(activeMoment.reactions || {})
+      .filter(([, count]) => count > 0)
+      .sort((a, b) => b[1] - a[1]);
+  }, [activeMoment]);
 
   if (!isRegistered) return null;
 
@@ -1015,62 +1149,158 @@ export const MomentsBar: React.FC = () => {
 
   return (
     <>
-      <section className={`border-b ${t.border} py-2.5`} aria-label="Status updates">
-        <div className="px-4 flex items-start gap-3.5 overflow-x-auto no-scrollbar">
-          {/* Own Status Circle */}
-          <div className="relative w-[68px] shrink-0 flex flex-col items-center gap-1">
+      <section className={`border-b ${t.border} py-3`} aria-label="Moments">
+        <div className="px-4 mb-2.5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <h2 className={`text-[11px] font-bold uppercase tracking-wider ${t.muted}`}>
+              Moments
+            </h2>
+            {totalUnviewedFriends > 0 ? (
+              <span className="text-[11px] font-semibold text-[var(--cheza-accent,#007BFF)] tabular-nums">
+                · {totalUnviewedFriends} new
+              </span>
+            ) : totalFriendMoments + ownMomentCount > 0 ? (
+              <span className={`text-[11px] font-medium tabular-nums ${t.muted}`}>
+                · {totalFriendMoments + ownMomentCount} live
+              </span>
+            ) : null}
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowComposer(true)}
+            className={`inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-lg transition-colors ${t.surface} border ${t.border} ${t.text} hover:opacity-85`}
+          >
+            <Plus className="w-3.5 h-3.5 text-[var(--cheza-accent,#007BFF)]" />
+            <span>New</span>
+          </button>
+        </div>
+
+        <div className="px-4 flex items-stretch gap-3 overflow-x-auto no-scrollbar">
+          {/* Own Status Preview Card */}
+          <div className="relative w-[92px] h-[126px] shrink-0 group">
             <button
               type="button"
-              onClick={() => (ownMomentCount ? openMomentGroup(currentUser.id) : setShowComposer(true))}
+              onClick={() =>
+                ownMomentCount ? openMomentGroup(currentUser.id) : setShowComposer(true)
+              }
               aria-label={ownMomentCount ? 'View your status updates' : 'Post a status update'}
-              className="w-full flex flex-col items-center gap-1 active:scale-95 transition-transform"
+              className={`relative w-full h-full rounded-2xl overflow-hidden text-left transition-transform active:scale-[0.97] border ${
+                ownMomentCount
+                  ? 'border-[var(--cheza-accent,#007BFF)]/60 shadow-sm'
+                  : `${t.border} ${t.surface} hover:border-[var(--cheza-accent,#007BFF)]/50`
+              }`}
             >
-              {ownMomentCount > 0 ? (
-                <StatusAvatarRing
-                  segments={ownMoments.map(() => ({ viewed: false }))}
-                  isDark={t.isDark}
-                  avatarUrl={
-                    currentUser?.avatarUrl ||
-                    getDefaultAvatarUrl(currentUser?.username || currentUser?.id || '')
-                  }
-                />
-              ) : (
-                <span className="relative w-[58px] h-[58px] rounded-full p-[3px] border-2 border-dashed border-[var(--cheza-accent,#007BFF)] flex items-center justify-center">
-                  <img
-                    src={
-                      currentUser?.avatarUrl ||
-                      getDefaultAvatarUrl(currentUser?.username || currentUser?.id || '')
-                    }
-                    alt=""
-                    referrerPolicy="no-referrer"
-                    className="w-[48px] h-[48px] rounded-full object-cover"
+              {ownMomentCount > 0 && ownLatest ? (
+                <>
+                  {ownLatest.mediaUrl && thumbUrls[ownLatest.id] ? (
+                    <img
+                      src={thumbUrls[ownLatest.id]}
+                      alt=""
+                      className="absolute inset-0 w-full h-full object-cover"
+                    />
+                  ) : (
+                    (() => {
+                      const [g1, g2, g3] = getMomentBgGradient(ownLatest.bgColor);
+                      return (
+                        <div
+                          className="absolute inset-0 flex items-center justify-center p-2.5"
+                          style={{
+                            background: ownLatest.mediaType?.startsWith('video/')
+                              ? 'linear-gradient(145deg, #0F172A, #1E293B, #0369A1)'
+                              : `linear-gradient(145deg, ${g1}, ${g2}, ${g3})`,
+                          }}
+                        >
+                          {ownLatest.mediaType?.startsWith('video/') ? (
+                            <Film className="w-6 h-6 text-white/85" />
+                          ) : (
+                            <p className="text-[10px] font-semibold text-white/95 text-center line-clamp-3 leading-snug">
+                              {ownLatest.text || 'Status'}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })()
+                  )}
+                  <div
+                    className="absolute inset-0 pointer-events-none"
+                    style={{
+                      background:
+                        'linear-gradient(to bottom, rgba(0,0,0,0.35) 0%, transparent 38%, rgba(0,0,0,0.82) 100%)',
+                    }}
                   />
-                  <span className="absolute -right-0.5 -bottom-0.5 w-6 h-6 rounded-full bg-[var(--cheza-accent,#007BFF)] border-2 border-white dark:border-slate-900 text-white flex items-center justify-center">
-                    <Plus className="w-3.5 h-3.5" />
-                  </span>
-                </span>
+                  <div className="relative h-full flex flex-col justify-between p-2 text-white">
+                    <div className="flex items-center justify-between">
+                      <StatusAvatarRing
+                        segments={ownMoments.map(() => ({ viewed: false }))}
+                        size={30}
+                        isDark
+                        avatarUrl={
+                          currentUser?.avatarUrl ||
+                          getDefaultAvatarUrl(currentUser?.username || currentUser?.id || '')
+                        }
+                      />
+                    </div>
+                    <div>
+                      <p className="text-[11px] font-bold leading-tight truncate">My Status</p>
+                      <p className="text-[10px] text-white/85 tabular-nums mt-0.5 flex items-center gap-1.5">
+                        <span className="inline-flex items-center gap-0.5">
+                          <Eye className="w-2.5 h-2.5" />
+                          {ownTotalViews}
+                        </span>
+                        {ownTotalReactions > 0 && (
+                          <span>· ❤️ {ownTotalReactions}</span>
+                        )}
+                      </p>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="h-full flex flex-col items-center justify-between p-2.5 text-center">
+                  <div className="relative mt-1">
+                    <img
+                      src={
+                        currentUser?.avatarUrl ||
+                        getDefaultAvatarUrl(currentUser?.username || currentUser?.id || '')
+                      }
+                      alt=""
+                      referrerPolicy="no-referrer"
+                      className="w-11 h-11 rounded-full object-cover ring-2 ring-black/10 dark:ring-white/15"
+                    />
+                    <span className="absolute -right-1 -bottom-1 w-6 h-6 rounded-full bg-[var(--cheza-accent,#007BFF)] text-white flex items-center justify-center shadow border-2 border-white dark:border-slate-900">
+                      <Plus className="w-3.5 h-3.5" />
+                    </span>
+                  </div>
+                  <div className="w-full">
+                    <p className={`text-[11px] font-bold leading-tight ${t.text}`}>Add Moment</p>
+                    <p className={`text-[10px] mt-0.5 ${t.muted}`}>24h update</p>
+                  </div>
+                </div>
               )}
-              <span className={`text-[10px] font-semibold truncate w-full text-center ${t.text}`}>
-                {ownMomentCount ? 'My Status' : 'Add Status'}
-              </span>
             </button>
             {ownMomentCount > 0 && (
               <button
                 type="button"
-                onClick={() => setShowComposer(true)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowComposer(true);
+                }}
                 aria-label="Add another status update"
-                className="absolute top-[34px] right-0.5 w-6 h-6 rounded-full bg-[var(--cheza-accent,#007BFF)] border-2 border-white dark:border-slate-900 text-white flex items-center justify-center shadow-sm"
+                className="absolute top-1.5 right-1.5 w-7 h-7 rounded-full bg-[var(--cheza-accent,#007BFF)] text-white flex items-center justify-center shadow-md border border-white/40 hover:scale-105 transition-transform"
               >
                 <Plus className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
 
-          {/* Friends' Status Circles (Unviewed first with vivid ring, Viewed after with muted ring) */}
+          {/* Friends' Live Story Preview Cards */}
           {orderedFriendGroups.map(({ userId, group, unviewedCount, hasUnviewed }) => {
             const latest = group[group.length - 1];
             const avatar =
               latest.avatarUrl || getDefaultAvatarUrl(latest.username || latest.userId);
+            const [g1, g2, g3] = getMomentBgGradient(latest.bgColor);
+            const thumbUrl = latest.mediaUrl ? thumbUrls[latest.id] : undefined;
+            const isVideo = Boolean(latest.mediaType?.startsWith('video/'));
+
             return (
               <button
                 key={userId}
@@ -1081,42 +1311,110 @@ export const MomentsBar: React.FC = () => {
                     ? `View ${latest.userName} (${unviewedCount} new)`
                     : `View ${latest.userName} (viewed)`
                 }
-                className="relative w-[68px] shrink-0 flex flex-col items-center gap-1 active:scale-95 transition-transform"
+                className={`relative w-[92px] h-[126px] shrink-0 rounded-2xl overflow-hidden text-left transition-all active:scale-[0.97] ${
+                  hasUnviewed
+                    ? 'ring-2 ring-[var(--cheza-accent,#007BFF)] shadow-md'
+                    : `border ${t.border} opacity-85 hover:opacity-100`
+                }`}
               >
-                <span className="relative">
-                  <StatusAvatarRing
-                    segments={group.map((m) => ({ viewed: Boolean(m.viewedByMe) }))}
-                    isDark={t.isDark}
-                    avatarUrl={avatar}
+                {thumbUrl ? (
+                  <img
+                    src={thumbUrl}
+                    alt=""
+                    className="absolute inset-0 w-full h-full object-cover"
                   />
-                  {hasUnviewed && (
-                    <span
-                      className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-emerald-500 text-white text-[10px] font-bold flex items-center justify-center border-2 border-white dark:border-slate-900 tabular-nums"
-                      aria-hidden="true"
-                    >
-                      {unviewedCount}
-                    </span>
-                  )}
-                </span>
-                <span
-                  className={`text-[10px] truncate w-full text-center ${
-                    hasUnviewed ? `font-bold ${t.text}` : `font-normal ${t.muted} opacity-80`
-                  }`}
-                >
-                  {latest.userName}
-                </span>
+                ) : (
+                  <div
+                    className="absolute inset-0 flex items-center justify-center p-2.5"
+                    style={{
+                      background: isVideo
+                        ? 'linear-gradient(145deg, #0F172A, #1E293B, #0369A1)'
+                        : `linear-gradient(145deg, ${g1}, ${g2}, ${g3})`,
+                    }}
+                  >
+                    {isVideo ? (
+                      <div className="w-8 h-8 rounded-full bg-white/15 backdrop-blur-sm flex items-center justify-center">
+                        <Film className="w-4 h-4 text-white" />
+                      </div>
+                    ) : (
+                      <p className="text-[10px] font-semibold text-white/95 text-center line-clamp-3 leading-snug">
+                        {latest.text || 'Moment'}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                <div
+                  className="absolute inset-0 pointer-events-none"
+                  style={{
+                    background:
+                      'linear-gradient(to bottom, rgba(0,0,0,0.4) 0%, transparent 40%, rgba(0,0,0,0.86) 100%)',
+                  }}
+                />
+
+                <div className="relative h-full flex flex-col justify-between p-2 text-white">
+                  <div className="flex items-start justify-between gap-1">
+                    <StatusAvatarRing
+                      segments={group.map((m) => ({ viewed: Boolean(m.viewedByMe) }))}
+                      size={30}
+                      isDark
+                      avatarUrl={avatar}
+                    />
+                    <div className="flex items-center gap-1">
+                      {latest.audience === 'CLOSE_FRIENDS' && (
+                        <span
+                          className="w-5 h-5 rounded-full bg-emerald-500/90 flex items-center justify-center shadow-sm"
+                          title="Close Friends"
+                        >
+                          <Star className="w-2.5 h-2.5 text-white fill-white" />
+                        </span>
+                      )}
+                      {hasUnviewed && (
+                        <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--cheza-accent,#007BFF)] text-white text-[10px] font-bold flex items-center justify-center tabular-nums shadow-sm">
+                          {unviewedCount}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div>
+                    <p className="text-[11px] font-bold leading-tight truncate">
+                      {latest.userName.split(' ')[0]}
+                    </p>
+                    <p className="text-[10px] text-white/75 tabular-nums mt-0.5 truncate">
+                      {formatRelativeTime(latest.createdAt)}
+                      {group.length > 1 ? ` · ${group.length}` : ''}
+                    </p>
+                  </div>
+                </div>
               </button>
             );
           })}
 
-          {isLoading && <Loader2 className={`w-5 h-5 mt-4 animate-spin ${t.muted}`} />}
+          {orderedFriendGroups.length === 0 && !isLoading && (
+            <div
+              className={`min-w-[170px] h-[126px] rounded-2xl border border-dashed ${t.border} px-3.5 py-3 flex flex-col justify-center gap-1 ${t.muted}`}
+            >
+              <Sparkles className="w-4 h-4 text-[var(--cheza-accent,#007BFF)]" />
+              <p className={`text-xs font-semibold ${t.text}`}>Share what you're up to</p>
+              <p className="text-[11px] leading-snug">
+                Friend status updates appear here for 24h.
+              </p>
+            </div>
+          )}
+
+          {isLoading && (
+            <div className="flex items-center justify-center px-3">
+              <Loader2 className={`w-5 h-5 animate-spin ${t.muted}`} />
+            </div>
+          )}
         </div>
       </section>
 
       {/* Post Status Composer */}
       {showComposer && (
         <div
-          className="fixed inset-0 z-[260] bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
+          className="fixed inset-0 z-[260] bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
           onClick={resetComposer}
         >
           <div
@@ -1124,18 +1422,20 @@ export const MomentsBar: React.FC = () => {
             aria-modal="true"
             aria-label="Post a status update"
             onClick={(event) => event.stopPropagation()}
-            className={`w-full sm:max-w-md max-h-[92dvh] overflow-y-auto ${t.card} rounded-t-3xl sm:rounded-3xl border ${t.border} p-4 space-y-3 shadow-2xl`}
+            className={`w-full sm:max-w-md max-h-[92dvh] overflow-y-auto ${t.card} rounded-t-3xl sm:rounded-3xl border ${t.border} p-4 sm:p-5 space-y-3.5 shadow-2xl`}
           >
             <div className="flex items-center justify-between gap-2">
               <div>
-                <h3 className={`text-sm font-bold ${t.text}`}>New Status Update</h3>
-                <p className={`text-[11px] ${t.muted}`}>Photo, short video (up to 30s), or text.</p>
+                <h3 className={`text-base font-bold ${t.text}`}>Create Moment</h3>
+                <p className={`text-[11px] ${t.muted}`}>
+                  Visible for 24 hours · Photo, 30s video, or card
+                </p>
               </div>
               <button
                 type="button"
                 onClick={resetComposer}
                 aria-label="Close"
-                className={`min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center ${t.muted}`}
+                className={`min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center ${t.surface} ${t.muted} hover:opacity-80`}
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1143,7 +1443,7 @@ export const MomentsBar: React.FC = () => {
 
             {!draftMediaPreviewUrl && (
               <div
-                className="rounded-2xl p-4 min-h-[116px] flex items-center justify-center transition-colors"
+                className="rounded-3xl p-5 min-h-[156px] flex flex-col justify-center items-center shadow-lg transition-colors relative overflow-hidden"
                 style={{
                   background: `linear-gradient(135deg, ${textBg1}, ${textBg2}, ${textBg3})`,
                 }}
@@ -1152,16 +1452,19 @@ export const MomentsBar: React.FC = () => {
                   value={draftText}
                   onChange={(event) => setDraftText(event.target.value.slice(0, 500))}
                   maxLength={500}
-                  rows={3}
-                  placeholder="Share a quick thought…"
-                  className="w-full resize-none bg-transparent text-white placeholder:text-white/70 text-center text-base font-semibold outline-none"
+                  rows={4}
+                  placeholder="What's happening right now?"
+                  className="w-full resize-none bg-transparent text-white placeholder:text-white/70 text-center text-lg font-semibold leading-snug outline-none"
                 />
+                <span className="absolute bottom-2.5 right-3.5 text-[10px] font-mono tabular-nums text-white/75">
+                  {draftText.length}/500
+                </span>
               </div>
             )}
 
             {!draftMediaPreviewUrl && (
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2" role="radiogroup" aria-label="Background style">
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                <div className="flex items-center gap-2.5" role="radiogroup" aria-label="Background style">
                   {MOMENT_BG_PRESETS.map((preset) => {
                     const selected = draftBgColor === preset.id;
                     return (
@@ -1171,23 +1474,25 @@ export const MomentsBar: React.FC = () => {
                         onClick={() => setDraftBgColor(preset.id)}
                         aria-label={`${preset.label} background`}
                         aria-pressed={selected}
-                        className={`w-7 h-7 rounded-full transition-transform ${
-                          selected ? 'ring-2 ring-offset-2 ring-[var(--cheza-accent,#007BFF)] scale-110' : ''
+                        className={`w-8 h-8 rounded-full flex items-center justify-center transition-transform ${
+                          selected ? 'ring-2 ring-offset-2 ring-[var(--cheza-accent,#007BFF)] scale-110' : 'hover:scale-105'
                         }`}
                         style={{
                           background: `linear-gradient(135deg, ${preset.gradient[0]}, ${preset.gradient[1]}, ${preset.gradient[2]})`,
                         }}
-                      />
+                      >
+                        {selected && <Check className="w-3.5 h-3.5 text-white drop-shadow" />}
+                      </button>
                     );
                   })}
                 </div>
-                <span className={`text-[10px] tabular-nums ${t.muted}`}>{draftText.length}/500</span>
+                <span className={`text-[11px] font-medium ${t.muted}`}>Backdrop</span>
               </div>
             )}
 
             {draftMediaPreviewUrl && (
               <>
-                <div className="relative max-h-64 min-h-[160px] rounded-2xl overflow-hidden bg-black flex items-center justify-center">
+                <div className="relative max-h-64 min-h-[168px] rounded-2xl overflow-hidden bg-black flex items-center justify-center">
                   {draftMediaKind === 'video' && draftVideoPlayable ? (
                     <video
                       ref={composerVideoRef}
@@ -1241,7 +1546,7 @@ export const MomentsBar: React.FC = () => {
                       setAutoTrimNotice('');
                     }}
                     aria-label="Remove media"
-                    className="absolute top-2 right-2 w-9 h-9 rounded-full bg-black/75 text-white flex items-center justify-center disabled:opacity-40"
+                    className="absolute top-2.5 right-2.5 w-10 h-10 rounded-full bg-black/75 text-white flex items-center justify-center disabled:opacity-40"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -1295,7 +1600,9 @@ export const MomentsBar: React.FC = () => {
                             const nextStart = Number(ev.target.value);
                             setTrimStartSec(nextStart);
                             if (trimEndSec <= nextStart + 0.5) {
-                              setTrimEndSec(Math.min(videoDurationSec, nextStart + Math.min(5, videoDurationSec - nextStart)));
+                              setTrimEndSec(
+                                Math.min(videoDurationSec, nextStart + Math.min(5, videoDurationSec - nextStart))
+                              );
                             } else if (trimEndSec - nextStart > MAX_MOMENT_VIDEO_SECONDS) {
                               setTrimEndSec(nextStart + MAX_MOMENT_VIDEO_SECONDS);
                             }
@@ -1317,7 +1624,9 @@ export const MomentsBar: React.FC = () => {
                           disabled={isSubmitting}
                           onChange={(ev) => {
                             const nextEnd = Number(ev.target.value);
-                            setTrimEndSec(Math.max(trimStartSec + 1, Math.min(nextEnd, trimStartSec + MAX_MOMENT_VIDEO_SECONDS)));
+                            setTrimEndSec(
+                              Math.max(trimStartSec + 1, Math.min(nextEnd, trimStartSec + MAX_MOMENT_VIDEO_SECONDS))
+                            );
                           }}
                           className="w-44 accent-[var(--cheza-accent,#007BFF)]"
                         />
@@ -1356,32 +1665,54 @@ export const MomentsBar: React.FC = () => {
               }}
             />
 
-            <div className="flex items-center gap-2">
+            <div className="space-y-2">
               <button
                 type="button"
                 disabled={isSubmitting}
                 onClick={() => fileInputRef.current?.click()}
-                className={`min-h-[44px] px-3 rounded-xl ${t.surface} border ${t.border} ${t.text} text-xs font-semibold flex items-center gap-2 shrink-0 disabled:opacity-50`}
+                className={`w-full min-h-[44px] px-3.5 rounded-xl ${t.surface} border ${t.border} ${t.text} text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50 hover:opacity-90`}
               >
-                {draftMediaKind === 'video' ? <Film className="w-4 h-4" /> : <ImagePlus className="w-4 h-4" />}
-                {draftMediaFile ? 'Change media' : 'Photo / Video'}
+                {draftMediaKind === 'video' ? (
+                  <Film className="w-4 h-4 text-[var(--cheza-accent,#007BFF)]" />
+                ) : (
+                  <ImagePlus className="w-4 h-4 text-[var(--cheza-accent,#007BFF)]" />
+                )}
+                <span>{draftMediaFile ? 'Change photo or video' : 'Attach photo or video'}</span>
               </button>
-              <select
-                value={draftAudience}
-                disabled={isSubmitting}
-                onChange={(event) => setDraftAudience(event.target.value as MomentAudience)}
-                className={`min-h-[44px] flex-1 min-w-0 px-2.5 rounded-xl ${t.input} border ${t.border} ${t.text} text-xs disabled:opacity-50`}
-                aria-label="Status audience"
-              >
-                <option value="FRIENDS">All friends</option>
-                <option value="CLOSE_FRIENDS">Close Friends only</option>
-              </select>
+
+              <div className={`grid grid-cols-2 gap-1.5 p-1 rounded-xl ${t.surface} border ${t.border}`}>
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={() => setDraftAudience('FRIENDS')}
+                  className={`min-h-[40px] px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                    draftAudience === 'FRIENDS'
+                      ? 'bg-[var(--cheza-accent,#007BFF)] text-white shadow-sm'
+                      : t.muted
+                  }`}
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  <span>All Friends</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={() => setDraftAudience('CLOSE_FRIENDS')}
+                  className={`min-h-[40px] px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                    draftAudience === 'CLOSE_FRIENDS'
+                      ? 'bg-emerald-600 text-white shadow-sm'
+                      : t.muted
+                  }`}
+                >
+                  <Star className="w-3.5 h-3.5" />
+                  <span>Close Friends ({closeFriendIds.length})</span>
+                </button>
+              </div>
             </div>
 
-            {draftAudience === 'CLOSE_FRIENDS' && (
-              <p className={`text-[11px] ${t.muted}`}>
-                Shared only with {closeFriendIds.length} Close Friend{closeFriendIds.length === 1 ? '' : 's'}.
-                {!closeFriendIds.length && ' Add Close Friends in Settings first.'}
+            {draftAudience === 'CLOSE_FRIENDS' && !closeFriendIds.length && (
+              <p className="text-[11px] text-amber-500 font-medium">
+                Add Close Friends in Settings before posting to Close Friends only.
               </p>
             )}
 
@@ -1394,14 +1725,14 @@ export const MomentsBar: React.FC = () => {
                 (!draftText.trim() && !draftMediaFile) ||
                 (draftAudience === 'CLOSE_FRIENDS' && !closeFriendIds.length)
               }
-              className="w-full min-h-[44px] rounded-xl bg-[var(--cheza-accent,#007BFF)] text-white font-semibold text-sm flex items-center justify-center gap-2 disabled:opacity-50"
+              className="w-full min-h-[46px] rounded-2xl bg-[var(--cheza-accent,#007BFF)] text-white font-semibold text-sm flex items-center justify-center gap-2 disabled:opacity-50 shadow-md"
             >
               {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
               {uploadProgressPct !== null
                 ? `Uploading (${uploadProgressPct}%)…`
                 : trimProgressPct !== null
                   ? `Trimming (${trimProgressPct}%)…`
-                  : 'Post Status'}
+                  : 'Share Moment'}
             </button>
           </div>
         </div>
@@ -1418,96 +1749,118 @@ export const MomentsBar: React.FC = () => {
           onPointerUp={() => setIsViewerPaused(false)}
           onPointerCancel={() => setIsViewerPaused(false)}
         >
-          <div className="absolute inset-x-0 top-0 z-10 p-3 sm:p-5 bg-gradient-to-b from-black/85 via-black/40 to-transparent">
-            <div className="flex gap-1.5 mb-3">
-              {activeGroup.map((moment, index) => {
-                const widthPct =
-                  index < activeIndex
-                    ? 100
-                    : index === activeIndex
-                      ? Math.round(progressFraction * 100)
-                      : 0;
-                return (
-                  <span key={moment.id} className="h-1 rounded-full bg-white/30 flex-1 overflow-hidden">
-                    <span
-                      className="block h-full rounded-full bg-white transition-all duration-75"
-                      style={{ width: `${widthPct}%` }}
-                    />
-                  </span>
-                );
-              })}
-            </div>
-
-            <div className="flex items-center gap-2.5">
-              <img
-                src={
-                  activeMoment.avatarUrl ||
-                  getDefaultAvatarUrl(activeMoment.username || activeMoment.userId)
-                }
-                alt=""
-                referrerPolicy="no-referrer"
-                className="w-9 h-9 rounded-full object-cover shrink-0"
-              />
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <p className="text-xs font-bold truncate">{activeMoment.userName}</p>
-                  <span className="text-[10px] text-white/70 shrink-0">
-                    · {formatRelativeTime(activeMoment.createdAt)}
-                  </span>
-                </div>
-                {activeMoment.repostedFromName && (
-                  <p className="text-[10px] text-white/80 flex items-center gap-1 truncate">
-                    <Repeat2 className="w-3 h-3 shrink-0" />
-                    <span>
-                      Reposted from{' '}
-                      {activeMoment.repostedFromUsername
-                        ? `@${activeMoment.repostedFromUsername}`
-                        : activeMoment.repostedFromName}
+          <div
+            className="absolute inset-x-0 top-0 z-10 p-3 sm:p-5 bg-gradient-to-b from-black/85 via-black/45 to-transparent"
+            onPointerDown={(ev) => ev.stopPropagation()}
+          >
+            <div className="max-w-xl mx-auto">
+              <div className="flex gap-1.5 mb-3">
+                {activeGroup.map((moment, index) => {
+                  const widthPct =
+                    index < activeIndex
+                      ? 100
+                      : index === activeIndex
+                        ? Math.round(progressFraction * 100)
+                        : 0;
+                  return (
+                    <span key={moment.id} className="h-1 rounded-full bg-white/30 flex-1 overflow-hidden">
+                      <span
+                        className="block h-full rounded-full bg-white transition-all duration-75"
+                        style={{ width: `${widthPct}%` }}
+                      />
                     </span>
-                  </p>
-                )}
+                  );
+                })}
               </div>
 
-              {activeIsVideo && viewerMediaUrl && (
+              <div className="flex items-center gap-2.5">
+                <img
+                  src={
+                    activeMoment.avatarUrl ||
+                    getDefaultAvatarUrl(activeMoment.username || activeMoment.userId)
+                  }
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  className="w-10 h-10 rounded-full object-cover shrink-0 ring-2 ring-white/25"
+                />
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <p className="text-sm font-bold truncate">{activeMoment.userName}</p>
+                    <span className="text-[11px] text-white/75 shrink-0 tabular-nums">
+                      · {formatRelativeTime(activeMoment.createdAt)}
+                    </span>
+                    {isViewerPaused && (
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-amber-300 ml-1 shrink-0">
+                        Paused
+                      </span>
+                    )}
+                  </div>
+                  {activeMoment.repostedFromName && (
+                    <p className="text-[11px] text-white/80 flex items-center gap-1 truncate">
+                      <Repeat2 className="w-3 h-3 shrink-0" />
+                      <span>
+                        Reposted from{' '}
+                        {activeMoment.repostedFromUsername
+                          ? `@${activeMoment.repostedFromUsername}`
+                          : activeMoment.repostedFromName}
+                      </span>
+                    </p>
+                  )}
+                </div>
+
                 <button
                   type="button"
                   onClick={(ev) => {
                     ev.stopPropagation();
-                    setIsVideoMuted((prev) => !prev);
+                    setIsViewerPaused((prev) => !prev);
                   }}
-                  aria-label={isVideoMuted ? 'Unmute video' : 'Mute video'}
-                  className="min-w-[40px] min-h-[40px] rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center"
+                  aria-label={isViewerPaused ? 'Resume status' : 'Pause status'}
+                  className="min-w-[44px] min-h-[44px] rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center"
                 >
-                  {isVideoMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                  {isViewerPaused ? <Play className="w-4 h-4 fill-white" /> : <Pause className="w-4 h-4" />}
                 </button>
-              )}
 
-              {activeIsMine && (
+                {activeIsVideo && viewerMediaUrl && (
+                  <button
+                    type="button"
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      setIsVideoMuted((prev) => !prev);
+                    }}
+                    aria-label={isVideoMuted ? 'Unmute video' : 'Mute video'}
+                    className="min-w-[44px] min-h-[44px] rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center"
+                  >
+                    {isVideoMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                  </button>
+                )}
+
+                {activeIsMine && (
+                  <button
+                    type="button"
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      void deleteActiveMoment();
+                    }}
+                    aria-label="Delete status"
+                    className="min-w-[44px] min-h-[44px] rounded-full bg-white/15 hover:bg-rose-500/75 flex items-center justify-center"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={(ev) => {
                     ev.stopPropagation();
-                    void deleteActiveMoment();
+                    setActiveUserId(null);
+                    setShowViewersSheet(false);
                   }}
-                  aria-label="Delete status"
-                  className="min-w-[40px] min-h-[40px] rounded-full bg-white/15 hover:bg-rose-500/70 flex items-center justify-center"
+                  aria-label="Close viewer"
+                  className="min-w-[44px] min-h-[44px] rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center"
                 >
-                  <Trash2 className="w-4 h-4" />
+                  <X className="w-4 h-4" />
                 </button>
-              )}
-
-              <button
-                type="button"
-                onClick={(ev) => {
-                  ev.stopPropagation();
-                  setActiveUserId(null);
-                  setShowViewersSheet(false);
-                }}
-                aria-label="Close viewer"
-                className="min-w-[40px] min-h-[40px] rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              </div>
             </div>
           </div>
 
@@ -1531,20 +1884,20 @@ export const MomentsBar: React.FC = () => {
                   setProgressFraction(1);
                   advanceToNextMoment();
                 }}
-                className="max-w-full max-h-full rounded-xl object-contain"
+                className="max-w-full max-h-full rounded-2xl object-contain"
               />
             ) : viewerMediaUrl ? (
               <img
                 src={viewerMediaUrl}
                 alt="Status media"
-                className="max-w-full max-h-full object-contain rounded-xl"
+                className="max-w-full max-h-full object-contain rounded-2xl"
               />
             ) : (
               (() => {
                 const [g1, g2, g3] = getMomentBgGradient(activeMoment.bgColor);
                 return (
                   <div
-                    className="w-full min-h-[48dvh] rounded-3xl flex items-center justify-center p-8 shadow-2xl"
+                    className="w-full min-h-[50dvh] rounded-3xl flex items-center justify-center p-8 shadow-2xl border border-white/15"
                     style={{ background: `linear-gradient(135deg, ${g1}, ${g2}, ${g3})` }}
                   >
                     <p className="text-center text-2xl sm:text-3xl font-semibold leading-relaxed break-words drop-shadow">
@@ -1556,7 +1909,7 @@ export const MomentsBar: React.FC = () => {
             )}
 
             {viewerMediaUrl && activeMoment.text && (
-              <div className="pointer-events-none absolute bottom-6 left-6 right-6 rounded-2xl bg-black/55 backdrop-blur-sm px-4 py-2.5 text-center">
+              <div className="pointer-events-none absolute bottom-6 left-6 right-6 rounded-2xl bg-black/65 backdrop-blur-md px-4 py-2.5 text-center border border-white/10">
                 <p className="text-sm sm:text-base font-medium leading-snug break-words">{activeMoment.text}</p>
               </div>
             )}
@@ -1570,9 +1923,9 @@ export const MomentsBar: React.FC = () => {
               }}
               disabled={activeIndex === 0}
               aria-label="Previous status"
-              className="absolute left-1 top-1/2 -translate-y-1/2 w-11 h-16 text-2xl text-white disabled:opacity-20"
+              className="absolute left-2 top-1/2 -translate-y-1/2 w-11 h-11 rounded-full bg-black/35 hover:bg-black/60 flex items-center justify-center text-white disabled:opacity-20 transition-colors"
             >
-              ‹
+              <ChevronLeft className="w-5 h-5" />
             </button>
             <button
               type="button"
@@ -1581,17 +1934,23 @@ export const MomentsBar: React.FC = () => {
                 advanceToNextMoment();
               }}
               aria-label="Next status"
-              className="absolute right-1 top-1/2 -translate-y-1/2 w-11 h-16 text-2xl text-white"
+              className="absolute right-2 top-1/2 -translate-y-1/2 w-11 h-11 rounded-full bg-black/35 hover:bg-black/60 flex items-center justify-center text-white transition-colors"
             >
-              ›
+              <ChevronRight className="w-5 h-5" />
             </button>
           </div>
 
           {/* Bottom Controls: Reactions, Save, Repost, Reply, Viewers */}
           <div
-            className="absolute inset-x-0 bottom-0 z-10 p-3 sm:p-5 space-y-2.5 bg-gradient-to-t from-black/95 via-black/75 to-transparent"
+            className="absolute inset-x-0 bottom-0 z-10 p-3 sm:p-5 space-y-2.5 bg-gradient-to-t from-black/95 via-black/80 to-transparent"
             onPointerDown={(ev) => ev.stopPropagation()}
           >
+            {reactionPulseEmoji && !activeIsMine && (
+              <p className="text-center text-xs font-semibold text-emerald-300">
+                Sent {reactionPulseEmoji} · {activeMoment.userName} notified
+              </p>
+            )}
+
             <div className="flex items-center justify-center gap-2 flex-wrap">
               {!activeIsMine &&
                 MOMENT_REACTIONS.map((emoji) => (
@@ -1600,9 +1959,9 @@ export const MomentsBar: React.FC = () => {
                     type="button"
                     onClick={() => void reactToMoment(activeMoment, emoji)}
                     aria-label={`React ${emoji}${activeMoment.myReaction === emoji ? ' (selected)' : ''}`}
-                    className={`min-w-[44px] min-h-[44px] px-2 rounded-full flex items-center justify-center text-lg transition-transform active:scale-95 ${
+                    className={`min-w-[44px] min-h-[44px] px-2.5 rounded-full flex items-center justify-center text-lg transition-transform active:scale-90 ${
                       activeMoment.myReaction === emoji
-                        ? 'bg-white/30 ring-2 ring-white'
+                        ? 'bg-white/30 ring-2 ring-white scale-105'
                         : 'bg-white/12 hover:bg-white/20'
                     }`}
                   >
@@ -1653,12 +2012,15 @@ export const MomentsBar: React.FC = () => {
                   type="button"
                   onClick={() => setShowViewersSheet(true)}
                   aria-label={`Seen by ${activeMoment.viewCount || 0} people`}
-                  className="min-h-[44px] px-4 rounded-full bg-white/15 hover:bg-white/25 text-xs font-semibold flex items-center gap-1.5 tabular-nums"
+                  className="min-h-[44px] px-4 rounded-full bg-white/15 hover:bg-white/25 text-xs font-semibold flex items-center gap-2 tabular-nums"
                 >
                   <Eye className="w-4 h-4" />
-                  <span>
-                    Viewed by {activeMoment.viewCount || 0}
-                  </span>
+                  <span>Viewed by {activeMoment.viewCount || 0}</span>
+                  {viewersReactionSummary.length > 0 && (
+                    <span className="text-white/80">
+                      · {viewersReactionSummary.slice(0, 3).map(([em]) => em).join(' ')}
+                    </span>
+                  )}
                 </button>
               )}
             </div>
@@ -1669,26 +2031,28 @@ export const MomentsBar: React.FC = () => {
                   event.preventDefault();
                   void replyToMoment();
                 }}
-                className="flex items-center gap-2 max-w-xl mx-auto"
+                className="max-w-xl mx-auto space-y-1.5"
               >
-                <input
-                  value={replyText}
-                  onChange={(event) => setReplyText(event.target.value)}
-                  onFocus={() => setIsViewerPaused(true)}
-                  onBlur={() => setIsViewerPaused(false)}
-                  maxLength={500}
-                  placeholder="Reply privately..."
-                  aria-label="Reply privately to status"
-                  className="flex-1 min-w-0 h-11 px-4 rounded-full bg-white/15 border border-white/30 text-sm text-white placeholder:text-white/65 outline-none focus:border-white"
-                />
-                <button
-                  type="submit"
-                  disabled={!replyText.trim() || isSendingReply}
-                  aria-label="Send private reply"
-                  className="w-11 h-11 rounded-full bg-[var(--cheza-accent,#007BFF)] text-white flex items-center justify-center disabled:opacity-50 shrink-0"
-                >
-                  {isSendingReply ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-                </button>
+                <div className="flex items-center gap-2">
+                  <input
+                    value={replyText}
+                    onChange={(event) => setReplyText(event.target.value)}
+                    onFocus={() => setIsViewerPaused(true)}
+                    onBlur={() => setIsViewerPaused(false)}
+                    maxLength={500}
+                    placeholder={`Reply to ${activeMoment.userName.split(' ')[0]}'s status...`}
+                    aria-label="Reply privately to status"
+                    className="flex-1 min-w-0 h-11 px-4 rounded-full bg-white/15 border border-white/30 text-sm text-white placeholder:text-white/65 outline-none focus:border-white"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!replyText.trim() || isSendingReply}
+                    aria-label="Send private reply"
+                    className="w-11 h-11 rounded-full bg-[var(--cheza-accent,#007BFF)] text-white flex items-center justify-center disabled:opacity-50 shrink-0"
+                  >
+                    {isSendingReply ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                  </button>
+                </div>
               </form>
             )}
 
@@ -1704,7 +2068,7 @@ export const MomentsBar: React.FC = () => {
             </p>
           </div>
 
-          {/* Owner Viewers Bottom Sheet */}
+          {/* Owner Viewers & Reactions Analytics Sheet */}
           {showViewersSheet && activeIsMine && (
             <div
               className="fixed inset-0 z-[295] bg-black/65 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
@@ -1717,24 +2081,31 @@ export const MomentsBar: React.FC = () => {
                 onClick={(ev) => ev.stopPropagation()}
                 className={`w-full sm:max-w-md max-h-[75dvh] flex flex-col ${t.card} ${t.text} rounded-t-3xl sm:rounded-3xl border ${t.border} shadow-2xl overflow-hidden`}
               >
-                <div className="flex items-center justify-between px-4 py-3 border-b border-black/10 dark:border-white/10">
-                  <div className="flex items-center gap-2">
-                    <Eye className="w-4 h-4 text-[var(--cheza-accent,#007BFF)]" />
-                    <h4 className="text-sm font-bold">
-                      Viewed by {viewersList.length}
-                    </h4>
+                <div className="flex items-center justify-between px-4 py-3.5 border-b border-black/10 dark:border-white/10">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <Eye className="w-4 h-4 text-[var(--cheza-accent,#007BFF)]" />
+                      <h4 className="text-sm font-bold tabular-nums">
+                        Viewed by {viewersList.length}
+                      </h4>
+                    </div>
+                    {viewersReactionSummary.length > 0 && (
+                      <p className={`text-xs mt-1 tabular-nums ${t.muted}`}>
+                        {viewersReactionSummary.map(([em, count]) => `${em} ${count}`).join('  ·  ')}
+                      </p>
+                    )}
                   </div>
                   <button
                     type="button"
                     onClick={() => setShowViewersSheet(false)}
                     aria-label="Close viewers"
-                    className={`min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center ${t.muted}`}
+                    className={`min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center ${t.muted}`}
                   >
                     <X className="w-4 h-4" />
                   </button>
                 </div>
 
-                <div className="flex-1 overflow-y-auto p-3 space-y-1">
+                <div className="flex-1 overflow-y-auto p-3 space-y-1.5">
                   {isLoadingViewers ? (
                     <div className="py-8 flex justify-center">
                       <Loader2 className={`w-5 h-5 animate-spin ${t.muted}`} />
@@ -1747,7 +2118,7 @@ export const MomentsBar: React.FC = () => {
                     viewersList.map((viewer) => (
                       <div
                         key={viewer.userId}
-                        className={`flex items-center gap-3 px-2.5 py-2 rounded-xl ${t.surface}`}
+                        className={`flex items-center gap-3 px-3 py-2.5 rounded-xl ${t.surface}`}
                       >
                         <img
                           src={
@@ -1800,7 +2171,7 @@ export const MomentsBar: React.FC = () => {
                     type="button"
                     onClick={() => setRepostTarget(null)}
                     aria-label="Close repost"
-                    className={`min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center ${t.muted}`}
+                    className={`min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center ${t.muted}`}
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -1824,15 +2195,32 @@ export const MomentsBar: React.FC = () => {
                   className={`w-full resize-none rounded-2xl px-3.5 py-2.5 ${t.input} border ${t.border} ${t.text} outline-none focus:border-[var(--cheza-accent,#007BFF)] text-sm`}
                 />
 
-                <select
-                  value={repostAudience}
-                  onChange={(ev) => setRepostAudience(ev.target.value as MomentAudience)}
-                  className={`w-full min-h-[44px] px-3 rounded-xl ${t.input} border ${t.border} ${t.text} text-xs`}
-                  aria-label="Repost audience"
-                >
-                  <option value="FRIENDS">All friends</option>
-                  <option value="CLOSE_FRIENDS">Close Friends only</option>
-                </select>
+                <div className={`grid grid-cols-2 gap-1.5 p-1 rounded-xl ${t.surface} border ${t.border}`}>
+                  <button
+                    type="button"
+                    onClick={() => setRepostAudience('FRIENDS')}
+                    className={`min-h-[40px] px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                      repostAudience === 'FRIENDS'
+                        ? 'bg-[var(--cheza-accent,#007BFF)] text-white shadow-sm'
+                        : t.muted
+                    }`}
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    <span>All Friends</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRepostAudience('CLOSE_FRIENDS')}
+                    className={`min-h-[40px] px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                      repostAudience === 'CLOSE_FRIENDS'
+                        ? 'bg-emerald-600 text-white shadow-sm'
+                        : t.muted
+                    }`}
+                  >
+                    <Star className="w-3.5 h-3.5" />
+                    <span>Close Friends</span>
+                  </button>
+                </div>
 
                 {repostAudience === 'CLOSE_FRIENDS' && !closeFriendIds.length && (
                   <p className="text-[11px] text-amber-500">

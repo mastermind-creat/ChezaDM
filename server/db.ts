@@ -2884,14 +2884,18 @@ export async function toggleMomentReaction(
   momentId: string,
   userId: string,
   emoji: string
-): Promise<boolean> {
-  if (!(MOMENT_REACTION_EMOJIS as readonly string[]).includes(emoji)) return false;
+): Promise<{ ok: boolean; action: 'added' | 'updated' | 'removed' }> {
+  if (!(MOMENT_REACTION_EMOJIS as readonly string[]).includes(emoji)) {
+    return { ok: false, action: 'removed' };
+  }
   return withTransaction(async (exec) => {
     const selectSql = pgPool
       ? `SELECT id FROM moments WHERE id = ? FOR UPDATE`
       : 'SELECT id FROM moments WHERE id = ?';
     const moment = await exec.get(selectSql, [momentId]);
-    if (!moment || !(await canViewMoment(exec, momentId, userId, Date.now()))) return false;
+    if (!moment || !(await canViewMoment(exec, momentId, userId, Date.now()))) {
+      return { ok: false, action: 'removed' as const };
+    }
     const existing = await exec.get<{ emoji: string }>(
       'SELECT emoji FROM moment_reactions WHERE moment_id = ? AND user_id = ?',
       [momentId, userId]
@@ -2901,16 +2905,16 @@ export async function toggleMomentReaction(
         momentId,
         userId,
       ]);
-    } else {
-      await exec.run(
-        `INSERT INTO moment_reactions (moment_id, user_id, emoji, created_at)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT (moment_id, user_id)
-         DO UPDATE SET emoji = excluded.emoji, created_at = excluded.created_at`,
-        [momentId, userId, emoji, Date.now()]
-      );
+      return { ok: true, action: 'removed' as const };
     }
-    return true;
+    await exec.run(
+      `INSERT INTO moment_reactions (moment_id, user_id, emoji, created_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT (moment_id, user_id)
+       DO UPDATE SET emoji = excluded.emoji, created_at = excluded.created_at`,
+      [momentId, userId, emoji, Date.now()]
+    );
+    return { ok: true, action: existing ? ('updated' as const) : ('added' as const) };
   });
 }
 
