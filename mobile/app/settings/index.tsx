@@ -55,15 +55,18 @@ import {
   Trash2,
   User,
   Volume2,
+  Wallet,
 } from 'lucide-react-native';
 import { useAuth } from '../../context/AuthContext';
+import { useWallet } from '../../context/WalletContext';
+import WalletModal from '../../components/WalletModal';
 import { getApiBase } from '@shared/services/apiClient';
 import {
   useTheme,
   THEME_OPTIONS,
   ACCENT_OPTIONS,
   BACKDROP_OPTIONS,
-  resolveVideoChatBgUri,
+  extractChatBgMedia,
   type AppTheme,
 } from '../../context/ThemeContext';
 import ChatBackdropView from '../../components/ChatBackdropView';
@@ -180,12 +183,13 @@ function SectionHeading({
 // ---------------------------------------------------------------------------
 export default function SettingsScreen() {
   const router = useRouter();
-  const { user, token, logout, updateUserLocal } = useAuth();
+  const { user, token, logout, refreshUser, updateUserLocal } = useAuth();
+  const { wallet } = useWallet();
   const {
     accent,
     theme,
     backdrop,
-    videoChatBg,
+    chatBg,
     setAccent,
     setTheme,
     setBackdrop,
@@ -210,8 +214,9 @@ export default function SettingsScreen() {
   const [showUpgradePassword, setShowUpgradePassword] = useState(false);
   const [isUpgrading, setIsUpgrading] = useState(false);
 
-  // ── Tabs ────────────────────────────────────────────────────────────────
+  // ── Tabs & Wallet ───────────────────────────────────────────────────────
   const [activeTab, setActiveTab] = useState<SettingsTab>('account');
+  const [walletOpen, setWalletOpen] = useState(false);
 
   // ── Preferences (persisted in SecureStore) ─────────────────────────────
   const [soundEnabled, setSoundEnabled] = useState(true);
@@ -231,7 +236,9 @@ export default function SettingsScreen() {
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
   const [showVideoThemeModal, setShowVideoThemeModal] = useState(false);
 
-  const activeVideoThemeUri = resolveVideoChatBgUri(videoChatBg);
+  const activeBgMedia = extractChatBgMedia(chatBg);
+  const activeVideoThemeUri = activeBgMedia?.kind === 'video' ? activeBgMedia.url : null;
+  const activeImageThemeUri = activeBgMedia?.kind === 'image' ? activeBgMedia.url : null;
 
   const appVersion = Constants.expoConfig?.version ?? '1.0.2';
   const buildCode = Constants.expoConfig?.android?.versionCode ?? 3;
@@ -354,6 +361,7 @@ export default function SettingsScreen() {
         return;
       }
       await updateUserLocal(patch);
+      await refreshUser();
       Alert.alert('Saved', 'Your preferences have been updated.');
     } catch {
       Alert.alert('Error', 'Network error. Please try again.');
@@ -793,9 +801,54 @@ export default function SettingsScreen() {
       borderColor: theme.border,
     };
     const incompleteProfile = !user?.isAnonymous && (!bio.trim() || !location.trim() || !phone.trim());
+    const balanceKes = wallet?.balanceKes ?? 0;
+    const pendingKes = wallet?.pendingKes ?? 0;
 
     return (
       <View style={styles.section}>
+        {!user?.isAnonymous && (
+          <View style={[styles.card, surfaceCard]}>
+            <View style={styles.walletTopRow}>
+              <View style={styles.walletTitleWrap}>
+                <View style={styles.walletIconBox}>
+                  <Wallet size={18} color="#10B981" />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.cardTitle, { color: theme.text }]}>ChezaDM Wallet</Text>
+                  <Text style={styles.walletBalanceText}>
+                    KES {balanceKes.toLocaleString()} available
+                    {pendingKes > 0 ? ` · KES ${pendingKes.toLocaleString()} pending` : ''}
+                  </Text>
+                </View>
+              </View>
+              <View style={[styles.walletStatusPill, { backgroundColor: theme.card, borderColor: theme.border }]}>
+                <ShieldCheck
+                  size={13}
+                  color={wallet?.paystackConfigured ? '#10B981' : '#F59E0B'}
+                />
+                <Text
+                  style={[
+                    styles.walletStatusText,
+                    { color: wallet?.paystackConfigured ? '#10B981' : '#F59E0B' },
+                  ]}
+                >
+                  {wallet?.paystackConfigured ? 'Paystack live' : 'Setup'}
+                </Text>
+              </View>
+            </View>
+            <Text style={[styles.cardSubtitle, { color: theme.muted }]}>
+              Receive tips, send instant wallet tips, top up via Paystack, or withdraw to M-Pesa / Kenyan Bank.
+            </Text>
+            <TouchableOpacity
+              style={[styles.primaryBtn, { backgroundColor: accent.hex, flexDirection: 'row', gap: 8 }]}
+              onPress={() => setWalletOpen(true)}
+              activeOpacity={0.85}
+            >
+              <Wallet size={15} color="#ffffff" />
+              <Text style={styles.primaryBtnText}>Open Wallet</Text>
+            </TouchableOpacity>
+          </View>
+        )}
         {user?.isAnonymous && (
           <View
             style={[
@@ -1471,34 +1524,15 @@ export default function SettingsScreen() {
 
     return (
       <View style={styles.section}>
-        {/* Live chat preview using active Theme + Accent + Chat Backdrop / Video Theme */}
+        {/* Live chat preview using active Theme + Accent + Chat Backdrop / Photo / Video Theme */}
         <View
           style={[
             styles.previewCard,
             { backgroundColor: theme.bg, borderColor: theme.border },
           ]}
         >
-          {activeVideoThemeUri ? (
-            <View style={StyleSheet.absoluteFill} pointerEvents="none">
-              <Video
-                source={{ uri: activeVideoThemeUri }}
-                style={StyleSheet.absoluteFill}
-                resizeMode={ResizeMode.COVER}
-                shouldPlay
-                isLooping
-                isMuted
-              />
-              <View
-                style={[
-                  StyleSheet.absoluteFill,
-                  {
-                    backgroundColor: theme.isDark
-                      ? 'rgba(2, 6, 23, 0.45)'
-                      : 'rgba(255, 255, 255, 0.25)',
-                  },
-                ]}
-              />
-            </View>
+          {activeBgMedia ? (
+            <ChatBackdropView wallpaper={chatBg} opacity={0.65} />
           ) : (
             backdrop.id !== 'clean' && <ChatBackdropView backdrop={backdrop} opacity={0.55} />
           )}
@@ -1532,7 +1566,12 @@ export default function SettingsScreen() {
             </View>
             <View style={[styles.previewCaptionPill, { backgroundColor: withOpacity(theme.card, 0.85), borderColor: theme.border }]}>
               <Text style={{ color: theme.muted, fontSize: 11, fontWeight: '600' }}>
-                {accent.label} · {theme.label} · {activeVideoThemeUri ? 'Video Theme' : backdrop.label}
+                {accent.label} · {theme.label} ·{' '}
+                {activeVideoThemeUri
+                  ? 'Video Theme'
+                  : activeImageThemeUri
+                    ? 'Photo Theme'
+                    : backdrop.label}
               </Text>
             </View>
           </View>
@@ -1654,17 +1693,17 @@ export default function SettingsScreen() {
             <Text style={[styles.sectionLabel, { color: theme.muted }]}>Chat Backdrop</Text>
             <View style={[styles.gridWrap, { gap: tileGap }]}>
               {BACKDROP_OPTIONS.map((opt) => {
-                const isSelected = !activeVideoThemeUri && backdrop.id === opt.id;
+                const isSelected = !activeBgMedia && backdrop.id === opt.id;
                 return (
                   <TouchableOpacity
                     key={opt.id}
                     activeOpacity={0.82}
                     onPress={() => {
-                      setBackdrop(opt.id);
-                      if (videoChatBg) {
+                      if (activeBgMedia) {
                         setVideoChatBg('');
-                        void persistChatBgToServer('');
                       }
+                      setBackdrop(opt.url || opt.id);
+                      void persistChatBgToServer(opt.url);
                     }}
                     style={[
                       styles.backdropTile,
@@ -1691,7 +1730,7 @@ export default function SettingsScreen() {
               })}
             </View>
 
-            {/* Custom Video Chat Theme (max 30s — matches web Settings) */}
+            {/* Custom Photo / Video Chat Theme (matches web Settings) */}
             <View
               style={[
                 styles.videoThemeCard,
@@ -1710,6 +1749,14 @@ export default function SettingsScreen() {
                       isMuted
                     />
                   </View>
+                ) : activeImageThemeUri ? (
+                  <View style={[styles.videoThumbBox, { borderColor: theme.border }]}>
+                    <Image
+                      source={{ uri: activeImageThemeUri }}
+                      style={StyleSheet.absoluteFill}
+                      contentFit="cover"
+                    />
+                  </View>
                 ) : (
                   <View style={[styles.videoIconBox, { backgroundColor: accent.hex }]}>
                     <Film size={18} color="#ffffff" />
@@ -1717,12 +1764,18 @@ export default function SettingsScreen() {
                 )}
                 <View style={{ flex: 1, minWidth: 0 }}>
                   <Text style={[styles.rowTitle, { color: theme.text }]} numberOfLines={1}>
-                    {activeVideoThemeUri ? 'Custom Video Theme Active' : 'Video Chat Theme'}
+                    {activeVideoThemeUri
+                      ? 'Custom Video Theme Active'
+                      : activeImageThemeUri
+                        ? 'Custom Photo Theme Active'
+                        : 'Photo / Video Chat Theme'}
                   </Text>
                   <Text style={[styles.rowSub, { color: theme.muted }]} numberOfLines={1}>
                     {activeVideoThemeUri
                       ? 'Looping in your chats (up to 30s)'
-                      : 'Use a looping short video (max 30s)'}
+                      : activeImageThemeUri
+                        ? 'Custom wallpaper in your chats'
+                        : 'Use a photo or looping short video (max 30s)'}
                   </Text>
                 </View>
               </View>
@@ -1735,13 +1788,14 @@ export default function SettingsScreen() {
                 >
                   <Film size={13} color="#ffffff" />
                   <Text style={styles.videoUploadBtnText}>
-                    {activeVideoThemeUri ? 'Replace' : 'Upload Video'}
+                    {activeBgMedia ? 'Replace' : 'Upload Media'}
                   </Text>
                 </TouchableOpacity>
-                {activeVideoThemeUri && (
+                {activeBgMedia && (
                   <TouchableOpacity
                     onPress={() => {
                       setVideoChatBg('');
+                      setBackdrop('clean');
                       void persistChatBgToServer('');
                     }}
                     activeOpacity={0.8}
@@ -1857,9 +1911,11 @@ export default function SettingsScreen() {
           await persistChatBgToServer(themeValue);
         }}
         authToken={token}
-        title="Global Video Chat Theme"
-        subtitle="Loops across your chats unless overridden per chat (max 30s)."
+        title="Global Chat Media Theme"
+        subtitle="Loops or displays across your chats unless overridden per chat."
       />
+
+      <WalletModal visible={walletOpen} onClose={() => setWalletOpen(false)} />
     </SafeAreaView>
   );
 }
@@ -2540,5 +2596,44 @@ const styles = StyleSheet.create({
   },
   emptyText: {
     fontSize: 15,
+  },
+  walletTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  walletTitleWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    flex: 1,
+  },
+  walletIconBox: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: 'rgba(16,185,129,0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  walletBalanceText: {
+    color: '#10B981',
+    fontSize: 12,
+    fontWeight: '700',
+    marginTop: 2,
+  },
+  walletStatusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  walletStatusText: {
+    fontSize: 11,
+    fontWeight: '600',
   },
 });

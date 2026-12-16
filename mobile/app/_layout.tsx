@@ -4,9 +4,9 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import { setApiBase } from '@shared/services/apiClient';
-import { AuthProvider } from '../context/AuthContext';
-import { useAuth } from '../context/AuthContext';
+import { AuthProvider, useAuth } from '../context/AuthContext';
 import { ThemeProvider } from '../context/ThemeContext';
+import { WalletProvider } from '../context/WalletContext';
 import { NotificationProvider } from '../context/NotificationContext';
 import { useNotifications } from '../context/NotificationContext';
 import { ToastProvider } from '../context/ToastContext';
@@ -168,9 +168,11 @@ export default function RootLayout() {
         <ThemeProvider>
           <NotificationProvider>
             <AuthProvider>
-              <ToastProvider>
-                <AppShell />
-              </ToastProvider>
+              <WalletProvider>
+                <ToastProvider>
+                  <AppShell />
+                </ToastProvider>
+              </WalletProvider>
             </AuthProvider>
           </NotificationProvider>
         </ThemeProvider>

@@ -1,6 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+import * as SecureStore from 'expo-secure-store';
 import type { User } from '@shared/types';
 import * as auth from '../services/auth';
+import { clearRoomCache } from '../services/roomCache';
 
 interface AuthContextValue {
   user: User | null;
@@ -10,6 +12,7 @@ interface AuthContextValue {
   register: (username: string, password: string, name: string, email?: string) => Promise<void>;
   setSession: (user: User, token: string) => Promise<void>;
   refreshUser: () => Promise<void>;
+  updateUserLocal: (patch: Partial<User>) => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -49,6 +52,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (fresh) setUser(fresh);
   }, [token]);
 
+  const updateUserLocal = useCallback(async (patch: Partial<User>) => {
+    setUser((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev, ...patch };
+      SecureStore.setItemAsync('chezadm_user', JSON.stringify(next)).catch(() => {});
+      return next;
+    });
+  }, []);
+
   async function login(identifier: string, password: string) {
     const result = await auth.login(identifier, password);
     setUser(result.user);
@@ -62,6 +74,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   async function logout() {
+    clearRoomCache();
     if (token) await auth.logout(token);
     setUser(null);
     setToken(null);
@@ -69,7 +82,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   return (
     <AuthContext.Provider
-      value={{ user, token, isLoading, login, register, setSession, refreshUser, logout }}
+      value={{ user, token, isLoading, login, register, setSession, refreshUser, updateUserLocal, logout }}
     >
       {children}
     </AuthContext.Provider>

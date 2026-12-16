@@ -22,6 +22,7 @@ import { useTheme } from '../../context/ThemeContext';
 import { useWS } from '../../hooks/useWS';
 import AvatarWithRings from '../../components/AvatarWithRings';
 import TipModal, { TipTarget } from '../../components/TipModal';
+import ChatProfileModal from '../../components/ChatProfileModal';
 
 interface FriendsResponse {
   friends: FriendSummary[];
@@ -39,6 +40,7 @@ export default function FriendsScreen() {
   const [incomingRequests, setIncomingRequests] = useState<FriendRequestSummary[]>([]);
   const [outgoingRequests, setOutgoingRequests] = useState<FriendRequestSummary[]>([]);
   const [loading, setLoading] = useState(false);
+  const [profileUserId, setProfileUserId] = useState<string | null>(null);
   // Error state reserved for future use
   const [, setError] = useState<string | null>(null);
 
@@ -255,19 +257,25 @@ export default function FriendsScreen() {
         }
         renderItem={({ item }) => (
           <View style={styles.friendRow}>
-            <AvatarWithRings
-              name={item.name}
-              avatarUrl={item.avatarUrl}
-              size="md"
-              isOnline={item.isOnline}
-              style={{ marginRight: 12 }}
-            />
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.friendName, { color: theme.text }]}>{item.name}</Text>
-              <Text style={[styles.friendSubtitle, { color: theme.muted }]}>
-                {item.isOnline ? 'Online' : formatLastSeen(item.lastSeen)}
-              </Text>
-            </View>
+            <TouchableOpacity
+              style={{ flex: 1, flexDirection: 'row', alignItems: 'center' }}
+              onPress={() => setProfileUserId(item.id)}
+              activeOpacity={0.75}
+            >
+              <AvatarWithRings
+                name={item.name}
+                avatarUrl={item.avatarUrl}
+                size="md"
+                isOnline={item.isOnline}
+                style={{ marginRight: 12 }}
+              />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.friendName, { color: theme.text }]}>{item.name}</Text>
+                <Text style={[styles.friendSubtitle, { color: theme.muted }]}>
+                  {item.isOnline ? 'Online' : formatLastSeen(item.lastSeen)}
+                </Text>
+              </View>
+            </TouchableOpacity>
             <TouchableOpacity
               style={styles.tipBtn}
               onPress={() => setTipTarget({
@@ -441,6 +449,15 @@ export default function FriendsScreen() {
         token={token}
         onClose={() => setTipTarget(null)}
       />
+
+      {profileUserId ? (
+        <ChatProfileModal
+          visible={profileUserId !== null}
+          roomId=""
+          userId={profileUserId}
+          onClose={() => setProfileUserId(null)}
+        />
+      ) : null}
     </View>
   );
 }

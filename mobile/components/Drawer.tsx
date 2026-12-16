@@ -23,6 +23,7 @@ import {
   RefreshCw,
   Settings,
   Users,
+  Wallet,
   X,
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -36,6 +37,7 @@ interface DrawerProps {
   user: User;
   rooms: Room[];
   incomingRequestCount: number;
+  walletBalanceKes?: number;
   onNavigate: (dest: string) => void;
   onLogout: () => void;
 }
@@ -58,6 +60,7 @@ export default function Drawer({
   user,
   rooms,
   incomingRequestCount,
+  walletBalanceKes,
   onNavigate,
   onLogout,
 }: DrawerProps) {
@@ -85,6 +88,7 @@ export default function Drawer({
     label,
     badge,
     badgeColor,
+    pillText,
     iconBg,
     dest,
   }: {
@@ -92,6 +96,7 @@ export default function Drawer({
     label: string;
     badge?: number;
     badgeColor?: string;
+    pillText?: string;
     iconBg?: string;
     dest: string;
   }) {
@@ -103,6 +108,11 @@ export default function Drawer({
       >
         <View style={[styles.navIconWrap, { backgroundColor: iconBg ?? theme.bg }]}>{iconEl}</View>
         <Text style={[styles.navLabel, { color: theme.text }]}>{label}</Text>
+        {pillText ? (
+          <View style={[styles.badgePill, { backgroundColor: 'rgba(16,185,129,0.18)' }]}>
+            <Text style={[styles.badgeText, { color: '#10B981' }]}>{pillText}</Text>
+          </View>
+        ) : null}
         {badge !== undefined && badge > 0 && (
           <View style={[styles.badgePill, { backgroundColor: badgeColor ?? accent.hex }]}>
             <Text style={styles.badgeText}>{badge > 99 ? '99+' : badge}</Text>
@@ -208,6 +218,17 @@ export default function Drawer({
             iconBg="#A855F720"
             label="Notifications Inbox"
             dest="notifications"
+          />
+          <NavRow
+            iconEl={<Wallet size={16} color="#10B981" />}
+            iconBg="#10B98120"
+            label="My Wallet"
+            pillText={
+              !user.isAnonymous && walletBalanceKes !== undefined
+                ? `KES ${walletBalanceKes.toLocaleString()}`
+                : undefined
+            }
+            dest="wallet"
           />
 
           {/* Divider */}

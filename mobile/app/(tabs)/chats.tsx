@@ -32,6 +32,7 @@ import {
 } from 'lucide-react-native';
 import AvatarWithRings from '../../components/AvatarWithRings';
 import TipModal, { TipTarget } from '../../components/TipModal';
+import WalletModal from '../../components/WalletModal';
 import {
   Camera,
   Check,
@@ -54,6 +55,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { Room } from '@shared/types';
 import { RoomType } from '@shared/types';
 import { useAuth } from '../../context/AuthContext';
+import { useWallet } from '../../context/WalletContext';
 import { useRooms } from '../../hooks/useRooms';
 import { prefetchRoom } from '../../services/roomCache';
 import { buildSmartPreview, formatConversationTimestamp } from '../../utils/smartPreview';
@@ -152,14 +154,17 @@ export default function ChatsScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { user, logout, token } = useAuth();
+  const { wallet } = useWallet();
   const { rooms, loading, refresh } = useRooms();
   const { theme, accent } = useTheme();
   const { unreadCount } = useNotifications();
 
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [walletOpen, setWalletOpen] = useState(false);
   const [activeFilter, setActiveFilter] = useState<Filter>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [tipTarget, setTipTarget] = useState<TipTarget | null>(null);
+  const [tipRoomId, setTipRoomId] = useState<string | undefined>(undefined);
   const [showInbox, setShowInbox] = useState(false);
 
   // FAB bottom sheet state
@@ -352,6 +357,7 @@ export default function ChatsScreen() {
                   onPress={() => {
                     const peer = item.directParticipant;
                     if (peer) {
+                      setTipRoomId(item.id);
                       setTipTarget({
                         id: peer.id,
                         name: peer.name,
@@ -614,6 +620,7 @@ export default function ChatsScreen() {
           user={user}
           rooms={rooms}
           incomingRequestCount={0}
+          walletBalanceKes={wallet?.balanceKes}
           onNavigate={(dest) => {
             setDrawerOpen(false);
             if (dest === 'chats') setActiveFilter('All');
@@ -623,6 +630,7 @@ export default function ChatsScreen() {
             else if (dest === 'friends') router.push('/(tabs)/friends');
             else if (dest === 'live') router.push('/(tabs)/live' as never);
             else if (dest === 'join') router.push('/(tabs)/join');
+            else if (dest === 'wallet') setWalletOpen(true);
             else if (dest === 'preferences') router.push('/settings');
             else if (dest === 'notifications') setShowInbox(true);
           }}
@@ -638,8 +646,15 @@ export default function ChatsScreen() {
         visible={tipTarget !== null}
         target={tipTarget}
         token={token}
-        onClose={() => setTipTarget(null)}
+        roomId={tipRoomId}
+        onClose={() => {
+          setTipTarget(null);
+          setTipRoomId(undefined);
+        }}
       />
+
+      {/* Wallet Modal */}
+      <WalletModal visible={walletOpen} onClose={() => setWalletOpen(false)} />
 
       {/* Notification Inbox */}
       <NotificationInbox visible={showInbox} onClose={() => setShowInbox(false)} />

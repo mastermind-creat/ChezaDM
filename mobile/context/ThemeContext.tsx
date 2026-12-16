@@ -34,6 +34,7 @@ export interface ThemeOption {
   muted: string;
   bubbleThem: string;
   isDark: boolean;
+  stripColors: string[];
 }
 
 export const THEME_OPTIONS: ThemeOption[] = [
@@ -49,6 +50,7 @@ export const THEME_OPTIONS: ThemeOption[] = [
     muted: '#64748B',
     bubbleThem: '#FFFFFF',
     isDark: false,
+    stripColors: ['#E2E8F0', '#007BFF'],
   },
   {
     id: 'dark',
@@ -62,6 +64,7 @@ export const THEME_OPTIONS: ThemeOption[] = [
     muted: '#94A3B8',
     bubbleThem: '#1B273E',
     isDark: true,
+    stripColors: ['#1B273E', '#38BDF8'],
   },
   {
     id: 'amoled',
@@ -75,6 +78,7 @@ export const THEME_OPTIONS: ThemeOption[] = [
     muted: '#A1A1AA',
     bubbleThem: '#141418',
     isDark: true,
+    stripColors: ['#27272A', '#A1A1AA'],
   },
   {
     id: 'kenya',
@@ -88,6 +92,7 @@ export const THEME_OPTIONS: ThemeOption[] = [
     muted: '#78716C',
     bubbleThem: '#0B6623',
     isDark: false,
+    stripColors: ['#111111', '#C8231D', '#0B6623'],
   },
   {
     id: 'midnight',
@@ -101,6 +106,7 @@ export const THEME_OPTIONS: ThemeOption[] = [
     muted: '#94A3B8',
     bubbleThem: '#1E293B',
     isDark: true,
+    stripColors: ['#1E1B4B', '#6366F1'],
   },
   {
     id: 'sunset',
@@ -114,6 +120,7 @@ export const THEME_OPTIONS: ThemeOption[] = [
     muted: '#9A3412',
     bubbleThem: '#FFEDD5',
     isDark: false,
+    stripColors: ['#F97316', '#E11D48'],
   },
   {
     id: 'matrix',
@@ -127,6 +134,7 @@ export const THEME_OPTIONS: ThemeOption[] = [
     muted: '#059669',
     bubbleThem: '#18181B',
     isDark: true,
+    stripColors: ['#052E16', '#10B981'],
   },
 ];
 
@@ -146,6 +154,7 @@ export const BACKDROP_OPTIONS: BackdropOption[] = [
   { id: 'cobalt',  url: 'pattern:cobalt',  label: 'Cobalt',    color1: '#001A3D', color2: '#1E1B4B' },
   { id: 'dusk',    url: 'pattern:dusk',    label: 'Dusk',      color1: '#2A1019', color2: '#3B0F26' },
   { id: 'dots',    url: 'pattern:dots',    label: 'Dotted',    color1: '#0B111E', color2: '#131C2E', pattern: 'dots' },
+  { id: 'aurora',  url: 'pattern:aurora',  label: 'Aurora',    color1: '#064E3B', color2: '#0284C7' },
   { id: 'snow',    url: 'pattern:snow',    label: 'Snow',      color1: '#F0F4F8', color2: '#FFFFFF' },
   { id: 'forest',  url: 'pattern:forest',  label: 'Forest',    color1: '#001A0A', color2: '#052E16' },
 ];
@@ -241,37 +250,49 @@ export function resolveBackdropOption(bgKey?: string | null): BackdropOption | u
   );
 }
 
+export function resolveVideoChatBgUri(bgKey?: string | null): string | null {
+  const pathOrUrl = extractVideoChatBgUrl(bgKey);
+  if (!pathOrUrl) return null;
+  return resolveApiMediaUrl(pathOrUrl, process.env.EXPO_PUBLIC_API_URL ?? '');
+}
+
 interface ThemeContextValue {
   accent: AccentOption;
   theme: ThemeOption;
   backdrop: BackdropOption;
   chatBg: string;
+  videoChatBg: string;
   setAccent: (id: string) => void;
   setTheme: (id: AppTheme) => void;
   setBackdrop: (id: string) => void;
+  setVideoChatBg: (val: string) => void;
 }
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
-const STORE_KEY_ACCENT   = 'chezadm_accent';
-const STORE_KEY_THEME    = 'chezadm_theme';
-const STORE_KEY_BACKDROP = 'chezadm_backdrop';
+const STORE_KEY_ACCENT        = 'chezadm_accent';
+const STORE_KEY_THEME         = 'chezadm_theme';
+const STORE_KEY_BACKDROP      = 'chezadm_backdrop';
+const STORE_KEY_VIDEO_CHAT_BG = 'chezadm_video_chat_bg';
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
-  const [accentId,   setAccentId]   = useState('blue');
-  const [themeId,    setThemeId]    = useState<AppTheme>('dark');
-  const [backdropId, setBackdropId] = useState('clean');
+  const [accentId,    setAccentId]     = useState('blue');
+  const [themeId,     setThemeId]      = useState<AppTheme>('dark');
+  const [backdropId,  setBackdropId]   = useState('clean');
+  const [videoChatBg, setVideoBgState] = useState('');
 
   useEffect(() => {
     (async () => {
-      const [a, t, b] = await Promise.all([
+      const [a, t, b, v] = await Promise.all([
         SecureStore.getItemAsync(STORE_KEY_ACCENT),
         SecureStore.getItemAsync(STORE_KEY_THEME),
         SecureStore.getItemAsync(STORE_KEY_BACKDROP),
+        SecureStore.getItemAsync(STORE_KEY_VIDEO_CHAT_BG),
       ]);
       if (a) setAccentId(a);
       if (t) setThemeId(t as AppTheme);
       if (b) setBackdropId(b);
+      if (v) setVideoBgState(v);
     })();
   }, []);
 
@@ -295,7 +316,28 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   function setBackdrop(id: string) {
     setBackdropId(id);
     SecureStore.setItemAsync(STORE_KEY_BACKDROP, id).catch(() => {});
+    if (extractChatBgMedia(id)) {
+      setVideoBgState(id);
+      SecureStore.setItemAsync(STORE_KEY_VIDEO_CHAT_BG, id).catch(() => {});
+    }
   }
+  function setVideoChatBg(val: string) {
+    const clean = (val || '').trim();
+    setVideoBgState(clean);
+    if (clean) {
+      SecureStore.setItemAsync(STORE_KEY_VIDEO_CHAT_BG, clean).catch(() => {});
+      setBackdropId(clean);
+      SecureStore.setItemAsync(STORE_KEY_BACKDROP, clean).catch(() => {});
+    } else {
+      SecureStore.deleteItemAsync(STORE_KEY_VIDEO_CHAT_BG).catch(() => {});
+      if (extractChatBgMedia(backdropId)) {
+        setBackdropId('clean');
+        SecureStore.setItemAsync(STORE_KEY_BACKDROP, 'clean').catch(() => {});
+      }
+    }
+  }
+
+  const effectiveChatBg = videoChatBg || backdropId;
 
   return (
     <ThemeContext.Provider
@@ -303,10 +345,12 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         accent,
         theme,
         backdrop,
-        chatBg: backdropId,
+        chatBg: effectiveChatBg,
+        videoChatBg: extractChatBgMedia(effectiveChatBg) ? effectiveChatBg : '',
         setAccent,
         setTheme,
         setBackdrop,
+        setVideoChatBg,
       }}
     >
       {children}

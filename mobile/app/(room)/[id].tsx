@@ -8,6 +8,7 @@ import {
   KeyboardAvoidingView,
   Modal,
   Platform,
+  ScrollView,
   Share,
   StyleSheet,
   Text,
@@ -19,7 +20,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Image } from 'expo-image';
-import { Audio, ResizeMode, Video as BgVideo } from 'expo-av';
+import { Audio } from 'expo-av';
 import * as SecureStore from 'expo-secure-store';
 import {
   ArrowLeft,
@@ -33,6 +34,7 @@ import {
   ChevronDown,
   ChevronLeft,
   Clock,
+  Coins,
   Copy,
   Delete,
   Eye,
@@ -43,6 +45,7 @@ import {
   FolderOpen,
   Forward,
   Gamepad2,
+  Globe,
   Image as ImageIcon,
   Info,
   Keyboard as KeyboardIcon,
@@ -92,10 +95,10 @@ import type {
   TimerData,
   TriviaData,
 } from '@shared/types';
-import { MessageStatus, MessageType, RoomType } from '@shared/types';
+import { BotType, MessageStatus, MessageType, RoomType } from '@shared/types';
 import { formatLastSeen } from '@shared/utils/presence';
 import { generateShortID } from '@shared/utils/id';
-import { getApiBase, polishDraft } from '@shared/services/apiClient';
+import { generateBotResponse, getApiBase, polishDraft } from '@shared/services/apiClient';
 import { useAuth } from '../../context/AuthContext';
 import { useWS, useSendWS } from '../../hooks/useWS';
 import { send } from '../../services/wsClient';
@@ -105,7 +108,11 @@ import {
   loadRoomDiskSnapshot,
   saveRoomSnapshot,
 } from '../../services/roomCache';
-import { useTheme, resolveVideoChatBgUri } from '../../context/ThemeContext';
+import {
+  useTheme,
+  resolveAccentHex,
+  resolveThemeOption,
+} from '../../context/ThemeContext';
 import { useRooms } from '../../hooks/useRooms';
 import AvatarWithRings from '../../components/AvatarWithRings';
 import CallModal from '../../components/CallModal';
@@ -122,6 +129,8 @@ import LinkPreviewCard from '../../components/LinkPreviewCard';
 import ChatBackdropView from '../../components/ChatBackdropView';
 import ViewOnceMediaBubble from '../../components/ViewOnceMediaBubble';
 import ScheduledMessageModal from '../../components/ScheduledMessageModal';
+import TipModal, { type TipTarget } from '../../components/TipModal';
+import { renderRichMessageText, stripMarkdownFormatting } from '../../utils/richText';
 import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
 import { readFileAsBytes, uploadRaw } from '../../utils/binary';
@@ -157,10 +166,23 @@ interface PresencePayload {
 }
 interface RoomUpdatedPayload {
   type: 'ROOM_UPDATED';
-  room: Partial<Room> & { id: string };
+  room?: Partial<Room> & { id: string };
+  clearPersonalTheme?: boolean;
   members?: RoomMemberSummary[];
 }
+interface BotsUpdatedPayload {
+  type: 'BOTS_UPDATED';
+  roomId?: string;
+  activeBots: BotType[];
+}
 interface MessagesExpiredPayload { type: 'MESSAGES_EXPIRED'; messageIds: string[]; }
+
+const QUICK_BOT_CHIPS: { type: BotType; label: string; color: string }[] = [
+  { type: BotType.MEME, label: 'Cheka', color: '#F59E0B' },
+  { type: BotType.HELPER, label: 'Rafiki', color: '#10B981' },
+  { type: BotType.SUMMARY, label: 'Recap', color: '#8B5CF6' },
+  { type: BotType.TRANSLATOR, label: 'Mtafsiri', color: '#14B8A6' },
+];
 
 // ---------------------------------------------------------------------------
 // List item union type (messages + date separators)
@@ -357,7 +379,7 @@ export default function RoomScreen() {
   const insets = useSafeAreaInsets();
   const { user, token } = useAuth();
   const sendWS = useSendWS();
-  const { theme, accent, backdrop, videoChatBg } = useTheme();
+  const { theme: globalTheme, accent, backdrop, videoChatBg } = useTheme();
   const { rooms } = useRooms();
 
   // Core state — seeded synchronously from memory/rooms-list cache for instant first paint
@@ -366,6 +388,12 @@ export default function RoomScreen() {
     if (initialSnapshot?.room) return initialSnapshot.room;
     return rooms.find((r) => r.id.toUpperCase() === normalizedRoomId) ?? null;
   });
+
+  // Effective room theme & accent (honours personal room pref -> shared room theme -> global app theme)
+  const theme = useMemo(
+    () => resolveThemeOption(room?.theme || room?.sharedTheme) ?? globalTheme,
+    [room?.theme, room?.sharedTheme, globalTheme]
+  );
   const [messages, setMessages] = useState<Message[]>(() => initialSnapshot?.messages ?? []);
   const [loadingMessages, setLoadingMessages] = useState<boolean>(
     () => !(initialSnapshot && (initialSnapshot.updatedAt > 0 || initialSnapshot.messages.length > 0))
@@ -403,6 +431,8 @@ export default function RoomScreen() {
   const [showFunSheet, setShowFunSheet] = useState(false);
   const [funInitialTab, setFunInitialTab] = useState<'trivia' | 'split' | 'icebreaker' | 'duel' | 'timer'>('trivia');
   const [showBotSheet, setShowBotSheet] = useState(false);
+  const [tipTarget, setTipTarget] = useState<TipTarget | null>(null);
+  const [aiLoadingBot, setAiLoadingBot] = useState<BotType | null>(null);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [showAttachSheet, setShowAttachSheet] = useState(false);
   const [showScheduled, setShowScheduled] = useState(false);
@@ -791,15 +821,29 @@ export default function RoomScreen() {
   }, [id]));
 
   // ---------------------------------------------------------------------------
-  // WS: ROOM_UPDATED
+  // WS: ROOM_UPDATED & BOTS_UPDATED
   // ---------------------------------------------------------------------------
   useWS<RoomUpdatedPayload>('ROOM_UPDATED', useCallback((data) => {
-    if (data.room.id !== id) return;
-    setRoom((prev) => (prev ? { ...prev, ...data.room } : prev));
+    if (data.room?.id && data.room.id.toUpperCase() !== normalizedRoomId) return;
+    setRoom((prev) => {
+      if (!prev) return (data.room as Room | undefined) ?? prev;
+      return {
+        ...prev,
+        ...(data.room ?? {}),
+        ...(data.clearPersonalTheme
+          ? { theme: undefined, accentColor: undefined, wallpaper: undefined }
+          : {}),
+      };
+    });
     if (Array.isArray(data.members) && data.members.length > 0) {
       setRoomInfoMembers(data.members);
     }
-  }, [id]));
+  }, [normalizedRoomId]));
+
+  useWS<BotsUpdatedPayload>('BOTS_UPDATED', useCallback((data) => {
+    if (data.roomId && data.roomId.toUpperCase() !== normalizedRoomId) return;
+    setRoom((prev) => (prev ? { ...prev, activeBots: data.activeBots } : prev));
+  }, [normalizedRoomId]));
 
   // ---------------------------------------------------------------------------
   // WS: MESSAGES_EXPIRED
@@ -925,6 +969,56 @@ export default function RoomScreen() {
       setIsPolishing(false);
     }
   }, [inputText, isPolishing, token]);
+
+  const handleTriggerBot = useCallback(
+    async (botType: BotType) => {
+      if (aiLoadingBot || !room || !token) return;
+      const trimmedInput = inputText.trim();
+      const latestTextMsg = [...messages]
+        .reverse()
+        .find((m) => !m.isBot && !m.isDeleted && m.type === MessageType.TEXT);
+
+      const prompt =
+        trimmedInput ||
+        latestTextMsg?.content ||
+        (botType === BotType.MEME
+          ? 'Tell me a funny Kenyan joke!'
+          : botType === BotType.SUMMARY
+            ? 'Summarize our chat'
+            : botType === BotType.TRANSLATOR
+              ? 'Translate the latest conversation naturally'
+              : 'Say sasa and help out!');
+
+      if (trimmedInput) {
+        sendWS({
+          type: 'CHAT_MESSAGE',
+          content: trimmedInput,
+          messageType: 'TEXT',
+          id: generateShortID(),
+          replyTo: replyingTo?.id,
+        });
+        setInputText('');
+        setReplyingTo(null);
+        setShowEmojiPicker(false);
+      }
+
+      setAiLoadingBot(botType);
+      try {
+        const botMsg = await generateBotResponse(token, room.id, botType, prompt);
+        setMessages((prev) =>
+          prev.some((m) => m.id === botMsg.id) ? prev : [...prev, botMsg]
+        );
+      } catch (err: unknown) {
+        Alert.alert(
+          'AI Assistant',
+          err instanceof Error ? err.message : 'Could not reach AI assistant.'
+        );
+      } finally {
+        setAiLoadingBot(null);
+      }
+    },
+    [aiLoadingBot, inputText, messages, replyingTo, room, sendWS, setShowEmojiPicker, token]
+  );
 
   // ---------------------------------------------------------------------------
   // Send handler
@@ -1325,19 +1419,30 @@ export default function RoomScreen() {
   // ---------------------------------------------------------------------------
   const isDirect = room?.type === RoomType.PRIVATE || (room?.isDirect ?? false);
 
-  // Per-room accent (web stores an accent id or hex in room prefs)
-  const roomAccentHex = useMemo(() => {
-    const raw = room?.accentColor;
-    if (!raw) return accent.hex;
-    if (/^#[0-9a-fA-F]{6}$/.test(raw)) return raw;
-    const byId: Record<string, string> = {
-      blue: '#007BFF',
-      emerald: '#10B981',
-      orange: '#F97316',
-      rose: '#E11D48',
-    };
-    return byId[raw] ?? accent.hex;
-  }, [room?.accentColor, accent.hex]);
+  // Per-room accent & effective wallpaper (honours personal -> shared -> global)
+  const roomAccentHex = useMemo(
+    () =>
+      resolveAccentHex(
+        room?.accentColor || room?.sharedAccentColor || accent.hex,
+        theme.id
+      ),
+    [room?.accentColor, room?.sharedAccentColor, accent.hex, theme.id]
+  );
+
+  const effectiveWallpaper = useMemo(() => {
+    const personal = room?.wallpaper;
+    if (personal !== undefined && personal !== '' && personal !== 'default') {
+      return personal === 'none' ? '' : personal;
+    }
+    const shared = room?.sharedWallpaper;
+    if (shared !== undefined && shared !== '' && shared !== 'default') {
+      return shared === 'none' ? '' : shared;
+    }
+    return videoChatBg || backdrop.url;
+  }, [room?.wallpaper, room?.sharedWallpaper, videoChatBg, backdrop.url]);
+
+  const hasExplicitCleanWallpaper =
+    room?.wallpaper === 'none' || room?.sharedWallpaper === 'none';
 
   // Mention suggestions (parity with web ChatRoom)
   const mentionSuggestions = useMemo(() => {
@@ -1575,7 +1680,7 @@ export default function RoomScreen() {
           return (
             <TouchableOpacity onPress={() => handleRevealSpoiler(message.id)} activeOpacity={0.7}>
               <Text style={[styles.messageText, isOwn ? styles.ownText : null, !isOwn ? { color: theme.text } : null, { opacity: 0.05 }]}>
-                {message.content}
+                {stripMarkdownFormatting(message.content)}
               </Text>
               <Text style={[styles.spoilerLabel, { color: theme.muted }]}>🔒 Tap to reveal</Text>
             </TouchableOpacity>
@@ -1584,7 +1689,10 @@ export default function RoomScreen() {
         return (
           <View>
             <Text style={[styles.messageText, isOwn ? styles.ownText : null, !isOwn ? { color: theme.text } : null]}>
-              {message.content}
+              {renderRichMessageText(message.content, {
+                isOwn,
+                accentHex: roomAccentHex,
+              })}
               {message.isEdited ? <Text style={styles.editedSuffix}> (edited)</Text> : null}
             </Text>
             {message.meta?.linkPreview ? (
@@ -2007,7 +2115,10 @@ export default function RoomScreen() {
       default:
         return (
           <Text style={[styles.messageText, isOwn ? styles.ownText : null, !isOwn ? { color: theme.text } : null]}>
-            {message.content}
+            {renderRichMessageText(message.content, {
+              isOwn,
+              accentHex: roomAccentHex,
+            })}
           </Text>
         );
     }
@@ -2031,6 +2142,7 @@ export default function RoomScreen() {
     const hasReactions = Object.keys(reactions).some(
       (emoji) => Array.isArray(reactions[emoji]) && (reactions[emoji] as string[]).length > 0
     );
+    const showSenderHeader = (!isDirect && !isOwn && isGroupFirst) || (Boolean(message.isBot) && isGroupFirst);
 
     return (
       <TouchableOpacity
@@ -2040,19 +2152,36 @@ export default function RoomScreen() {
         style={[styles.bubbleRow, isOwn ? styles.ownRow : styles.otherRow]}
       >
         <View style={styles.bubbleWrapper}>
-          {/* Sender avatar + name: only for group rooms, others' messages, group-first */}
-          {!isDirect && !isOwn && isGroupFirst && (
+          {/* Sender avatar + name / AI bot header */}
+          {showSenderHeader && (
             <TouchableOpacity
               style={styles.senderHeaderRow}
-              onPress={() => setChatProfileTarget({ roomId: id, userId: message.senderId })}
+              disabled={Boolean(message.isBot)}
+              onPress={() => {
+                if (!message.isBot && message.senderId) {
+                  setChatProfileTarget({ roomId: id, userId: message.senderId });
+                }
+              }}
               activeOpacity={0.7}
             >
-              <View style={[styles.miniAvatar, { backgroundColor: avatarColor(message.senderName) }]}>
-                <Text style={styles.miniAvatarText}>{getInitials(message.senderName)}</Text>
-              </View>
-              <Text style={[styles.senderName, { color: theme.muted }]}>
-                @{message.senderUsername ?? message.senderName}
-              </Text>
+              {message.isBot ? (
+                <View style={[styles.botBadgePill, { backgroundColor: `${roomAccentHex}24` }]}>
+                  <Bot color={roomAccentHex} size={12} />
+                  <Text style={[styles.botBadgeName, { color: roomAccentHex }]}>
+                    {message.senderName}
+                  </Text>
+                  <Text style={[styles.botBadgeTag, { color: roomAccentHex }]}>AI</Text>
+                </View>
+              ) : (
+                <>
+                  <View style={[styles.miniAvatar, { backgroundColor: avatarColor(message.senderName) }]}>
+                    <Text style={styles.miniAvatarText}>{getInitials(message.senderName)}</Text>
+                  </View>
+                  <Text style={[styles.senderName, { color: theme.muted }]}>
+                    @{message.senderUsername ?? message.senderName}
+                  </Text>
+                </>
+              )}
             </TouchableOpacity>
           )}
 
@@ -2305,48 +2434,17 @@ export default function RoomScreen() {
             sunset: { c1: '#4A1030', c2: '#7C2D12' },
             ocean: { c1: '#082F49', c2: '#0C4A6E' },
           };
-          const wpRaw = room?.wallpaper;
-          const roomVideoUri = wpRaw && wpRaw !== 'none' ? resolveVideoChatBgUri(wpRaw) : null;
-          const hasStaticRoomWp = Boolean(wpRaw && wpRaw !== 'default' && wpRaw !== 'none' && !roomVideoUri);
-          const effectiveVideoUri =
-            wpRaw === 'none'
-              ? null
-              : roomVideoUri ?? (hasStaticRoomWp ? null : resolveVideoChatBgUri(videoChatBg));
-
-          if (effectiveVideoUri) {
-            return (
-              <View style={StyleSheet.absoluteFill} pointerEvents="none">
-                <BgVideo
-                  source={{ uri: effectiveVideoUri }}
-                  style={StyleSheet.absoluteFill}
-                  resizeMode={ResizeMode.COVER}
-                  shouldPlay
-                  isLooping
-                  isMuted
-                />
-                <View
-                  style={[
-                    StyleSheet.absoluteFill,
-                    {
-                      backgroundColor: theme.isDark
-                        ? 'rgba(2, 6, 23, 0.45)'
-                        : 'rgba(255, 255, 255, 0.25)',
-                    },
-                  ]}
-                />
-              </View>
-            );
+          if (!effectiveWallpaper && hasExplicitCleanWallpaper) {
+            return null;
           }
-
-          const wp = wpRaw && wpRaw !== 'default' && wpRaw !== 'none'
-            ? wpColors[wpRaw]
-            : null;
-          if (!wp && backdrop.id === 'clean') return null;
+          const wp = effectiveWallpaper ? wpColors[effectiveWallpaper] : null;
+          if (!effectiveWallpaper && backdrop.id === 'clean') return null;
           return (
             <ChatBackdropView
-              backdrop={backdrop}
+              wallpaper={wp ? undefined : effectiveWallpaper}
+              backdrop={effectiveWallpaper ? undefined : backdrop}
               colors={wp}
-              opacity={0.48}
+              opacity={0.55}
             />
           );
         })()}
@@ -2528,6 +2626,60 @@ export default function RoomScreen() {
               </Text>
             </TouchableOpacity>
           ))}
+        </View>
+      )}
+
+      {/* ------------------------------------------------------------------ */}
+      {/* Quick AI Bots Strip (Cheka, Rafiki, Recap, Mtafsiri via gpt-4o-mini) */}
+      {/* ------------------------------------------------------------------ */}
+      {room && token && !editingMessage && !isRecording && (
+        <View
+          style={[
+            styles.aiQuickBar,
+            { backgroundColor: theme.card, borderTopColor: theme.border },
+          ]}
+        >
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.aiQuickBarContent}
+            keyboardShouldPersistTaps="handled"
+          >
+            {QUICK_BOT_CHIPS.map((bot) => {
+              const isBusy = aiLoadingBot === bot.type;
+              const isRoomEnabled = room.activeBots?.includes(bot.type);
+              return (
+                <TouchableOpacity
+                  key={bot.type}
+                  style={[
+                    styles.aiChip,
+                    {
+                      backgroundColor: theme.surface,
+                      borderColor: isRoomEnabled ? bot.color : theme.border,
+                    },
+                  ]}
+                  onPress={() => handleTriggerBot(bot.type)}
+                  disabled={aiLoadingBot !== null}
+                  activeOpacity={0.75}
+                >
+                  {isBusy ? (
+                    <ActivityIndicator size="small" color={bot.color} />
+                  ) : bot.type === BotType.MEME ? (
+                    <Smile color={bot.color} size={13} />
+                  ) : bot.type === BotType.SUMMARY ? (
+                    <FileText color={bot.color} size={13} />
+                  ) : bot.type === BotType.TRANSLATOR ? (
+                    <Globe color={bot.color} size={13} />
+                  ) : (
+                    <Bot color={bot.color} size={13} />
+                  )}
+                  <Text style={[styles.aiChipText, { color: theme.text }]}>
+                    {bot.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
         </View>
       )}
 
@@ -2975,6 +3127,27 @@ export default function RoomScreen() {
               <Text style={[styles.kebabLabel, { color: theme.text }]}>Chat info & look</Text>
             </TouchableOpacity>
           )}
+          {/* Tip participant (DM) */}
+          {isDirect && room?.directParticipant && !user?.isAnonymous && (
+            <TouchableOpacity
+              style={styles.kebabRow}
+              onPress={() => {
+                const targetUser = room.directParticipant!;
+                setShowKebabMenu(false);
+                setTipTarget({
+                  id: targetUser.id,
+                  name: targetUser.name,
+                  username: targetUser.username,
+                  avatarUrl: targetUser.avatarUrl,
+                });
+              }}
+            >
+              <Coins color="#10B981" size={18} />
+              <Text style={[styles.kebabLabel, { color: theme.text }]}>
+                Tip {room.directParticipant.name.split(' ')[0]}
+              </Text>
+            </TouchableOpacity>
+          )}
           {/* Starred messages */}
           <TouchableOpacity
             style={styles.kebabRow}
@@ -3377,6 +3550,7 @@ export default function RoomScreen() {
           roomId={chatProfileTarget.roomId}
           userId={chatProfileTarget.userId}
           onClose={() => setChatProfileTarget(null)}
+          onRoomUpdated={(patch) => setRoom((prev) => (prev ? { ...prev, ...patch } : prev))}
         />
       )}
 
@@ -3442,8 +3616,19 @@ export default function RoomScreen() {
           visible={showBotSheet}
           room={room}
           onClose={() => setShowBotSheet(false)}
+          onBotsUpdated={(activeBots) =>
+            setRoom((prev) => (prev ? { ...prev, activeBots } : prev))
+          }
         />
       )}
+
+      <TipModal
+        visible={tipTarget !== null}
+        target={tipTarget}
+        token={token}
+        roomId={room?.id}
+        onClose={() => setTipTarget(null)}
+      />
 
       {/* ================================================================== */}
       {/* Full-screen media viewer */}
@@ -4694,5 +4879,44 @@ const styles = StyleSheet.create({
   soundHint: {
     fontSize: 11,
     marginTop: 2,
+  },
+  botBadgePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 10,
+  },
+  botBadgeName: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  botBadgeTag: {
+    fontSize: 9,
+    fontWeight: '800',
+    opacity: 0.85,
+  },
+  aiQuickBar: {
+    borderTopWidth: 1,
+    paddingVertical: 6,
+  },
+  aiQuickBarContent: {
+    paddingHorizontal: 10,
+    gap: 8,
+    alignItems: 'center',
+  },
+  aiChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 14,
+    borderWidth: 1,
+  },
+  aiChipText: {
+    fontSize: 12,
+    fontWeight: '600',
   },
 });
