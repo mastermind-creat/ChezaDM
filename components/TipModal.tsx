@@ -2,11 +2,10 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   CheckCircle2,
-  Coins,
-  CreditCard,
   ExternalLink,
   Loader2,
   ShieldCheck,
+  Smartphone,
   Wallet,
   X,
 } from 'lucide-react';
@@ -33,13 +32,19 @@ interface TipModalProps {
     recipientId: string,
     amountKes: number,
     note?: string,
-    roomId?: string
+    roomId?: string,
+    options?: { phone?: string; method?: 'STK_PUSH' | 'CHECKOUT' }
   ) => Promise<{
     configured: boolean;
+    mode?: 'STK_PUSH' | 'CHECKOUT';
+    status?: 'SUCCESS' | 'PENDING';
     authorizationUrl?: string;
     reference?: string;
     amountKes: number;
     recipientName: string;
+    phone?: string;
+    chargeStatus?: string;
+    displayText?: string;
     message?: string;
   }>;
   onClose: () => void;
@@ -60,6 +65,11 @@ export const TipModal: React.FC<TipModalProps> = ({
 
   const [amount, setAmount] = useState<string>('100');
   const [note, setNote] = useState('');
+  const [mpesaPhone, setMpesaPhone] = useState(
+    wallet?.payoutSettings.method === 'MPESA'
+      ? wallet.payoutSettings.accountNumber
+      : currentUser?.phone || ''
+  );
   const [paymentSource, setPaymentSource] = useState<'paystack' | 'wallet'>('paystack');
   const [loading, setLoading] = useState(false);
   const [verifying, setVerifying] = useState(false);
@@ -73,10 +83,15 @@ export const TipModal: React.FC<TipModalProps> = ({
   } | null>(null);
   const [result, setResult] = useState<{
     configured: boolean;
+    mode?: 'STK_PUSH' | 'CHECKOUT';
+    status?: 'SUCCESS' | 'PENDING';
     authorizationUrl?: string;
     reference?: string;
     amountKes: number;
     recipientName: string;
+    phone?: string;
+    chargeStatus?: string;
+    displayText?: string;
     message?: string;
   } | null>(null);
 
@@ -145,6 +160,66 @@ export const TipModal: React.FC<TipModalProps> = ({
     };
   }, [openedCheckout, result?.reference, delivered, handleVerifyPaystack]);
 
+  // Auto-poll Paystack verify while waiting for M-Pesa STK Push PIN confirmation
+  useEffect(() => {
+    if (result?.mode !== 'STK_PUSH' || !result?.reference || delivered) return;
+    let attempts = 0;
+    const timer = window.setInterval(() => {
+      attempts += 1;
+      if (attempts > 30) {
+        window.clearInterval(timer);
+        return;
+      }
+      void handleVerifyPaystack(true);
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [result?.mode, result?.reference, delivered, handleVerifyPaystack]);
+
+  const startPaystackTip = async (mode: 'STK_PUSH' | 'CHECKOUT') => {
+    const numeric = Math.round(Number(amount));
+    if (!Number.isFinite(numeric) || numeric < 10) {
+      setError('Enter an amount of at least KES 10.');
+      return;
+    }
+    const cleanPhone = mpesaPhone.trim();
+    if (mode === 'STK_PUSH' && !cleanPhone) {
+      setError('Enter your M-Pesa phone number (e.g. 0712345678) to receive the STK prompt.');
+      return;
+    }
+
+    setLoading(true);
+    setError('');
+    try {
+      const data = await onInitializeTip(
+        target.id,
+        numeric,
+        note.trim() || undefined,
+        roomId,
+        {
+          phone: mode === 'STK_PUSH' ? cleanPhone : undefined,
+          method: mode,
+        }
+      );
+      triggerHaptic('success');
+      if (data.status === 'SUCCESS') {
+        setDelivered({
+          amountKes: data.amountKes ?? numeric,
+          recipientName: data.recipientName || target.name,
+          reference: data.reference,
+          source: 'PAYSTACK',
+        });
+      } else {
+        setResult(data);
+        setOpenedCheckout(false);
+      }
+    } catch (err: any) {
+      triggerHaptic('warning');
+      setError(err?.message || 'Unable to start Paystack tip');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const numeric = Math.round(Number(amount));
@@ -183,24 +258,7 @@ export const TipModal: React.FC<TipModalProps> = ({
       return;
     }
 
-    setLoading(true);
-    setError('');
-    try {
-      const data = await onInitializeTip(
-        target.id,
-        numeric,
-        note.trim() || undefined,
-        roomId
-      );
-      triggerHaptic('success');
-      setResult(data);
-      setOpenedCheckout(false);
-    } catch (err: any) {
-      triggerHaptic('warning');
-      setError(err?.message || 'Unable to start Paystack tip');
-    } finally {
-      setLoading(false);
-    }
+    await startPaystackTip('STK_PUSH');
   };
 
   return (
@@ -236,7 +294,7 @@ export const TipModal: React.FC<TipModalProps> = ({
               <h3 className="text-base font-bold leading-tight truncate">Tip {target.name}</h3>
               <p className={`text-xs truncate ${t.muted}`}>
                 {target.username ? `@${target.username} · ` : ''}
-                {paymentSource === 'wallet' ? 'Instant Wallet Transfer (KES)' : 'Powered by Paystack (KES)'}
+                {paymentSource === 'wallet' ? 'Instant Wallet Transfer (KES)' : 'M-Pesa STK Push · Paystack (KES)'}
               </p>
             </div>
           </div>
@@ -257,7 +315,7 @@ export const TipModal: React.FC<TipModalProps> = ({
               <p className="text-sm font-bold text-emerald-500">Tip Delivered!</p>
               <p className="text-xs font-medium tabular-nums">
                 KES {delivered.amountKes.toLocaleString()} credited to {delivered.recipientName}&apos;s wallet via{' '}
-                {delivered.source === 'WALLET' ? 'ChezaDM Wallet' : 'Paystack'}.
+                {delivered.source === 'WALLET' ? 'ChezaDM Wallet' : 'M-Pesa / Paystack'}.
               </p>
               {delivered.reference && (
                 <p className={`text-[11px] font-mono ${t.muted}`}>Ref: {delivered.reference}</p>
@@ -274,7 +332,52 @@ export const TipModal: React.FC<TipModalProps> = ({
           </div>
         ) : result ? (
           <div className="space-y-3.5">
-            {result.configured && result.authorizationUrl && isPaystackCheckoutUrl(result.authorizationUrl) ? (
+            {result.configured && result.mode === 'STK_PUSH' ? (
+              <>
+                <div className={`p-4 rounded-xl border ${t.surface} ${t.border} space-y-2`}>
+                  <div className="flex items-center gap-2 text-emerald-500 font-semibold text-sm">
+                    <Smartphone size={16} />
+                    <span>M-Pesa STK Push sent</span>
+                  </div>
+                  <p className={`text-xs leading-relaxed ${t.text} tabular-nums`}>
+                    {result.displayText ||
+                      `Check ${result.phone || 'your phone'} and enter your M-Pesa PIN to send KES ${result.amountKes.toLocaleString()} to ${result.recipientName}.`}
+                  </p>
+                  <p className={`text-[11px] leading-relaxed ${t.muted}`}>
+                    Note: The M-Pesa prompt on your phone shows <strong className={t.text}>Paystack</strong> as our payment processor for <strong className={t.text}>ChezaDM</strong>.
+                  </p>
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    {result.phone && (
+                      <span className={`text-[11px] font-semibold ${t.muted}`}>Phone: {result.phone}</span>
+                    )}
+                    {result.reference && (
+                      <span className={`text-[11px] font-mono ${t.muted}`}>Ref: {result.reference}</span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 text-[11px] text-emerald-500 pt-1">
+                    <Loader2 size={14} className="animate-spin" />
+                    <span>Listening automatically for M-Pesa PIN confirmation…</span>
+                  </div>
+                </div>
+
+                {result.reference && (
+                  <button
+                    type="button"
+                    disabled={verifying}
+                    onClick={() => void handleVerifyPaystack(false)}
+                    className="w-full min-h-[46px] rounded-xl text-white font-semibold text-xs flex items-center justify-center gap-2 disabled:opacity-60"
+                    style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
+                  >
+                    {verifying ? (
+                      <Loader2 size={15} className="animate-spin" />
+                    ) : (
+                      <CheckCircle2 size={15} />
+                    )}
+                    <span>{verifying ? 'Checking M-Pesa…' : "I've Entered PIN · Verify Now"}</span>
+                  </button>
+                )}
+              </>
+            ) : result.configured && result.authorizationUrl && isPaystackCheckoutUrl(result.authorizationUrl) ? (
               <>
                 <div className={`p-3.5 rounded-xl border ${t.surface} ${t.border} space-y-1`}>
                   <div className="flex items-center gap-2 text-emerald-500 font-semibold text-sm">
@@ -332,12 +435,23 @@ export const TipModal: React.FC<TipModalProps> = ({
                 <p className="text-sm font-semibold">Paystack keys not configured yet</p>
                 <p className={`text-xs leading-relaxed ${t.muted}`}>
                   {result.message ||
-                    'Add PAYSTACK_SECRET_KEY in your server environment to enable live KES checkout.'}
+                    'Add PAYSTACK_SECRET_KEY in your server environment to enable live M-Pesa STK Push.'}
                 </p>
               </div>
             )}
 
             {error && <p className="text-xs text-rose-500">{error}</p>}
+
+            <button
+              type="button"
+              onClick={() => {
+                setResult(null);
+                setError('');
+              }}
+              className={`w-full min-h-[40px] rounded-xl font-semibold text-xs ${t.muted}`}
+            >
+              Change number or amount
+            </button>
 
             <button
               type="button"
@@ -363,12 +477,12 @@ export const TipModal: React.FC<TipModalProps> = ({
                   }`}
                   style={
                     paymentSource === 'paystack'
-                      ? { backgroundColor: 'var(--cheza-accent, #007BFF)' }
+                      ? { backgroundColor: '#10B981' }
                       : undefined
                   }
                 >
-                  <CreditCard className="w-3.5 h-3.5" />
-                  <span>Paystack</span>
+                  <Smartphone className="w-3.5 h-3.5" />
+                  <span>M-Pesa STK</span>
                 </button>
                 <button
                   type="button"
@@ -432,10 +546,29 @@ export const TipModal: React.FC<TipModalProps> = ({
               />
               {paymentSource === 'wallet' && !walletEnough && Number(amount) >= 10 && (
                 <p className="mt-1 text-[11px] text-amber-500">
-                  Wallet balance is KES {walletBalanceKes.toLocaleString()}. Switch to Paystack or lower amount.
+                  Wallet balance is KES {walletBalanceKes.toLocaleString()}. Switch to M-Pesa STK or lower amount.
                 </p>
               )}
             </div>
+
+            {paymentSource === 'paystack' && (
+              <div>
+                <label className={`block text-xs font-medium mb-1 ${t.muted}`}>
+                  Your M-Pesa Phone Number (STK Push)
+                </label>
+                <input
+                  type="tel"
+                  inputMode="tel"
+                  value={mpesaPhone}
+                  onChange={(e) => setMpesaPhone(e.target.value)}
+                  placeholder="0712 345 678 or +2547..."
+                  className={`w-full min-h-[44px] px-3.5 rounded-xl border text-sm font-semibold outline-none ${t.card} ${t.border} ${t.text}`}
+                />
+                <p className={`mt-1 text-[11px] ${t.muted}`}>
+                  Your M-Pesa PIN prompt may display <strong className={t.text}>Paystack</strong> for this ChezaDM tip.
+                </p>
+              </div>
+            )}
 
             <div>
               <label className={`block text-xs font-medium mb-1 ${t.muted}`}>
@@ -457,21 +590,35 @@ export const TipModal: React.FC<TipModalProps> = ({
               type="submit"
               disabled={loading || (paymentSource === 'wallet' && !walletEnough)}
               className="w-full min-h-[48px] rounded-xl text-white font-semibold text-sm flex items-center justify-center gap-2 disabled:opacity-60 active:scale-[0.99] transition-transform"
-              style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
+              style={{
+                backgroundColor:
+                  paymentSource === 'wallet' ? 'var(--cheza-accent, #007BFF)' : '#10B981',
+              }}
             >
               {loading ? (
                 <Loader2 size={16} className="animate-spin" />
               ) : paymentSource === 'wallet' ? (
                 <Wallet size={16} />
               ) : (
-                <Coins size={16} />
+                <Smartphone size={16} />
               )}
               <span>
                 {paymentSource === 'wallet'
                   ? `Send KES ${Number(amount) > 0 ? Math.round(Number(amount)).toLocaleString() : '0'} from Wallet`
-                  : `Send KES ${Number(amount) > 0 ? Math.round(Number(amount)).toLocaleString() : '0'} Tip`}
+                  : `Send KES ${Number(amount) > 0 ? Math.round(Number(amount)).toLocaleString() : '0'} via M-Pesa STK`}
               </span>
             </button>
+
+            {paymentSource === 'paystack' && (
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => void startPaystackTip('CHECKOUT')}
+                className={`w-full min-h-[38px] rounded-xl text-[11px] font-semibold border ${t.border} ${t.muted} hover:opacity-80 disabled:opacity-50`}
+              >
+                Or pay with Card / Paystack Checkout link
+              </button>
+            )}
           </form>
         )}
       </motion.div>

@@ -108,13 +108,21 @@ export default function WalletModal({ visible, onClose }: WalletModalProps) {
 
   // Top-up state
   const [topupAmount, setTopupAmount] = useState('250');
+  const [topupPhone, setTopupPhone] = useState(
+    wallet?.payoutSettings.method === 'MPESA'
+      ? wallet.payoutSettings.accountNumber
+      : user?.phone || ''
+  );
   const [topupBusy, setTopupBusy] = useState(false);
   const [topupError, setTopupError] = useState('');
   const [topupSession, setTopupSession] = useState<{
     configured: boolean;
+    mode?: 'STK_PUSH' | 'CHECKOUT';
     authorizationUrl?: string;
     reference?: string;
     amountKes: number;
+    phone?: string;
+    displayText?: string;
     message?: string;
   } | null>(null);
   const [topupOpenedLink, setTopupOpenedLink] = useState(false);
@@ -171,6 +179,9 @@ export default function WalletModal({ visible, onClose }: WalletModalProps) {
     }
     if (wallet.payoutSettings.accountNumber) {
       setPayoutAccountNumber(wallet.payoutSettings.accountNumber);
+      if (wallet.payoutSettings.method === 'MPESA') {
+        setTopupPhone((prev) => prev || wallet.payoutSettings.accountNumber);
+      }
     }
     if (wallet.payoutSettings.bankCode && wallet.payoutSettings.bankCode !== 'MPESA') {
       setPayoutBankCode(wallet.payoutSettings.bankCode);
@@ -275,21 +286,56 @@ export default function WalletModal({ visible, onClose }: WalletModalProps) {
     return () => sub.remove();
   }, [visible, topupOpenedLink, topupSession?.reference, topupVerifiedMessage, handleVerifyTopup]);
 
-  async function handleStartTopup() {
+  // Auto-poll Paystack verify while waiting for M-Pesa STK Push PIN confirmation
+  useEffect(() => {
+    if (!visible || topupSession?.mode !== 'STK_PUSH' || !topupSession?.reference || topupVerifiedMessage) {
+      return;
+    }
+    let attempts = 0;
+    const timer = setInterval(() => {
+      attempts += 1;
+      if (attempts > 30) {
+        clearInterval(timer);
+        return;
+      }
+      void handleVerifyTopup(true);
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [visible, topupSession?.mode, topupSession?.reference, topupVerifiedMessage, handleVerifyTopup]);
+
+  async function handleStartTopup(mode: 'STK_PUSH' | 'CHECKOUT' = 'STK_PUSH') {
     const numeric = Math.round(Number(topupAmount));
     if (!Number.isFinite(numeric) || numeric < 10) {
       setTopupError('Enter a top-up amount of at least KES 10.');
       return;
     }
+    const cleanPhone = topupPhone.trim();
+    if (mode === 'STK_PUSH' && !cleanPhone) {
+      setTopupError('Enter your M-Pesa phone number (e.g. 0712345678) to receive the STK prompt.');
+      return;
+    }
+
     setTopupBusy(true);
     setTopupError('');
     setTopupVerifiedMessage('');
     try {
-      const data = await initializeWalletTopup(numeric);
-      setTopupSession(data);
-      setTopupOpenedLink(false);
+      const data = await initializeWalletTopup(numeric, {
+        phone: mode === 'STK_PUSH' ? cleanPhone : undefined,
+        method: mode,
+      });
+      if (data.status === 'SUCCESS') {
+        setTopupVerifiedMessage(
+          `KES ${(data.amountKes ?? numeric).toLocaleString()} added to your wallet via M-Pesa.`
+        );
+        setTopupSession(null);
+        setTopupOpenedLink(false);
+        await refreshWallet().catch(() => {});
+      } else {
+        setTopupSession(data);
+        setTopupOpenedLink(false);
+      }
     } catch (err) {
-      setTopupError(err instanceof Error ? err.message : 'Could not start Paystack top-up.');
+      setTopupError(err instanceof Error ? err.message : 'Could not start M-Pesa STK Push top-up.');
     } finally {
       setTopupBusy(false);
     }
@@ -622,9 +668,50 @@ export default function WalletModal({ visible, onClose }: WalletModalProps) {
 
                     {topupSession ? (
                       <View style={{ gap: 12 }}>
-                        {topupSession.configured &&
-                        topupSession.authorizationUrl &&
-                        isPaystackCheckoutUrl(topupSession.authorizationUrl) ? (
+                        {topupSession.configured && topupSession.mode === 'STK_PUSH' ? (
+                          <>
+                            <View style={styles.stkCard}>
+                              <View style={styles.sessionBadgeRow}>
+                                <Smartphone size={16} color="#10B981" />
+                                <Text style={styles.sessionBadgeText}>M-Pesa STK Push Sent</Text>
+                              </View>
+                              <Text style={styles.sessionDesc}>
+                                {topupSession.displayText ||
+                                  `Check ${topupSession.phone || topupPhone} and enter your M-Pesa PIN to top up KES ${topupSession.amountKes.toLocaleString()}.`}
+                              </Text>
+                              <Text style={styles.helperText}>
+                                Note: The M-Pesa prompt shows Paystack as our payment processor for ChezaDM.
+                              </Text>
+                              {topupSession.reference ? (
+                                <Text style={styles.sessionRef}>Ref: {topupSession.reference}</Text>
+                              ) : null}
+                              <View style={styles.stkWaitRow}>
+                                <ActivityIndicator size="small" color="#10B981" />
+                                <Text style={styles.stkWaitText}>
+                                  Waiting for M-Pesa confirmation...
+                                </Text>
+                              </View>
+                            </View>
+
+                            <TouchableOpacity
+                              style={[styles.primaryBtn, { backgroundColor: '#10B981' }, topupVerifying && { opacity: 0.65 }]}
+                              disabled={topupVerifying}
+                              onPress={() => void handleVerifyTopup(false)}
+                              activeOpacity={0.85}
+                            >
+                              {topupVerifying ? (
+                                <ActivityIndicator size="small" color="#ffffff" />
+                              ) : (
+                                <CheckCircle2 size={16} color="#ffffff" />
+                              )}
+                              <Text style={styles.primaryBtnText}>
+                                {topupVerifying ? 'Checking M-Pesa...' : "I've Entered PIN · Verify Now"}
+                              </Text>
+                            </TouchableOpacity>
+                          </>
+                        ) : topupSession.configured &&
+                          topupSession.authorizationUrl &&
+                          isPaystackCheckoutUrl(topupSession.authorizationUrl) ? (
                           <>
                             <View style={styles.sessionBox}>
                               <View style={styles.sessionBadgeRow}>
@@ -686,7 +773,7 @@ export default function WalletModal({ visible, onClose }: WalletModalProps) {
                           }}
                           style={styles.ghostBtn}
                         >
-                          <Text style={styles.ghostBtnText}>Choose another amount</Text>
+                          <Text style={styles.ghostBtnText}>Change number or amount</Text>
                         </TouchableOpacity>
                       </View>
                     ) : (
@@ -733,29 +820,55 @@ export default function WalletModal({ visible, onClose }: WalletModalProps) {
                           />
                         </View>
 
+                        <View>
+                          <Text style={styles.inputLabel}>M-Pesa Phone Number (STK Push)</Text>
+                          <TextInput
+                            style={styles.textInput}
+                            value={topupPhone}
+                            onChangeText={setTopupPhone}
+                            keyboardType="phone-pad"
+                            placeholder="0712345678 or 254712345678"
+                            placeholderTextColor="#64748B"
+                            maxLength={16}
+                          />
+                          <Text style={styles.helperText}>
+                            Your M-Pesa PIN prompt may display Paystack for this ChezaDM top-up.
+                          </Text>
+                        </View>
+
                         {topupError ? <Text style={styles.errorText}>{topupError}</Text> : null}
 
                         <TouchableOpacity
                           style={[
                             styles.primaryBtn,
-                            { backgroundColor: accent.hex },
+                            { backgroundColor: '#10B981' },
                             topupBusy && { opacity: 0.6 },
                           ]}
-                          onPress={() => void handleStartTopup()}
+                          onPress={() => void handleStartTopup('STK_PUSH')}
                           disabled={topupBusy}
                           activeOpacity={0.85}
                         >
                           {topupBusy ? (
                             <ActivityIndicator size="small" color="#ffffff" />
                           ) : (
-                            <ArrowDownLeft size={16} color="#ffffff" />
+                            <Smartphone size={16} color="#ffffff" />
                           )}
                           <Text style={styles.primaryBtnText}>
-                            Continue with Paystack (KES{' '}
+                            Send M-Pesa STK Push (KES{' '}
                             {Number(topupAmount) > 0
                               ? Math.round(Number(topupAmount)).toLocaleString()
                               : '0'}
                             )
+                          </Text>
+                        </TouchableOpacity>
+
+                        <TouchableOpacity
+                          style={styles.ghostBtn}
+                          disabled={topupBusy}
+                          onPress={() => void handleStartTopup('CHECKOUT')}
+                        >
+                          <Text style={styles.ghostBtnText}>
+                            Or pay with Card / Paystack Checkout link
                           </Text>
                         </TouchableOpacity>
                       </View>
@@ -1347,6 +1460,30 @@ const styles = StyleSheet.create({
     color: '#64748B',
     fontSize: 11,
     fontFamily: Platform.OS === 'ios' ? 'Courier' : 'monospace',
+  },
+  stkCard: {
+    padding: 14,
+    borderRadius: 14,
+    backgroundColor: 'rgba(16,185,129,0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(16,185,129,0.35)',
+    gap: 6,
+  },
+  stkWaitRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 4,
+  },
+  stkWaitText: {
+    color: '#10B981',
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  helperText: {
+    color: '#64748B',
+    fontSize: 11,
+    marginTop: 5,
   },
   presetRow: {
     flexDirection: 'row',

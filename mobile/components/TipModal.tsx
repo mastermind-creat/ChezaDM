@@ -15,10 +15,9 @@ import {
 import { Image } from 'expo-image';
 import {
   CheckCircle2,
-  Coins,
-  CreditCard,
   ExternalLink,
   ShieldCheck,
+  Smartphone,
   Wallet,
   X,
 } from 'lucide-react-native';
@@ -62,6 +61,11 @@ export default function TipModal({ visible, target, roomId, onClose }: TipModalP
 
   const [amount, setAmount] = useState('100');
   const [note, setNote] = useState('');
+  const [mpesaPhone, setMpesaPhone] = useState(
+    wallet?.payoutSettings.method === 'MPESA'
+      ? wallet.payoutSettings.accountNumber
+      : user?.phone || ''
+  );
   const [paymentSource, setPaymentSource] = useState<'paystack' | 'wallet'>('paystack');
   const [loading, setLoading] = useState(false);
   const [verifying, setVerifying] = useState(false);
@@ -75,10 +79,15 @@ export default function TipModal({ visible, target, roomId, onClose }: TipModalP
   } | null>(null);
   const [result, setResult] = useState<{
     configured: boolean;
+    mode?: 'STK_PUSH' | 'CHECKOUT';
+    status?: 'SUCCESS' | 'PENDING';
     authorizationUrl?: string;
     reference?: string;
     amountKes: number;
     recipientName: string;
+    phone?: string;
+    chargeStatus?: string;
+    displayText?: string;
     message?: string;
   } | null>(null);
 
@@ -89,6 +98,11 @@ export default function TipModal({ visible, target, roomId, onClose }: TipModalP
     if (visible) {
       setAmount('100');
       setNote('');
+      setMpesaPhone(
+        wallet?.payoutSettings.method === 'MPESA'
+          ? wallet.payoutSettings.accountNumber
+          : user?.phone || ''
+      );
       setPaymentSource('paystack');
       setError('');
       setDelivered(null);
@@ -96,7 +110,7 @@ export default function TipModal({ visible, target, roomId, onClose }: TipModalP
       setOpenedCheckout(false);
       setVerifying(false);
     }
-  }, [visible, target?.id]);
+  }, [visible, target?.id, wallet?.payoutSettings.method, wallet?.payoutSettings.accountNumber, user?.phone]);
 
   const handleVerifyPaystack = useCallback(
     async (silentIfPending = false) => {
@@ -143,6 +157,21 @@ export default function TipModal({ visible, target, roomId, onClose }: TipModalP
     return () => sub.remove();
   }, [visible, openedCheckout, result?.reference, delivered, handleVerifyPaystack]);
 
+  // Auto-poll Paystack verify while waiting for M-Pesa STK Push PIN confirmation
+  useEffect(() => {
+    if (!visible || result?.mode !== 'STK_PUSH' || !result?.reference || delivered) return;
+    let attempts = 0;
+    const timer = setInterval(() => {
+      attempts += 1;
+      if (attempts > 30) {
+        clearInterval(timer);
+        return;
+      }
+      void handleVerifyPaystack(true);
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [visible, result?.mode, result?.reference, delivered, handleVerifyPaystack]);
+
   if (!target) return null;
 
   const walletBalanceKes = wallet?.balanceKes ?? 0;
@@ -150,6 +179,49 @@ export default function TipModal({ visible, target, roomId, onClose }: TipModalP
   const numericAmount = Math.round(Number(amount));
   const amountValid = Number.isFinite(numericAmount) && numericAmount >= 10;
   const walletEnough = amountValid && walletBalanceKes >= numericAmount;
+
+  async function startPaystackTip(mode: 'STK_PUSH' | 'CHECKOUT') {
+    if (!target) return;
+    if (!amountValid) {
+      setError('Enter an amount of at least KES 10.');
+      return;
+    }
+    const cleanPhone = mpesaPhone.trim();
+    if (mode === 'STK_PUSH' && !cleanPhone) {
+      setError('Enter your M-Pesa phone number (e.g. 0712345678) to receive the STK prompt.');
+      return;
+    }
+
+    setLoading(true);
+    setError('');
+    try {
+      const data = await initializeTip(
+        target.id,
+        numericAmount,
+        note.trim() || undefined,
+        roomId,
+        {
+          phone: mode === 'STK_PUSH' ? cleanPhone : undefined,
+          method: mode,
+        }
+      );
+      if (data.status === 'SUCCESS') {
+        setDelivered({
+          amountKes: data.amountKes ?? numericAmount,
+          recipientName: data.recipientName || target.name,
+          reference: data.reference,
+          source: 'PAYSTACK',
+        });
+      } else {
+        setResult(data);
+        setOpenedCheckout(false);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to start M-Pesa STK tip.');
+    } finally {
+      setLoading(false);
+    }
+  }
 
   async function handleSend() {
     if (!target) return;
@@ -186,22 +258,7 @@ export default function TipModal({ visible, target, roomId, onClose }: TipModalP
       return;
     }
 
-    setLoading(true);
-    setError('');
-    try {
-      const data = await initializeTip(
-        target.id,
-        numericAmount,
-        note.trim() || undefined,
-        roomId
-      );
-      setResult(data);
-      setOpenedCheckout(false);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to start Paystack tip.');
-    } finally {
-      setLoading(false);
-    }
+    await startPaystackTip('STK_PUSH');
   }
 
   async function handleOpenCheckoutUrl() {
@@ -253,7 +310,7 @@ export default function TipModal({ visible, target, roomId, onClose }: TipModalP
                   {target.username ? `@${target.username} · ` : ''}
                   {paymentSource === 'wallet'
                     ? 'Instant Wallet Transfer (KES)'
-                    : 'Powered by Paystack (KES)'}
+                    : 'M-Pesa STK Push · Paystack (KES)'}
                 </Text>
               </View>
             </View>
@@ -285,9 +342,60 @@ export default function TipModal({ visible, target, roomId, onClose }: TipModalP
             </View>
           ) : result ? (
             <View style={{ gap: 12 }}>
-              {result.configured &&
-              result.authorizationUrl &&
-              isPaystackCheckoutUrl(result.authorizationUrl) ? (
+              {result.configured && result.mode === 'STK_PUSH' ? (
+                <>
+                  <View style={styles.stkCard}>
+                    <View style={styles.checkoutBadgeRow}>
+                      <Smartphone size={16} color="#10B981" />
+                      <Text style={styles.checkoutBadgeText}>M-Pesa STK Push Sent</Text>
+                    </View>
+                    <Text style={styles.checkoutDesc}>
+                      {result.displayText ||
+                        `Check ${result.phone || mpesaPhone} and enter your M-Pesa PIN to tip ${result.recipientName} KES ${result.amountKes.toLocaleString()}.`}
+                    </Text>
+                    <Text style={styles.helperText}>
+                      Note: The M-Pesa prompt shows Paystack as our payment processor for ChezaDM.
+                    </Text>
+                    {result.reference ? (
+                      <Text style={styles.refText}>Ref: {result.reference}</Text>
+                    ) : null}
+                    <View style={styles.stkWaitRow}>
+                      <ActivityIndicator size="small" color="#10B981" />
+                      <Text style={styles.stkWaitText}>Waiting for M-Pesa confirmation...</Text>
+                    </View>
+                  </View>
+
+                  {result.reference ? (
+                    <TouchableOpacity
+                      style={[styles.sendBtn, { backgroundColor: '#10B981' }, verifying && { opacity: 0.65 }]}
+                      disabled={verifying}
+                      onPress={() => void handleVerifyPaystack(false)}
+                      activeOpacity={0.85}
+                    >
+                      {verifying ? (
+                        <ActivityIndicator size="small" color="#ffffff" />
+                      ) : (
+                        <CheckCircle2 size={16} color="#ffffff" />
+                      )}
+                      <Text style={styles.sendBtnText}>
+                        {verifying ? 'Checking M-Pesa...' : "I've Entered PIN · Verify Now"}
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
+
+                  <TouchableOpacity
+                    style={styles.ghostBtn}
+                    onPress={() => {
+                      setResult(null);
+                      setError('');
+                    }}
+                  >
+                    <Text style={styles.ghostBtnText}>Change number or amount</Text>
+                  </TouchableOpacity>
+                </>
+              ) : result.configured &&
+                result.authorizationUrl &&
+                isPaystackCheckoutUrl(result.authorizationUrl) ? (
                 <>
                   <View style={styles.checkoutCard}>
                     <View style={styles.checkoutBadgeRow}>
@@ -361,7 +469,7 @@ export default function TipModal({ visible, target, roomId, onClose }: TipModalP
                   <TouchableOpacity
                     style={[
                       styles.sourceBtn,
-                      paymentSource === 'paystack' && { backgroundColor: accent.hex },
+                      paymentSource === 'paystack' && { backgroundColor: '#10B981' },
                     ]}
                     onPress={() => {
                       setPaymentSource('paystack');
@@ -369,7 +477,7 @@ export default function TipModal({ visible, target, roomId, onClose }: TipModalP
                     }}
                     activeOpacity={0.8}
                   >
-                    <CreditCard
+                    <Smartphone
                       size={14}
                       color={paymentSource === 'paystack' ? '#ffffff' : '#64748B'}
                     />
@@ -379,7 +487,7 @@ export default function TipModal({ visible, target, roomId, onClose }: TipModalP
                         paymentSource === 'paystack' && styles.sourceBtnTextActive,
                       ]}
                     >
-                      Paystack
+                      M-Pesa STK
                     </Text>
                   </TouchableOpacity>
                   <TouchableOpacity
@@ -443,8 +551,26 @@ export default function TipModal({ visible, target, roomId, onClose }: TipModalP
               />
               {paymentSource === 'wallet' && !walletEnough && numericAmount >= 10 && (
                 <Text style={styles.warnText}>
-                  Wallet balance is KES {walletBalanceKes.toLocaleString()}. Switch to Paystack or lower amount.
+                  Wallet balance is KES {walletBalanceKes.toLocaleString()}. Switch to M-Pesa STK or lower amount.
                 </Text>
+              )}
+
+              {paymentSource === 'paystack' && (
+                <View style={{ marginTop: 12 }}>
+                  <Text style={styles.label}>M-Pesa Phone Number (STK Push)</Text>
+                  <TextInput
+                    style={styles.phoneInput}
+                    value={mpesaPhone}
+                    onChangeText={setMpesaPhone}
+                    keyboardType="phone-pad"
+                    placeholder="0712345678 or 254712345678"
+                    placeholderTextColor="#64748B"
+                    maxLength={16}
+                  />
+                  <Text style={styles.helperText}>
+                    Your M-Pesa PIN prompt may display Paystack for this ChezaDM tip.
+                  </Text>
+                </View>
               )}
 
               <Text style={[styles.label, { marginTop: 12 }]}>Note (optional)</Text>
@@ -462,7 +588,7 @@ export default function TipModal({ visible, target, roomId, onClose }: TipModalP
               <TouchableOpacity
                 style={[
                   styles.sendBtn,
-                  { backgroundColor: accent.hex },
+                  { backgroundColor: paymentSource === 'wallet' ? accent.hex : '#10B981' },
                   (!amountValid || loading || (paymentSource === 'wallet' && !walletEnough)) &&
                     styles.sendBtnDisabled,
                 ]}
@@ -477,16 +603,28 @@ export default function TipModal({ visible, target, roomId, onClose }: TipModalP
                     {paymentSource === 'wallet' ? (
                       <Wallet size={16} color="#ffffff" />
                     ) : (
-                      <Coins size={16} color="#ffffff" />
+                      <Smartphone size={16} color="#ffffff" />
                     )}
                     <Text style={styles.sendBtnText}>
                       {paymentSource === 'wallet'
                         ? `Send KES ${amountValid ? numericAmount.toLocaleString() : '0'} from Wallet`
-                        : `Send KES ${amountValid ? numericAmount.toLocaleString() : '—'} Tip`}
+                        : `Send KES ${amountValid ? numericAmount.toLocaleString() : '—'} via M-Pesa STK`}
                     </Text>
                   </>
                 )}
               </TouchableOpacity>
+
+              {paymentSource === 'paystack' && (
+                <TouchableOpacity
+                  style={styles.ghostBtn}
+                  disabled={!amountValid || loading}
+                  onPress={() => void startPaystackTip('CHECKOUT')}
+                >
+                  <Text style={styles.ghostBtnText}>
+                    Or pay with Card / Paystack Checkout link
+                  </Text>
+                </TouchableOpacity>
+              )}
             </View>
           )}
         </View>
@@ -638,6 +776,50 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 11,
     marginBottom: 16,
+  },
+  phoneInput: {
+    backgroundColor: '#131C2E',
+    borderWidth: 1,
+    borderColor: '#1B273E',
+    borderRadius: 12,
+    color: '#ffffff',
+    fontSize: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+  },
+  helperText: {
+    color: '#64748B',
+    fontSize: 11,
+    marginTop: 5,
+    lineHeight: 16,
+  },
+  stkCard: {
+    padding: 14,
+    borderRadius: 14,
+    backgroundColor: 'rgba(16,185,129,0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(16,185,129,0.35)',
+    gap: 6,
+  },
+  stkWaitRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 4,
+  },
+  stkWaitText: {
+    color: '#10B981',
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  ghostBtn: {
+    alignItems: 'center',
+    paddingVertical: 10,
+  },
+  ghostBtnText: {
+    color: '#94A3B8',
+    fontSize: 12,
+    fontWeight: '600',
   },
   errorText: {
     color: '#E11D48',

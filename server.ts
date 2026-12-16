@@ -187,6 +187,7 @@ import {
   verifyUploadSignature,
 } from './server/mediaAndPush.ts';
 import {
+  chargeMpesaStkPush,
   createPaystackTransferRecipient,
   initializePaystackTransaction,
   initiatePaystackTransfer,
@@ -2173,11 +2174,14 @@ app.post('/api/wallet/topup/initialize', requireAuth, tipRateLimit, async (req: 
       return;
     }
 
+    const method = req.body?.method === 'CHECKOUT' ? 'CHECKOUT' : 'STK_PUSH';
+
     if (!isPaystackConfigured()) {
       res.json({
         configured: false,
+        mode: method,
         amountKes,
-        message: 'Add PAYSTACK_SECRET_KEY on the server to enable live Paystack checkout.',
+        message: 'Add PAYSTACK_SECRET_KEY on the server to enable live M-Pesa STK Push.',
       });
       return;
     }
@@ -2188,6 +2192,96 @@ app.post('/api/wallet/topup/initialize', requireAuth, tipRateLimit, async (req: 
         ? user.email
         : `${(user.username || user.id).replace(/[^a-zA-Z0-9._-]/g, '')}@chezadm.app`;
     const reference = `CHZ_TOP_${crypto.randomUUID().replace(/-/g, '').slice(0, 16).toUpperCase()}`;
+
+    if (method === 'STK_PUSH') {
+      let rawPhone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
+      if (!rawPhone) {
+        const { wallet: payoutRow } = await getWalletPayoutRow(user.id);
+        if (payoutRow?.payout_method === 'MPESA' && payoutRow?.payout_account_number) {
+          rawPhone = String(payoutRow.payout_account_number);
+        } else if (user.phone) {
+          rawPhone = user.phone;
+        }
+      }
+      if (!normalizeKenyaPhoneForPaystack(rawPhone)) {
+        res.status(400).json({
+          error: 'Enter a valid Kenyan M-Pesa phone number (e.g. 0712345678 or +254712345678).',
+        });
+        return;
+      }
+
+      const charge = await chargeMpesaStkPush({
+        email,
+        amountKobo: amountKes * 100,
+        reference,
+        phone: rawPhone,
+        metadata: {
+          kind: 'TOPUP',
+          senderId: user.id,
+          recipientId: user.id,
+          senderName: user.name,
+          phone: rawPhone,
+        },
+      });
+
+      await createPendingPaystackPayment({
+        reference: charge.reference,
+        kind: 'TOPUP',
+        senderId: user.id,
+        recipientId: user.id,
+        amountKobo: amountKes * 100,
+        currency: 'KES',
+        note: `M-Pesa STK top-up (${charge.phone})`,
+      });
+
+      if (charge.status === 'success') {
+        const settled = await completePaystackPayment({
+          reference: charge.reference,
+          verifiedAmountKobo: amountKes * 100,
+          verifiedCurrency: 'KES',
+          channel: 'mobile_money',
+          paystackConfigured: true,
+        });
+        if ('ok' in settled && settled.ok) {
+          if (!settled.alreadyCredited) {
+            sendToUser(user.id, {
+              type: 'WALLET_UPDATED',
+              wallet: settled.recipientWallet,
+              event: {
+                kind: 'TOPUP',
+                amountKes,
+                reference: charge.reference,
+              },
+            });
+          }
+          res.json({
+            configured: true,
+            mode: 'STK_PUSH',
+            status: 'SUCCESS',
+            reference: charge.reference,
+            amountKes,
+            phone: charge.phone,
+            chargeStatus: charge.status,
+            displayText: charge.displayText,
+            wallet: settled.recipientWallet,
+          });
+          return;
+        }
+      }
+
+      res.json({
+        configured: true,
+        mode: 'STK_PUSH',
+        status: 'PENDING',
+        reference: charge.reference,
+        amountKes,
+        phone: charge.phone,
+        chargeStatus: charge.status,
+        displayText: charge.displayText,
+      });
+      return;
+    }
+
     const appOrigin = resolveSafeAppOrigin(req);
     const callbackUrl = appOrigin
       ? `${appOrigin}/?paystack_ref=${encodeURIComponent(reference)}`
@@ -2220,6 +2314,7 @@ app.post('/api/wallet/topup/initialize', requireAuth, tipRateLimit, async (req: 
 
     res.json({
       configured: true,
+      mode: 'CHECKOUT',
       authorizationUrl: init.authorizationUrl,
       accessCode: init.accessCode,
       reference: init.reference,
@@ -2350,6 +2445,7 @@ app.post('/api/tips/initialize', requireAuth, tipRateLimit, async (req: Authenti
     const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 120) : '';
     const rawRoomId =
       typeof req.body?.roomId === 'string' ? req.body.roomId.trim().toUpperCase() : '';
+    const method = req.body?.method === 'CHECKOUT' ? 'CHECKOUT' : 'STK_PUSH';
 
     if (!recipientId || recipientId === req.auth!.user.id) {
       res.status(400).json({ error: 'Choose a valid recipient to tip.' });
@@ -2377,9 +2473,10 @@ app.post('/api/tips/initialize', requireAuth, tipRateLimit, async (req: Authenti
     if (!isPaystackConfigured()) {
       res.json({
         configured: false,
+        mode: method,
         amountKes,
         recipientName: recipient.name,
-        message: 'Add PAYSTACK_SECRET_KEY on the server to enable live Paystack checkout.',
+        message: 'Add PAYSTACK_SECRET_KEY on the server to enable live M-Pesa STK Push.',
       });
       return;
     }
@@ -2389,6 +2486,110 @@ app.post('/api/tips/initialize', requireAuth, tipRateLimit, async (req: Authenti
         ? req.auth!.user.email
         : `${(req.auth!.user.username || req.auth!.user.id).replace(/[^a-zA-Z0-9._-]/g, '')}@chezadm.app`;
     const reference = `CHZ_TIP_${crypto.randomUUID().replace(/-/g, '').slice(0, 16).toUpperCase()}`;
+
+    if (method === 'STK_PUSH') {
+      let rawPhone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
+      if (!rawPhone) {
+        const { wallet: payoutRow } = await getWalletPayoutRow(req.auth!.user.id);
+        if (payoutRow?.payout_method === 'MPESA' && payoutRow?.payout_account_number) {
+          rawPhone = String(payoutRow.payout_account_number);
+        } else if (req.auth!.user.phone) {
+          rawPhone = req.auth!.user.phone;
+        }
+      }
+      if (!normalizeKenyaPhoneForPaystack(rawPhone)) {
+        res.status(400).json({
+          error: 'Enter a valid Kenyan M-Pesa phone number (e.g. 0712345678 or +254712345678).',
+        });
+        return;
+      }
+
+      const charge = await chargeMpesaStkPush({
+        email: senderEmail,
+        amountKobo: amountKes * 100,
+        reference,
+        phone: rawPhone,
+        metadata: {
+          kind: 'TIP',
+          senderId: req.auth!.user.id,
+          senderName: req.auth!.user.name,
+          recipientId: recipient.id,
+          recipientName: recipient.name,
+          roomId: validRoomId || '',
+          note,
+          phone: rawPhone,
+        },
+      });
+
+      await createPendingPaystackPayment({
+        reference: charge.reference,
+        kind: 'TIP',
+        senderId: req.auth!.user.id,
+        recipientId: recipient.id,
+        roomId: validRoomId,
+        amountKobo: amountKes * 100,
+        currency: 'KES',
+        note,
+      });
+
+      if (charge.status === 'success') {
+        const settled = await completePaystackPayment({
+          reference: charge.reference,
+          verifiedAmountKobo: amountKes * 100,
+          verifiedCurrency: 'KES',
+          channel: 'mobile_money',
+          paystackConfigured: true,
+        });
+        if ('ok' in settled && settled.ok) {
+          if (!settled.alreadyCredited) {
+            await notifyAndBroadcastTipSettled({
+              senderId: settled.transaction.senderId,
+              senderName: settled.senderSummary?.name || req.auth!.user.name,
+              senderUsername: settled.senderSummary?.username,
+              recipientId: settled.transaction.recipientId,
+              recipientName: settled.recipientSummary?.name || recipient.name,
+              recipientUsername: settled.recipientSummary?.username,
+              roomId: settled.transaction.roomId,
+              amountKes,
+              note,
+              reference: charge.reference,
+              source: 'PAYSTACK',
+              senderWallet: settled.senderWallet,
+              recipientWallet: settled.recipientWallet,
+            });
+          }
+          res.json({
+            configured: true,
+            mode: 'STK_PUSH',
+            status: 'SUCCESS',
+            reference: charge.reference,
+            amountKes,
+            recipientName: recipient.name,
+            roomId: validRoomId,
+            phone: charge.phone,
+            chargeStatus: charge.status,
+            displayText: charge.displayText,
+            wallet: settled.senderWallet,
+          });
+          return;
+        }
+      }
+
+      res.json({
+        configured: true,
+        mode: 'STK_PUSH',
+        status: 'PENDING',
+        reference: charge.reference,
+        amountKes,
+        recipientName: recipient.name,
+        roomId: validRoomId,
+        phone: charge.phone,
+        chargeStatus: charge.status,
+        displayText: charge.displayText,
+      });
+      return;
+    }
+
     const appOrigin = resolveSafeAppOrigin(req);
     const callbackUrl = appOrigin
       ? `${appOrigin}/?paystack_ref=${encodeURIComponent(reference)}`
@@ -2425,6 +2626,7 @@ app.post('/api/tips/initialize', requireAuth, tipRateLimit, async (req: Authenti
 
     res.json({
       configured: true,
+      mode: 'CHECKOUT',
       authorizationUrl: init.authorizationUrl,
       accessCode: init.accessCode,
       reference: init.reference,
@@ -2433,7 +2635,7 @@ app.post('/api/tips/initialize', requireAuth, tipRateLimit, async (req: Authenti
       roomId: validRoomId,
     });
   } catch (err: any) {
-    if (err?.message?.includes('Paystack')) {
+    if (err?.message?.includes('Paystack') || err?.message?.includes('M-Pesa')) {
       res.status(502).json({ error: err.message });
       return;
     }
@@ -2563,7 +2765,8 @@ app.post('/api/payments/paystack/verify', requireAuth, tipRateLimit, async (req:
       res.json({
         status: 'PENDING',
         reference,
-        message: 'Payment is still pending. Complete checkout on Paystack and tap Verify again.',
+        message:
+          'Payment is awaiting confirmation. Enter your M-Pesa PIN on your phone (or finish checkout) and verify again.',
       });
       return;
     }

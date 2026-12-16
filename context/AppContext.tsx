@@ -322,16 +322,23 @@ interface AppContextType {
     recipientId: string,
     amountKes: number,
     note?: string,
-    roomId?: string
+    roomId?: string,
+    options?: { phone?: string; method?: 'STK_PUSH' | 'CHECKOUT' }
   ) => Promise<{
     configured: boolean;
+    mode?: 'STK_PUSH' | 'CHECKOUT';
+    status?: 'SUCCESS' | 'PENDING';
     authorizationUrl?: string;
     accessCode?: string;
     reference?: string;
     amountKes: number;
     recipientName: string;
     roomId?: string;
+    phone?: string;
+    chargeStatus?: string;
+    displayText?: string;
     message?: string;
+    wallet?: WalletSummary;
   }>;
   sendTipFromWallet: (
     recipientId: string,
@@ -358,12 +365,21 @@ interface AppContextType {
   walletTransactions: WalletTransactionItem[];
   walletLoading: boolean;
   refreshWallet: () => Promise<WalletSummary | null>;
-  initializeWalletTopup: (amountKes: number) => Promise<{
+  initializeWalletTopup: (
+    amountKes: number,
+    options?: { phone?: string; method?: 'STK_PUSH' | 'CHECKOUT' }
+  ) => Promise<{
     configured: boolean;
+    mode?: 'STK_PUSH' | 'CHECKOUT';
+    status?: 'SUCCESS' | 'PENDING';
     authorizationUrl?: string;
     reference?: string;
     amountKes: number;
+    phone?: string;
+    chargeStatus?: string;
+    displayText?: string;
     message?: string;
+    wallet?: WalletSummary;
   }>;
   listPaystackBanks: () => Promise<PaystackBankOption[]>;
   saveWalletPayoutSettings: (input: {
@@ -3955,27 +3971,45 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     recipientId: string,
     amountKes: number,
     note?: string,
-    roomId?: string
+    roomId?: string,
+    options?: { phone?: string; method?: 'STK_PUSH' | 'CHECKOUT' }
   ) => {
     const res = await fetch('/api/tips/initialize', {
       method: 'POST',
       credentials: 'include',
       headers: buildAuthHeaders(authTokenRef.current, true),
-      body: JSON.stringify({ recipientId, amountKes, note, roomId }),
+      body: JSON.stringify({
+        recipientId,
+        amountKes,
+        note,
+        roomId,
+        phone: options?.phone,
+        method: options?.method,
+      }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(data.error || 'Could not start tip');
     }
+    if (data.status === 'SUCCESS' && data.wallet) {
+      setWallet(data.wallet as WalletSummary);
+      refreshWallet().catch(() => {});
+    }
     return data as {
       configured: boolean;
+      mode?: 'STK_PUSH' | 'CHECKOUT';
+      status?: 'SUCCESS' | 'PENDING';
       authorizationUrl?: string;
       accessCode?: string;
       reference?: string;
       amountKes: number;
       recipientName: string;
       roomId?: string;
+      phone?: string;
+      chargeStatus?: string;
+      displayText?: string;
       message?: string;
+      wallet?: WalletSummary;
     };
   };
 
@@ -4039,23 +4073,40 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     [refreshWallet]
   );
 
-  const initializeWalletTopup = async (amountKes: number) => {
+  const initializeWalletTopup = async (
+    amountKes: number,
+    options?: { phone?: string; method?: 'STK_PUSH' | 'CHECKOUT' }
+  ) => {
     const res = await fetch('/api/wallet/topup/initialize', {
       method: 'POST',
       credentials: 'include',
       headers: buildAuthHeaders(authTokenRef.current, true),
-      body: JSON.stringify({ amountKes }),
+      body: JSON.stringify({
+        amountKes,
+        phone: options?.phone,
+        method: options?.method,
+      }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(data.error || 'Could not start wallet top-up');
     }
+    if (data.status === 'SUCCESS' && data.wallet) {
+      setWallet(data.wallet as WalletSummary);
+      refreshWallet().catch(() => {});
+    }
     return data as {
       configured: boolean;
+      mode?: 'STK_PUSH' | 'CHECKOUT';
+      status?: 'SUCCESS' | 'PENDING';
       authorizationUrl?: string;
       reference?: string;
       amountKes: number;
+      phone?: string;
+      chargeStatus?: string;
+      displayText?: string;
       message?: string;
+      wallet?: WalletSummary;
     };
   };
 

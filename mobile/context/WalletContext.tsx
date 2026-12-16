@@ -18,19 +18,31 @@ import { useWS } from '../hooks/useWS';
 
 interface TipInitResult {
   configured: boolean;
+  mode?: 'STK_PUSH' | 'CHECKOUT';
+  status?: 'SUCCESS' | 'PENDING';
   authorizationUrl?: string;
   reference?: string;
   amountKes: number;
   recipientName: string;
+  phone?: string;
+  chargeStatus?: string;
+  displayText?: string;
   message?: string;
+  wallet?: WalletSummary;
 }
 
 interface TopupInitResult {
   configured: boolean;
+  mode?: 'STK_PUSH' | 'CHECKOUT';
+  status?: 'SUCCESS' | 'PENDING';
   authorizationUrl?: string;
   reference?: string;
   amountKes: number;
+  phone?: string;
+  chargeStatus?: string;
+  displayText?: string;
   message?: string;
+  wallet?: WalletSummary;
 }
 
 interface PaystackVerifyResult {
@@ -47,7 +59,10 @@ interface WalletContextValue {
   transactions: WalletTransactionItem[];
   loading: boolean;
   refreshWallet: () => Promise<void>;
-  initializeWalletTopup: (amountKes: number) => Promise<TopupInitResult>;
+  initializeWalletTopup: (
+    amountKes: number,
+    options?: { phone?: string; method?: 'STK_PUSH' | 'CHECKOUT' }
+  ) => Promise<TopupInitResult>;
   verifyPaystackPayment: (reference: string) => Promise<PaystackVerifyResult>;
   listPaystackBanks: () => Promise<PaystackBankOption[]>;
   saveWalletPayoutSettings: (settings: {
@@ -66,7 +81,8 @@ interface WalletContextValue {
     recipientId: string,
     amountKes: number,
     note?: string,
-    roomId?: string
+    roomId?: string,
+    options?: { phone?: string; method?: 'STK_PUSH' | 'CHECKOUT' }
   ) => Promise<TipInitResult>;
   sendTipFromWallet: (
     recipientId: string,
@@ -151,17 +167,28 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   );
 
   const initializeWalletTopup = useCallback(
-    async (amountKes: number): Promise<TopupInitResult> => {
+    async (
+      amountKes: number,
+      options?: { phone?: string; method?: 'STK_PUSH' | 'CHECKOUT' }
+    ): Promise<TopupInitResult> => {
       const res = await fetch(`${apiBase()}/api/wallet/topup/initialize`, {
         method: 'POST',
         headers: authHeaders(),
-        body: JSON.stringify({ amountKes }),
+        body: JSON.stringify({
+          amountKes,
+          phone: options?.phone,
+          method: options?.method,
+        }),
       });
       const data = (await res.json().catch(() => ({}))) as TopupInitResult & { error?: string };
-      if (!res.ok) throw new Error(data.error || 'Could not start Paystack top-up.');
+      if (!res.ok) throw new Error(data.error || 'Could not start M-Pesa STK Push top-up.');
+      if (data.status === 'SUCCESS' && data.wallet) {
+        setWallet(data.wallet);
+        void refreshWallet();
+      }
       return data;
     },
-    [authHeaders]
+    [authHeaders, refreshWallet]
   );
 
   const verifyPaystackPayment = useCallback(
@@ -249,18 +276,30 @@ export function WalletProvider({ children }: { children: ReactNode }) {
       recipientId: string,
       amountKes: number,
       note?: string,
-      roomId?: string
+      roomId?: string,
+      options?: { phone?: string; method?: 'STK_PUSH' | 'CHECKOUT' }
     ): Promise<TipInitResult> => {
       const res = await fetch(`${apiBase()}/api/tips/initialize`, {
         method: 'POST',
         headers: authHeaders(),
-        body: JSON.stringify({ recipientId, amountKes, note, roomId }),
+        body: JSON.stringify({
+          recipientId,
+          amountKes,
+          note,
+          roomId,
+          phone: options?.phone,
+          method: options?.method,
+        }),
       });
       const data = (await res.json().catch(() => ({}))) as TipInitResult & { error?: string };
-      if (!res.ok) throw new Error(data.error || 'Unable to start Paystack tip.');
+      if (!res.ok) throw new Error(data.error || 'Unable to start M-Pesa STK tip.');
+      if (data.status === 'SUCCESS' && data.wallet) {
+        setWallet(data.wallet);
+        void refreshWallet();
+      }
       return data;
     },
-    [authHeaders]
+    [authHeaders, refreshWallet]
   );
 
   const sendTipFromWallet = useCallback(

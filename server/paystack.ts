@@ -121,6 +121,92 @@ export async function initializePaystackTransaction(input: {
   };
 }
 
+export async function chargeMpesaStkPush(input: {
+  email: string;
+  amountKobo: number;
+  reference: string;
+  phone: string;
+  metadata?: Record<string, unknown>;
+}): Promise<{
+  reference: string;
+  status: string;
+  displayText: string;
+  phone: string;
+}> {
+  const secret = getPaystackSecret();
+  if (!secret) {
+    throw new Error('Add PAYSTACK_SECRET_KEY on the server to enable live M-Pesa STK Push.');
+  }
+
+  const normalizedDigits = normalizeKenyaPhoneForPaystack(input.phone);
+  if (!normalizedDigits) {
+    throw new Error('Enter a valid Kenyan M-Pesa phone number (e.g. 0712345678 or +254712345678).');
+  }
+  const e164Phone = `+${normalizedDigits}`;
+
+  const resp = await fetch(`${PAYSTACK_BASE_URL}/charge`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${secret}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      email: input.email,
+      amount: Math.round(input.amountKobo),
+      currency: 'KES',
+      reference: input.reference,
+      mobile_money: {
+        phone: e164Phone,
+        provider: 'mpesa',
+      },
+      metadata: {
+        brand: 'ChezaDM',
+        ...(input.metadata || {}),
+        custom_fields: [
+          {
+            display_name: 'Merchant',
+            variable_name: 'merchant',
+            value: 'ChezaDM',
+          },
+          ...(Array.isArray((input.metadata as any)?.custom_fields)
+            ? (input.metadata as any).custom_fields
+            : []),
+        ],
+      },
+    }),
+    signal: AbortSignal.timeout(25000),
+  });
+
+  const data: any = await resp.json().catch(() => null);
+  if (!resp.ok || !data?.status || !data?.data) {
+    throw new Error(
+      data?.data?.message ||
+        data?.message ||
+        'Unable to send M-Pesa STK Push right now. Check your phone number and try again.'
+    );
+  }
+
+  const chargeStatus = String(data.data.status || 'pay_offline').toLowerCase();
+  if (chargeStatus === 'failed') {
+    throw new Error(
+      data.data.gateway_response ||
+        data.data.display_text ||
+        'M-Pesa STK prompt was declined.'
+    );
+  }
+
+  return {
+    reference: String(data.data.reference || input.reference),
+    status: chargeStatus,
+    displayText: String(
+      data.data.display_text ||
+        data.message ||
+        `Check ${e164Phone} and enter your M-Pesa PIN to pay ChezaDM (processed via Paystack).`
+    ),
+    phone: e164Phone,
+  };
+}
+
 export async function verifyPaystackTransaction(reference: string): Promise<{
   status: string;
   amountKobo: number;
