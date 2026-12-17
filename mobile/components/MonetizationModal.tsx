@@ -22,6 +22,7 @@ import {
   RefreshCw,
   ShieldCheck,
   Smartphone,
+  Sparkles,
   TrendingUp,
   Wallet,
   X,
@@ -297,6 +298,12 @@ export default function MonetizationModal({ visible, onClose }: MonetizationModa
                   </Text>
                 </View>
                 <View style={styles.perkRow}>
+                  <Sparkles size={15} color="#A855F7" />
+                  <Text style={[styles.perkText, { color: theme.text }]}>
+                    All 5 animated translucent chat bubble styles unlocked free
+                  </Text>
+                </View>
+                <View style={styles.perkRow}>
                   <Zap size={15} color="#F59E0B" />
                   <Text style={[styles.perkText, { color: theme.text }]}>
                     Unlimited 7-day room expiry boosts (normally KES{' '}
@@ -502,7 +509,8 @@ export default function MonetizationModal({ visible, onClose }: MonetizationModa
                 </Text>
                 <Text style={[styles.profitMeta, { color: theme.muted }]}>
                   Badges KES {revenue.verifiedKes.toLocaleString()} · Themes KES{' '}
-                  {revenue.themesKes.toLocaleString()} · Boosts KES{' '}
+                  {revenue.themesKes.toLocaleString()} · Bubbles KES{' '}
+                  {(revenue.bubblesKes ?? 0).toLocaleString()} · Boosts KES{' '}
                   {revenue.boostsKes.toLocaleString()} · {revenue.totalCount} sales
                 </Text>
 

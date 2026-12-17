@@ -58,6 +58,7 @@ import {
   Volume2,
   Wallet,
 } from 'lucide-react-native';
+import { findBubbleStyleById, DEFAULT_BUBBLE_STYLE_ID } from '@shared/constants/bubbleStyles';
 import { MONETIZATION_PRICING } from '@shared/constants/videoThemes';
 import { useAuth } from '../../context/AuthContext';
 import { useWallet } from '../../context/WalletContext';
@@ -74,6 +75,8 @@ import {
   type AppTheme,
 } from '../../context/ThemeContext';
 import ChatBackdropView from '../../components/ChatBackdropView';
+import ChatBubbleSurface from '../../components/ChatBubbleSurface';
+import BubbleStyleModal from '../../components/BubbleStyleModal';
 import VideoThemePickerModal from '../../components/VideoThemePickerModal';
 
 // ---------------------------------------------------------------------------
@@ -236,10 +239,11 @@ export default function SettingsScreen() {
   const [mediaPerm, setMediaPerm] = useState<PermState>('prompt');
   const [busyPerm, setBusyPerm] = useState<string | null>(null);
 
-  // ── Updates check & video theme modal ───────────────────────────────────
+  // ── Updates check & theme modals ────────────────────────────────────────
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
   const [showVideoThemeModal, setShowVideoThemeModal] = useState(false);
+  const [showBubbleStyleModal, setShowBubbleStyleModal] = useState(false);
 
   const activeBgMedia = extractChatBgMedia(chatBg);
   const activeVideoThemeUri = activeBgMedia?.kind === 'video' ? activeBgMedia.url : null;
@@ -1584,14 +1588,19 @@ export default function SettingsScreen() {
 
     const isKenya = theme.id === 'kenya';
     const isMatrix = theme.id === 'matrix';
-    const incomingBg = isKenya ? '#0B6623' : theme.card;
+    const activeBubbleDef =
+      findBubbleStyleById(user?.bubbleStyle) ?? findBubbleStyleById(DEFAULT_BUBBLE_STYLE_ID)!;
+    const isAnimatedBubble = activeBubbleDef.animationKind !== 'glass';
     const incomingText = isKenya ? '#FFFFFF' : theme.text;
-    const outgoingBg = isKenya ? '#C8231D' : isMatrix ? 'rgba(6, 78, 59, 0.55)' : accent.hex;
-    const outgoingText = isMatrix ? '#6EE7B7' : '#FFFFFF';
+    const outgoingText = isAnimatedBubble
+      ? activeBubbleDef.textColor
+      : isMatrix
+        ? '#6EE7B7'
+        : '#FFFFFF';
 
     return (
       <View style={styles.section}>
-        {/* Live chat preview using active Theme + Accent + Chat Backdrop / Photo / Video Theme */}
+        {/* Live chat preview using active Theme + Accent + Backdrop + Bubble Style */}
         <View
           style={[
             styles.previewCard,
@@ -1599,37 +1608,33 @@ export default function SettingsScreen() {
           ]}
         >
           {activeBgMedia ? (
-            <ChatBackdropView wallpaper={chatBg} opacity={0.65} />
+            <ChatBackdropView wallpaper={chatBg} opacity={0.72} />
           ) : (
-            backdrop.id !== 'clean' && <ChatBackdropView backdrop={backdrop} opacity={0.55} />
+            backdrop.id !== 'clean' && <ChatBackdropView backdrop={backdrop} opacity={0.62} />
           )}
           <View style={styles.previewContent}>
             <View style={styles.previewBubblesRow}>
-              <View
-                style={[
-                  styles.previewBubbleLeft,
-                  {
-                    backgroundColor: incomingBg,
-                    borderColor: isKenya ? '#0B6623' : theme.border,
-                  },
-                ]}
+              <ChatBubbleSurface
+                isOwn={false}
+                accentHex={accent.hex}
+                theme={theme}
+                hasMediaBackdrop={Boolean(activeBgMedia || backdrop.id !== 'clean')}
+                style={styles.previewBubbleLeft}
               >
                 <Text style={{ color: incomingText, fontSize: 13 }}>Hey! 👋</Text>
-              </View>
-              <View
-                style={[
-                  styles.previewBubbleRight,
-                  {
-                    backgroundColor: outgoingBg,
-                    borderWidth: isMatrix ? 1 : 0,
-                    borderColor: '#10B981',
-                  },
-                ]}
+              </ChatBubbleSurface>
+              <ChatBubbleSurface
+                isOwn
+                bubbleStyleId={activeBubbleDef.id}
+                accentHex={accent.hex}
+                theme={theme}
+                hasMediaBackdrop={Boolean(activeBgMedia || backdrop.id !== 'clean')}
+                style={styles.previewBubbleRight}
               >
                 <Text style={{ color: outgoingText, fontSize: 13, fontWeight: '500' }}>
                   Looks great! 🔥
                 </Text>
-              </View>
+              </ChatBubbleSurface>
             </View>
             <View style={[styles.previewCaptionPill, { backgroundColor: withOpacity(theme.card, 0.85), borderColor: theme.border }]}>
               <Text style={{ color: theme.muted, fontSize: 11, fontWeight: '600' }}>
@@ -1638,7 +1643,8 @@ export default function SettingsScreen() {
                   ? 'Video Theme'
                   : activeImageThemeUri
                     ? 'Photo Theme'
-                    : backdrop.label}
+                    : backdrop.label}{' '}
+                · {activeBubbleDef.title}
               </Text>
             </View>
           </View>
@@ -1877,6 +1883,56 @@ export default function SettingsScreen() {
                 )}
               </View>
             </View>
+
+            {/* Animated & Translucent Chat Bubbles Store Card */}
+            <View
+              style={[
+                styles.videoThemeCard,
+                { backgroundColor: theme.card, borderColor: theme.border },
+              ]}
+            >
+              <View style={styles.videoThemeLeft}>
+                <View
+                  style={[
+                    styles.videoIconBox,
+                    {
+                      backgroundColor: isAnimatedBubble
+                        ? activeBubbleDef.bgRgba
+                        : accent.hex,
+                      borderWidth: 1,
+                      borderColor: isAnimatedBubble
+                        ? activeBubbleDef.borderRgba
+                        : 'rgba(255,255,255,0.2)',
+                    },
+                  ]}
+                >
+                  <Sparkles size={18} color="#ffffff" />
+                </View>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={[styles.rowTitle, { color: theme.text }]} numberOfLines={1}>
+                    Animated Chat Bubbles · {activeBubbleDef.title}
+                  </Text>
+                  <Text style={[styles.rowSub, { color: theme.muted }]} numberOfLines={1}>
+                    {isAnimatedBubble
+                      ? 'Animated glass effect active across chats'
+                      : 'Translucent glass default · Unlock 5 animated styles'}
+                  </Text>
+                </View>
+              </View>
+
+              <View style={styles.videoThemeActions}>
+                <TouchableOpacity
+                  onPress={() => setShowBubbleStyleModal(true)}
+                  activeOpacity={0.85}
+                  style={[styles.videoUploadBtn, { backgroundColor: accent.hex }]}
+                >
+                  <Sparkles size={13} color="#ffffff" />
+                  <Text style={styles.videoUploadBtnText}>
+                    Customize Bubbles
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
           </View>
         </View>
 
@@ -1983,6 +2039,12 @@ export default function SettingsScreen() {
         allowScopeChoice={false}
         defaultScope="all"
         activeWallpaper={chatBg}
+      />
+
+      <BubbleStyleModal
+        visible={showBubbleStyleModal}
+        onClose={() => setShowBubbleStyleModal(false)}
+        activeBackdrop={chatBg}
       />
 
       <WalletModal visible={walletOpen} onClose={() => setWalletOpen(false)} />

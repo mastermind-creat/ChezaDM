@@ -7,8 +7,21 @@ import {
   isCuratedVideoAssetUrl,
 } from './shared/constants/videoThemes';
 
-export { CURATED_VIDEO_THEMES, MONETIZATION_PRICING };
-export type { CuratedVideoTheme };
+import {
+  BUBBLE_STYLES,
+  CuratedBubbleStyle,
+  DEFAULT_BUBBLE_STYLE_ID,
+  findBubbleStyleById,
+} from './shared/constants/bubbleStyles';
+
+export {
+  CURATED_VIDEO_THEMES,
+  MONETIZATION_PRICING,
+  BUBBLE_STYLES,
+  DEFAULT_BUBBLE_STYLE_ID,
+  findBubbleStyleById,
+};
+export type { CuratedVideoTheme, CuratedBubbleStyle };
 
 export const APP_NAME = 'ChezaDM';
 
@@ -72,8 +85,8 @@ export const THEMES: Record<ThemeType, ThemeConfig> = {
     accent: 'bg-[var(--cheza-accent,#007BFF)]',
     card: 'bg-white',
     surface: 'bg-slate-100',
-    bubbleMe: 'bg-[var(--cheza-accent,#007BFF)] text-white',
-    bubbleThem: 'bg-white text-slate-900 border border-slate-200',
+    bubbleMe: 'bg-[var(--cheza-accent,#007BFF)]/80 backdrop-blur-md text-white border border-white/20',
+    bubbleThem: 'bg-white/75 backdrop-blur-md text-slate-900 border border-slate-200/75',
     input: 'bg-slate-100',
     border: 'border-slate-200',
     isDark: false,
@@ -85,8 +98,8 @@ export const THEMES: Record<ThemeType, ThemeConfig> = {
     accent: 'bg-[var(--cheza-accent,#007BFF)]',
     card: 'bg-[#131C2E]',
     surface: 'bg-[#1B273E]',
-    bubbleMe: 'bg-[var(--cheza-accent,#007BFF)] text-white',
-    bubbleThem: 'bg-[#1B273E] text-slate-100 border border-slate-700/70',
+    bubbleMe: 'bg-[var(--cheza-accent,#007BFF)]/80 backdrop-blur-md text-white border border-white/15',
+    bubbleThem: 'bg-[#1B273E]/72 backdrop-blur-md text-slate-100 border border-slate-700/60',
     input: 'bg-[#1B273E]',
     border: 'border-slate-800',
     isDark: true,
@@ -98,8 +111,8 @@ export const THEMES: Record<ThemeType, ThemeConfig> = {
     accent: 'bg-[var(--cheza-accent,#007BFF)]',
     card: 'bg-[#09090B]',
     surface: 'bg-[#141418]',
-    bubbleMe: 'bg-[var(--cheza-accent,#007BFF)] text-white',
-    bubbleThem: 'bg-[#141418] text-zinc-100 border border-zinc-800',
+    bubbleMe: 'bg-[var(--cheza-accent,#007BFF)]/80 backdrop-blur-md text-white border border-white/15',
+    bubbleThem: 'bg-[#141418]/72 backdrop-blur-md text-zinc-100 border border-zinc-800/70',
     input: 'bg-[#141418]',
     border: 'border-zinc-800/80',
     isDark: true,
@@ -111,8 +124,8 @@ export const THEMES: Record<ThemeType, ThemeConfig> = {
     accent: 'bg-[#C8231D]',
     card: 'bg-white',
     surface: 'bg-stone-100',
-    bubbleMe: 'bg-[#C8231D] text-white',
-    bubbleThem: 'bg-[#0B6623] text-white',
+    bubbleMe: 'bg-[#C8231D]/78 backdrop-blur-md text-white border border-white/20',
+    bubbleThem: 'bg-[#0B6623]/76 backdrop-blur-md text-white border border-emerald-400/20',
     input: 'bg-stone-100',
     border: 'border-stone-200',
     isDark: false,
@@ -124,8 +137,8 @@ export const THEMES: Record<ThemeType, ThemeConfig> = {
     accent: 'bg-indigo-600',
     card: 'bg-slate-900/95',
     surface: 'bg-slate-800/80',
-    bubbleMe: 'bg-indigo-600 text-white',
-    bubbleThem: 'bg-slate-800 text-slate-100 border border-slate-700',
+    bubbleMe: 'bg-indigo-600/78 backdrop-blur-md text-white border border-indigo-300/25',
+    bubbleThem: 'bg-slate-800/72 backdrop-blur-md text-slate-100 border border-slate-700/60',
     input: 'bg-slate-900',
     border: 'border-slate-800',
     isDark: true,
@@ -137,8 +150,8 @@ export const THEMES: Record<ThemeType, ThemeConfig> = {
     accent: 'bg-orange-600',
     card: 'bg-white',
     surface: 'bg-orange-50',
-    bubbleMe: 'bg-orange-600 text-white',
-    bubbleThem: 'bg-orange-50 text-orange-950 border border-orange-200/80',
+    bubbleMe: 'bg-orange-600/80 backdrop-blur-md text-white border border-white/20',
+    bubbleThem: 'bg-orange-50/78 backdrop-blur-md text-orange-950 border border-orange-200/75',
     input: 'bg-orange-50',
     border: 'border-orange-200/70',
     isDark: false,
@@ -150,8 +163,8 @@ export const THEMES: Record<ThemeType, ThemeConfig> = {
     accent: 'bg-emerald-600',
     card: 'bg-zinc-950',
     surface: 'bg-emerald-950/30',
-    bubbleMe: 'bg-emerald-900/40 text-emerald-300 border border-emerald-500/40',
-    bubbleThem: 'bg-zinc-900 text-emerald-400 border border-emerald-900/60',
+    bubbleMe: 'bg-emerald-900/48 backdrop-blur-md text-emerald-200 border border-emerald-500/45',
+    bubbleThem: 'bg-zinc-900/70 backdrop-blur-md text-emerald-400 border border-emerald-900/60',
     input: 'bg-zinc-950 text-emerald-400',
     border: 'border-emerald-900/50',
     isDark: true,

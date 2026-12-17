@@ -496,7 +496,7 @@ export interface PaystackBankOption {
   type: 'MPESA' | 'BANK';
 }
 
-export type MonetizationItemType = 'VERIFIED_BADGE' | 'VIDEO_THEME' | 'ROOM_BOOST';
+export type MonetizationItemType = 'VERIFIED_BADGE' | 'VIDEO_THEME' | 'BUBBLE_STYLE' | 'ROOM_BOOST';
 export type MonetizationPaymentMethod = 'WALLET' | 'STK_PUSH' | 'CHECKOUT';
 
 export interface PlatformRevenueEntry {
@@ -516,6 +516,7 @@ export interface PlatformRevenueSummary {
   totalCount: number;
   verifiedKes: number;
   themesKes: number;
+  bubblesKes: number;
   boostsKes: number;
   recentEntries: PlatformRevenueEntry[];
 }
@@ -524,6 +525,7 @@ export interface MonetizationStatus {
   isVerified: boolean;
   premiumExpiresAt: number;
   unlockedThemeIds: string[];
+  unlockedBubbleIds: string[];
   verifiedPriceKes: number;
   verifiedDurationDays: number;
   videoThemePriceKes: number;

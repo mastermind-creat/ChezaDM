@@ -188,6 +188,22 @@ export function resolveAccentHex(accentIdOrHex?: string | null, fallbackTheme?: 
   }
 }
 
+export function hexToRgba(hexColor: string, alpha: number): string {
+  const clean = (hexColor || '').trim().replace('#', '');
+  const expanded =
+    clean.length === 3
+      ? `${clean[0]}${clean[0]}${clean[1]}${clean[1]}${clean[2]}${clean[2]}`
+      : clean;
+  if (!/^[0-9a-f]{6}$/i.test(expanded)) {
+    return `rgba(0, 123, 255, ${alpha})`;
+  }
+  const num = parseInt(expanded, 16);
+  const r = (num >> 16) & 255;
+  const g = (num >> 8) & 255;
+  const b = num & 255;
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
 export function extractVideoChatBgUrl(bgKey?: string | null): string | null {
   if (!bgKey || typeof bgKey !== 'string') return null;
   const trimmed = bgKey.trim();

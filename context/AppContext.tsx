@@ -2527,13 +2527,17 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                     ? 'ChezaDM Verified active'
                     : itemType === 'ROOM_BOOST'
                       ? '7-Day Chat Boost active'
-                      : 'Video theme unlocked',
+                      : itemType === 'BUBBLE_STYLE'
+                        ? 'Animated bubble unlocked'
+                        : 'Video theme unlocked',
                 body:
                   itemType === 'VERIFIED_BADGE'
-                    ? 'Your Verified badge, curated video themes, and 7-day room boosts are active for 30 days.'
+                    ? 'Your Verified badge, animated bubbles, video themes, and 7-day room boosts are active for 30 days.'
                     : itemType === 'ROOM_BOOST'
                       ? 'This conversation now stays active for 7 days.'
-                      : 'Your new looping chat theme is unlocked and ready to apply.',
+                      : itemType === 'BUBBLE_STYLE'
+                        ? 'Your new animated chat bubble is unlocked and active across chats.'
+                        : 'Your new looping chat theme is unlocked and ready to apply.',
               });
             } else if (data.event?.kind === 'WITHDRAWAL_SUCCESS') {
               notify({
@@ -3546,6 +3550,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       });
       if (res.ok) {
         const data = await res.json();
+        currentUserRef.current = data.user;
         setCurrentUser(data.user);
       } else {
         setCurrentUser(prevUser);
@@ -4409,17 +4414,21 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                     ? 'ChezaDM Verified active!'
                     : res.itemType === 'ROOM_BOOST'
                       ? '7-Day Chat Boost active!'
-                      : 'Video theme unlocked!'
+                      : res.itemType === 'BUBBLE_STYLE'
+                        ? 'Animated bubble unlocked!'
+                        : 'Video theme unlocked!'
                   : 'Tip confirmed!',
             body:
               res.kind === 'TOPUP'
                 ? `KES ${(res.amountKes || 0).toLocaleString()} added to your wallet.`
                 : res.kind === 'PURCHASE'
                   ? res.itemType === 'VERIFIED_BADGE'
-                    ? 'Your Verified badge and all curated video themes are active for 30 days.'
+                    ? 'Your Verified badge, animated bubbles, and curated video themes are active for 30 days.'
                     : res.itemType === 'ROOM_BOOST'
                       ? 'This chat has been boosted for 7 days.'
-                      : 'Your selected looping theme is unlocked permanently.'
+                      : res.itemType === 'BUBBLE_STYLE'
+                        ? 'Your animated chat bubble style is unlocked permanently and equipped.'
+                        : 'Your selected looping theme is unlocked permanently.'
                   : `KES ${(res.amountKes || 0).toLocaleString()} tip delivered to ${
                       res.recipientName || 'recipient'
                     }.`,

@@ -15,6 +15,7 @@ import {
   PinOff,
   Radio,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Trophy,
   UserCheck,
@@ -24,13 +25,23 @@ import {
   Zap,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { ACCENT_THEMES, CHAT_BGS, THEMES, extractChatBgMedia, resolveAccentHex } from '../constants';
+import {
+  ACCENT_THEMES,
+  CHAT_BGS,
+  DEFAULT_BUBBLE_STYLE_ID,
+  THEMES,
+  extractChatBgMedia,
+  findBubbleStyleById,
+  resolveAccentHex,
+  withAlpha,
+} from '../constants';
 import { MONETIZATION_PRICING } from '../shared';
 import { getDefaultAvatarUrl } from '../utils/avatar';
 import { formatLastSeen } from '../utils/presence';
 import { triggerHaptic } from '../utils/haptics';
 import { MessageType, RoomType, ThemeType, TriviaData } from '../types';
 import { VideoThemePickerModal } from './VideoThemePickerModal';
+import { BubbleStyleModal } from './BubbleStyleModal';
 import { VerifiedBadge } from './VerifiedBadge';
 
 interface RoomInfoModalProps {
@@ -96,6 +107,7 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
   const [handlingRequestId, setHandlingRequestId] = useState<string | null>(null);
   const [droppingOut, setDroppingOut] = useState(false);
   const [showVideoThemeModal, setShowVideoThemeModal] = useState(false);
+  const [showBubbleModal, setShowBubbleModal] = useState(false);
   const [togglingAdminId, setTogglingAdminId] = useState<string | null>(null);
   const [adminActionError, setAdminActionError] = useState<string | null>(null);
 
@@ -967,6 +979,54 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
                   )}
                 </div>
               </div>
+
+              <div className={`mt-2.5 p-2.5 rounded-xl border ${t.border} ${t.card} flex items-center justify-between gap-2.5`}>
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div
+                    className="w-10 h-10 rounded-lg flex items-center justify-center text-white shrink-0 border"
+                    style={{
+                      background: (() => {
+                        const activeB = findBubbleStyleById(
+                          currentUser?.bubbleStyle || DEFAULT_BUBBLE_STYLE_ID
+                        );
+                        return activeB && activeB.animationKind !== 'glass'
+                          ? `linear-gradient(135deg, ${activeB.bgRgba}, ${activeB.secondaryBgRgba})`
+                          : withAlpha(
+                              resolveAccentHex(
+                                displayedAccent || currentRoom.sharedAccentColor,
+                                displayedTheme || currentRoom.sharedTheme || theme
+                              ),
+                              0.78
+                            );
+                      })(),
+                      borderColor: 'rgba(255,255,255,0.2)',
+                    }}
+                  >
+                    <Sparkles className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className={`text-xs font-bold truncate ${t.text}`}>
+                      {findBubbleStyleById(currentUser?.bubbleStyle || DEFAULT_BUBBLE_STYLE_ID)?.title ||
+                        'Animated Bubbles'}
+                    </p>
+                    <p className={`text-[10px] truncate ${t.muted}`}>
+                      Translucent glass &amp; animated bubble effects
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('selection');
+                    setShowBubbleModal(true);
+                  }}
+                  className="min-h-[36px] px-3 rounded-lg text-[11px] font-semibold text-white flex items-center gap-1 shrink-0"
+                  style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>Bubbles</span>
+                </button>
+              </div>
             </div>
           </div>
 
@@ -1496,6 +1556,15 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
         defaultScope="chat"
         scopeChatLabel={currentRoom.isDirect ? currentRoom.name : 'This chat'}
         activeWallpaper={displayedWallpaper || currentRoom.sharedWallpaper || chatBg}
+      />
+
+      <BubbleStyleModal
+        isOpen={showBubbleModal}
+        onClose={() => setShowBubbleModal(false)}
+        accentHex={resolveAccentHex(
+          displayedAccent || currentRoom.sharedAccentColor,
+          displayedTheme || currentRoom.sharedTheme || theme
+        )}
       />
     </>
   );

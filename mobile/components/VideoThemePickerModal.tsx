@@ -39,7 +39,7 @@ import {
 import { getApiBase } from '@shared/services/apiClient';
 import { isPaystackCheckoutUrl, resolveApiMediaUrl } from '@shared/utils/safeUrl';
 import { useAuth } from '../context/AuthContext';
-import { useTheme } from '../context/ThemeContext';
+import { hexToRgba, useTheme } from '../context/ThemeContext';
 import { useWallet } from '../context/WalletContext';
 import { extFromUri, readFileAsBytes } from '../utils/binary';
 import MonetizationModal from './MonetizationModal';
@@ -720,7 +720,12 @@ export default function VideoThemePickerModal({
                     <View style={styles.sampleBubbleThem}>
                       <Text style={styles.sampleBubbleThemText}>{selectedCurated.subtitle}</Text>
                     </View>
-                    <View style={[styles.sampleBubbleMe, { backgroundColor: accent.hex }]}>
+                    <View
+                      style={[
+                        styles.sampleBubbleMe,
+                        { backgroundColor: hexToRgba(accent.hex, 0.78) },
+                      ]}
+                    >
                       <Text style={styles.sampleBubbleMeText}>
                         {selectedCurated.title} looks great!
                       </Text>
@@ -1452,7 +1457,9 @@ const styles = StyleSheet.create({
   sampleBubbleThem: {
     alignSelf: 'flex-start',
     maxWidth: '80%',
-    backgroundColor: 'rgba(15,23,42,0.88)',
+    backgroundColor: 'rgba(15,23,42,0.68)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.18)',
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderRadius: 14,
@@ -1465,6 +1472,8 @@ const styles = StyleSheet.create({
   sampleBubbleMe: {
     alignSelf: 'flex-end',
     maxWidth: '80%',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.22)',
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderRadius: 14,

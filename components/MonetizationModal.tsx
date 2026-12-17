@@ -324,6 +324,12 @@ export const MonetizationModal: React.FC<MonetizationModalProps> = ({
                 </span>
               </div>
               <div className="flex items-center gap-2.5">
+                <Sparkles className="w-3.5 h-3.5 text-violet-500 shrink-0" />
+                <span>
+                  All 5 premium animated translucent chat bubbles unlocked free
+                </span>
+              </div>
+              <div className="flex items-center gap-2.5">
                 <Clock className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                 <span>Free unlimited 7-day chat expiry boosts (normally KES 15 each)</span>
               </div>
@@ -542,7 +548,8 @@ export const MonetizationModal: React.FC<MonetizationModalProps> = ({
 
                   <p className={`text-[11px] tabular-nums ${t.muted}`}>
                     Verified KES {platformRevenue.verifiedKes.toLocaleString()} · Themes KES{' '}
-                    {platformRevenue.themesKes.toLocaleString()} · Boosts KES{' '}
+                    {platformRevenue.themesKes.toLocaleString()} · Bubbles KES{' '}
+                    {(platformRevenue.bubblesKes ?? 0).toLocaleString()} · Boosts KES{' '}
                     {platformRevenue.boostsKes.toLocaleString()}
                   </p>
 

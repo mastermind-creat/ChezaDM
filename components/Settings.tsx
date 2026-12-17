@@ -44,12 +44,22 @@ import {
 import { useApp } from '../context/AppContext';
 import { useNotifications } from '../context/NotificationContext';
 import { FriendSummary, ThemeType } from '../types';
-import { THEMES, CHAT_BGS, ACCENT_THEMES, extractChatBgMedia } from '../constants';
+import {
+  THEMES,
+  CHAT_BGS,
+  ACCENT_THEMES,
+  DEFAULT_BUBBLE_STYLE_ID,
+  extractChatBgMedia,
+  findBubbleStyleById,
+  resolveAccentHex,
+  withAlpha,
+} from '../constants';
 import { MONETIZATION_PRICING } from '../shared';
 import { VIBE_PRESETS } from '../data/funPrompts';
 import { ThemeIcon } from './Icons';
 import { PWAInstallButton } from './PWAInstallButton';
 import { VideoThemePickerModal } from './VideoThemePickerModal';
+import { BubbleStyleModal } from './BubbleStyleModal';
 import { VerifiedBadge } from './VerifiedBadge';
 import { MonetizationModal } from './MonetizationModal';
 import { getDefaultAvatarUrl } from '../utils/avatar';
@@ -235,8 +245,12 @@ export const Settings: React.FC<SettingsProps> = ({ onClose, onOpenWallet }) => 
   const avatarInputRef = useRef<HTMLInputElement>(null);
   const showBubbleExpiryTimer = useShowBubbleExpiryTimer();
   const [showVideoThemeModal, setShowVideoThemeModal] = useState(false);
+  const [showBubbleModal, setShowBubbleModal] = useState(false);
   const [showMonetizationModal, setShowMonetizationModal] = useState(false);
   const activeMediaTheme = extractChatBgMedia(chatBg);
+  const activeBubbleStyle = findBubbleStyleById(
+    currentUser?.bubbleStyle || DEFAULT_BUBBLE_STYLE_ID
+  );
 
   // Close Friends state (for Moments)
   const [closeFriendIds, setCloseFriendIds] = useState<string[]>([]);
@@ -257,11 +271,11 @@ export const Settings: React.FC<SettingsProps> = ({ onClose, onOpenWallet }) => 
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !showVideoThemeModal) onClose();
+      if (event.key === 'Escape' && !showVideoThemeModal && !showBubbleModal) onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose, showVideoThemeModal]);
+  }, [onClose, showVideoThemeModal, showBubbleModal]);
 
   const refreshPermissions = useCallback(async () => {
     const snap = await getPermissionsSnapshot();
@@ -2175,6 +2189,44 @@ export const Settings: React.FC<SettingsProps> = ({ onClose, onOpenWallet }) => 
                       )}
                     </div>
                   </div>
+
+                  {/* Animated Translucent Chat Bubbles */}
+                  <div className={`mt-3 p-3 rounded-2xl border ${t.border} ${t.card} flex items-center justify-between gap-3 flex-wrap`}>
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <div
+                        className="w-11 h-11 rounded-xl flex items-center justify-center text-white shrink-0 border"
+                        style={{
+                          background:
+                            activeBubbleStyle && activeBubbleStyle.animationKind !== 'glass'
+                              ? `linear-gradient(135deg, ${activeBubbleStyle.bgRgba}, ${activeBubbleStyle.secondaryBgRgba})`
+                              : withAlpha(resolveAccentHex(accentColor, theme), 0.78),
+                          borderColor: activeBubbleStyle?.borderRgba || 'rgba(255,255,255,0.2)',
+                        }}
+                      >
+                        <Sparkles className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className={`text-xs font-bold truncate ${t.text}`}>
+                          {activeBubbleStyle ? `Bubbles: ${activeBubbleStyle.title}` : 'Chat Bubble Style'}
+                        </p>
+                        <p className={`text-[11px] truncate ${t.muted}`}>
+                          Translucent glass + 5 animated premium styles (free w/ Verified)
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('selection');
+                        setShowBubbleModal(true);
+                      }}
+                      className="min-h-[40px] px-3.5 rounded-xl text-xs font-semibold text-white flex items-center gap-1.5 shrink-0"
+                      style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>Customize Bubbles</span>
+                    </button>
+                  </div>
                 </div>
               </section>
 
@@ -2332,6 +2384,12 @@ export const Settings: React.FC<SettingsProps> = ({ onClose, onOpenWallet }) => 
         allowScopeChoice={false}
         defaultScope="all"
         activeWallpaper={chatBg}
+      />
+
+      <BubbleStyleModal
+        isOpen={showBubbleModal}
+        onClose={() => setShowBubbleModal(false)}
+        accentHex={resolveAccentHex(accentColor, theme)}
       />
 
       <MonetizationModal

@@ -12,6 +12,11 @@ import {
   findCuratedVideoThemeByValue,
   isCuratedVideoAssetUrl,
 } from '../shared/constants/videoThemes.ts';
+import {
+  BUBBLE_STYLES,
+  DEFAULT_BUBBLE_STYLE_ID,
+  findBubbleStyleById,
+} from '../shared/constants/bubbleStyles.ts';
 import type {
   BotType,
   CallDirection,
@@ -655,6 +660,16 @@ export async function initDb(): Promise<void> {
           FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         );
 
+        CREATE TABLE IF NOT EXISTS user_unlocked_bubbles (
+          user_id TEXT NOT NULL,
+          bubble_id TEXT NOT NULL,
+          unlocked_via TEXT NOT NULL DEFAULT 'PURCHASE',
+          reference TEXT NOT NULL DEFAULT '',
+          unlocked_at BIGINT NOT NULL,
+          PRIMARY KEY (user_id, bubble_id),
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
         CREATE TABLE IF NOT EXISTS platform_revenue (
           id TEXT PRIMARY KEY,
           reference TEXT NOT NULL UNIQUE,
@@ -684,6 +699,7 @@ export async function initDb(): Promise<void> {
         ALTER TABLE users ADD COLUMN IF NOT EXISTS e2ee_key_updated_at BIGINT NOT NULL DEFAULT 0;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS seen_changelog_id TEXT NOT NULL DEFAULT '';
         ALTER TABLE users ADD COLUMN IF NOT EXISTS premium_expires_at BIGINT NOT NULL DEFAULT 0;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS bubble_style TEXT NOT NULL DEFAULT '';
         ALTER TABLE tip_transactions ADD COLUMN IF NOT EXISTS item_type TEXT NOT NULL DEFAULT '';
         ALTER TABLE tip_transactions ADD COLUMN IF NOT EXISTS item_id TEXT NOT NULL DEFAULT '';
         ALTER TABLE users ALTER COLUMN token_hash DROP NOT NULL;
@@ -705,6 +721,7 @@ export async function initDb(): Promise<void> {
         ALTER TABLE messages ADD COLUMN IF NOT EXISTS meta TEXT;
         ALTER TABLE messages ADD COLUMN IF NOT EXISTS expires_at BIGINT;
         ALTER TABLE messages ADD COLUMN IF NOT EXISTS sender_username TEXT NOT NULL DEFAULT '';
+        ALTER TABLE messages ADD COLUMN IF NOT EXISTS sender_bubble_style TEXT NOT NULL DEFAULT '';
         ALTER TABLE messages ADD COLUMN IF NOT EXISTS notification_mode TEXT NOT NULL DEFAULT 'NORMAL';
         ALTER TABLE room_read_receipts ADD COLUMN IF NOT EXISTS last_delivered_at BIGINT NOT NULL DEFAULT 0;
         ALTER TABLE moments ADD COLUMN IF NOT EXISTS bg_color TEXT;
@@ -1286,6 +1303,16 @@ export async function initDb(): Promise<void> {
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
       );
 
+      CREATE TABLE IF NOT EXISTS user_unlocked_bubbles (
+        user_id TEXT NOT NULL,
+        bubble_id TEXT NOT NULL,
+        unlocked_via TEXT NOT NULL DEFAULT 'PURCHASE',
+        reference TEXT NOT NULL DEFAULT '',
+        unlocked_at BIGINT NOT NULL,
+        PRIMARY KEY (user_id, bubble_id),
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+
       CREATE TABLE IF NOT EXISTS platform_revenue (
         id TEXT PRIMARY KEY,
         reference TEXT NOT NULL UNIQUE,
@@ -1352,6 +1379,9 @@ export async function initDb(): Promise<void> {
     }
     if (!userCols.some((c) => c.name === 'premium_expires_at')) {
       sqliteDb.exec('ALTER TABLE users ADD COLUMN premium_expires_at BIGINT NOT NULL DEFAULT 0');
+    }
+    if (!userCols.some((c) => c.name === 'bubble_style')) {
+      sqliteDb.exec("ALTER TABLE users ADD COLUMN bubble_style TEXT NOT NULL DEFAULT ''");
     }
     sqliteDb.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users(username_lower)');
     sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users(LOWER(email))');
@@ -1426,6 +1456,9 @@ export async function initDb(): Promise<void> {
     }
     if (!messageCols.some((c) => c.name === 'sender_username')) {
       sqliteDb.exec("ALTER TABLE messages ADD COLUMN sender_username TEXT NOT NULL DEFAULT ''");
+    }
+    if (!messageCols.some((c) => c.name === 'sender_bubble_style')) {
+      sqliteDb.exec("ALTER TABLE messages ADD COLUMN sender_bubble_style TEXT NOT NULL DEFAULT ''");
     }
     if (!messageCols.some((c) => c.name === 'meta')) {
       sqliteDb.exec('ALTER TABLE messages ADD COLUMN meta TEXT');
@@ -1657,6 +1690,7 @@ function mapUserRow(row: any): UserRecord {
       seenChangelogId: row.seen_changelog_id || undefined,
       isVerified,
       premiumExpiresAt: premiumExpiresAt > 0 ? premiumExpiresAt : undefined,
+      bubbleStyle: row.bubble_style || undefined,
       whatsappBot: {
         enabled: Boolean(row.wa_bot_enabled),
         webhookUrl: row.wa_bot_webhook || '',
@@ -1771,6 +1805,7 @@ function mapMessageRow(row: any): Message {
     senderId: row.sender_id,
     senderName: row.sender_name,
     senderUsername: row.resolved_sender_username || row.sender_username || undefined,
+    senderBubbleStyle: row.resolved_sender_bubble_style || row.sender_bubble_style || undefined,
     content: row.content,
     timestamp: Number(row.timestamp),
     expiresAt: row.expires_at ? Number(row.expires_at) : undefined,
@@ -2197,13 +2232,14 @@ export async function updateUserProfile(
     vibe?: string;
     theme?: string;
     chatBg?: string;
+    bubbleStyle?: string;
     seenChangelogId?: string;
     whatsappBot?: { enabled?: boolean; webhookUrl?: string; apiKey?: string };
   }
 ): Promise<
   | UserRecord
   | { conflict: true; error: string }
-  | { paymentRequired: true; themeId: string; priceKes: number; error: string }
+  | { paymentRequired: true; code?: string; themeId: string; priceKes: number; error: string }
   | null
 > {
   await initDb();
@@ -2298,6 +2334,29 @@ export async function updateUserProfile(
         : sanitizedChatBg
       : existing.chat_bg;
 
+  let nextBubbleStyle = existing.bubble_style || '';
+  if (typeof updates.bubbleStyle === 'string') {
+    const requestedBubble = updates.bubbleStyle.trim();
+    if (!requestedBubble || requestedBubble === DEFAULT_BUBBLE_STYLE_ID) {
+      nextBubbleStyle = requestedBubble === DEFAULT_BUBBLE_STYLE_ID ? DEFAULT_BUBBLE_STYLE_ID : '';
+    } else {
+      const bubbleEntitlement = await assertUserCanUseBubbleStyleInExec(exec, userId, requestedBubble);
+      if ('bubbleId' in bubbleEntitlement) {
+        return {
+          paymentRequired: true,
+          code: 'BUBBLE_LOCKED',
+          themeId: bubbleEntitlement.bubbleId,
+          priceKes: bubbleEntitlement.priceKes,
+          error: `Unlock "${bubbleEntitlement.bubbleTitle}" for KES ${bubbleEntitlement.priceKes} or get ChezaDM Verified.`,
+        };
+      }
+      if ('invalid' in bubbleEntitlement) {
+        return { conflict: true, error: 'Selected bubble style does not exist.' };
+      }
+      nextBubbleStyle = requestedBubble;
+    }
+  }
+
   const nextWaEnabled =
     typeof updates.whatsappBot?.enabled === 'boolean'
       ? updates.whatsappBot.enabled
@@ -2339,7 +2398,7 @@ export async function updateUserProfile(
   await exec.run(
     `UPDATE users
      SET name = ?, username = ?, username_lower = ?, email = ?, phone = ?, location = ?, bio = ?,
-         avatar_url = ?, vibe = ?, theme = ?, chat_bg = ?, seen_changelog_id = ?,
+         avatar_url = ?, vibe = ?, theme = ?, chat_bg = ?, bubble_style = ?, seen_changelog_id = ?,
          wa_bot_enabled = ?, wa_bot_webhook = ?, wa_bot_api_key = ?, updated_at = ?
      WHERE id = ?`,
     [
@@ -2354,6 +2413,7 @@ export async function updateUserProfile(
       nextVibe,
       nextTheme,
       nextChatBg,
+      nextBubbleStyle,
       nextSeenChangelogId,
       nextWaEnabled,
       nextWaWebhook,
@@ -3386,7 +3446,9 @@ export async function getOrCreateFriendRoom(
     const clearedAt = Number(clearedRow?.cleared_at || 0);
 
     const messageRows = await exec.all(
-      `SELECT m.*, COALESCE(NULLIF(m.sender_username, ''), u.username, '') AS resolved_sender_username
+      `SELECT m.*,
+              COALESCE(NULLIF(m.sender_username, ''), u.username, '') AS resolved_sender_username,
+              COALESCE(u.bubble_style, NULLIF(m.sender_bubble_style, ''), '') AS resolved_sender_bubble_style
        FROM messages m
        LEFT JOIN users u ON u.id = m.sender_id
        WHERE m.room_id = ? AND m.timestamp > ? AND (m.expires_at IS NULL OR m.expires_at > ?)
@@ -3569,7 +3631,9 @@ export async function attemptJoinRoom(
     (Boolean(room.allowMemberApproval) && !room.isDirect);
   const [messageRows, resourceRows, joinRequestRows] = await Promise.all([
     exec.all(
-      `SELECT m.*, COALESCE(NULLIF(m.sender_username, ''), u.username, '') AS resolved_sender_username
+      `SELECT m.*,
+              COALESCE(NULLIF(m.sender_username, ''), u.username, '') AS resolved_sender_username,
+              COALESCE(u.bubble_style, NULLIF(m.sender_bubble_style, ''), '') AS resolved_sender_bubble_style
        FROM messages m
        LEFT JOIN users u ON u.id = m.sender_id
        WHERE m.room_id = ? AND (m.expires_at IS NULL OR m.expires_at > ?)
@@ -3834,8 +3898,9 @@ export async function listRoomMembers(
     e2ee_public_key: string | null;
     e2ee_key_fingerprint: string | null;
     premium_expires_at: number | string | null;
+    bubble_style: string | null;
   }>(
-    `SELECT u.id, u.name, u.username, u.avatar_url, u.vibe, u.last_seen, u.e2ee_public_key, u.e2ee_key_fingerprint, u.premium_expires_at
+    `SELECT u.id, u.name, u.username, u.avatar_url, u.vibe, u.last_seen, u.e2ee_public_key, u.e2ee_key_fingerprint, u.premium_expires_at, u.bubble_style
      FROM room_members rm
      INNER JOIN users u ON u.id = rm.user_id
      WHERE rm.room_id = ?
@@ -3858,6 +3923,7 @@ export async function listRoomMembers(
       e2eeKeyFingerprint: row.e2ee_key_fingerprint || undefined,
       isVerified: premiumExpiresAt > now,
       premiumExpiresAt: premiumExpiresAt > 0 ? premiumExpiresAt : undefined,
+      bubbleStyle: row.bubble_style || undefined,
     };
   });
 }
@@ -3914,7 +3980,9 @@ export async function getRoomWithMessages(
   const clearedAt = Number(roomRow?.pref_cleared_at || 0);
   const [messageRows, resourceRows] = await Promise.all([
     exec.all(
-      `SELECT m.*, COALESCE(NULLIF(m.sender_username, ''), u.username, '') AS resolved_sender_username
+      `SELECT m.*,
+              COALESCE(NULLIF(m.sender_username, ''), u.username, '') AS resolved_sender_username,
+              COALESCE(u.bubble_style, NULLIF(m.sender_bubble_style, ''), '') AS resolved_sender_bubble_style
        FROM messages m
        LEFT JOIN users u ON u.id = m.sender_id
        WHERE m.room_id = ? AND m.timestamp > ? AND (m.expires_at IS NULL OR m.expires_at > ?)
@@ -4212,6 +4280,44 @@ async function assertUserCanUseWallpaperInExec(
     themeId: curated.id,
     themeTitle: curated.title,
     priceKes: curated.priceKes,
+  };
+}
+
+async function assertUserCanUseBubbleStyleInExec(
+  exec: SqlExecutor,
+  userId: string,
+  bubbleStyleId: string
+): Promise<
+  | { allowed: true }
+  | { allowed: false; invalid: true }
+  | { allowed: false; bubbleId: string; bubbleTitle: string; priceKes: number }
+> {
+  const style = findBubbleStyleById(bubbleStyleId);
+  if (!style) {
+    return { allowed: false, invalid: true };
+  }
+  if (style.isFree) {
+    return { allowed: true };
+  }
+  const userRow = await exec.get<{ premium_expires_at: number | string | null }>(
+    'SELECT premium_expires_at FROM users WHERE id = ?',
+    [userId]
+  );
+  if (Number(userRow?.premium_expires_at || 0) > Date.now()) {
+    return { allowed: true };
+  }
+  const unlockedRow = await exec.get(
+    'SELECT 1 FROM user_unlocked_bubbles WHERE user_id = ? AND bubble_id = ?',
+    [userId, style.id]
+  );
+  if (unlockedRow) {
+    return { allowed: true };
+  }
+  return {
+    allowed: false,
+    bubbleId: style.id,
+    bubbleTitle: style.title,
+    priceKes: style.priceKes,
   };
 }
 
@@ -5154,18 +5260,28 @@ export async function createMessage(params: {
     Boolean(params.isSpoiler) && (safeType === 'TEXT' || safeType === 'IMAGE') ? 1 : 0;
   const serializedMeta = params.meta ? JSON.stringify(params.meta) : null;
 
+  let senderBubbleStyle = '';
+  if (!params.isBot && params.senderId) {
+    const senderRow = await exec.get<{ bubble_style: string | null }>(
+      'SELECT bubble_style FROM users WHERE id = ?',
+      [params.senderId]
+    );
+    senderBubbleStyle = String(senderRow?.bubble_style || '');
+  }
+
   await exec.run(
     `INSERT INTO messages (
-       id, room_id, sender_id, sender_name, sender_username, content, timestamp, expires_at, type,
+       id, room_id, sender_id, sender_name, sender_username, sender_bubble_style, content, timestamp, expires_at, type,
        status, is_bot, bot_type, reactions, reply_to, is_edited, is_deleted, is_pinned,
        is_spoiler, meta, notification_mode
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'SENT', ?, ?, '{}', ?, 0, 0, 0, ?, ?, ?)`,
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SENT', ?, ?, '{}', ?, 0, 0, 0, ?, ?, ?)`,
     [
       msgId,
       cleanRoomId,
       params.senderId,
       params.senderName,
       params.senderUsername || '',
+      senderBubbleStyle,
       boundedContent,
       now,
       safeExpiresAt,
@@ -7766,7 +7882,10 @@ function mapTipTransactionRow(row: any): StoredPaystackTransaction {
     row.kind === 'TOPUP' ? 'TOPUP' : row.kind === 'PURCHASE' ? 'PURCHASE' : 'TIP';
   const rawItemType = String(row.item_type || '');
   const itemType =
-    rawItemType === 'VERIFIED_BADGE' || rawItemType === 'VIDEO_THEME' || rawItemType === 'ROOM_BOOST'
+    rawItemType === 'VERIFIED_BADGE' ||
+    rawItemType === 'VIDEO_THEME' ||
+    rawItemType === 'BUBBLE_STYLE' ||
+    rawItemType === 'ROOM_BOOST'
       ? (rawItemType as MonetizationItemType)
       : undefined;
   return {
@@ -8026,6 +8145,21 @@ async function grantMonetizationEntitlementInExec(
        VALUES (?, ?, ?, ?, ?)
        ON CONFLICT (user_id, theme_id) DO NOTHING`,
       [userId, itemId, source, reference, now]
+    );
+    const refreshedUser = await exec.get('SELECT * FROM users WHERE id = ?', [userId]);
+    if (refreshedUser) {
+      updatedUser = mapUserRow(refreshedUser).user;
+    }
+  } else if (itemType === 'BUBBLE_STYLE') {
+    await exec.run(
+      `INSERT INTO user_unlocked_bubbles (user_id, bubble_id, unlocked_via, reference, unlocked_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (user_id, bubble_id) DO NOTHING`,
+      [userId, itemId, source, reference, now]
+    );
+    await exec.run(
+      'UPDATE users SET bubble_style = ?, updated_at = ? WHERE id = ?',
+      [itemId, now, userId]
     );
     const refreshedUser = await exec.get('SELECT * FROM users WHERE id = ?', [userId]);
     if (refreshedUser) {
@@ -8718,13 +8852,17 @@ export async function getMonetizationStatus(
   await initDb();
   const exec = getDefaultExecutor();
   const now = Date.now();
-  const [userRow, unlockedRows] = await Promise.all([
+  const [userRow, unlockedRows, unlockedBubbleRows] = await Promise.all([
     exec.get<{ premium_expires_at: number | string | null }>(
       'SELECT premium_expires_at FROM users WHERE id = ?',
       [userId]
     ),
     exec.all<{ theme_id: string }>(
       'SELECT theme_id FROM user_unlocked_themes WHERE user_id = ?',
+      [userId]
+    ),
+    exec.all<{ bubble_id: string }>(
+      'SELECT bubble_id FROM user_unlocked_bubbles WHERE user_id = ?',
       [userId]
     ),
   ]);
@@ -8739,6 +8877,17 @@ export async function getMonetizationStatus(
   if (isVerified) {
     for (const t of CURATED_VIDEO_THEMES) {
       unlockedSet.add(t.id);
+    }
+  }
+
+  const freeBubbleIds = BUBBLE_STYLES.filter((b) => b.isFree).map((b) => b.id);
+  const unlockedBubbleSet = new Set<string>([
+    ...freeBubbleIds,
+    ...unlockedBubbleRows.map((r) => String(r.bubble_id)),
+  ]);
+  if (isVerified) {
+    for (const b of BUBBLE_STYLES) {
+      unlockedBubbleSet.add(b.id);
     }
   }
 
@@ -8772,6 +8921,7 @@ export async function getMonetizationStatus(
     let totalCount = 0;
     let verifiedKobo = 0;
     let themesKobo = 0;
+    let bubblesKobo = 0;
     let boostsKobo = 0;
     for (const row of groupedRows) {
       const kobo = Number(row.total_kobo || 0);
@@ -8780,6 +8930,7 @@ export async function getMonetizationStatus(
       totalCount += cnt;
       if (row.item_type === 'VERIFIED_BADGE') verifiedKobo += kobo;
       else if (row.item_type === 'VIDEO_THEME') themesKobo += kobo;
+      else if (row.item_type === 'BUBBLE_STYLE') bubblesKobo += kobo;
       else if (row.item_type === 'ROOM_BOOST') boostsKobo += kobo;
     }
 
@@ -8787,7 +8938,9 @@ export async function getMonetizationStatus(
       id: String(row.id),
       reference: String(row.reference),
       itemType:
-        row.item_type === 'VIDEO_THEME' || row.item_type === 'ROOM_BOOST'
+        row.item_type === 'VIDEO_THEME' ||
+        row.item_type === 'BUBBLE_STYLE' ||
+        row.item_type === 'ROOM_BOOST'
           ? (row.item_type as MonetizationItemType)
           : 'VERIFIED_BADGE',
       itemId: String(row.item_id || ''),
@@ -8803,6 +8956,7 @@ export async function getMonetizationStatus(
       totalCount,
       verifiedKes: Math.round(verifiedKobo) / 100,
       themesKes: Math.round(themesKobo) / 100,
+      bubblesKes: Math.round(bubblesKobo) / 100,
       boostsKes: Math.round(boostsKobo) / 100,
       recentEntries,
     };
@@ -8812,6 +8966,7 @@ export async function getMonetizationStatus(
     isVerified,
     premiumExpiresAt: premiumExpiresAt > 0 ? premiumExpiresAt : 0,
     unlockedThemeIds: Array.from(unlockedSet),
+    unlockedBubbleIds: Array.from(unlockedBubbleSet),
     verifiedPriceKes: MONETIZATION_PRICING.VERIFIED_BADGE_KES,
     verifiedDurationDays: MONETIZATION_PRICING.VERIFIED_BADGE_DAYS,
     videoThemePriceKes: MONETIZATION_PRICING.VIDEO_THEME_KES,
@@ -8890,6 +9045,37 @@ export async function purchaseMonetizationItemFromWalletOrFree(input: {
       }
       priceKes = theme.isFree || isVerified ? 0 : theme.priceKes;
       description = `Video Theme: ${theme.title}`;
+    } else if (input.itemType === 'BUBBLE_STYLE') {
+      const bubble = findBubbleStyleById(input.itemId);
+      if (!bubble) {
+        return { ok: false as const, code: 'INVALID_ITEM' as const, error: 'Chat bubble style not found.' };
+      }
+      resolvedItemId = bubble.id;
+      const existingUnlock = await exec.get(
+        'SELECT 1 FROM user_unlocked_bubbles WHERE user_id = ? AND bubble_id = ?',
+        [input.userId, bubble.id]
+      );
+      if (existingUnlock) {
+        await exec.run(
+          'UPDATE users SET bubble_style = ?, updated_at = ? WHERE id = ?',
+          [bubble.id, now, input.userId]
+        );
+        const [walletRow, refreshedUser] = await Promise.all([
+          ensureWalletInExec(exec, input.userId, now),
+          exec.get('SELECT * FROM users WHERE id = ?', [input.userId]),
+        ]);
+        return {
+          ok: true as const,
+          reference: `CHZ_OWNED_${bubble.id}`,
+          amountKes: 0,
+          isFreeUnlock: true,
+          user: refreshedUser ? mapUserRow(refreshedUser).user : undefined,
+          wallet: mapWalletRow(walletRow, input.paystackConfigured),
+          room: undefined,
+        };
+      }
+      priceKes = bubble.isFree || isVerified ? 0 : bubble.priceKes;
+      description = `Animated Bubble: ${bubble.title}`;
     } else if (input.itemType === 'ROOM_BOOST') {
       const cleanRoomId = (input.roomId || input.itemId || '').trim().toUpperCase();
       if (!cleanRoomId) {

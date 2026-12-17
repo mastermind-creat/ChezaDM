@@ -14,3 +14,115 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+@keyframes cheza-bubble-sweep {
+  0% {
+    transform: translateX(-140%) skewX(-22deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.9;
+  }
+  80% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translateX(240%) skewX(-22deg);
+    opacity: 0;
+  }
+}
+
+@keyframes cheza-neon-pulse-ring {
+  0%, 100% {
+    box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.55), 0 0 12px rgba(56, 189, 248, 0.28);
+  }
+  50% {
+    box-shadow: 0 0 0 1.5px rgba(125, 211, 252, 0.95), 0 0 22px rgba(56, 189, 248, 0.55);
+  }
+}
+
+@keyframes cheza-ember-pulse-ring {
+  0%, 100% {
+    box-shadow: 0 0 0 1px rgba(251, 146, 60, 0.52), 0 0 12px rgba(234, 88, 12, 0.28);
+  }
+  50% {
+    box-shadow: 0 0 0 1.5px rgba(253, 186, 116, 0.92), 0 0 22px rgba(244, 63, 94, 0.45);
+  }
+}
+
+@keyframes cheza-prism-pulse-ring {
+  0%, 100% {
+    box-shadow: 0 0 0 1px rgba(192, 132, 252, 0.58), 0 0 14px rgba(103, 232, 249, 0.25);
+  }
+  50% {
+    box-shadow: 0 0 0 1.5px rgba(103, 232, 249, 0.9), 0 0 22px rgba(192, 132, 252, 0.5);
+  }
+}
+
+@keyframes cheza-gold-pulse-ring {
+  0%, 100% {
+    box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.62), 0 0 14px rgba(245, 158, 11, 0.26);
+  }
+  50% {
+    box-shadow: 0 0 0 1.5px rgba(253, 230, 138, 0.96), 0 0 24px rgba(251, 191, 36, 0.52);
+  }
+}
+
+.cheza-bubble-animated {
+  position: relative;
+  overflow: hidden;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.cheza-bubble-sheen {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  border-radius: inherit;
+  z-index: 0;
+}
+
+.cheza-bubble-sheen::after {
+  content: '';
+  position: absolute;
+  top: -25%;
+  bottom: -25%;
+  left: 0;
+  width: 46%;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0) 0%,
+    var(--cheza-sheen-color, rgba(255, 255, 255, 0.28)) 50%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  animation: cheza-bubble-sweep 3.4s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.cheza-bubble-anim-neon_pulse {
+  animation: cheza-neon-pulse-ring 2.6s ease-in-out infinite;
+}
+
+.cheza-bubble-anim-ember_glow {
+  animation: cheza-ember-pulse-ring 2.8s ease-in-out infinite;
+}
+
+.cheza-bubble-anim-cyber_prism {
+  animation: cheza-prism-pulse-ring 3s ease-in-out infinite;
+}
+
+.cheza-bubble-anim-royal_gold {
+  animation: cheza-gold-pulse-ring 2.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cheza-bubble-sheen::after,
+  .cheza-bubble-anim-neon_pulse,
+  .cheza-bubble-anim-ember_glow,
+  .cheza-bubble-anim-cyber_prism,
+  .cheza-bubble-anim-royal_gold {
+    animation: none !important;
+  }
+}

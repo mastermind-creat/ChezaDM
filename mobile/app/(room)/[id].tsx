@@ -96,10 +96,12 @@ import type {
   TriviaData,
 } from '@shared/types';
 import { BotType, MessageStatus, MessageType, RoomType } from '@shared/types';
+import { findBubbleStyleById } from '@shared/constants/bubbleStyles';
 import { formatLastSeen } from '@shared/utils/presence';
 import { generateShortID } from '@shared/utils/id';
 import { generateBotResponse, getApiBase, polishDraft } from '@shared/services/apiClient';
 import { useAuth } from '../../context/AuthContext';
+import ChatBubbleSurface from '../../components/ChatBubbleSurface';
 import { useWS, useSendWS } from '../../hooks/useWS';
 import { send } from '../../services/wsClient';
 import {
@@ -1445,6 +1447,10 @@ export default function RoomScreen() {
   const hasExplicitCleanWallpaper =
     room?.wallpaper === 'none' || room?.sharedWallpaper === 'none';
 
+  const hasMediaBackdrop = Boolean(
+    effectiveWallpaper || (!hasExplicitCleanWallpaper && backdrop.id !== 'clean')
+  );
+
   // Mention suggestions (parity with web ChatRoom)
   const mentionSuggestions = useMemo(() => {
     if (editingMessage) return [];
@@ -1523,7 +1529,8 @@ export default function RoomScreen() {
   // Render helpers
   // ---------------------------------------------------------------------------
 
-  function renderBubbleBody(message: Message, isOwn: boolean) {
+  function renderBubbleBody(message: Message, isOwn: boolean, animatedTextColor?: string) {
+    const hasLightText = isOwn || Boolean(animatedTextColor);
     if (message.isDeleted) {
       return <Text style={[styles.deletedText, { color: theme.muted }]}>This message was deleted.</Text>;
     }
@@ -1537,8 +1544,8 @@ export default function RoomScreen() {
     ) {
       return (
         <View style={styles.e2eeRow}>
-          <Lock color={isOwn ? '#ffffff' : theme.muted} size={15} />
-          <Text style={[styles.e2eeText, { color: isOwn ? 'rgba(255,255,255,0.85)' : theme.muted }]}>
+          <Lock color={hasLightText ? '#ffffff' : theme.muted} size={15} />
+          <Text style={[styles.e2eeText, { color: hasLightText ? 'rgba(255,255,255,0.85)' : theme.muted }]}>
             Encrypted message — open on web to read
           </Text>
         </View>
@@ -1677,27 +1684,32 @@ export default function RoomScreen() {
       }
       case MessageType.TEXT: {
         const isSpoilerHidden = message.isSpoiler && !revealedSpoilers.has(message.id);
+        const textStyleOverride = animatedTextColor
+          ? { color: animatedTextColor }
+          : isOwn
+            ? styles.ownText
+            : { color: theme.text };
         if (isSpoilerHidden) {
           return (
             <TouchableOpacity onPress={() => handleRevealSpoiler(message.id)} activeOpacity={0.7}>
-              <Text style={[styles.messageText, isOwn ? styles.ownText : null, !isOwn ? { color: theme.text } : null, { opacity: 0.05 }]}>
+              <Text style={[styles.messageText, textStyleOverride, { opacity: 0.05 }]}>
                 {stripMarkdownFormatting(message.content)}
               </Text>
-              <Text style={[styles.spoilerLabel, { color: theme.muted }]}>🔒 Tap to reveal</Text>
+              <Text style={[styles.spoilerLabel, { color: hasLightText ? 'rgba(255,255,255,0.75)' : theme.muted }]}>🔒 Tap to reveal</Text>
             </TouchableOpacity>
           );
         }
         return (
           <View>
-            <Text style={[styles.messageText, isOwn ? styles.ownText : null, !isOwn ? { color: theme.text } : null]}>
+            <Text style={[styles.messageText, textStyleOverride]}>
               {renderRichMessageText(message.content, {
-                isOwn,
+                isOwn: hasLightText,
                 accentHex: roomAccentHex,
               })}
               {message.isEdited ? <Text style={styles.editedSuffix}> (edited)</Text> : null}
             </Text>
             {message.meta?.linkPreview ? (
-              <LinkPreviewCard preview={message.meta.linkPreview} isMe={isOwn} />
+              <LinkPreviewCard preview={message.meta.linkPreview} isMe={hasLightText} />
             ) : null}
           </View>
         );
@@ -2115,9 +2127,18 @@ export default function RoomScreen() {
       }
       default:
         return (
-          <Text style={[styles.messageText, isOwn ? styles.ownText : null, !isOwn ? { color: theme.text } : null]}>
+          <Text
+            style={[
+              styles.messageText,
+              animatedTextColor
+                ? { color: animatedTextColor }
+                : isOwn
+                  ? styles.ownText
+                  : { color: theme.text },
+            ]}
+          >
             {renderRichMessageText(message.content, {
-              isOwn,
+              isOwn: hasLightText,
               accentHex: roomAccentHex,
             })}
           </Text>
@@ -2144,6 +2165,22 @@ export default function RoomScreen() {
       (emoji) => Array.isArray(reactions[emoji]) && (reactions[emoji] as string[]).length > 0
     );
     const showSenderHeader = (!isDirect && !isOwn && isGroupFirst) || (Boolean(message.isBot) && isGroupFirst);
+
+    const isMediaMessage =
+      message.type === MessageType.IMAGE ||
+      message.type === MessageType.VIDEO ||
+      message.type === MessageType.GIF ||
+      message.type === MessageType.STICKER;
+    const rawSenderBubbleId = isOwn
+      ? user?.bubbleStyle || message.senderBubbleStyle
+      : message.senderBubbleStyle;
+    const activeBubbleStyle =
+      !message.isDeleted && !isMediaMessage ? findBubbleStyleById(rawSenderBubbleId) : undefined;
+    const isAnimatedBubble = Boolean(
+      activeBubbleStyle && activeBubbleStyle.animationKind !== 'glass'
+    );
+    const animatedTextColor = isAnimatedBubble ? activeBubbleStyle?.textColor : undefined;
+    const hasLightSurface = isOwn || isAnimatedBubble;
 
     return (
       <TouchableOpacity
@@ -2186,17 +2223,24 @@ export default function RoomScreen() {
             </TouchableOpacity>
           )}
 
-          {/* Bubble */}
-          <View style={[
-            styles.bubble,
-            isOwn ? styles.ownBubble : null,
-            isOwn ? { backgroundColor: roomAccentHex } : null,
-            !isOwn ? { backgroundColor: theme.card } : null,
-            isGroupFirst && !isOwn ? styles.groupFirstOther : null,
-            isGroupFirst && isOwn ? styles.groupFirstOwn : null,
-            isGroupLast && !isOwn ? styles.groupLastOther : null,
-            isGroupLast && isOwn ? styles.groupLastOwn : null,
-          ]}>
+          {/* Bubble (translucent glass + optional premium animated effect) */}
+          <ChatBubbleSurface
+            isOwn={isOwn}
+            bubbleStyleId={rawSenderBubbleId}
+            accentHex={roomAccentHex}
+            theme={theme}
+            hasMediaBackdrop={hasMediaBackdrop}
+            isDeleted={message.isDeleted}
+            isMediaOnly={isMediaMessage}
+            style={[
+              styles.bubble,
+              isOwn ? styles.ownBubbleRadius : null,
+              isGroupFirst && !isOwn ? styles.groupFirstOther : null,
+              isGroupFirst && isOwn ? styles.groupFirstOwn : null,
+              isGroupLast && !isOwn ? styles.groupLastOther : null,
+              isGroupLast && isOwn ? styles.groupLastOwn : null,
+            ]}
+          >
             {/* Structured status reply preview nested cleanly inside bubble */}
             {message.meta?.momentReply && (() => {
               const mr = message.meta.momentReply;
@@ -2231,8 +2275,8 @@ export default function RoomScreen() {
                   style={[
                     styles.momentReplyCard,
                     {
-                      backgroundColor: isOwn ? 'rgba(0,0,0,0.18)' : theme.bg,
-                      borderColor: isOwn ? 'rgba(255,255,255,0.22)' : theme.border,
+                      backgroundColor: hasLightSurface ? 'rgba(0,0,0,0.2)' : theme.bg,
+                      borderColor: hasLightSurface ? 'rgba(255,255,255,0.22)' : theme.border,
                     },
                   ]}
                 >
@@ -2254,7 +2298,7 @@ export default function RoomScreen() {
                     <Text
                       style={[
                         styles.momentReplyAuthor,
-                        { color: isOwn ? '#ffffff' : roomAccentHex },
+                        { color: hasLightSurface ? '#ffffff' : roomAccentHex },
                       ]}
                       numberOfLines={1}
                     >
@@ -2263,7 +2307,7 @@ export default function RoomScreen() {
                     <Text
                       style={[
                         styles.momentReplySnippet,
-                        { color: isOwn ? 'rgba(255,255,255,0.9)' : theme.muted },
+                        { color: hasLightSurface ? 'rgba(255,255,255,0.9)' : theme.muted },
                       ]}
                       numberOfLines={2}
                     >
@@ -2281,15 +2325,15 @@ export default function RoomScreen() {
                   style={[
                     styles.replyBox,
                     {
-                      backgroundColor: isOwn ? 'rgba(255,255,255,0.16)' : theme.bg,
-                      borderLeftColor: isOwn ? 'rgba(255,255,255,0.85)' : roomAccentHex,
+                      backgroundColor: hasLightSurface ? 'rgba(255,255,255,0.16)' : theme.bg,
+                      borderLeftColor: hasLightSurface ? 'rgba(255,255,255,0.85)' : roomAccentHex,
                     },
                   ]}
                 >
                   <Text
                     style={[
                       styles.replyBoxSender,
-                      { color: isOwn ? '#ffffff' : roomAccentHex },
+                      { color: hasLightSurface ? '#ffffff' : roomAccentHex },
                     ]}
                     numberOfLines={1}
                   >
@@ -2297,12 +2341,12 @@ export default function RoomScreen() {
                   </Text>
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
                     {replyPrev.isEncrypted && (
-                      <Lock color={isOwn ? 'rgba(255,255,255,0.85)' : theme.muted} size={11} />
+                      <Lock color={hasLightSurface ? 'rgba(255,255,255,0.85)' : theme.muted} size={11} />
                     )}
                     <Text
                       style={[
                         styles.replyText,
-                        { color: isOwn ? 'rgba(255,255,255,0.9)' : theme.muted },
+                        { color: hasLightSurface ? 'rgba(255,255,255,0.9)' : theme.muted },
                         replyPrev.isEncrypted && { fontStyle: 'italic' },
                       ]}
                       numberOfLines={1}
@@ -2313,8 +2357,8 @@ export default function RoomScreen() {
                 </View>
               );
             })()}
-            {renderBubbleBody(message, isOwn)}
-          </View>
+            {renderBubbleBody(message, isOwn, animatedTextColor)}
+          </ChatBubbleSurface>
 
           {/* Timestamp row */}
           <View style={[styles.timestampRow, isOwn ? styles.ownTimestampRow : styles.otherTimestampRow]}>
@@ -4126,8 +4170,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 8,
   },
-  ownBubble: {
-    backgroundColor: '#10B981',
+  ownBubbleRadius: {
     borderBottomRightRadius: 4,
   },
   groupFirstOther: {

@@ -21,6 +21,7 @@ import {
   CuratedVideoTheme,
   MONETIZATION_PRICING,
   THEMES,
+  withAlpha,
 } from '../constants';
 import { useApp } from '../context/AppContext';
 import { ThemeType } from '../types';
@@ -871,8 +872,12 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
               </div>
               <div className="flex justify-end">
                 <div
-                  className={`px-3.5 py-2 rounded-2xl rounded-br-sm text-sm shadow-md max-w-[78%] ${t.bubbleMe}`}
-                  style={accentHex ? { backgroundColor: accentHex, color: '#ffffff' } : undefined}
+                  className={`px-3.5 py-2 rounded-2xl rounded-br-sm text-sm shadow-md max-w-[78%] backdrop-blur-md border border-white/20 ${t.bubbleMe}`}
+                  style={
+                    accentHex
+                      ? { backgroundColor: withAlpha(accentHex, 0.78), color: '#ffffff' }
+                      : undefined
+                  }
                 >
                   {selectedCurated.title} looks sharp here!
                 </div>
@@ -1364,8 +1369,12 @@ export const VideoThemePickerModal: React.FC<VideoThemePickerModalProps> = ({
               </div>
               <div className="flex justify-end">
                 <div
-                  className={`px-3.5 py-2 rounded-2xl rounded-br-sm text-sm shadow-md max-w-[78%] ${t.bubbleMe}`}
-                  style={accentHex ? { backgroundColor: accentHex, color: '#ffffff' } : undefined}
+                  className={`px-3.5 py-2 rounded-2xl rounded-br-sm text-sm shadow-md max-w-[78%] backdrop-blur-md border border-white/20 ${t.bubbleMe}`}
+                  style={
+                    accentHex
+                      ? { backgroundColor: withAlpha(accentHex, 0.78), color: '#ffffff' }
+                      : undefined
+                  }
                 >
                   {mediaKind === 'image' ? 'Crisp custom backdrop' : `Clean ${selectedClipDuration}s loop`}
                 </div>

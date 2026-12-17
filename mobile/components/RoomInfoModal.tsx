@@ -35,6 +35,7 @@ import {
   Share2,
   ShieldCheck,
   Smartphone,
+  Sparkles,
   Trash2,
   UserMinus,
   Users,
@@ -43,6 +44,7 @@ import {
   Zap,
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { findBubbleStyleById } from '@shared/constants/bubbleStyles';
 import { MONETIZATION_PRICING } from '@shared/constants/videoThemes';
 import type { Room, RoomMemberSummary, ThemeType } from '@shared/types';
 import { RoomType } from '@shared/types';
@@ -59,6 +61,7 @@ import { useWallet } from '../context/WalletContext';
 import MonetizationModal from './MonetizationModal';
 import VerifiedBadge from './VerifiedBadge';
 import VideoThemePickerModal from './VideoThemePickerModal';
+import BubbleStyleModal from './BubbleStyleModal';
 
 export interface RoomInfoModalProps {
   visible: boolean;
@@ -130,6 +133,7 @@ export default function RoomInfoModal({
   const [allowMemberApproval, setAllowMemberApproval] = useState(room.allowMemberApproval ?? false);
   const [broadcastNote, setBroadcastNote] = useState(room.broadcastNote ?? '');
   const [showMediaPicker, setShowMediaPicker] = useState(false);
+  const [showBubblePicker, setShowBubblePicker] = useState(false);
   const [showMonetization, setShowMonetization] = useState(false);
   const [showBoostPanel, setShowBoostPanel] = useState(false);
   const [boostPhone, setBoostPhone] = useState(
@@ -748,7 +752,7 @@ export default function RoomInfoModal({
   return (
     <>
       <Modal
-        visible={visible && !showMediaPicker && !showMonetization}
+        visible={visible && !showMediaPicker && !showBubblePicker && !showMonetization}
         transparent
         animationType="slide"
         onRequestClose={onClose}
@@ -1552,6 +1556,51 @@ export default function RoomInfoModal({
                         : 'Video Themes'}
                     </Text>
                   </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[
+                      styles.wallpaperChip,
+                      {
+                        backgroundColor:
+                          findBubbleStyleById(user?.bubbleStyle)?.animationKind !== 'glass' &&
+                          findBubbleStyleById(user?.bubbleStyle)
+                            ? accent.hex
+                            : theme.card,
+                        borderColor:
+                          findBubbleStyleById(user?.bubbleStyle)?.animationKind !== 'glass' &&
+                          findBubbleStyleById(user?.bubbleStyle)
+                            ? accent.hex
+                            : theme.border,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 5,
+                      },
+                    ]}
+                    onPress={() => setShowBubblePicker(true)}
+                    activeOpacity={0.8}
+                  >
+                    <Sparkles
+                      color={
+                        findBubbleStyleById(user?.bubbleStyle)?.animationKind !== 'glass' &&
+                        findBubbleStyleById(user?.bubbleStyle)
+                          ? '#ffffff'
+                          : accent.hex
+                      }
+                      size={13}
+                    />
+                    <Text
+                      style={{
+                        color:
+                          findBubbleStyleById(user?.bubbleStyle)?.animationKind !== 'glass' &&
+                          findBubbleStyleById(user?.bubbleStyle)
+                            ? '#ffffff'
+                            : theme.text,
+                        fontSize: 11,
+                        fontWeight: '700',
+                      }}
+                    >
+                      {findBubbleStyleById(user?.bubbleStyle)?.title ?? 'Bubbles'}
+                    </Text>
+                  </TouchableOpacity>
                   {ownRoomMedia ? (
                     <TouchableOpacity
                       style={[
@@ -1701,6 +1750,11 @@ export default function RoomInfoModal({
         defaultScope="chat"
         scopeChatLabel={room.isDirect ? room.name : 'This chat'}
         activeWallpaper={displayedWallpaper || room.sharedWallpaper || chatBg}
+      />
+      <BubbleStyleModal
+        visible={showBubblePicker}
+        onClose={() => setShowBubblePicker(false)}
+        activeBackdrop={displayedWallpaper || room.sharedWallpaper || chatBg}
       />
       <MonetizationModal
         visible={showMonetization}

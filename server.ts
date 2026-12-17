@@ -175,6 +175,10 @@ import {
   findCuratedVideoThemeByValue,
 } from './shared/constants/videoThemes.ts';
 import {
+  DEFAULT_BUBBLE_STYLE_ID,
+  findBubbleStyleById,
+} from './shared/constants/bubbleStyles.ts';
+import {
   checkModeration,
   editChatImage,
   generateBotResponse,
@@ -1088,6 +1092,7 @@ app.patch('/api/users/me', requireAuth, async (req: AuthenticatedRequest, res, n
       vibe: body.vibe,
       theme: body.theme,
       chatBg: body.chatBg,
+      bubbleStyle: body.bubbleStyle,
       seenChangelogId: body.seenChangelogId,
       whatsappBot: body.whatsappBot,
     });
@@ -1099,7 +1104,7 @@ app.patch('/api/users/me', requireAuth, async (req: AuthenticatedRequest, res, n
     if ('paymentRequired' in updated) {
       res.status(402).json({
         error: updated.error,
-        code: 'THEME_LOCKED',
+        code: updated.code || 'THEME_LOCKED',
         themeId: updated.themeId,
         priceKes: updated.priceKes,
       });
@@ -2177,6 +2182,7 @@ app.get('/api/monetization/status', requireAuth, async (req: AuthenticatedReques
         isVerified: false,
         premiumExpiresAt: 0,
         unlockedThemeIds: ['zen_fountain'],
+        unlockedBubbleIds: [DEFAULT_BUBBLE_STYLE_ID],
         verifiedPriceKes: MONETIZATION_PRICING.VERIFIED_BADGE_KES,
         verifiedDurationDays: MONETIZATION_PRICING.VERIFIED_BADGE_DAYS,
         videoThemePriceKes: MONETIZATION_PRICING.VIDEO_THEME_KES,
@@ -2201,7 +2207,12 @@ app.post('/api/monetization/purchase', requireAuth, tipRateLimit, async (req: Au
     }
 
     const rawItemType = typeof req.body?.itemType === 'string' ? req.body.itemType.trim().toUpperCase() : '';
-    if (rawItemType !== 'VERIFIED_BADGE' && rawItemType !== 'VIDEO_THEME' && rawItemType !== 'ROOM_BOOST') {
+    if (
+      rawItemType !== 'VERIFIED_BADGE' &&
+      rawItemType !== 'VIDEO_THEME' &&
+      rawItemType !== 'BUBBLE_STYLE' &&
+      rawItemType !== 'ROOM_BOOST'
+    ) {
       res.status(400).json({ error: 'Invalid item type.' });
       return;
     }
@@ -2234,6 +2245,15 @@ app.post('/api/monetization/purchase', requireAuth, tipRateLimit, async (req: Au
       resolvedItemId = theme.id;
       serverPriceKes = theme.isFree || isVerifiedNow ? 0 : theme.priceKes;
       description = `Video Theme: ${theme.title}`;
+    } else if (itemType === 'BUBBLE_STYLE') {
+      const bubble = findBubbleStyleById(rawItemId);
+      if (!bubble) {
+        res.status(404).json({ error: 'Chat bubble style not found.' });
+        return;
+      }
+      resolvedItemId = bubble.id;
+      serverPriceKes = bubble.isFree || isVerifiedNow ? 0 : bubble.priceKes;
+      description = `Animated Bubble: ${bubble.title}`;
     } else {
       const targetRoomId = rawRoomId || rawItemId.toUpperCase();
       if (!targetRoomId || !(await isRoomMember(targetRoomId, user.id))) {

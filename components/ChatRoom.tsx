@@ -95,6 +95,7 @@ import {
 import {
   THEMES,
   BOTS,
+  findBubbleStyleById,
   getChatBgStyle,
   extractChatBgMedia,
   resolveAccentHex,
@@ -3756,6 +3757,29 @@ export const ChatRoom: React.FC = () => {
               (msg.type === MessageType.TEXT && /https?:\/\/[^\s<>"'`]+/.test(msg.content)));
 
           const isStarred = starredMessageIds.has(msg.id);
+          const rawSenderBubbleId = isMe
+            ? currentUser?.bubbleStyle || msg.senderBubbleStyle
+            : msg.senderBubbleStyle;
+          const activeBubbleStyle =
+            !msg.isDeleted && !isMediaType ? findBubbleStyleById(rawSenderBubbleId) : undefined;
+          const isAnimatedBubble = Boolean(
+            activeBubbleStyle && activeBubbleStyle.animationKind !== 'glass'
+          );
+          const defaultMeBgAlpha = effectiveWallpaper ? 0.76 : 0.86;
+          const bubbleStyleObj: React.CSSProperties | undefined = isAnimatedBubble && activeBubbleStyle
+            ? ({
+                background: `linear-gradient(135deg, ${activeBubbleStyle.bgRgba}, ${activeBubbleStyle.secondaryBgRgba})`,
+                border: `1px solid ${activeBubbleStyle.borderRgba}`,
+                color: activeBubbleStyle.textColor,
+                '--cheza-sheen-color': activeBubbleStyle.shimmerHex,
+              } as React.CSSProperties)
+            : isMe && effectiveAccentHex && (currentRoom?.accentColor || effectiveTheme === 'light' || effectiveTheme === 'dark' || effectiveTheme === 'amoled')
+              ? {
+                  backgroundColor: withAlpha(effectiveAccentHex, defaultMeBgAlpha),
+                  color: '#ffffff',
+                  border: '1px solid rgba(255,255,255,0.20)',
+                }
+              : undefined;
 
           return (
             <React.Fragment key={itemKey}>
@@ -3915,7 +3939,11 @@ export const ChatRoom: React.FC = () => {
               >
                 <div
                   className={`relative max-w-full min-w-0 ${isMediaType ? 'p-[3px]' : 'px-4 py-3'} rounded-2xl transition-shadow duration-300 ${
-                    isMe ? t.bubbleMe : t.bubbleThem
+                    isAnimatedBubble && activeBubbleStyle
+                      ? `cheza-bubble-animated cheza-bubble-anim-${activeBubbleStyle.id}`
+                      : isMe
+                        ? t.bubbleMe
+                        : t.bubbleThem
                   } ${bubbleCornerClass} ${
                     highlightedMsgId === msg.id || activeSearchMatchId === msg.id
                       ? 'ring-2 ring-amber-400 shadow-lg'
@@ -3923,14 +3951,10 @@ export const ChatRoom: React.FC = () => {
                         ? 'ring-2 ring-[var(--cheza-accent-glow)] shadow-md sm:ring-0 sm:shadow-none'
                         : ''
                   }`}
-                  style={
-                    isMe && currentRoom?.accentColor
-                      ? { backgroundColor: effectiveAccentHex, color: '#ffffff' }
-                      : isMe && effectiveAccentHex && (effectiveTheme === 'light' || effectiveTheme === 'dark' || effectiveTheme === 'amoled')
-                        ? { backgroundColor: effectiveAccentHex, color: '#ffffff' }
-                        : undefined
-                  }
+                  style={bubbleStyleObj}
                 >
+                  {isAnimatedBubble && <span aria-hidden="true" className="cheza-bubble-sheen" />}
+                  <div className="relative z-[1] min-w-0">
                   {!isMe && !isSamePrev && (
                     <div className={`flex items-center gap-1.5 ${isMediaType ? 'px-2.5 pt-1.5 pb-1' : 'mb-1'}`}>
                       {msg.isBot && msg.botType && (
@@ -4206,6 +4230,7 @@ export const ChatRoom: React.FC = () => {
                       )}
                     </div>
                   )}
+                  </div>
                 </div>
 
                 <div
