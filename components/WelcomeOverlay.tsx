@@ -26,7 +26,7 @@ const WELCOME_HIGHLIGHTS = [
 ];
 
 export const WelcomeOverlay: React.FC = () => {
-  const { currentUser, welcomeUser, dismissWelcome, requestHomeTab, theme } = useApp();
+  const { currentUser, welcomeUser, dismissWelcome, requestHomeTab, theme, push } = useApp();
   const prefersReducedMotion = useReducedMotion();
 
   const isOpen = Boolean(currentUser && welcomeUser);
@@ -53,13 +53,31 @@ export const WelcomeOverlay: React.FC = () => {
       getDefaultAvatarUrl(welcomeUser.username || welcomeUser.name || 'user')
     : '';
 
+  const maybeActivatePushOnGesture = () => {
+    if (
+      push.isSupported &&
+      push.serverConfigured &&
+      push.permission === 'default' &&
+      !push.isSubscribed
+    ) {
+      try {
+        if (window.localStorage.getItem('chezadm:push-opted-out') === '1') return;
+      } catch {
+        // ignore
+      }
+      void push.enablePush();
+    }
+  };
+
   const handleStartChatting = () => {
     triggerHaptic('medium');
+    maybeActivatePushOnGesture();
     dismissWelcome();
   };
 
   const handleBrowsePeople = () => {
     triggerHaptic('light');
+    maybeActivatePushOnGesture();
     requestHomeTab('friends');
     dismissWelcome();
   };

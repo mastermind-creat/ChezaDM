@@ -113,7 +113,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         const parsed = JSON.parse(saved);
         return {
           soundEnabled: typeof parsed.soundEnabled === 'boolean' ? parsed.soundEnabled : true,
-          desktopEnabled: typeof parsed.desktopEnabled === 'boolean' ? parsed.desktopEnabled : false,
+          desktopEnabled: typeof parsed.desktopEnabled === 'boolean' ? parsed.desktopEnabled : true,
           quietHoursEnabled:
             typeof parsed.quietHoursEnabled === 'boolean' ? parsed.quietHoursEnabled : false,
         };
@@ -121,7 +121,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     } catch {
       // ignore
     }
-    return { soundEnabled: true, desktopEnabled: false, quietHoursEnabled: false };
+    return { soundEnabled: true, desktopEnabled: true, quietHoursEnabled: false };
   });
 
   const [desktopPermission, setDesktopPermission] = useState<NotificationPermission | 'unsupported'>(() =>
@@ -133,7 +133,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     const syncPermission = () => {
       const next = Notification.permission;
       setDesktopPermission(next);
-      if (next === 'granted' && isAndroidShell()) {
+      if (next === 'granted') {
         try {
           if (window.localStorage.getItem(SYS_ALERTS_OPT_OUT_KEY) !== '1') {
             setPrefs((prev) => (prev.desktopEnabled ? prev : { ...prev, desktopEnabled: true }));
@@ -146,9 +146,23 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     syncPermission();
     window.addEventListener('focus', syncPermission);
     document.addEventListener('visibilitychange', syncPermission);
+    let permStatus: PermissionStatus | null = null;
+    let cancelled = false;
+    if (navigator.permissions?.query) {
+      navigator.permissions
+        .query({ name: 'notifications' as PermissionName })
+        .then((status) => {
+          if (cancelled) return;
+          permStatus = status;
+          status.onchange = syncPermission;
+        })
+        .catch(() => {});
+    }
     return () => {
+      cancelled = true;
       window.removeEventListener('focus', syncPermission);
       document.removeEventListener('visibilitychange', syncPermission);
+      if (permStatus) permStatus.onchange = null;
     };
   }, []);
 

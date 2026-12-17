@@ -6,6 +6,7 @@ import {
 } from '../utils/androidApp';
 
 const PUSH_OPT_OUT_KEY = 'chezadm:push-opted-out';
+const PUSH_AUTO_PROMPTED_KEY = 'chezadm:push-auto-prompted';
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array {
   const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
@@ -113,11 +114,11 @@ export function usePushNotifications(
     return true;
   }, [authToken, hasPushApi, publicKey, serverConfigured]);
 
-  // Inside the Android APK, auto-activate Web Push once Android's native permission is granted
+  // Auto-activate Web Push across all supported browsers/PWAs once permission is granted
   // unless the user explicitly turned Web Push off.
   useEffect(() => {
-    if (!isAuthenticated || !hasPushApi || !serverConfigured || !publicKey) return;
-    if (!isAndroidShell() || permission !== 'granted' || isSubscribed) return;
+    if (!isAuthenticated || !isSupported || !serverConfigured || !publicKey) return;
+    if (permission !== 'granted' || isSubscribed) return;
     try {
       if (window.localStorage.getItem(PUSH_OPT_OUT_KEY) === '1') return;
     } catch {
@@ -126,7 +127,62 @@ export function usePushNotifications(
     syncSubscriptionWithServer().catch(() => {});
   }, [
     isAuthenticated,
-    hasPushApi,
+    isSupported,
+    serverConfigured,
+    publicKey,
+    permission,
+    isSubscribed,
+    syncSubscriptionWithServer,
+  ]);
+
+  // Prompt once on the user's first interaction when permission is still 'default'
+  // so Web Push activates by default without waiting for a visit to Settings.
+  useEffect(() => {
+    if (!isAuthenticated || !isSupported || !serverConfigured || !publicKey) return;
+    if (permission !== 'default' || isSubscribed) return;
+    try {
+      if (
+        window.localStorage.getItem(PUSH_OPT_OUT_KEY) === '1' ||
+        window.localStorage.getItem(PUSH_AUTO_PROMPTED_KEY) === '1'
+      ) {
+        return;
+      }
+    } catch {
+      // ignore storage failure
+    }
+
+    let triggered = false;
+    const triggerAutoPrompt = () => {
+      if (triggered) return;
+      triggered = true;
+      window.removeEventListener('pointerdown', triggerAutoPrompt, true);
+      window.removeEventListener('keydown', triggerAutoPrompt, true);
+      try {
+        window.localStorage.setItem(PUSH_AUTO_PROMPTED_KEY, '1');
+      } catch {
+        // ignore
+      }
+      if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+        Notification.requestPermission()
+          .then((nextPerm) => {
+            setPermission(nextPerm);
+            if (nextPerm === 'granted') {
+              void syncSubscriptionWithServer().catch(() => {});
+            }
+          })
+          .catch(() => {});
+      }
+    };
+
+    window.addEventListener('pointerdown', triggerAutoPrompt, { capture: true, passive: true });
+    window.addEventListener('keydown', triggerAutoPrompt, { capture: true, passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', triggerAutoPrompt, true);
+      window.removeEventListener('keydown', triggerAutoPrompt, true);
+    };
+  }, [
+    isAuthenticated,
+    isSupported,
     serverConfigured,
     publicKey,
     permission,

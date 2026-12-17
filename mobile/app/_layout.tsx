@@ -1,5 +1,7 @@
 import '../global.css';
 import { useCallback, useEffect, useState } from 'react';
+import { PermissionsAndroid, Platform } from 'react-native';
+import * as SecureStore from 'expo-secure-store';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { Stack, useRouter, useSegments } from 'expo-router';
@@ -77,6 +79,28 @@ function AppShell() {
       disconnect();
     }
   }, [token]);
+
+  // Ensure Android 13+ notification permission is requested automatically once for authenticated users
+  useEffect(() => {
+    if (!user || Platform.OS !== 'android' || Number(Platform.Version) < 33) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const perm = PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS;
+        const alreadyGranted = await PermissionsAndroid.check(perm);
+        if (alreadyGranted || cancelled) return;
+        const prompted = await SecureStore.getItemAsync('chezadm_notif_auto_prompted');
+        if (prompted === '1' || cancelled) return;
+        await SecureStore.setItemAsync('chezadm_notif_auto_prompted', '1');
+        await PermissionsAndroid.request(perm);
+      } catch {
+        // ignore unsupported runtime errors
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
 
   // Auth guard: redirect to login when unauthenticated, to chats when authenticated
   useEffect(() => {
