@@ -33,6 +33,7 @@ import { formatLastSeen } from '../utils/presence';
 import { triggerHaptic } from '../utils/haptics';
 import { stripMarkdownFormatting } from '../utils/richText';
 import { AvatarWithRings, getExpiryStatus } from './AvatarWithRings';
+import { VerifiedBadge } from './VerifiedBadge';
 
 interface ChatListRowProps {
   room: Room;
@@ -596,6 +597,9 @@ export const ChatListRow: React.FC<ChatListRowProps> = ({
               >
                 {title}
               </span>
+              {room.isDirect && room.directParticipant?.isVerified && (
+                <VerifiedBadge size="xs" />
+              )}
               {room.isPinned && (
                 <Pin size={12} className={`shrink-0 ${t.muted}`} aria-label="Pinned" />
               )}

@@ -530,7 +530,7 @@ export const RoomThemeModal: React.FC<RoomThemeModalProps> = ({ isOpen, onClose,
                     style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
                   >
                     <Film className="w-3.5 h-3.5" />
-                    <span>{ownMedia ? 'Change' : 'Set Media'}</span>
+                    <span>{ownMedia ? 'Change' : 'Video Themes'}</span>
                   </button>
                   {ownMedia && (
                     <button
@@ -590,6 +590,7 @@ export const RoomThemeModal: React.FC<RoomThemeModalProps> = ({ isOpen, onClose,
         allowScopeChoice={effectiveAudience === 'me'}
         defaultScope="chat"
         scopeChatLabel={isDirect ? peerLabel : 'This chat'}
+        activeWallpaper={activeWallpaperChoice || room.sharedWallpaper || chatBg}
       />
     </>
   );

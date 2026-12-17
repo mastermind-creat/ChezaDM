@@ -5,6 +5,13 @@ import { Pool } from 'pg';
 import type { PoolClient } from 'pg';
 import { validatePublicHttpUrl } from './mediaAndPush.ts';
 import { LATEST_CHANGELOG_ID } from '../changelog.ts';
+import {
+  CURATED_VIDEO_THEMES,
+  MONETIZATION_PRICING,
+  findCuratedVideoThemeById,
+  findCuratedVideoThemeByValue,
+  isCuratedVideoAssetUrl,
+} from '../shared/constants/videoThemes.ts';
 import type {
   BotType,
   CallDirection,
@@ -23,9 +30,13 @@ import type {
   Moment,
   MomentAudience,
   MomentViewer,
+  MonetizationItemType,
+  MonetizationStatus,
   MutualGroupSummary,
   FriendRequestSummary,
   FriendSummary,
+  PlatformRevenueEntry,
+  PlatformRevenueSummary,
   PollData,
   Room,
   RoomJoinRequest,
@@ -634,6 +645,30 @@ export async function initDb(): Promise<void> {
           FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         );
 
+        CREATE TABLE IF NOT EXISTS user_unlocked_themes (
+          user_id TEXT NOT NULL,
+          theme_id TEXT NOT NULL,
+          unlocked_via TEXT NOT NULL DEFAULT 'PURCHASE',
+          reference TEXT NOT NULL DEFAULT '',
+          unlocked_at BIGINT NOT NULL,
+          PRIMARY KEY (user_id, theme_id),
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS platform_revenue (
+          id TEXT PRIMARY KEY,
+          reference TEXT NOT NULL UNIQUE,
+          user_id TEXT NOT NULL,
+          item_type TEXT NOT NULL,
+          item_id TEXT NOT NULL,
+          amount_kobo BIGINT NOT NULL,
+          currency TEXT NOT NULL DEFAULT 'KES',
+          source TEXT NOT NULL DEFAULT 'PAYSTACK',
+          channel TEXT NOT NULL DEFAULT '',
+          description TEXT NOT NULL DEFAULT '',
+          created_at BIGINT NOT NULL
+        );
+
         ALTER TABLE users ADD COLUMN IF NOT EXISTS vibe TEXT NOT NULL DEFAULT '';
         ALTER TABLE users ADD COLUMN IF NOT EXISTS username TEXT;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS username_lower TEXT;
@@ -648,6 +683,9 @@ export async function initDb(): Promise<void> {
         ALTER TABLE users ADD COLUMN IF NOT EXISTS e2ee_key_backup TEXT NOT NULL DEFAULT '';
         ALTER TABLE users ADD COLUMN IF NOT EXISTS e2ee_key_updated_at BIGINT NOT NULL DEFAULT 0;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS seen_changelog_id TEXT NOT NULL DEFAULT '';
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS premium_expires_at BIGINT NOT NULL DEFAULT 0;
+        ALTER TABLE tip_transactions ADD COLUMN IF NOT EXISTS item_type TEXT NOT NULL DEFAULT '';
+        ALTER TABLE tip_transactions ADD COLUMN IF NOT EXISTS item_id TEXT NOT NULL DEFAULT '';
         ALTER TABLE users ALTER COLUMN token_hash DROP NOT NULL;
         ALTER TABLE rooms ADD COLUMN IF NOT EXISTS is_broadcast INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE rooms ADD COLUMN IF NOT EXISTS requires_approval INTEGER NOT NULL DEFAULT 0;
@@ -708,6 +746,7 @@ export async function initDb(): Promise<void> {
         CREATE INDEX IF NOT EXISTS idx_starred_messages_user ON starred_messages(user_id, starred_at);
         CREATE INDEX IF NOT EXISTS idx_chat_theme_videos_user ON chat_theme_videos(user_id, created_at);
         CREATE INDEX IF NOT EXISTS idx_chat_theme_images_user ON chat_theme_images(user_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_platform_revenue_time ON platform_revenue(created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_blocked_users_blocked ON blocked_users(blocked_id);
         CREATE INDEX IF NOT EXISTS idx_user_reports_reported ON user_reports(reported_id, created_at);
         CREATE INDEX IF NOT EXISTS idx_tip_transactions_sender ON tip_transactions(sender_id, created_at);
@@ -1237,10 +1276,35 @@ export async function initDb(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_chat_theme_images_user ON chat_theme_images(user_id, created_at);
       CREATE INDEX IF NOT EXISTS idx_blocked_users_blocked ON blocked_users(blocked_id);
       CREATE INDEX IF NOT EXISTS idx_user_reports_reported ON user_reports(reported_id, created_at);
+      CREATE TABLE IF NOT EXISTS user_unlocked_themes (
+        user_id TEXT NOT NULL,
+        theme_id TEXT NOT NULL,
+        unlocked_via TEXT NOT NULL DEFAULT 'PURCHASE',
+        reference TEXT NOT NULL DEFAULT '',
+        unlocked_at BIGINT NOT NULL,
+        PRIMARY KEY (user_id, theme_id),
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS platform_revenue (
+        id TEXT PRIMARY KEY,
+        reference TEXT NOT NULL UNIQUE,
+        user_id TEXT NOT NULL,
+        item_type TEXT NOT NULL,
+        item_id TEXT NOT NULL,
+        amount_kobo BIGINT NOT NULL,
+        currency TEXT NOT NULL DEFAULT 'KES',
+        source TEXT NOT NULL DEFAULT 'PAYSTACK',
+        channel TEXT NOT NULL DEFAULT '',
+        description TEXT NOT NULL DEFAULT '',
+        created_at BIGINT NOT NULL
+      );
+
       CREATE INDEX IF NOT EXISTS idx_tip_transactions_sender ON tip_transactions(sender_id, created_at);
       CREATE INDEX IF NOT EXISTS idx_tip_transactions_recipient ON tip_transactions(recipient_id, created_at);
       CREATE INDEX IF NOT EXISTS idx_wallet_ledger_user_time ON wallet_ledger(user_id, created_at);
       CREATE INDEX IF NOT EXISTS idx_wallet_payouts_user_time ON wallet_payouts(user_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_platform_revenue_time ON platform_revenue(created_at DESC);
     `);
 
     const userCols = sqliteDb.prepare("PRAGMA table_info('users')").all() as Array<{ name: string }>;
@@ -1286,8 +1350,19 @@ export async function initDb(): Promise<void> {
     if (!userCols.some((c) => c.name === 'seen_changelog_id')) {
       sqliteDb.exec("ALTER TABLE users ADD COLUMN seen_changelog_id TEXT NOT NULL DEFAULT ''");
     }
+    if (!userCols.some((c) => c.name === 'premium_expires_at')) {
+      sqliteDb.exec('ALTER TABLE users ADD COLUMN premium_expires_at BIGINT NOT NULL DEFAULT 0');
+    }
     sqliteDb.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users(username_lower)');
     sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users(LOWER(email))');
+
+    const tipTxCols = sqliteDb.prepare("PRAGMA table_info('tip_transactions')").all() as Array<{ name: string }>;
+    if (!tipTxCols.some((c) => c.name === 'item_type')) {
+      sqliteDb.exec("ALTER TABLE tip_transactions ADD COLUMN item_type TEXT NOT NULL DEFAULT ''");
+    }
+    if (!tipTxCols.some((c) => c.name === 'item_id')) {
+      sqliteDb.exec("ALTER TABLE tip_transactions ADD COLUMN item_id TEXT NOT NULL DEFAULT ''");
+    }
 
     const roomCols = sqliteDb.prepare("PRAGMA table_info('rooms')").all() as Array<{ name: string }>;
     if (!roomCols.some((c) => c.name === 'is_broadcast')) {
@@ -1562,6 +1637,8 @@ async function generateUniqueRoomId(exec: SqlExecutor): Promise<string> {
 }
 
 function mapUserRow(row: any): UserRecord {
+  const premiumExpiresAt = Number(row.premium_expires_at || 0);
+  const isVerified = premiumExpiresAt > Date.now();
   return {
     user: {
       id: row.id,
@@ -1578,6 +1655,8 @@ function mapUserRow(row: any): UserRecord {
       e2eeKeyFingerprint: row.e2ee_key_fingerprint || undefined,
       e2eeKeyUpdatedAt: row.e2ee_key_updated_at ? Number(row.e2ee_key_updated_at) : undefined,
       seenChangelogId: row.seen_changelog_id || undefined,
+      isVerified,
+      premiumExpiresAt: premiumExpiresAt > 0 ? premiumExpiresAt : undefined,
       whatsappBot: {
         enabled: Boolean(row.wa_bot_enabled),
         webhookUrl: row.wa_bot_webhook || '',
@@ -1605,6 +1684,7 @@ function mapRoomRow(row: any): Room {
   }
   const createdAt = Number(row.created_at);
   const rawExpires = row.expires_at ? Number(row.expires_at) : 0;
+  const directPremiumExpiresAt = Number(row.direct_premium_expires_at || 0);
   return {
     id: row.id,
     name: row.direct_name || row.name,
@@ -1629,6 +1709,8 @@ function mapRoomRow(row: any): Room {
           lastSeen: row.direct_last_seen ? Number(row.direct_last_seen) : undefined,
           e2eePublicKey: row.direct_e2ee_public_key || undefined,
           e2eeKeyFingerprint: row.direct_e2ee_key_fingerprint || undefined,
+          isVerified: directPremiumExpiresAt > Date.now(),
+          premiumExpiresAt: directPremiumExpiresAt > 0 ? directPremiumExpiresAt : undefined,
         }
       : undefined,
     creatorName: row.creator_name || undefined,
@@ -2118,7 +2200,12 @@ export async function updateUserProfile(
     seenChangelogId?: string;
     whatsappBot?: { enabled?: boolean; webhookUrl?: string; apiKey?: string };
   }
-): Promise<UserRecord | { conflict: true; error: string } | null> {
+): Promise<
+  | UserRecord
+  | { conflict: true; error: string }
+  | { paymentRequired: true; themeId: string; priceKes: number; error: string }
+  | null
+> {
   await initDb();
   const exec = getDefaultExecutor();
   const existing = await exec.get('SELECT * FROM users WHERE id = ?', [userId]);
@@ -2131,7 +2218,7 @@ export async function updateUserProfile(
     if (!normalized) {
       return {
         conflict: true,
-        error: 'Username must be 3â€“24 characters using letters, numbers, dots, underscores, or hyphens.',
+        error: 'Username must be 3–24 characters using letters, numbers, dots, underscores, or hyphens.',
       };
     }
     const taken = await exec.get(
@@ -2193,6 +2280,17 @@ export async function updateUserProfile(
       : existing.theme;
 
   const sanitizedChatBg = sanitizePrefWallpaper(updates.chatBg);
+  if (typeof sanitizedChatBg === 'string' && sanitizedChatBg && sanitizedChatBg !== 'none') {
+    const entitlement = await assertUserCanUseWallpaperInExec(exec, userId, sanitizedChatBg);
+    if ('themeId' in entitlement) {
+      return {
+        paymentRequired: true,
+        themeId: entitlement.themeId,
+        priceKes: entitlement.priceKes,
+        error: `Unlock "${entitlement.themeTitle}" for KES ${entitlement.priceKes} or get ChezaDM Verified.`,
+      };
+    }
+  }
   const nextChatBg =
     typeof sanitizedChatBg === 'string'
       ? sanitizedChatBg === 'none'
@@ -2226,7 +2324,7 @@ export async function updateUserProfile(
     const rawKey = updates.whatsappBot.apiKey.trim();
     if (rawKey === '__CLEAR__') {
       nextWaApiKey = '';
-    } else if (rawKey && rawKey !== 'â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢') {
+    } else if (rawKey && rawKey !== '••••••••') {
       nextWaApiKey = rawKey.slice(0, 500);
     }
   }
@@ -2270,6 +2368,7 @@ export async function updateUserProfile(
 }
 
 function mapFriendSummaryRow(row: any): FriendSummary {
+  const premiumExpiresAt = Number(row.premium_expires_at || 0);
   return {
     id: row.id,
     name: row.name,
@@ -2279,6 +2378,8 @@ function mapFriendSummaryRow(row: any): FriendSummary {
     lastSeen: row.last_seen ? Number(row.last_seen) : undefined,
     e2eePublicKey: row.e2ee_public_key || undefined,
     e2eeKeyFingerprint: row.e2ee_key_fingerprint || undefined,
+    isVerified: premiumExpiresAt > Date.now(),
+    premiumExpiresAt: premiumExpiresAt > 0 ? premiumExpiresAt : undefined,
   };
 }
 
@@ -2300,13 +2401,14 @@ export async function listFriends(userId: string): Promise<FriendLists> {
             CASE WHEN f.user_a_id = ? THEN ub.vibe ELSE ua.vibe END AS vibe,
             CASE WHEN f.user_a_id = ? THEN ub.last_seen ELSE ua.last_seen END AS last_seen,
             CASE WHEN f.user_a_id = ? THEN ub.e2ee_public_key ELSE ua.e2ee_public_key END AS e2ee_public_key,
-            CASE WHEN f.user_a_id = ? THEN ub.e2ee_key_fingerprint ELSE ua.e2ee_key_fingerprint END AS e2ee_key_fingerprint
+            CASE WHEN f.user_a_id = ? THEN ub.e2ee_key_fingerprint ELSE ua.e2ee_key_fingerprint END AS e2ee_key_fingerprint,
+            CASE WHEN f.user_a_id = ? THEN ub.premium_expires_at ELSE ua.premium_expires_at END AS premium_expires_at
      FROM friendships f
      INNER JOIN users ua ON ua.id = f.user_a_id
      INNER JOIN users ub ON ub.id = f.user_b_id
      WHERE (f.user_a_id = ? OR f.user_b_id = ?) AND f.status = 'ACCEPTED'
      ORDER BY LOWER(CASE WHEN f.user_a_id = ? THEN ub.name ELSE ua.name END)`,
-    [userId, userId, userId, userId, userId, userId, userId, userId, userId, userId, userId]
+    [userId, userId, userId, userId, userId, userId, userId, userId, userId, userId, userId, userId]
   );
   const incomingRows = await exec.all(
     `SELECT CASE WHEN f.requested_by = f.user_a_id THEN ua.id ELSE ub.id END AS id,
@@ -3265,14 +3367,15 @@ export async function getOrCreateFriendRoom(
               CASE WHEN r.direct_user_a = ? THEN direct_b.vibe ELSE direct_a.vibe END AS direct_vibe,
               CASE WHEN r.direct_user_a = ? THEN direct_b.last_seen ELSE direct_a.last_seen END AS direct_last_seen,
               CASE WHEN r.direct_user_a = ? THEN direct_b.e2ee_public_key ELSE direct_a.e2ee_public_key END AS direct_e2ee_public_key,
-              CASE WHEN r.direct_user_a = ? THEN direct_b.e2ee_key_fingerprint ELSE direct_a.e2ee_key_fingerprint END AS direct_e2ee_key_fingerprint
+              CASE WHEN r.direct_user_a = ? THEN direct_b.e2ee_key_fingerprint ELSE direct_a.e2ee_key_fingerprint END AS direct_e2ee_key_fingerprint,
+              CASE WHEN r.direct_user_a = ? THEN direct_b.premium_expires_at ELSE direct_a.premium_expires_at END AS direct_premium_expires_at
        FROM rooms r
        LEFT JOIN users u ON u.id = r.created_by
        LEFT JOIN users direct_a ON direct_a.id = r.direct_user_a
        LEFT JOIN users direct_b ON direct_b.id = r.direct_user_b
        LEFT JOIN user_room_prefs up ON up.room_id = r.id AND up.user_id = ?
        WHERE r.id = ?`,
-      [userId, userId, userId, userId, userId, userId, userId, userId, userId, directRoom.id]
+      [userId, userId, userId, userId, userId, userId, userId, userId, userId, userId, directRoom.id]
     );
     if (!roomRow) throw new Error('Could not load the friend chat.');
 
@@ -3416,14 +3519,15 @@ export async function attemptJoinRoom(
               CASE WHEN r.direct_user_a = ? THEN direct_b.vibe ELSE direct_a.vibe END AS direct_vibe,
               CASE WHEN r.direct_user_a = ? THEN direct_b.last_seen ELSE direct_a.last_seen END AS direct_last_seen,
               CASE WHEN r.direct_user_a = ? THEN direct_b.e2ee_public_key ELSE direct_a.e2ee_public_key END AS direct_e2ee_public_key,
-              CASE WHEN r.direct_user_a = ? THEN direct_b.e2ee_key_fingerprint ELSE direct_a.e2ee_key_fingerprint END AS direct_e2ee_key_fingerprint
+              CASE WHEN r.direct_user_a = ? THEN direct_b.e2ee_key_fingerprint ELSE direct_a.e2ee_key_fingerprint END AS direct_e2ee_key_fingerprint,
+              CASE WHEN r.direct_user_a = ? THEN direct_b.premium_expires_at ELSE direct_a.premium_expires_at END AS direct_premium_expires_at
        FROM rooms r
        LEFT JOIN users u ON u.id = r.created_by
        LEFT JOIN users direct_a ON direct_a.id = r.direct_user_a
        LEFT JOIN users direct_b ON direct_b.id = r.direct_user_b
        LEFT JOIN user_room_prefs up ON up.room_id = r.id AND up.user_id = ?
        WHERE r.id = ?`,
-      [userId, userId, userId, userId, userId, userId, userId, userId, userId, cleanId]
+      [userId, userId, userId, userId, userId, userId, userId, userId, userId, userId, cleanId]
     ),
     isRoomMember(cleanId, userId),
   ]);
@@ -3526,17 +3630,20 @@ export async function getRoomMemberProfile(
   await initDb();
   const exec = getDefaultExecutor();
   const cleanId = roomId.trim().toUpperCase();
+  const cleanUserId = userId.trim();
+  const isOwnProfile = viewerId === cleanUserId;
   const row = await exec.get(
-    `SELECT u.id, u.name, u.username, u.avatar_url, u.bio, u.location, u.vibe, u.is_anonymous, u.last_seen,
-            u.e2ee_public_key, u.e2ee_key_fingerprint
+    `SELECT u.id, u.name, u.username, u.avatar_url, u.bio, u.location, u.vibe, u.is_anonymous, u.last_seen, u.created_at,
+            u.email, u.phone, u.e2ee_public_key, u.e2ee_key_fingerprint, u.e2ee_key_updated_at, u.e2ee_key_backup, u.premium_expires_at
      FROM room_members viewer_member
      INNER JOIN room_members target_member
        ON target_member.room_id = viewer_member.room_id AND target_member.user_id = ?
      INNER JOIN users u ON u.id = target_member.user_id
      WHERE viewer_member.room_id = ? AND viewer_member.user_id = ?`,
-    [userId, cleanId, viewerId]
+    [cleanUserId, cleanId, viewerId]
   );
   if (!row) return null;
+  const premiumExpiresAt = Number(row.premium_expires_at || 0);
   return {
     id: row.id,
     name: row.name,
@@ -3546,9 +3653,21 @@ export async function getRoomMemberProfile(
     location: row.location || undefined,
     vibe: row.vibe || undefined,
     isAnonymous: Boolean(row.is_anonymous),
+    isOwnProfile,
     lastSeen: row.last_seen ? Number(row.last_seen) : undefined,
-    e2eePublicKey: row.e2ee_public_key || undefined,
-    e2eeKeyFingerprint: row.e2ee_key_fingerprint || undefined,
+    createdAt: row.created_at ? Number(row.created_at) : undefined,
+    isVerified: premiumExpiresAt > Date.now(),
+    premiumExpiresAt: premiumExpiresAt > 0 ? premiumExpiresAt : undefined,
+    ...(isOwnProfile
+      ? {
+          email: row.email || undefined,
+          phone: row.phone || undefined,
+          e2eePublicKey: row.e2ee_public_key || undefined,
+          e2eeKeyFingerprint: row.e2ee_key_fingerprint || undefined,
+          e2eeKeyUpdatedAt: row.e2ee_key_updated_at ? Number(row.e2ee_key_updated_at) : undefined,
+          hasE2eeBackup: Boolean(row.e2ee_key_backup),
+        }
+      : {}),
   };
 }
 
@@ -3714,26 +3833,33 @@ export async function listRoomMembers(
     last_seen: number | null;
     e2ee_public_key: string | null;
     e2ee_key_fingerprint: string | null;
+    premium_expires_at: number | string | null;
   }>(
-    `SELECT u.id, u.name, u.username, u.avatar_url, u.vibe, u.last_seen, u.e2ee_public_key, u.e2ee_key_fingerprint
+    `SELECT u.id, u.name, u.username, u.avatar_url, u.vibe, u.last_seen, u.e2ee_public_key, u.e2ee_key_fingerprint, u.premium_expires_at
      FROM room_members rm
      INNER JOIN users u ON u.id = rm.user_id
      WHERE rm.room_id = ?
      ORDER BY rm.joined_at ASC`,
     [cleanId]
   );
-  return rows.map((row) => ({
-    id: row.id,
-    name: row.name,
-    username: row.username || undefined,
-    avatarUrl: row.avatar_url || undefined,
-    vibe: row.vibe || undefined,
-    isCreator: room.createdBy === row.id,
-    isAdmin: room.createdBy === row.id || room.adminIds.includes(row.id),
-    lastSeen: row.last_seen ? Number(row.last_seen) : undefined,
-    e2eePublicKey: row.e2ee_public_key || undefined,
-    e2eeKeyFingerprint: row.e2ee_key_fingerprint || undefined,
-  }));
+  const now = Date.now();
+  return rows.map((row) => {
+    const premiumExpiresAt = Number(row.premium_expires_at || 0);
+    return {
+      id: row.id,
+      name: row.name,
+      username: row.username || undefined,
+      avatarUrl: row.avatar_url || undefined,
+      vibe: row.vibe || undefined,
+      isCreator: room.createdBy === row.id,
+      isAdmin: room.createdBy === row.id || room.adminIds.includes(row.id),
+      lastSeen: row.last_seen ? Number(row.last_seen) : undefined,
+      e2eePublicKey: row.e2ee_public_key || undefined,
+      e2eeKeyFingerprint: row.e2ee_key_fingerprint || undefined,
+      isVerified: premiumExpiresAt > now,
+      premiumExpiresAt: premiumExpiresAt > 0 ? premiumExpiresAt : undefined,
+    };
+  });
 }
 
 export async function getRoomMemberIds(roomId: string): Promise<string[]> {
@@ -3772,14 +3898,15 @@ export async function getRoomWithMessages(
               CASE WHEN r.direct_user_a = ? THEN direct_b.vibe ELSE direct_a.vibe END AS direct_vibe,
               CASE WHEN r.direct_user_a = ? THEN direct_b.last_seen ELSE direct_a.last_seen END AS direct_last_seen,
               CASE WHEN r.direct_user_a = ? THEN direct_b.e2ee_public_key ELSE direct_a.e2ee_public_key END AS direct_e2ee_public_key,
-              CASE WHEN r.direct_user_a = ? THEN direct_b.e2ee_key_fingerprint ELSE direct_a.e2ee_key_fingerprint END AS direct_e2ee_key_fingerprint
+              CASE WHEN r.direct_user_a = ? THEN direct_b.e2ee_key_fingerprint ELSE direct_a.e2ee_key_fingerprint END AS direct_e2ee_key_fingerprint,
+              CASE WHEN r.direct_user_a = ? THEN direct_b.premium_expires_at ELSE direct_a.premium_expires_at END AS direct_premium_expires_at
        FROM rooms r
        LEFT JOIN users u ON u.id = r.created_by
        LEFT JOIN users direct_a ON direct_a.id = r.direct_user_a
        LEFT JOIN users direct_b ON direct_b.id = r.direct_user_b
        LEFT JOIN user_room_prefs up ON up.room_id = r.id AND up.user_id = ?
        WHERE r.id = ?`,
-      [userId, userId, userId, userId, userId, userId, userId, userId, userId, cleanId]
+      [userId, userId, userId, userId, userId, userId, userId, userId, userId, userId, cleanId]
     ),
   ]);
   if (!member || !roomRow) return null;
@@ -3840,6 +3967,7 @@ export async function listUserRooms(userId: string): Promise<Room[]> {
             , CASE WHEN r.direct_user_a = ? THEN direct_b.last_seen ELSE direct_a.last_seen END AS direct_last_seen
             , CASE WHEN r.direct_user_a = ? THEN direct_b.e2ee_public_key ELSE direct_a.e2ee_public_key END AS direct_e2ee_public_key
             , CASE WHEN r.direct_user_a = ? THEN direct_b.e2ee_key_fingerprint ELSE direct_a.e2ee_key_fingerprint END AS direct_e2ee_key_fingerprint
+            , CASE WHEN r.direct_user_a = ? THEN direct_b.premium_expires_at ELSE direct_a.premium_expires_at END AS direct_premium_expires_at
             , COALESCE((
                 SELECT MAX(m_act.timestamp)
                 FROM messages m_act
@@ -3857,7 +3985,7 @@ export async function listUserRooms(userId: string): Promise<Room[]> {
      WHERE rm.user_id = ?
      ORDER BY last_activity_at DESC, r.created_at DESC
      LIMIT 30`,
-    [userId, userId, userId, userId, userId, userId, userId, userId, now, userId, userId]
+    [userId, userId, userId, userId, userId, userId, userId, userId, userId, now, userId, userId]
   );
 
   if (rows.length === 0) return [];
@@ -4031,6 +4159,9 @@ function sanitizePrefWallpaper(raw: unknown): string | undefined {
   if (trimmed.startsWith('https://') && trimmed.length <= 1024) return trimmed;
   if (trimmed.startsWith('video:')) {
     const inner = trimmed.slice('video:'.length).trim();
+    if (isCuratedVideoAssetUrl(inner)) {
+      return `video:${inner}`;
+    }
     if (/^\/api\/chat-theme-videos\/[a-f0-9-]+(?:\?s=[a-f0-9]{32})?$/i.test(inner)) {
       return `video:${inner}`;
     }
@@ -4050,6 +4181,40 @@ function sanitizePrefWallpaper(raw: unknown): string | undefined {
   return undefined;
 }
 
+async function assertUserCanUseWallpaperInExec(
+  exec: SqlExecutor,
+  userId: string,
+  wallpaper: string
+): Promise<
+  | { allowed: true }
+  | { allowed: false; themeId: string; themeTitle: string; priceKes: number }
+> {
+  const curated = findCuratedVideoThemeByValue(wallpaper);
+  if (!curated || curated.isFree) {
+    return { allowed: true };
+  }
+  const userRow = await exec.get<{ premium_expires_at: number | string | null }>(
+    'SELECT premium_expires_at FROM users WHERE id = ?',
+    [userId]
+  );
+  if (Number(userRow?.premium_expires_at || 0) > Date.now()) {
+    return { allowed: true };
+  }
+  const unlockedRow = await exec.get(
+    'SELECT 1 FROM user_unlocked_themes WHERE user_id = ? AND theme_id = ?',
+    [userId, curated.id]
+  );
+  if (unlockedRow) {
+    return { allowed: true };
+  }
+  return {
+    allowed: false,
+    themeId: curated.id,
+    themeTitle: curated.title,
+    priceKes: curated.priceKes,
+  };
+}
+
 export async function updateUserRoomPrefs(
   userId: string,
   roomId: string,
@@ -4060,13 +4225,17 @@ export async function updateUserRoomPrefs(
     accentColor?: string;
     wallpaper?: string;
   }
-): Promise<{
-  isPinned: boolean;
-  isMuted: boolean;
-  theme: ThemeType | '';
-  accentColor: string;
-  wallpaper: string;
-} | null> {
+): Promise<
+  | {
+      isPinned: boolean;
+      isMuted: boolean;
+      theme: ThemeType | '';
+      accentColor: string;
+      wallpaper: string;
+    }
+  | { paymentRequired: true; themeId: string; priceKes: number; error: string }
+  | null
+> {
   await initDb();
   const exec = getDefaultExecutor();
   const cleanId = roomId.trim().toUpperCase();
@@ -4102,6 +4271,17 @@ export async function updateUserRoomPrefs(
   const nextAccent =
     typeof parsedAccent === 'string' ? parsedAccent : existing?.accent_color || '';
   const parsedWallpaper = sanitizePrefWallpaper(input.wallpaper);
+  if (typeof parsedWallpaper === 'string' && parsedWallpaper && parsedWallpaper !== 'none') {
+    const entitlement = await assertUserCanUseWallpaperInExec(exec, userId, parsedWallpaper);
+    if ('themeId' in entitlement) {
+      return {
+        paymentRequired: true,
+        themeId: entitlement.themeId,
+        priceKes: entitlement.priceKes,
+        error: `Unlock "${entitlement.themeTitle}" for KES ${entitlement.priceKes} or get ChezaDM Verified.`,
+      };
+    }
+  }
   const nextWallpaper =
     typeof parsedWallpaper === 'string' ? parsedWallpaper : existing?.wallpaper || '';
   const now = Date.now();
@@ -4159,14 +4339,15 @@ export async function extendRoomExpiry(roomId: string, userId: string): Promise<
             CASE WHEN r.direct_user_a = ? THEN direct_b.vibe ELSE direct_a.vibe END AS direct_vibe,
             CASE WHEN r.direct_user_a = ? THEN direct_b.last_seen ELSE direct_a.last_seen END AS direct_last_seen,
             CASE WHEN r.direct_user_a = ? THEN direct_b.e2ee_public_key ELSE direct_a.e2ee_public_key END AS direct_e2ee_public_key,
-            CASE WHEN r.direct_user_a = ? THEN direct_b.e2ee_key_fingerprint ELSE direct_a.e2ee_key_fingerprint END AS direct_e2ee_key_fingerprint
+            CASE WHEN r.direct_user_a = ? THEN direct_b.e2ee_key_fingerprint ELSE direct_a.e2ee_key_fingerprint END AS direct_e2ee_key_fingerprint,
+            CASE WHEN r.direct_user_a = ? THEN direct_b.premium_expires_at ELSE direct_a.premium_expires_at END AS direct_premium_expires_at
      FROM rooms r
      LEFT JOIN users u ON u.id = r.created_by
      LEFT JOIN users direct_a ON direct_a.id = r.direct_user_a
      LEFT JOIN users direct_b ON direct_b.id = r.direct_user_b
      LEFT JOIN user_room_prefs up ON up.room_id = r.id AND up.user_id = ?
      WHERE r.id = ?`,
-    [userId, userId, userId, userId, userId, userId, userId, userId, userId, cleanId]
+    [userId, userId, userId, userId, userId, userId, userId, userId, userId, userId, cleanId]
   );
   return updated ? { ...mapRoomRow(updated), expiresAt: nextExpiresAt, isMember: true } : null;
 }
@@ -4366,6 +4547,7 @@ export async function updateRoomSharedTheme(
 ): Promise<
   | { ok: true; room: Room; clearPersonalTheme: boolean }
   | { ok: false; reason: 'NOT_FOUND' | 'FORBIDDEN' | 'ADMIN_ONLY' }
+  | { ok: false; reason: 'PAYMENT_REQUIRED'; themeId: string; priceKes: number; error: string }
 > {
   await initDb();
   const cleanId = roomId.trim().toUpperCase();
@@ -4392,9 +4574,23 @@ export async function updateRoomSharedTheme(
     const nextAccent =
       typeof parsedAccent === 'string' ? parsedAccent : String(roomRow.shared_accent_color || '');
     const parsedWallpaper = sanitizePrefWallpaper(input.wallpaper);
+    if (typeof parsedWallpaper === 'string' && parsedWallpaper && parsedWallpaper !== 'none') {
+      const entitlement = await assertUserCanUseWallpaperInExec(exec, userId, parsedWallpaper);
+      if ('themeId' in entitlement) {
+        return {
+          ok: false as const,
+          reason: 'PAYMENT_REQUIRED' as const,
+          themeId: entitlement.themeId,
+          priceKes: entitlement.priceKes,
+          error: `Unlock "${entitlement.themeTitle}" for KES ${entitlement.priceKes} or get ChezaDM Verified.`,
+        };
+      }
+    }
     const nextWallpaper =
       typeof parsedWallpaper === 'string'
-        ? parsedWallpaper
+        ? parsedWallpaper === 'none'
+          ? ''
+          : parsedWallpaper
         : String(roomRow.shared_wallpaper || '');
 
     const hasAnyShared = Boolean(nextTheme || nextAccent || nextWallpaper);
@@ -6159,19 +6355,35 @@ export async function areUsersFriends(userAId: string, userBId: string): Promise
 
 export async function getUserSummaryById(
   userId: string
-): Promise<{ id: string; name: string; username?: string; avatarUrl?: string } | null> {
+): Promise<{
+  id: string;
+  name: string;
+  username?: string;
+  avatarUrl?: string;
+  isVerified?: boolean;
+  premiumExpiresAt?: number;
+} | null> {
   await initDb();
   const exec = getDefaultExecutor();
-  const row = await exec.get<{ id: string; name: string; username: string | null; avatar_url: string | null }>(
-    'SELECT id, name, username, avatar_url FROM users WHERE id = ?',
+  const row = await exec.get<{
+    id: string;
+    name: string;
+    username: string | null;
+    avatar_url: string | null;
+    premium_expires_at: number | string | null;
+  }>(
+    'SELECT id, name, username, avatar_url, premium_expires_at FROM users WHERE id = ?',
     [userId]
   );
   if (!row) return null;
+  const premiumExpiresAt = Number(row.premium_expires_at || 0);
   return {
     id: row.id,
     name: row.name,
     username: row.username || undefined,
     avatarUrl: row.avatar_url || undefined,
+    isVerified: premiumExpiresAt > Date.now(),
+    premiumExpiresAt: premiumExpiresAt > 0 ? premiumExpiresAt : undefined,
   };
 }
 
@@ -6566,8 +6778,9 @@ export async function listCommunityUsers(
       location: string;
       created_at: number | string;
       last_seen: number | string;
+      premium_expires_at: number | string | null;
     }>(
-      `SELECT u.id, u.name, u.username, u.avatar_url, u.vibe, u.bio, u.location, u.created_at, u.last_seen
+      `SELECT u.id, u.name, u.username, u.avatar_url, u.vibe, u.bio, u.location, u.created_at, u.last_seen, u.premium_expires_at
        FROM users u
        WHERE ${whereSql}
        ORDER BY u.created_at DESC, LOWER(u.name) ASC
@@ -6598,6 +6811,7 @@ export async function listCommunityUsers(
     }
   }
 
+  const now = Date.now();
   const totalCount = Number(countRow?.cnt || 0);
   const users: CommunityUser[] = userRows.map((row) => ({
     id: String(row.id),
@@ -6609,6 +6823,7 @@ export async function listCommunityUsers(
     location: row.location || undefined,
     createdAt: Number(row.created_at || 0),
     lastSeen: row.last_seen ? Number(row.last_seen) : undefined,
+    isVerified: Number(row.premium_expires_at || 0) > now,
     relationship: relMap.get(String(row.id)) || 'NONE',
   }));
 
@@ -6911,6 +7126,8 @@ export async function getUserProfileDetailed(
     if (!memberCheck) return null;
   }
 
+  const isOwnProfile = viewerId === cleanTargetId;
+
   const userRow = await exec.get<{
     id: string;
     name: string;
@@ -6922,11 +7139,17 @@ export async function getUserProfileDetailed(
     is_anonymous: number;
     last_seen: number | string | null;
     created_at: number | string | null;
+    premium_expires_at: number | string | null;
+    email: string | null;
+    phone: string | null;
     e2ee_public_key: string | null;
     e2ee_key_fingerprint: string | null;
+    e2ee_key_updated_at: number | string | null;
+    e2ee_key_backup: string | null;
   }>(
     `SELECT id, name, username, avatar_url, bio, location, vibe, is_anonymous,
-            last_seen, created_at, e2ee_public_key, e2ee_key_fingerprint
+            last_seen, created_at, premium_expires_at, email, phone,
+            e2ee_public_key, e2ee_key_fingerprint, e2ee_key_updated_at, e2ee_key_backup
      FROM users
      WHERE id = ?`,
     [cleanTargetId]
@@ -6941,31 +7164,37 @@ export async function getUserProfileDetailed(
     mutualGroupRows,
     viewerOwnedGroups,
   ] = await Promise.all([
-    getBlockStatusBetween(viewerId, cleanTargetId),
-    exec.get(
-      'SELECT 1 FROM close_friends WHERE user_id = ? AND friend_id = ?',
-      [viewerId, cleanTargetId]
-    ),
-    exec.get<{
-      id: string;
-      is_muted: number | null;
-      is_pinned: number | null;
-      theme: string | null;
-      accent_color: string | null;
-      wallpaper: string | null;
-      shared_theme: string | null;
-      shared_accent_color: string | null;
-      shared_wallpaper: string | null;
-      shared_theme_by: string | null;
-    }>(
-      `SELECT r.id, up.is_muted, up.is_pinned, up.theme, up.accent_color, up.wallpaper,
-              r.shared_theme, r.shared_accent_color, r.shared_wallpaper, r.shared_theme_by
-       FROM rooms r
-       LEFT JOIN user_room_prefs up ON up.room_id = r.id AND up.user_id = ?
-       WHERE r.is_direct = 1 AND r.direct_user_a = ? AND r.direct_user_b = ?`,
-      [viewerId, userA, userB]
-    ),
-    viewerId === cleanTargetId
+    isOwnProfile
+      ? Promise.resolve({ aBlockedB: false, bBlockedA: false })
+      : getBlockStatusBetween(viewerId, cleanTargetId),
+    isOwnProfile
+      ? Promise.resolve(null)
+      : exec.get(
+          'SELECT 1 FROM close_friends WHERE user_id = ? AND friend_id = ?',
+          [viewerId, cleanTargetId]
+        ),
+    isOwnProfile
+      ? Promise.resolve(null)
+      : exec.get<{
+          id: string;
+          is_muted: number | null;
+          is_pinned: number | null;
+          theme: string | null;
+          accent_color: string | null;
+          wallpaper: string | null;
+          shared_theme: string | null;
+          shared_accent_color: string | null;
+          shared_wallpaper: string | null;
+          shared_theme_by: string | null;
+        }>(
+          `SELECT r.id, up.is_muted, up.is_pinned, up.theme, up.accent_color, up.wallpaper,
+                  r.shared_theme, r.shared_accent_color, r.shared_wallpaper, r.shared_theme_by
+           FROM rooms r
+           LEFT JOIN user_room_prefs up ON up.room_id = r.id AND up.user_id = ?
+           WHERE r.is_direct = 1 AND r.direct_user_a = ? AND r.direct_user_b = ?`,
+          [viewerId, userA, userB]
+        ),
+    isOwnProfile
       ? Promise.resolve([])
       : exec.all<{
           id: string;
@@ -6984,7 +7213,7 @@ export async function getUserProfileDetailed(
            LIMIT 30`,
           [viewerId, cleanTargetId]
         ),
-    viewerId === cleanTargetId
+    isOwnProfile
       ? Promise.resolve([])
       : exec.all<{
           id: string;
@@ -7020,6 +7249,7 @@ export async function getUserProfileDetailed(
     alreadyMember: Boolean(Number(row.already_member)),
   }));
 
+  const premiumExpiresAt = Number(userRow.premium_expires_at || 0);
   return {
     id: String(userRow.id),
     name: String(userRow.name),
@@ -7029,10 +7259,23 @@ export async function getUserProfileDetailed(
     location: userRow.location || undefined,
     vibe: userRow.vibe || undefined,
     isAnonymous: Boolean(userRow.is_anonymous),
+    isOwnProfile,
     lastSeen: userRow.last_seen ? Number(userRow.last_seen) : undefined,
     createdAt: userRow.created_at ? Number(userRow.created_at) : undefined,
-    e2eePublicKey: userRow.e2ee_public_key || undefined,
-    e2eeKeyFingerprint: userRow.e2ee_key_fingerprint || undefined,
+    isVerified: premiumExpiresAt > Date.now(),
+    premiumExpiresAt: premiumExpiresAt > 0 ? premiumExpiresAt : undefined,
+    ...(isOwnProfile
+      ? {
+          email: userRow.email || undefined,
+          phone: userRow.phone || undefined,
+          e2eePublicKey: userRow.e2ee_public_key || undefined,
+          e2eeKeyFingerprint: userRow.e2ee_key_fingerprint || undefined,
+          e2eeKeyUpdatedAt: userRow.e2ee_key_updated_at
+            ? Number(userRow.e2ee_key_updated_at)
+            : undefined,
+          hasE2eeBackup: Boolean(userRow.e2ee_key_backup),
+        }
+      : {}),
     isBlockedByMe: blockStatus.aBlockedB,
     hasBlockedMe: blockStatus.bBlockedA,
     isCloseFriend: Boolean(closeFriendRow),
@@ -7438,11 +7681,13 @@ export async function purgeExpiredPasswordResetOtps(): Promise<number> {
 export interface StoredPaystackTransaction {
   id: string;
   reference: string;
-  kind: 'TIP' | 'TOPUP';
+  kind: 'TIP' | 'TOPUP' | 'PURCHASE';
   provider: 'PAYSTACK' | 'WALLET';
   senderId: string;
   recipientId: string;
   roomId?: string;
+  itemType?: MonetizationItemType;
+  itemId?: string;
   amountKobo: number;
   currency: string;
   note: string;
@@ -7517,14 +7762,23 @@ function mapWalletLedgerRow(row: any): WalletTransactionItem {
 }
 
 function mapTipTransactionRow(row: any): StoredPaystackTransaction {
+  const kind =
+    row.kind === 'TOPUP' ? 'TOPUP' : row.kind === 'PURCHASE' ? 'PURCHASE' : 'TIP';
+  const rawItemType = String(row.item_type || '');
+  const itemType =
+    rawItemType === 'VERIFIED_BADGE' || rawItemType === 'VIDEO_THEME' || rawItemType === 'ROOM_BOOST'
+      ? (rawItemType as MonetizationItemType)
+      : undefined;
   return {
     id: String(row.id),
     reference: String(row.reference),
-    kind: row.kind === 'TOPUP' ? 'TOPUP' : 'TIP',
+    kind,
     provider: row.provider === 'WALLET' ? 'WALLET' : 'PAYSTACK',
     senderId: String(row.sender_id),
     recipientId: String(row.recipient_id),
     roomId: row.room_id ? String(row.room_id) : undefined,
+    itemType,
+    itemId: row.item_id ? String(row.item_id) : undefined,
     amountKobo: Number(row.amount_kobo || 0),
     currency: String(row.currency || 'KES'),
     note: String(row.note || ''),
@@ -7634,10 +7888,12 @@ export async function getWalletPayoutRow(userId: string): Promise<{
 
 export async function createPendingPaystackPayment(input: {
   reference: string;
-  kind: 'TIP' | 'TOPUP';
+  kind: 'TIP' | 'TOPUP' | 'PURCHASE';
   senderId: string;
   recipientId: string;
   roomId?: string;
+  itemType?: MonetizationItemType;
+  itemId?: string;
   amountKobo: number;
   currency?: string;
   note?: string;
@@ -7658,10 +7914,11 @@ export async function createPendingPaystackPayment(input: {
   await exec.run(
     `INSERT INTO tip_transactions (
        id, reference, kind, provider, sender_id, recipient_id, room_id,
+       item_type, item_id,
        amount_kobo, currency, note, status, channel,
        paystack_access_code, paystack_authorization_url,
        credited_at, created_at, updated_at
-     ) VALUES (?, ?, ?, 'PAYSTACK', ?, ?, ?, ?, ?, ?, 'PENDING', '', ?, ?, NULL, ?, ?)`,
+     ) VALUES (?, ?, ?, 'PAYSTACK', ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', '', ?, ?, NULL, ?, ?)`,
     [
       id,
       input.reference,
@@ -7669,6 +7926,8 @@ export async function createPendingPaystackPayment(input: {
       input.senderId,
       input.recipientId,
       input.roomId || null,
+      input.itemType || '',
+      input.itemId || '',
       Math.round(input.amountKobo),
       currency,
       input.note || '',
@@ -7703,6 +7962,117 @@ export async function markPaystackPaymentFailed(reference: string): Promise<void
   );
 }
 
+async function grantMonetizationEntitlementInExec(
+  exec: SqlExecutor,
+  input: {
+    userId: string;
+    itemType: MonetizationItemType;
+    itemId: string;
+    amountKobo: number;
+    reference: string;
+    source: 'PAYSTACK' | 'WALLET';
+    channel?: string;
+    roomId?: string;
+    now: number;
+    description: string;
+  }
+): Promise<{ updatedUser?: User; updatedRoom?: Room }> {
+  const { userId, itemType, itemId, amountKobo, reference, source, channel, roomId, now, description } = input;
+
+  if (amountKobo > 0) {
+    await exec.run(
+      `INSERT INTO platform_revenue (
+         id, reference, user_id, item_type, item_id, amount_kobo, currency,
+         source, channel, description, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, 'KES', ?, ?, ?, ?)
+       ON CONFLICT (reference) DO NOTHING`,
+      [
+        crypto.randomUUID(),
+        reference,
+        userId,
+        itemType,
+        itemId,
+        Math.round(amountKobo),
+        source,
+        channel || '',
+        description,
+        now,
+      ]
+    );
+  }
+
+  let updatedUser: User | undefined;
+  let updatedRoom: Room | undefined;
+
+  if (itemType === 'VERIFIED_BADGE') {
+    const uRow = await exec.get<{ premium_expires_at: number | string | null }>(
+      'SELECT premium_expires_at FROM users WHERE id = ?',
+      [userId]
+    );
+    const currentExpiry = Number(uRow?.premium_expires_at || 0);
+    const baseTime = Math.max(now, currentExpiry);
+    const nextExpiry = baseTime + MONETIZATION_PRICING.VERIFIED_BADGE_DAYS * 24 * 60 * 60 * 1000;
+    await exec.run(
+      'UPDATE users SET premium_expires_at = ?, updated_at = ? WHERE id = ?',
+      [nextExpiry, now, userId]
+    );
+    const refreshedUser = await exec.get('SELECT * FROM users WHERE id = ?', [userId]);
+    if (refreshedUser) {
+      updatedUser = mapUserRow(refreshedUser).user;
+    }
+  } else if (itemType === 'VIDEO_THEME') {
+    await exec.run(
+      `INSERT INTO user_unlocked_themes (user_id, theme_id, unlocked_via, reference, unlocked_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (user_id, theme_id) DO NOTHING`,
+      [userId, itemId, source, reference, now]
+    );
+    const refreshedUser = await exec.get('SELECT * FROM users WHERE id = ?', [userId]);
+    if (refreshedUser) {
+      updatedUser = mapUserRow(refreshedUser).user;
+    }
+  } else if (itemType === 'ROOM_BOOST' && roomId) {
+    const cleanRoomId = roomId.trim().toUpperCase();
+    const roomRow = await exec.get<{ expires_at: number | string | null; created_at: number | string | null }>(
+      'SELECT expires_at, created_at FROM rooms WHERE id = ?',
+      [cleanRoomId]
+    );
+    if (roomRow) {
+      const currentRoomExpiry = Number(
+        roomRow.expires_at || Number(roomRow.created_at || now) + 48 * 60 * 60 * 1000
+      );
+      const baseTime = Math.max(now, currentRoomExpiry);
+      const nextRoomExpiry = baseTime + MONETIZATION_PRICING.ROOM_BOOST_DAYS * 24 * 60 * 60 * 1000;
+      await exec.run('UPDATE rooms SET expires_at = ? WHERE id = ?', [nextRoomExpiry, cleanRoomId]);
+      await exec.run(
+        `UPDATE messages
+         SET expires_at = ?
+         WHERE room_id = ? AND expires_at IS NOT NULL AND expires_at > ? AND expires_at < ?`,
+        [nextRoomExpiry, cleanRoomId, now, nextRoomExpiry]
+      );
+      const updatedRoomRow = await exec.get(
+        `SELECT r.*, u.name AS creator_name,
+                (SELECT COUNT(*) FROM room_members rm WHERE rm.room_id = r.id) AS member_count,
+                up.is_pinned AS pref_is_pinned,
+                up.is_muted AS pref_is_muted,
+                up.theme AS pref_theme,
+                up.accent_color AS pref_accent_color,
+                up.wallpaper AS pref_wallpaper
+         FROM rooms r
+         LEFT JOIN users u ON u.id = r.created_by
+         LEFT JOIN user_room_prefs up ON up.room_id = r.id AND up.user_id = ?
+         WHERE r.id = ?`,
+        [userId, cleanRoomId]
+      );
+      if (updatedRoomRow) {
+        updatedRoom = { ...mapRoomRow(updatedRoomRow), expiresAt: nextRoomExpiry };
+      }
+    }
+  }
+
+  return { updatedUser, updatedRoom };
+}
+
 export async function completePaystackPayment(input: {
   reference: string;
   verifiedAmountKobo: number;
@@ -7718,6 +8088,8 @@ export async function completePaystackPayment(input: {
       senderWallet?: WalletSummary;
       senderSummary?: { id: string; name: string; username?: string };
       recipientSummary?: { id: string; name: string; username?: string };
+      updatedUser?: User;
+      updatedRoom?: Room;
     }
   | { ok: false; code: 'NOT_FOUND' | 'AMOUNT_MISMATCH' | 'CURRENCY_MISMATCH'; error: string }
 > {
@@ -7783,6 +8155,55 @@ export async function completePaystackPayment(input: {
     }
 
     await ensureWalletInExec(exec, tx.recipientId, now);
+    if (tx.kind === 'PURCHASE') {
+      const itemType: MonetizationItemType = tx.itemType || 'VERIFIED_BADGE';
+      const itemId = tx.itemId || (itemType === 'VERIFIED_BADGE' ? 'verified_30d' : '');
+      const desc = tx.note || `ChezaDM ${itemType}`;
+      const granted = await grantMonetizationEntitlementInExec(exec, {
+        userId: tx.senderId,
+        itemType,
+        itemId,
+        amountKobo: tx.amountKobo,
+        reference: tx.reference,
+        source: 'PAYSTACK',
+        channel: input.channel || '',
+        roomId: tx.roomId,
+        now,
+        description: desc,
+      });
+
+      const walletRow = await ensureWalletInExec(exec, tx.senderId, now);
+      await exec.run(
+        `INSERT INTO wallet_ledger (
+           id, user_id, tx_type, direction, source, amount_kobo, balance_after_kobo,
+           currency, counterparty_id, counterparty_name, counterparty_username,
+           reference, description, status, created_at
+         ) VALUES (?, ?, 'PURCHASE', 'DEBIT', 'PAYSTACK', ?, ?, ?, NULL, 'ChezaDM Store', '', ?, ?, 'COMPLETED', ?)`,
+        [
+          crypto.randomUUID(),
+          tx.senderId,
+          tx.amountKobo,
+          Number(walletRow.balance_kobo || 0),
+          tx.currency,
+          tx.reference,
+          desc,
+          now,
+        ]
+      );
+
+      const updatedTxRow = await exec.get('SELECT * FROM tip_transactions WHERE id = ?', [tx.id]);
+      const mappedWallet = mapWalletRow(walletRow, input.paystackConfigured);
+      return {
+        ok: true,
+        alreadyCredited: false,
+        transaction: mapTipTransactionRow(updatedTxRow),
+        recipientWallet: mappedWallet,
+        senderWallet: mappedWallet,
+        updatedUser: granted.updatedUser,
+        updatedRoom: granted.updatedRoom,
+      };
+    }
+
     if (tx.kind === 'TOPUP') {
       await exec.run(
         `UPDATE user_wallets
@@ -8289,6 +8710,321 @@ export async function findDirectRoomIdBetweenUsers(
   );
   return row ? String(row.id) : null;
 }
+
+export async function getMonetizationStatus(
+  userId: string,
+  includePlatformRevenue = false
+): Promise<MonetizationStatus> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const now = Date.now();
+  const [userRow, unlockedRows] = await Promise.all([
+    exec.get<{ premium_expires_at: number | string | null }>(
+      'SELECT premium_expires_at FROM users WHERE id = ?',
+      [userId]
+    ),
+    exec.all<{ theme_id: string }>(
+      'SELECT theme_id FROM user_unlocked_themes WHERE user_id = ?',
+      [userId]
+    ),
+  ]);
+
+  const premiumExpiresAt = Number(userRow?.premium_expires_at || 0);
+  const isVerified = premiumExpiresAt > now;
+  const freeThemeIds = CURATED_VIDEO_THEMES.filter((t) => t.isFree).map((t) => t.id);
+  const unlockedSet = new Set<string>([
+    ...freeThemeIds,
+    ...unlockedRows.map((r) => String(r.theme_id)),
+  ]);
+  if (isVerified) {
+    for (const t of CURATED_VIDEO_THEMES) {
+      unlockedSet.add(t.id);
+    }
+  }
+
+  let platformRevenue: PlatformRevenueSummary | undefined;
+  if (includePlatformRevenue) {
+    const [groupedRows, recentRows] = await Promise.all([
+      exec.all<{ item_type: string; total_kobo: number | string; cnt: number | string }>(
+        `SELECT item_type, COALESCE(SUM(amount_kobo), 0) AS total_kobo, COUNT(*) AS cnt
+         FROM platform_revenue
+         GROUP BY item_type`
+      ),
+      exec.all<{
+        id: string;
+        reference: string;
+        item_type: string;
+        item_id: string;
+        amount_kobo: number | string;
+        source: string;
+        channel: string | null;
+        description: string | null;
+        created_at: number | string;
+      }>(
+        `SELECT id, reference, item_type, item_id, amount_kobo, source, channel, description, created_at
+         FROM platform_revenue
+         ORDER BY created_at DESC
+         LIMIT 25`
+      ),
+    ]);
+
+    let totalKobo = 0;
+    let totalCount = 0;
+    let verifiedKobo = 0;
+    let themesKobo = 0;
+    let boostsKobo = 0;
+    for (const row of groupedRows) {
+      const kobo = Number(row.total_kobo || 0);
+      const cnt = Number(row.cnt || 0);
+      totalKobo += kobo;
+      totalCount += cnt;
+      if (row.item_type === 'VERIFIED_BADGE') verifiedKobo += kobo;
+      else if (row.item_type === 'VIDEO_THEME') themesKobo += kobo;
+      else if (row.item_type === 'ROOM_BOOST') boostsKobo += kobo;
+    }
+
+    const recentEntries: PlatformRevenueEntry[] = recentRows.map((row) => ({
+      id: String(row.id),
+      reference: String(row.reference),
+      itemType:
+        row.item_type === 'VIDEO_THEME' || row.item_type === 'ROOM_BOOST'
+          ? (row.item_type as MonetizationItemType)
+          : 'VERIFIED_BADGE',
+      itemId: String(row.item_id || ''),
+      amountKes: Math.round(Number(row.amount_kobo || 0)) / 100,
+      source: row.source === 'WALLET' ? 'WALLET' : 'PAYSTACK',
+      channel: row.channel || undefined,
+      description: String(row.description || ''),
+      createdAt: Number(row.created_at || 0),
+    }));
+
+    platformRevenue = {
+      totalKes: Math.round(totalKobo) / 100,
+      totalCount,
+      verifiedKes: Math.round(verifiedKobo) / 100,
+      themesKes: Math.round(themesKobo) / 100,
+      boostsKes: Math.round(boostsKobo) / 100,
+      recentEntries,
+    };
+  }
+
+  return {
+    isVerified,
+    premiumExpiresAt: premiumExpiresAt > 0 ? premiumExpiresAt : 0,
+    unlockedThemeIds: Array.from(unlockedSet),
+    verifiedPriceKes: MONETIZATION_PRICING.VERIFIED_BADGE_KES,
+    verifiedDurationDays: MONETIZATION_PRICING.VERIFIED_BADGE_DAYS,
+    videoThemePriceKes: MONETIZATION_PRICING.VIDEO_THEME_KES,
+    roomBoostPriceKes: MONETIZATION_PRICING.ROOM_BOOST_KES,
+    roomBoostDurationDays: MONETIZATION_PRICING.ROOM_BOOST_DAYS,
+    ...(platformRevenue ? { platformRevenue } : {}),
+  };
+}
+
+export async function purchaseMonetizationItemFromWalletOrFree(input: {
+  userId: string;
+  itemType: MonetizationItemType;
+  itemId: string;
+  roomId?: string;
+  paystackConfigured: boolean;
+  includePlatformRevenue?: boolean;
+}): Promise<
+  | {
+      ok: true;
+      reference: string;
+      amountKes: number;
+      isFreeUnlock: boolean;
+      user?: User;
+      wallet: WalletSummary;
+      monetization: MonetizationStatus;
+      room?: Room;
+    }
+  | { ok: false; code: 'INVALID_ITEM' | 'ALREADY_OWNED' | 'FORBIDDEN' | 'INSUFFICIENT_BALANCE'; error: string }
+> {
+  const result = await withTransaction(async (exec) => {
+    const now = Date.now();
+    const userRow = await exec.get<{
+      id: string;
+      is_anonymous: number;
+      premium_expires_at: number | string | null;
+    }>('SELECT id, is_anonymous, premium_expires_at FROM users WHERE id = ?', [input.userId]);
+    if (!userRow || Number(userRow.is_anonymous)) {
+      return {
+        ok: false as const,
+        code: 'FORBIDDEN' as const,
+        error: 'Register or sign in before unlocking items.',
+      };
+    }
+
+    const isVerified = Number(userRow.premium_expires_at || 0) > now;
+    let priceKes = 0;
+    let resolvedItemId = input.itemId;
+    let description = '';
+    let resolvedRoomId: string | undefined;
+
+    if (input.itemType === 'VERIFIED_BADGE') {
+      priceKes = MONETIZATION_PRICING.VERIFIED_BADGE_KES;
+      resolvedItemId = 'verified_30d';
+      description = `ChezaDM Verified Badge (${MONETIZATION_PRICING.VERIFIED_BADGE_DAYS} days)`;
+    } else if (input.itemType === 'VIDEO_THEME') {
+      const theme = findCuratedVideoThemeById(input.itemId) || findCuratedVideoThemeByValue(input.itemId);
+      if (!theme) {
+        return { ok: false as const, code: 'INVALID_ITEM' as const, error: 'Video theme not found.' };
+      }
+      resolvedItemId = theme.id;
+      const existingUnlock = await exec.get(
+        'SELECT 1 FROM user_unlocked_themes WHERE user_id = ? AND theme_id = ?',
+        [input.userId, theme.id]
+      );
+      if (existingUnlock) {
+        const walletRow = await ensureWalletInExec(exec, input.userId, now);
+        return {
+          ok: true as const,
+          reference: `CHZ_OWNED_${theme.id}`,
+          amountKes: 0,
+          isFreeUnlock: true,
+          user: undefined,
+          wallet: mapWalletRow(walletRow, input.paystackConfigured),
+          room: undefined,
+        };
+      }
+      priceKes = theme.isFree || isVerified ? 0 : theme.priceKes;
+      description = `Video Theme: ${theme.title}`;
+    } else if (input.itemType === 'ROOM_BOOST') {
+      const cleanRoomId = (input.roomId || input.itemId || '').trim().toUpperCase();
+      if (!cleanRoomId) {
+        return { ok: false as const, code: 'INVALID_ITEM' as const, error: 'Room ID is required.' };
+      }
+      const member = await exec.get(
+        'SELECT 1 FROM room_members WHERE room_id = ? AND user_id = ?',
+        [cleanRoomId, input.userId]
+      );
+      if (!member) {
+        return { ok: false as const, code: 'FORBIDDEN' as const, error: 'Join this chat before boosting expiry.' };
+      }
+      resolvedRoomId = cleanRoomId;
+      resolvedItemId = cleanRoomId;
+      priceKes = isVerified ? 0 : MONETIZATION_PRICING.ROOM_BOOST_KES;
+      description = `7-Day Room Boost (${cleanRoomId})`;
+    } else {
+      return { ok: false as const, code: 'INVALID_ITEM' as const, error: 'Unsupported item type.' };
+    }
+
+    const amountKobo = Math.round(priceKes * 100);
+    await ensureWalletInExec(exec, input.userId, now);
+
+    if (amountKobo > 0) {
+      const debit = await exec.run(
+        `UPDATE user_wallets
+         SET balance_kobo = balance_kobo - ?,
+             updated_at = ?
+         WHERE user_id = ? AND balance_kobo >= ?`,
+        [amountKobo, now, input.userId, amountKobo]
+      );
+      if (debit.changes === 0) {
+        return {
+          ok: false as const,
+          code: 'INSUFFICIENT_BALANCE' as const,
+          error: `Insufficient wallet balance. Need KES ${priceKes}.`,
+        };
+      }
+    }
+
+    const reference =
+      amountKobo === 0
+        ? `CHZ_FREE_${crypto.randomUUID().replace(/-/g, '').slice(0, 12).toUpperCase()}`
+        : `CHZ_PUR_${crypto.randomUUID().replace(/-/g, '').slice(0, 14).toUpperCase()}`;
+
+    if (amountKobo > 0) {
+      await exec.run(
+        `INSERT INTO tip_transactions (
+           id, reference, kind, provider, sender_id, recipient_id, room_id,
+           item_type, item_id,
+           amount_kobo, currency, note, status, channel,
+           paystack_access_code, paystack_authorization_url,
+           credited_at, created_at, updated_at
+         ) VALUES (?, ?, 'PURCHASE', 'WALLET', ?, ?, ?, ?, ?, ?, 'KES', ?, 'SUCCESS', 'wallet', '', '', ?, ?, ?)`,
+        [
+          crypto.randomUUID(),
+          reference,
+          input.userId,
+          input.userId,
+          resolvedRoomId || null,
+          input.itemType,
+          resolvedItemId,
+          amountKobo,
+          description,
+          now,
+          now,
+          now,
+        ]
+      );
+    }
+
+    const granted = await grantMonetizationEntitlementInExec(exec, {
+      userId: input.userId,
+      itemType: input.itemType,
+      itemId: resolvedItemId,
+      amountKobo,
+      reference,
+      source: 'WALLET',
+      channel: amountKobo === 0 ? 'perk' : 'wallet',
+      roomId: resolvedRoomId,
+      now,
+      description,
+    });
+
+    const walletRow = await exec.get('SELECT * FROM user_wallets WHERE user_id = ?', [input.userId]);
+    if (amountKobo > 0) {
+      await exec.run(
+        `INSERT INTO wallet_ledger (
+           id, user_id, tx_type, direction, source, amount_kobo, balance_after_kobo,
+           currency, counterparty_id, counterparty_name, counterparty_username,
+           reference, description, status, created_at
+         ) VALUES (?, ?, 'PURCHASE', 'DEBIT', 'WALLET', ?, ?, 'KES', NULL, 'ChezaDM Store', '', ?, ?, 'COMPLETED', ?)`,
+        [
+          crypto.randomUUID(),
+          input.userId,
+          amountKobo,
+          Number(walletRow.balance_kobo || 0),
+          reference,
+          description,
+          now,
+        ]
+      );
+    }
+
+    return {
+      ok: true as const,
+      reference,
+      amountKes: priceKes,
+      isFreeUnlock: amountKobo === 0,
+      user: granted.updatedUser,
+      wallet: mapWalletRow(walletRow, input.paystackConfigured),
+      room: granted.updatedRoom,
+    };
+  });
+
+  if ('error' in result) {
+    return {
+      ok: false as const,
+      code: result.code,
+      error: result.error,
+    };
+  }
+  const monetization = await getMonetizationStatus(input.userId, Boolean(input.includePlatformRevenue));
+  return {
+    ok: true as const,
+    reference: result.reference,
+    amountKes: result.amountKes,
+    isFreeUnlock: result.isFreeUnlock,
+    user: result.user,
+    wallet: result.wallet,
+    room: result.room,
+    monetization,
+  };
+}
+
 
 
 

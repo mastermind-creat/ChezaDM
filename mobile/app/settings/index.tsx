@@ -32,6 +32,7 @@ import {
   Clock,
   Contrast,
   Copy,
+  Crown,
   Eye,
   EyeOff,
   Film,
@@ -57,9 +58,12 @@ import {
   Volume2,
   Wallet,
 } from 'lucide-react-native';
+import { MONETIZATION_PRICING } from '@shared/constants/videoThemes';
 import { useAuth } from '../../context/AuthContext';
 import { useWallet } from '../../context/WalletContext';
 import WalletModal from '../../components/WalletModal';
+import MonetizationModal from '../../components/MonetizationModal';
+import VerifiedBadge from '../../components/VerifiedBadge';
 import { getApiBase } from '@shared/services/apiClient';
 import {
   useTheme,
@@ -184,7 +188,7 @@ function SectionHeading({
 export default function SettingsScreen() {
   const router = useRouter();
   const { user, token, logout, refreshUser, updateUserLocal } = useAuth();
-  const { wallet } = useWallet();
+  const { wallet, monetization } = useWallet();
   const {
     accent,
     theme,
@@ -217,6 +221,7 @@ export default function SettingsScreen() {
   // ── Tabs & Wallet ───────────────────────────────────────────────────────
   const [activeTab, setActiveTab] = useState<SettingsTab>('account');
   const [walletOpen, setWalletOpen] = useState(false);
+  const [showMonetizationModal, setShowMonetizationModal] = useState(false);
 
   // ── Preferences (persisted in SecureStore) ─────────────────────────────
   const [soundEnabled, setSoundEnabled] = useState(true);
@@ -684,6 +689,7 @@ export default function SettingsScreen() {
               <Text style={[styles.profileName, { color: theme.text }]} numberOfLines={1}>
                 {displayName}
               </Text>
+              {Boolean(monetization?.isVerified || user?.isVerified) && <VerifiedBadge size="sm" />}
               {user?.isAnonymous && (
                 <View style={styles.guestBadge}>
                   <Text style={styles.guestBadgeText}>Guest</Text>
@@ -846,6 +852,67 @@ export default function SettingsScreen() {
             >
               <Wallet size={15} color="#ffffff" />
               <Text style={styles.primaryBtnText}>Open Wallet</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+        {!user?.isAnonymous && (
+          <View
+            style={[
+              styles.card,
+              {
+                backgroundColor: theme.surface,
+                borderColor:
+                  monetization?.isVerified || user?.isVerified
+                    ? 'rgba(14,165,233,0.40)'
+                    : theme.border,
+              },
+            ]}
+          >
+            <View style={styles.walletTopRow}>
+              <View style={styles.walletTitleWrap}>
+                <View
+                  style={[
+                    styles.walletIconBox,
+                    { backgroundColor: 'rgba(14,165,233,0.14)' },
+                  ]}
+                >
+                  {monetization?.isVerified || user?.isVerified ? (
+                    <VerifiedBadge size="md" />
+                  ) : (
+                    <Crown size={18} color="#F59E0B" />
+                  )}
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.cardTitle, { color: theme.text }]}>
+                    ChezaDM Verified Pass
+                  </Text>
+                  <Text style={[styles.cardSubtitle, { color: theme.muted }]}>
+                    {monetization?.isVerified || user?.isVerified
+                      ? 'Active · All 8 video themes & 7-day boosts free'
+                      : `KES ${MONETIZATION_PRICING.VERIFIED_BADGE_KES} for ${MONETIZATION_PRICING.VERIFIED_BADGE_DAYS} days · Themes & boosts free`}
+                  </Text>
+                </View>
+              </View>
+            </View>
+            {monetization?.platformRevenue ? (
+              <Text style={styles.walletBalanceText}>
+                ChezaDM Profit Account: KES {monetization.platformRevenue.totalKes.toLocaleString()} ({monetization.platformRevenue.totalCount} sales)
+              </Text>
+            ) : null}
+            <TouchableOpacity
+              style={[
+                styles.primaryBtn,
+                { backgroundColor: '#0EA5E9', flexDirection: 'row', gap: 8 },
+              ]}
+              onPress={() => setShowMonetizationModal(true)}
+              activeOpacity={0.85}
+            >
+              <Crown size={15} color="#ffffff" />
+              <Text style={styles.primaryBtnText}>
+                {monetization?.isVerified || user?.isVerified
+                  ? 'Manage Verified Pass'
+                  : `Get Verified · KES ${MONETIZATION_PRICING.VERIFIED_BADGE_KES}`}
+              </Text>
             </TouchableOpacity>
           </View>
         )}
@@ -1765,17 +1832,17 @@ export default function SettingsScreen() {
                 <View style={{ flex: 1, minWidth: 0 }}>
                   <Text style={[styles.rowTitle, { color: theme.text }]} numberOfLines={1}>
                     {activeVideoThemeUri
-                      ? 'Custom Video Theme Active'
+                      ? 'Video Chat Theme Active'
                       : activeImageThemeUri
                         ? 'Custom Photo Theme Active'
-                        : 'Photo / Video Chat Theme'}
+                        : 'Video & Media Themes'}
                   </Text>
                   <Text style={[styles.rowSub, { color: theme.muted }]} numberOfLines={1}>
                     {activeVideoThemeUri
-                      ? 'Looping in your chats (up to 30s)'
+                      ? 'Looping as your default across chats'
                       : activeImageThemeUri
                         ? 'Custom wallpaper in your chats'
-                        : 'Use a photo or looping short video (max 30s)'}
+                        : '8 curated looping video themes (1 free) or custom upload'}
                   </Text>
                 </View>
               </View>
@@ -1788,7 +1855,7 @@ export default function SettingsScreen() {
                 >
                   <Film size={13} color="#ffffff" />
                   <Text style={styles.videoUploadBtnText}>
-                    {activeBgMedia ? 'Replace' : 'Upload Media'}
+                    {activeBgMedia ? 'Change Theme' : 'Choose Video Theme'}
                   </Text>
                 </TouchableOpacity>
                 {activeBgMedia && (
@@ -1911,11 +1978,18 @@ export default function SettingsScreen() {
           await persistChatBgToServer(themeValue);
         }}
         authToken={token}
-        title="Global Chat Media Theme"
+        title="Default Video Theme"
         subtitle="Loops or displays across your chats unless overridden per chat."
+        allowScopeChoice={false}
+        defaultScope="all"
+        activeWallpaper={chatBg}
       />
 
       <WalletModal visible={walletOpen} onClose={() => setWalletOpen(false)} />
+      <MonetizationModal
+        visible={showMonetizationModal}
+        onClose={() => setShowMonetizationModal(false)}
+      />
     </SafeAreaView>
   );
 }

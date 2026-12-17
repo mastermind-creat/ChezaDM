@@ -19,6 +19,8 @@ export interface User {
   e2eeKeyFingerprint?: string;
   e2eeKeyUpdatedAt?: number;
   seenChangelogId?: string;
+  isVerified?: boolean;
+  premiumExpiresAt?: number;
 }
 
 export interface FriendSummary {
@@ -31,6 +33,8 @@ export interface FriendSummary {
   lastSeen?: number;
   e2eePublicKey?: string;
   e2eeKeyFingerprint?: string;
+  isVerified?: boolean;
+  premiumExpiresAt?: number;
 }
 
 export type MomentAudience = 'FRIENDS' | 'CLOSE_FRIENDS';
@@ -89,6 +93,7 @@ export interface CommunityUser {
   createdAt: number;
   isOnline?: boolean;
   lastSeen?: number;
+  isVerified?: boolean;
   relationship: FriendRelationshipStatus;
 }
 
@@ -132,11 +137,18 @@ export interface ChatUserProfile {
   location?: string;
   vibe?: string;
   isAnonymous: boolean;
+  isOwnProfile?: boolean;
   isOnline?: boolean;
   lastSeen?: number;
   createdAt?: number;
+  isVerified?: boolean;
+  premiumExpiresAt?: number;
+  email?: string;
+  phone?: string;
   e2eePublicKey?: string;
   e2eeKeyFingerprint?: string;
+  e2eeKeyUpdatedAt?: number;
+  hasE2eeBackup?: boolean;
   isBlockedByMe?: boolean;
   hasBlockedMe?: boolean;
   isCloseFriend?: boolean;
@@ -174,6 +186,8 @@ export interface RoomMemberSummary {
   lastSeen?: number;
   e2eePublicKey?: string;
   e2eeKeyFingerprint?: string;
+  isVerified?: boolean;
+  premiumExpiresAt?: number;
 }
 
 export enum MessageType {
@@ -575,6 +589,7 @@ export type WalletLedgerType =
   | 'TIP_RECEIVED'
   | 'TIP_SENT'
   | 'TOPUP'
+  | 'PURCHASE'
   | 'WITHDRAWAL'
   | 'WITHDRAWAL_REFUND';
 
@@ -601,4 +616,55 @@ export interface PaystackBankOption {
   name: string;
   code: string;
   type: 'MPESA' | 'BANK';
+}
+
+export type MonetizationItemType = 'VERIFIED_BADGE' | 'VIDEO_THEME' | 'ROOM_BOOST';
+export type MonetizationPaymentMethod = 'WALLET' | 'STK_PUSH' | 'CHECKOUT';
+
+export interface PlatformRevenueEntry {
+  id: string;
+  reference: string;
+  itemType: MonetizationItemType;
+  itemId: string;
+  amountKes: number;
+  source: 'PAYSTACK' | 'WALLET';
+  channel?: string;
+  description: string;
+  createdAt: number;
+}
+
+export interface PlatformRevenueSummary {
+  totalKes: number;
+  totalCount: number;
+  verifiedKes: number;
+  themesKes: number;
+  boostsKes: number;
+  recentEntries: PlatformRevenueEntry[];
+}
+
+export interface MonetizationStatus {
+  isVerified: boolean;
+  premiumExpiresAt: number;
+  unlockedThemeIds: string[];
+  verifiedPriceKes: number;
+  verifiedDurationDays: number;
+  videoThemePriceKes: number;
+  roomBoostPriceKes: number;
+  roomBoostDurationDays: number;
+  platformRevenue?: PlatformRevenueSummary;
+}
+
+export interface MonetizationPurchaseResponse {
+  status: 'COMPLETED' | 'STK_SENT' | 'PENDING_CHECKOUT';
+  paymentMethod: MonetizationPaymentMethod | 'FREE';
+  reference: string;
+  authorizationUrl?: string;
+  displayText?: string;
+  amountKes: number;
+  itemType: MonetizationItemType;
+  itemId: string;
+  user?: User;
+  wallet?: WalletSummary;
+  monetization?: MonetizationStatus;
+  room?: Room;
 }

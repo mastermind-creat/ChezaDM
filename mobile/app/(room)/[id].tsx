@@ -130,6 +130,7 @@ import ChatBackdropView from '../../components/ChatBackdropView';
 import ViewOnceMediaBubble from '../../components/ViewOnceMediaBubble';
 import ScheduledMessageModal from '../../components/ScheduledMessageModal';
 import TipModal, { type TipTarget } from '../../components/TipModal';
+import VerifiedBadge from '../../components/VerifiedBadge';
 import { renderRichMessageText, stripMarkdownFormatting } from '../../utils/richText';
 import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
@@ -2407,9 +2408,12 @@ export default function RoomScreen() {
                   style={{ marginRight: 10 }}
                 />
                 <View style={styles.headerTextBlock}>
-                  <Text style={[styles.headerName, { color: theme.text }]} numberOfLines={1}>
-                    @{room?.directParticipant?.username ?? room?.directParticipant?.name ?? room?.name ?? '…'}
-                  </Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                    <Text style={[styles.headerName, { color: theme.text, flexShrink: 1 }]} numberOfLines={1}>
+                      @{room?.directParticipant?.username ?? room?.directParticipant?.name ?? room?.name ?? '…'}
+                    </Text>
+                    {room?.directParticipant?.isVerified && <VerifiedBadge size="xs" />}
+                  </View>
                   {room?.directParticipant?.isOnline ? (
                     <View style={styles.onlineRow}>
                       <View style={styles.onlineDot} />

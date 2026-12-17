@@ -1,5 +1,14 @@
 import type { CSSProperties } from 'react';
 import { AccentColorId, BotConfig, BotType, ThemeType } from './types';
+import {
+  CURATED_VIDEO_THEMES,
+  CuratedVideoTheme,
+  MONETIZATION_PRICING,
+  isCuratedVideoAssetUrl,
+} from './shared/constants/videoThemes';
+
+export { CURATED_VIDEO_THEMES, MONETIZATION_PRICING };
+export type { CuratedVideoTheme };
 
 export const APP_NAME = 'ChezaDM';
 
@@ -253,6 +262,9 @@ export function extractVideoChatBgUrl(bgKey?: string): string | null {
   if (!trimmed.startsWith('video:')) return null;
   const rawUrl = trimmed.slice('video:'.length).trim();
   if (!rawUrl) return null;
+  if (isCuratedVideoAssetUrl(rawUrl)) {
+    return rawUrl;
+  }
   if (/^\/api\/chat-theme-videos\/[a-f0-9-]+(?:\?s=[a-f0-9]{32})?$/i.test(rawUrl)) {
     return rawUrl;
   }

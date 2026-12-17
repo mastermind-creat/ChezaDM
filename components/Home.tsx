@@ -57,6 +57,7 @@ import { TipModal, TipTarget } from './TipModal';
 import { WalletModal } from './WalletModal';
 import { MomentsBar } from './MomentsBar';
 import { ChatProfileModal } from './ChatProfileModal';
+import { VerifiedBadge } from './VerifiedBadge';
 import { getDefaultAvatarUrl, resolveAvatarUrl } from '../utils/avatar';
 import { formatLastSeen } from '../utils/presence';
 import { triggerHaptic } from '../utils/haptics';
@@ -630,12 +631,12 @@ export const Home: React.FC = () => {
           type="button"
           onClick={() => {
             setShowMobileDrawer(false);
-            setShowSettings(true);
+            setSelectedHomeProfileId(currentUser.id);
           }}
           title={
             collapsed
               ? `${currentUser.name}${currentUser.username ? ` (@${currentUser.username})` : ''}${currentUser.location ? ` · ${currentUser.location}` : ''}`
-              : 'Edit profile & preferences'
+              : 'View your profile'
           }
           className={`w-full flex items-center ${collapsed ? 'justify-center' : 'gap-3 px-1'} py-1.5 rounded-xl ${
             t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
@@ -651,7 +652,10 @@ export const Home: React.FC = () => {
           />
           {!collapsed && (
             <div className="min-w-0 flex-1">
-              <p className={`text-sm font-bold truncate ${t.text}`}>{currentUser.name}</p>
+              <div className="flex items-center gap-1 min-w-0">
+                <p className={`text-sm font-bold truncate ${t.text}`}>{currentUser.name}</p>
+                {currentUser.isVerified && <VerifiedBadge size="xs" />}
+              </div>
               <p className={`text-xs truncate ${t.muted}`}>
                 {currentUser.username ? `@${currentUser.username}` : 'Guest session'}
               </p>
@@ -1520,9 +1524,12 @@ export const Home: React.FC = () => {
                           )}
                         </div>
                         <div className="flex-1 min-w-0">
-                          <p className={`text-xs font-bold truncate ${t.text}`}>
-                            @{friend.username}
-                          </p>
+                          <div className="flex items-center gap-1 min-w-0">
+                            <p className={`text-xs font-bold truncate ${t.text}`}>
+                              @{friend.username}
+                            </p>
+                            {friend.isVerified && <VerifiedBadge size="xs" />}
+                          </div>
                           <p className={`text-[11px] truncate ${t.muted} tabular-nums`}>
                             <span className={friend.isOnline ? 'text-emerald-500 font-medium' : undefined}>
                               {friend.isOnline ? 'Online' : formatLastSeen(friend.lastSeen, nowTick)}
@@ -2148,10 +2155,11 @@ export const Home: React.FC = () => {
                                       </div>
 
                                       <div className="flex-1 min-w-0">
-                                        <div className="flex items-baseline gap-1.5 min-w-0">
+                                        <div className="flex items-center gap-1.5 min-w-0">
                                           <p className={`text-sm font-semibold truncate ${t.text}`}>
                                             {person.name}
                                           </p>
+                                          {person.isVerified && <VerifiedBadge size="xs" />}
                                           <span className="text-xs font-medium text-[var(--cheza-accent,#007BFF)] truncate shrink-0">
                                             @{person.username}
                                           </span>
@@ -2397,7 +2405,10 @@ export const Home: React.FC = () => {
                                     )}
                                   </div>
                                   <div className="flex-1 min-w-0">
-                                    <p className={`text-sm font-semibold truncate ${t.text}`}>{friend.name}</p>
+                                    <div className="flex items-center gap-1 min-w-0">
+                                      <p className={`text-sm font-semibold truncate ${t.text}`}>{friend.name}</p>
+                                      {friend.isVerified && <VerifiedBadge size="xs" />}
+                                    </div>
                                     <p className={`text-xs truncate ${t.muted} flex items-center gap-1.5 tabular-nums`}>
                                       <span className={friend.isOnline ? 'text-emerald-500 font-medium' : undefined}>
                                         {friend.isOnline
@@ -3217,6 +3228,17 @@ export const Home: React.FC = () => {
         <ChatProfileModal
           userId={selectedHomeProfileId}
           onClose={() => setSelectedHomeProfileId(null)}
+          onOpenSettings={() => {
+            setSelectedHomeProfileId(null);
+            setShowSettings(true);
+          }}
+          onOpenWallet={() => {
+            setSelectedHomeProfileId(null);
+            setShowWallet(true);
+            if (!currentUser.isAnonymous) {
+              refreshWallet().catch(() => {});
+            }
+          }}
         />
       )}
 

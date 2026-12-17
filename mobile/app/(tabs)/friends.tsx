@@ -23,6 +23,7 @@ import { useWS } from '../../hooks/useWS';
 import AvatarWithRings from '../../components/AvatarWithRings';
 import TipModal, { TipTarget } from '../../components/TipModal';
 import ChatProfileModal from '../../components/ChatProfileModal';
+import VerifiedBadge from '../../components/VerifiedBadge';
 
 interface FriendsResponse {
   friends: FriendSummary[];
@@ -270,7 +271,12 @@ export default function FriendsScreen() {
                 style={{ marginRight: 12 }}
               />
               <View style={{ flex: 1 }}>
-                <Text style={[styles.friendName, { color: theme.text }]}>{item.name}</Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                  <Text style={[styles.friendName, { color: theme.text }]} numberOfLines={1}>
+                    {item.name}
+                  </Text>
+                  {item.isVerified && <VerifiedBadge size="xs" />}
+                </View>
                 <Text style={[styles.friendSubtitle, { color: theme.muted }]}>
                   {item.isOnline ? 'Online' : formatLastSeen(item.lastSeen)}
                 </Text>
@@ -395,7 +401,12 @@ export default function FriendsScreen() {
                     </View>
                   )}
                   <View style={{ flex: 1 }}>
-                    <Text style={[styles.resultName, { color: theme.text }]}>{item.name}</Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                      <Text style={[styles.resultName, { color: theme.text }]} numberOfLines={1}>
+                        {item.name}
+                      </Text>
+                      {item.isVerified && <VerifiedBadge size="xs" />}
+                    </View>
                     <Text style={[styles.resultUsername, { color: theme.muted }]}>@{item.username}</Text>
                   </View>
                   {alreadyFriend ? (

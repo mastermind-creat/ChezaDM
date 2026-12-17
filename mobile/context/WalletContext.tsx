@@ -7,7 +7,13 @@ import React, {
   type ReactNode,
 } from 'react';
 import type {
+  MonetizationItemType,
+  MonetizationPaymentMethod,
+  MonetizationPurchaseResponse,
+  MonetizationStatus,
   PaystackBankOption,
+  Room,
+  User,
   WalletPayoutMethod,
   WalletSummary,
   WalletTransactionItem,
@@ -47,18 +53,32 @@ interface TopupInitResult {
 
 interface PaystackVerifyResult {
   status: 'SUCCESS' | 'PENDING' | 'FAILED';
-  kind?: 'TIP' | 'TOPUP';
+  kind?: 'TIP' | 'TOPUP' | 'PURCHASE';
   amountKes?: number;
   recipientName?: string;
+  itemType?: MonetizationItemType;
+  itemId?: string;
   message?: string;
   wallet?: WalletSummary;
+  user?: User;
+  monetization?: MonetizationStatus;
+  room?: Room;
 }
 
 interface WalletContextValue {
   wallet: WalletSummary | null;
   transactions: WalletTransactionItem[];
   loading: boolean;
+  monetization: MonetizationStatus | null;
   refreshWallet: () => Promise<void>;
+  refreshMonetization: () => Promise<void>;
+  purchaseMonetizationItem: (params: {
+    itemType: MonetizationItemType;
+    itemId?: string;
+    roomId?: string;
+    paymentMethod?: MonetizationPaymentMethod;
+    phone?: string;
+  }) => Promise<MonetizationPurchaseResponse>;
   initializeWalletTopup: (
     amountKes: number,
     options?: { phone?: string; method?: 'STK_PUSH' | 'CHECKOUT' }
@@ -105,10 +125,11 @@ function apiBase(): string {
 }
 
 export function WalletProvider({ children }: { children: ReactNode }) {
-  const { user, token } = useAuth();
+  const { user, token, updateUserLocal } = useAuth();
   const [wallet, setWallet] = useState<WalletSummary | null>(null);
   const [transactions, setTransactions] = useState<WalletTransactionItem[]>([]);
   const [loading, setLoading] = useState(false);
+  const [monetization, setMonetization] = useState<MonetizationStatus | null>(null);
 
   const authHeaders = useCallback(
     (json = true): Record<string, string> => {
@@ -121,6 +142,23 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     },
     [token]
   );
+
+  const refreshMonetization = useCallback(async () => {
+    if (!token || !user || user.isAnonymous) {
+      setMonetization(null);
+      return;
+    }
+    try {
+      const res = await fetch(`${apiBase()}/api/monetization/status`, {
+        headers: authHeaders(false),
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as MonetizationStatus;
+      setMonetization(data);
+    } catch {
+      // ignore transient network errors
+    }
+  }, [token, user, authHeaders]);
 
   const refreshWallet = useCallback(async () => {
     if (!token || !user || user.isAnonymous) {
@@ -151,7 +189,8 @@ export function WalletProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     void refreshWallet();
-  }, [refreshWallet]);
+    void refreshMonetization();
+  }, [refreshWallet, refreshMonetization]);
 
   useWS<{ type: 'WALLET_UPDATED'; wallet?: WalletSummary; transaction?: WalletTransactionItem }>(
     'WALLET_UPDATED',
@@ -164,6 +203,19 @@ export function WalletProvider({ children }: { children: ReactNode }) {
         });
       }
     }, [])
+  );
+
+  useWS<{ type: 'USER_UPDATED'; user?: User }>(
+    'USER_UPDATED',
+    useCallback(
+      (payload) => {
+        if (payload.user && payload.user.id === user?.id) {
+          void updateUserLocal(payload.user);
+          void refreshMonetization();
+        }
+      },
+      [user?.id, updateUserLocal, refreshMonetization]
+    )
   );
 
   const initializeWalletTopup = useCallback(
@@ -201,9 +253,42 @@ export function WalletProvider({ children }: { children: ReactNode }) {
       const data = (await res.json().catch(() => ({}))) as PaystackVerifyResult & { error?: string };
       if (!res.ok) throw new Error(data.error || 'Could not verify Paystack payment.');
       if (data.wallet) setWallet(data.wallet);
+      if (data.monetization) setMonetization(data.monetization);
+      if (data.user) await updateUserLocal(data.user);
       return data;
     },
-    [authHeaders]
+    [authHeaders, updateUserLocal]
+  );
+
+  const purchaseMonetizationItem = useCallback(
+    async (params: {
+      itemType: MonetizationItemType;
+      itemId?: string;
+      roomId?: string;
+      paymentMethod?: MonetizationPaymentMethod;
+      phone?: string;
+    }): Promise<MonetizationPurchaseResponse> => {
+      const res = await fetch(`${apiBase()}/api/monetization/purchase`, {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify(params),
+      });
+      const data = (await res.json().catch(() => ({}))) as MonetizationPurchaseResponse & {
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not complete ChezaDM Store purchase.');
+      }
+      if (data.wallet) setWallet(data.wallet);
+      if (data.monetization) setMonetization(data.monetization);
+      if (data.user) await updateUserLocal(data.user);
+      if (data.status === 'COMPLETED') {
+        void refreshWallet();
+        void refreshMonetization();
+      }
+      return data;
+    },
+    [authHeaders, updateUserLocal, refreshWallet, refreshMonetization]
   );
 
   const listPaystackBanks = useCallback(async (): Promise<PaystackBankOption[]> => {
@@ -348,7 +433,10 @@ export function WalletProvider({ children }: { children: ReactNode }) {
         wallet,
         transactions,
         loading,
+        monetization,
         refreshWallet,
+        refreshMonetization,
+        purchaseMonetizationItem,
         initializeWalletTopup,
         verifyPaystackPayment,
         listPaystackBanks,

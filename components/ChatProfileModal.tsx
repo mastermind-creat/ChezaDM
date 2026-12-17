@@ -3,6 +3,7 @@ import {
   Ban,
   Bell,
   BellOff,
+  Calendar,
   Check,
   ChevronDown,
   ChevronRight,
@@ -16,32 +17,36 @@ import {
   FolderPlus,
   Globe,
   Image as ImageIcon,
+  KeyRound,
   Link2,
   Loader2,
   Lock,
+  Mail,
   MapPin,
   MessageCircle,
   Mic,
   Palette,
+  Pencil,
   Phone,
   Pin,
   PinOff,
   Plus,
-  RefreshCw,
   Search,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Star,
   Trash2,
   UserPlus,
   UserRoundCheck,
   Users,
   Video,
+  Wallet,
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { MessageType, ThemeType } from '../types';
-import type { ChatUserProfile, DirectRoomSafetyInfo } from '../types';
+import type { ChatUserProfile } from '../types';
 import {
   ACCENT_THEMES,
   CHAT_BGS,
@@ -55,6 +60,7 @@ import { formatFingerprintShort } from '../utils/e2ee';
 import { triggerHaptic } from '../utils/haptics';
 import { VideoThemePickerModal } from './VideoThemePickerModal';
 import { TipModal } from './TipModal';
+import { VerifiedBadge } from './VerifiedBadge';
 
 interface ChatProfileModalProps {
   roomId?: string;
@@ -62,6 +68,8 @@ interface ChatProfileModalProps {
   onClose: () => void;
   onJumpToSearch?: () => void;
   onOpenStarred?: () => void;
+  onOpenSettings?: () => void;
+  onOpenWallet?: () => void;
 }
 
 type ProfileTab = 'info' | 'media' | 'files' | 'links' | 'groups';
@@ -102,6 +110,8 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({
   onClose,
   onJumpToSearch,
   onOpenStarred,
+  onOpenSettings,
+  onOpenWallet,
 }) => {
   const {
     currentUser,
@@ -133,13 +143,14 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({
     startDirectCall,
     e2eeSupported,
     e2eeFingerprint,
-    getDirectRoomSafetyInfo,
-    syncDirectRoomKeys,
+    e2eeHasBackupToRestore,
+    e2eeKeyMismatch,
     ensureDirectRoomId,
     updateRoomAppearance,
     updateRoomSharedTheme,
     setChatBg,
     initializeTip,
+    wallet,
     authToken,
     chatBg,
     theme,
@@ -149,15 +160,14 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({
   const [loading, setLoading] = useState(true);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState('');
-  const [safetyInfo, setSafetyInfo] = useState<DirectRoomSafetyInfo | null>(null);
-  const [syncingKeys, setSyncingKeys] = useState(false);
-  const [syncNotice, setSyncNotice] = useState<{ tone: 'success' | 'warning' | 'info'; text: string } | null>(null);
   const [activeTab, setActiveTab] = useState<ProfileTab>('info');
 
   // Interactive panels & confirmations
   const [avatarZoomed, setAvatarZoomed] = useState(false);
   const [previewMedia, setPreviewMedia] = useState<{ url: string; kind: 'image' | 'video'; name?: string } | null>(null);
   const [copiedUsername, setCopiedUsername] = useState(false);
+  const [copiedKey, setCopiedKey] = useState(false);
+  const [copiedAccountId, setCopiedAccountId] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [confirmBlock, setConfirmBlock] = useState(false);
   const [confirmClearChat, setConfirmClearChat] = useState(false);
@@ -190,29 +200,9 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({
 
   const t = THEMES[theme];
 
-  // Refs to keep modal initialization effect stable and prevent re-fetch loops
+  // Ref to keep modal initialization effect stable and prevent re-fetch loops
   const getUserProfileRef = useRef(getUserProfile);
-  const getDirectRoomSafetyInfoRef = useRef(getDirectRoomSafetyInfo);
-  const syncDirectRoomKeysRef = useRef(syncDirectRoomKeys);
-  const syncedSafetyRoomRef = useRef<string | null>(null);
-  const isDirectRoomRef = useRef(
-    Boolean(
-      roomId &&
-        currentRoom?.id === roomId &&
-        currentRoom.isDirect &&
-        currentRoom.directParticipant?.id === userId
-    )
-  );
-
   getUserProfileRef.current = getUserProfile;
-  getDirectRoomSafetyInfoRef.current = getDirectRoomSafetyInfo;
-  syncDirectRoomKeysRef.current = syncDirectRoomKeys;
-  isDirectRoomRef.current = Boolean(
-    roomId &&
-      currentRoom?.id === roomId &&
-      currentRoom.isDirect &&
-      currentRoom.directParticipant?.id === userId
-  );
 
   useEffect(() => {
     let active = true;
@@ -230,10 +220,6 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({
     setShowAddGroupPanel(false);
     setShowReportPanel(false);
     setAddedGroupIds({});
-    setSafetyInfo(null);
-    setSyncNotice(null);
-    setSyncingKeys(false);
-    syncedSafetyRoomRef.current = null;
 
     getUserProfileRef
       .current(userId, roomId)
@@ -256,64 +242,12 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({
         if (active) setLoading(false);
       });
 
-    if (roomId && e2eeSupported && isDirectRoomRef.current) {
-      syncedSafetyRoomRef.current = roomId;
-      getDirectRoomSafetyInfoRef
-        .current(roomId)
-        .then((info) => {
-          if (active && info) setSafetyInfo(info);
-        })
-        .catch(() => {});
-
-      setSyncingKeys(true);
-      syncDirectRoomKeysRef
-        .current(roomId)
-        .then((synced) => {
-          if (active && synced) setSafetyInfo(synced);
-        })
-        .catch(() => {})
-        .finally(() => {
-          if (active) setSyncingKeys(false);
-        });
-    }
-
     return () => {
       active = false;
     };
-  }, [roomId, userId, e2eeSupported]);
+  }, [roomId, userId]);
 
-  // If opened from a group chat or Home directory and user already has a DM room, load E2EE key info once
-  useEffect(() => {
-    const dmId = profile?.directRoomId;
-    if (!dmId || !e2eeSupported || syncedSafetyRoomRef.current === dmId) return;
-    if (profile?.id === currentUser?.id) return;
-    let active = true;
-    syncedSafetyRoomRef.current = dmId;
-
-    getDirectRoomSafetyInfoRef
-      .current(dmId)
-      .then((info) => {
-        if (active && info) setSafetyInfo(info);
-      })
-      .catch(() => {});
-
-    setSyncingKeys(true);
-    syncDirectRoomKeysRef
-      .current(dmId)
-      .then((synced) => {
-        if (active && synced) setSafetyInfo(synced);
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (active) setSyncingKeys(false);
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [profile?.directRoomId, profile?.id, currentUser?.id, e2eeSupported]);
-
-  const isSelf = profile?.id === currentUser?.id;
+  const isSelf = Boolean(profile && (profile.isOwnProfile || profile.id === currentUser?.id));
   const matchedFriend = friends.find((friend) => friend.id === (profile?.id || userId));
   const matchedMember = roomMembers.find((member) => member.id === (profile?.id || userId));
   const matchedDirect =
@@ -506,14 +440,43 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({
     ? profile.avatarUrl ||
       getDefaultAvatarUrl(profile.username || profile.id || profile.name || 'guest')
     : '';
-  const displayUserKey = safetyInfo?.myFingerprint || e2eeFingerprint || '';
+  const ownerKeyFingerprint = isSelf
+    ? profile?.e2eeKeyFingerprint || e2eeFingerprint || currentUser?.e2eeKeyFingerprint || ''
+    : '';
+  const ownerEmail = isSelf ? profile?.email || currentUser?.email || '' : '';
+  const ownerPhone = isSelf ? profile?.phone || currentUser?.phone || '' : '';
 
   const handleCopyUsername = async () => {
     if (!profile?.username) return;
     try {
       await navigator.clipboard.writeText(`@${profile.username}`);
+      triggerHaptic('light');
       setCopiedUsername(true);
       window.setTimeout(() => setCopiedUsername(false), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handleCopyOwnerKey = async () => {
+    if (!ownerKeyFingerprint) return;
+    try {
+      await navigator.clipboard.writeText(formatFingerprintShort(ownerKeyFingerprint));
+      triggerHaptic('light');
+      setCopiedKey(true);
+      window.setTimeout(() => setCopiedKey(false), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handleCopyAccountId = async () => {
+    if (!profile?.id) return;
+    try {
+      await navigator.clipboard.writeText(profile.id);
+      triggerHaptic('light');
+      setCopiedAccountId(true);
+      window.setTimeout(() => setCopiedAccountId(false), 1800);
     } catch {
       // ignore clipboard errors
     }
@@ -636,45 +599,6 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({
       setError(err instanceof Error ? err.message : 'Could not remove friend');
     } finally {
       setWorking(false);
-    }
-  };
-
-  const handleSyncKeys = async () => {
-    const targetRoomId = directRoomId || roomId;
-    if (syncingKeys || !targetRoomId) return;
-    setSyncingKeys(true);
-    setSyncNotice(null);
-    try {
-      const synced = await syncDirectRoomKeys(targetRoomId);
-      setSafetyInfo(synced);
-      if (!synced) {
-        setSyncNotice({
-          tone: 'info',
-          text: 'Could not verify encryption status right now.',
-        });
-      } else if (synced.needsBackupRestore) {
-        setSyncNotice({
-          tone: 'warning',
-          text: 'Device key differs from your cloud backup. Restore backup in Settings to unlock older chats.',
-        });
-      } else if (synced.autoEncryptReady && synced.localMatchesServer) {
-        setSyncNotice({
-          tone: 'success',
-          text: 'Keys synced & matched. Messages auto-encrypt automatically.',
-        });
-      } else {
-        setSyncNotice({
-          tone: 'info',
-          text: `Your key is synced. Waiting for ${profile?.name || 'your friend'} to publish a key.`,
-        });
-      }
-    } catch (err) {
-      setSyncNotice({
-        tone: 'warning',
-        text: err instanceof Error ? err.message : 'Could not sync encryption keys',
-      });
-    } finally {
-      setSyncingKeys(false);
     }
   };
 
@@ -972,16 +896,31 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({
           {/* Sticky top bar */}
           <div className={`flex items-center justify-between px-4 py-2.5 border-b ${t.border} ${t.surface} shrink-0`}>
             <span className={`text-xs font-semibold ${t.muted}`}>
-              {isSelf ? 'Your Profile' : 'Contact Info'}
+              {isSelf ? 'My Profile' : 'Profile'}
             </span>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close profile"
-              className={`min-w-[44px] min-h-[44px] -mr-2 rounded-xl flex items-center justify-center ${t.muted} hover:bg-black/5 dark:hover:bg-white/5`}
-            >
-              <X className="w-5 h-5" />
-            </button>
+            <div className="flex items-center gap-1 -mr-1">
+              {isSelf && onOpenSettings && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('light');
+                    onOpenSettings();
+                  }}
+                  className="min-h-[40px] px-3 rounded-xl text-xs font-semibold text-[var(--cheza-accent,#007BFF)] hover:bg-[var(--cheza-accent-soft)] inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>Edit</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close profile"
+                className={`min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center ${t.muted} hover:bg-black/5 dark:hover:bg-white/5`}
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
           </div>
 
           {/* Scrollable Body */}
@@ -994,144 +933,72 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({
               <p className="py-12 px-6 text-center text-sm text-rose-500">{error}</p>
             ) : profile ? (
               <div>
-                {/* Hero Header */}
-                <div className="px-6 pt-5 pb-4 text-center">
-                  <button
-                    type="button"
-                    onClick={() => setAvatarZoomed(true)}
-                    aria-label="View profile photo full screen"
-                    className="relative inline-block mx-auto group focus:outline-none"
-                  >
-                    <img
-                      src={displayAvatar}
-                      width={92}
-                      height={92}
-                      alt={profile.name}
-                      className="w-[92px] h-[92px] rounded-full object-cover border-4 border-white/80 dark:border-slate-800 shadow-lg bg-slate-200 transition-transform group-hover:scale-[1.03]"
-                    />
-                    {!isSelf && (
-                      <span
-                        title={liveIsOnline ? 'Online' : formatLastSeen(liveLastSeen)}
-                        className={`absolute bottom-1 right-1 w-4 h-4 rounded-full ring-2 ${
-                          t.isDark ? 'ring-[#0F172A]' : 'ring-white'
-                        } ${liveIsOnline ? 'bg-emerald-500' : 'bg-slate-400'}`}
-                      />
-                    )}
-                  </button>
-
-                  <h2 className={`mt-3 text-xl font-bold tracking-tight ${t.text}`}>
-                    {profile.name}
-                  </h2>
-
-                  {profile.username && (
+                {/* Hero Header with subtle accent wash */}
+                <div className="relative px-6 pt-6 pb-5 text-center overflow-hidden">
+                  <div
+                    aria-hidden="true"
+                    className="absolute inset-x-0 top-0 h-28 pointer-events-none"
+                    style={{
+                      background:
+                        'linear-gradient(180deg, var(--cheza-accent-soft, rgba(0,123,255,0.12)) 0%, transparent 100%)',
+                    }}
+                  />
+                  <div className="relative">
                     <button
                       type="button"
-                      onClick={handleCopyUsername}
-                      className="mt-0.5 inline-flex items-center gap-1.5 min-h-[32px] px-2 rounded-lg text-sm font-semibold text-[var(--cheza-accent,#007BFF)] hover:bg-[var(--cheza-accent-soft)] transition-colors"
-                      title="Copy username"
+                      onClick={() => setAvatarZoomed(true)}
+                      aria-label="View profile photo full screen"
+                      className="relative inline-block mx-auto group focus:outline-none"
                     >
-                      <span>@{profile.username}</span>
-                      {copiedUsername ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-500" />
-                      ) : (
-                        <Copy className="w-3 h-3 opacity-60" />
+                      <img
+                        src={displayAvatar}
+                        width={92}
+                        height={92}
+                        alt={profile.name}
+                        className="w-[92px] h-[92px] rounded-full object-cover border-4 border-white/90 dark:border-slate-800 shadow-lg bg-slate-200 transition-transform group-hover:scale-[1.03]"
+                      />
+                      {!isSelf && (
+                        <span
+                          title={liveIsOnline ? 'Online' : formatLastSeen(liveLastSeen)}
+                          className={`absolute bottom-1 right-1 w-4 h-4 rounded-full ring-2 ${
+                            t.isDark ? 'ring-[#0F172A]' : 'ring-white'
+                          } ${liveIsOnline ? 'bg-emerald-500' : 'bg-slate-400'}`}
+                        />
                       )}
                     </button>
-                  )}
 
-              {!isSelf &&
-                e2eeSupported &&
-                Boolean(directRoomId || safetyInfo?.safetyNumber || safetyInfo?.myFingerprint) && (
-                  <div className={`mt-5 p-3.5 rounded-2xl border ${t.border} ${t.surface} text-left space-y-2.5`}>
-                    <div className="flex items-center justify-between gap-2">
-                      <div
-                        className={`flex items-center gap-2 text-xs font-bold ${
-                          safetyInfo?.autoEncryptReady ? 'text-emerald-500' : t.text
-                        }`}
-                      >
-                        {safetyInfo?.autoEncryptReady ? (
-                          <ShieldCheck className="w-4 h-4 shrink-0" />
-                        ) : (
-                          <Lock className={`w-4 h-4 shrink-0 ${t.muted}`} />
-                        )}
-                        <span>End-to-End Encrypted DM</span>
-                      </div>
+                    <h2 className={`mt-3 text-xl font-bold tracking-tight ${t.text} inline-flex items-center justify-center gap-1.5 flex-wrap`}>
+                      <span>{profile.name}</span>
+                      {profile.isVerified && <VerifiedBadge size="md" />}
+                    </h2>
+
+                    {profile.username ? (
                       <button
                         type="button"
-                        onClick={handleSyncKeys}
-                        disabled={syncingKeys}
-                        aria-label="Sync and compare security keys"
-                        className={`min-h-[32px] px-2.5 rounded-lg border ${t.border} ${t.card} ${t.text} hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-60 text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors shrink-0`}
+                        onClick={handleCopyUsername}
+                        className="mt-0.5 inline-flex items-center gap-1.5 min-h-[32px] px-2 rounded-lg text-sm font-semibold text-[var(--cheza-accent,#007BFF)] hover:bg-[var(--cheza-accent-soft)] transition-colors"
+                        title="Copy username"
                       >
-                        <RefreshCw className={`w-3.5 h-3.5 ${syncingKeys ? 'animate-spin' : ''}`} />
-                        <span>{syncingKeys ? 'Syncing...' : 'Sync'}</span>
-                      </button>
-                    </div>
-
-                    {safetyInfo?.safetyNumber ? (
-                      <>
-                        <p className={`text-[11px] leading-relaxed ${t.muted}`}>
-                          Compare this safety number with {profile.name} to verify your keys match.
-                        </p>
-                        <div className={`p-2.5 rounded-xl border ${t.border} ${t.card} font-mono text-[11px] leading-relaxed tracking-wider text-center ${t.text}`}>
-                          {safetyInfo.safetyNumber}
-                        </div>
-                        <div className="space-y-1 text-[10px] font-mono">
-                          {displayUserKey && (
-                            <p className={`${t.muted} flex items-center justify-between gap-2`}>
-                              <span>Your key</span>
-                              <span className={t.text}>{formatFingerprintShort(displayUserKey)}</span>
-                            </p>
-                          )}
-                          {safetyInfo.peerFingerprint && (
-                            <p className={`${t.muted} flex items-center justify-between gap-2`}>
-                              <span>Peer key</span>
-                              <span className={t.text}>{formatFingerprintShort(safetyInfo.peerFingerprint)}</span>
-                            </p>
-                          )}
-                        </div>
-                      </>
-                    ) : (
-                      <>
-                        <p className={`text-[11px] leading-relaxed ${t.muted}`}>
-                          End-to-end encryption activates automatically once both devices publish and sync an identity key.
-                        </p>
-                        {displayUserKey && (
-                          <p className={`text-[10px] font-mono ${t.muted} flex items-center justify-between gap-2`}>
-                            <span>Your key</span>
-                            <span className={t.text}>{formatFingerprintShort(displayUserKey)}</span>
-                          </p>
+                        <span>@{profile.username}</span>
+                        {copiedUsername ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-500" />
+                        ) : (
+                          <Copy className="w-3 h-3 opacity-60" />
                         )}
-                      </>
-                    )}
-
-                    {syncNotice ? (
-                      <div
-                        className={`flex items-center gap-1.5 text-[11px] font-medium pt-0.5 ${
-                          syncNotice.tone === 'success'
-                            ? 'text-emerald-500'
-                            : syncNotice.tone === 'warning'
-                              ? 'text-amber-500'
-                              : t.muted
-                        }`}
-                      >
-                        {syncNotice.tone === 'success' && <Check className="w-3.5 h-3.5 shrink-0" />}
-                        <span>{syncNotice.text}</span>
-                      </div>
-                    ) : safetyInfo?.autoEncryptReady ? (
-                      <div className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-500 pt-0.5">
-                        <Check className="w-3.5 h-3.5 shrink-0" />
-                        <span>Auto-encryption active for this chat</span>
-                      </div>
+                      </button>
+                    ) : isSelf && profile.isAnonymous ? (
+                      <p className="mt-0.5 text-xs font-medium text-amber-500">Guest account</p>
                     ) : null}
-                  </div>
-                )}
-                  {/* Unboxed inline metadata row */}
-                  {!isSelf && (
+
+                    {/* Unboxed inline metadata row */}
                     <p className={`mt-1 text-xs tabular-nums ${t.muted} flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5`}>
-                      <span className={liveIsOnline ? 'text-emerald-500 font-medium' : undefined}>
-                        {liveIsOnline ? 'Online' : formatLastSeen(liveLastSeen)}
-                      </span>
+                      {!isSelf ? (
+                        <span className={liveIsOnline ? 'text-emerald-500 font-medium' : undefined}>
+                          {liveIsOnline ? 'Online' : formatLastSeen(liveLastSeen)}
+                        </span>
+                      ) : (
+                        <span className="text-emerald-500 font-medium">Active now</span>
+                      )}
                       {profile.location && (
                         <>
                           <span aria-hidden="true">·</span>
@@ -1148,99 +1015,133 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({
                         </>
                       )}
                     </p>
-                  )}
 
-                  {profile.vibe && (
-                    <p className={`mt-2 text-xs ${t.muted}`}>{profile.vibe}</p>
-                  )}
+                    {profile.vibe && (
+                      <p className={`mt-2 text-xs font-medium ${t.text} opacity-85`}>
+                        {profile.vibe}
+                      </p>
+                    )}
 
-                  {isBlockedByMe && (
-                    <p className="mt-3 text-xs font-medium text-rose-500">
-                      You blocked this user. Unblock to message or call.
-                    </p>
-                  )}
-                  {!isBlockedByMe && hasBlockedMe && (
-                    <p className={`mt-3 text-xs ${t.muted}`}>
-                      Messaging and calls are unavailable with this user.
-                    </p>
-                  )}
+                    {isBlockedByMe && (
+                      <p className="mt-3 text-xs font-medium text-rose-500">
+                        You blocked this user. Unblock to message or call.
+                      </p>
+                    )}
+                    {!isBlockedByMe && hasBlockedMe && (
+                      <p className={`mt-3 text-xs ${t.muted}`}>
+                        Messaging and calls are unavailable with this user.
+                      </p>
+                    )}
 
-                  {/* Quick Action Strip (Telegram / WhatsApp style) */}
-                  {!isSelf && (
-                    <div className="mt-4 grid grid-cols-4 gap-2">
-                      <button
-                        type="button"
-                        disabled={working || isBlockedByMe || hasBlockedMe}
-                        onClick={handleOpenMessage}
-                        className={`min-h-[54px] rounded-2xl border ${t.border} ${t.surface} hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-45 flex flex-col items-center justify-center gap-1 transition-colors`}
-                      >
-                        <MessageCircle className="w-4 h-4 text-[var(--cheza-accent,#007BFF)]" />
-                        <span className={`text-[11px] font-medium ${t.text}`}>Message</span>
-                      </button>
+                    {/* Owner Quick Actions */}
+                    {isSelf && (onOpenSettings || (onOpenWallet && !profile.isAnonymous)) && (
+                      <div className="mt-4 flex items-center justify-center gap-2">
+                        {onOpenSettings && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              triggerHaptic('light');
+                              onOpenSettings();
+                            }}
+                            className="flex-1 min-h-[44px] px-4 rounded-xl bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-all"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            <span>Edit Profile</span>
+                          </button>
+                        )}
+                        {onOpenWallet && !profile.isAnonymous && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              triggerHaptic('light');
+                              onOpenWallet();
+                            }}
+                            className={`flex-1 min-h-[44px] px-4 rounded-xl border ${t.border} ${t.surface} hover:bg-black/5 dark:hover:bg-white/5 ${t.text} text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors tabular-nums`}
+                          >
+                            <Wallet className="w-3.5 h-3.5 text-emerald-500" />
+                            <span>KES {(wallet?.balanceKes ?? 0).toLocaleString()}</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
 
-                      <button
-                        type="button"
-                        disabled={working || isBlockedByMe || hasBlockedMe}
-                        onClick={() => handleStartVoiceOrVideo('audio')}
-                        className={`min-h-[54px] rounded-2xl border ${t.border} ${t.surface} hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-45 flex flex-col items-center justify-center gap-1 transition-colors`}
-                      >
-                        <Phone className="w-4 h-4 text-emerald-500" />
-                        <span className={`text-[11px] font-medium ${t.text}`}>Audio</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={working || isBlockedByMe || hasBlockedMe}
-                        onClick={() => handleStartVoiceOrVideo('video')}
-                        className={`min-h-[54px] rounded-2xl border ${t.border} ${t.surface} hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-45 flex flex-col items-center justify-center gap-1 transition-colors`}
-                      >
-                        <Video className="w-4 h-4 text-violet-500" />
-                        <span className={`text-[11px] font-medium ${t.text}`}>Video</span>
-                      </button>
-
-                      {directRoomId ? (
+                    {/* Contact Quick Action Strip */}
+                    {!isSelf && (
+                      <div className="mt-4 grid grid-cols-4 gap-2">
                         <button
                           type="button"
-                          onClick={() => {
-                            void toggleMuteRoom(directRoomId);
-                          }}
-                          className={`min-h-[54px] rounded-2xl border ${t.border} ${t.surface} hover:bg-black/5 dark:hover:bg-white/5 flex flex-col items-center justify-center gap-1 transition-colors`}
+                          disabled={working || isBlockedByMe || hasBlockedMe}
+                          onClick={handleOpenMessage}
+                          className={`min-h-[54px] rounded-2xl border ${t.border} ${t.surface} hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-45 flex flex-col items-center justify-center gap-1 transition-colors`}
                         >
-                          {directRoomMuted ? (
-                            <BellOff className="w-4 h-4 text-amber-500" />
-                          ) : (
-                            <Bell className={`w-4 h-4 ${t.text}`} />
-                          )}
-                          <span className={`text-[11px] font-medium ${t.text}`}>
-                            {directRoomMuted ? 'Unmute' : 'Mute'}
-                          </span>
+                          <MessageCircle className="w-4 h-4 text-[var(--cheza-accent,#007BFF)]" />
+                          <span className={`text-[11px] font-medium ${t.text}`}>Message</span>
                         </button>
-                      ) : onJumpToSearch ? (
+
                         <button
                           type="button"
-                          onClick={onJumpToSearch}
-                          className={`min-h-[54px] rounded-2xl border ${t.border} ${t.surface} hover:bg-black/5 dark:hover:bg-white/5 flex flex-col items-center justify-center gap-1 transition-colors`}
+                          disabled={working || isBlockedByMe || hasBlockedMe}
+                          onClick={() => handleStartVoiceOrVideo('audio')}
+                          className={`min-h-[54px] rounded-2xl border ${t.border} ${t.surface} hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-45 flex flex-col items-center justify-center gap-1 transition-colors`}
                         >
-                          <Search className={`w-4 h-4 ${t.text}`} />
-                          <span className={`text-[11px] font-medium ${t.text}`}>Search</span>
+                          <Phone className="w-4 h-4 text-emerald-500" />
+                          <span className={`text-[11px] font-medium ${t.text}`}>Audio</span>
                         </button>
-                      ) : (
+
                         <button
                           type="button"
-                          onClick={() => setShowAddGroupPanel((v) => !v)}
-                          className={`min-h-[54px] rounded-2xl border ${t.border} ${t.surface} hover:bg-black/5 dark:hover:bg-white/5 flex flex-col items-center justify-center gap-1 transition-colors`}
+                          disabled={working || isBlockedByMe || hasBlockedMe}
+                          onClick={() => handleStartVoiceOrVideo('video')}
+                          className={`min-h-[54px] rounded-2xl border ${t.border} ${t.surface} hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-45 flex flex-col items-center justify-center gap-1 transition-colors`}
                         >
-                          <Users className={`w-4 h-4 ${t.text}`} />
-                          <span className={`text-[11px] font-medium ${t.text}`}>Group</span>
+                          <Video className="w-4 h-4 text-violet-500" />
+                          <span className={`text-[11px] font-medium ${t.text}`}>Video</span>
                         </button>
-                      )}
-                    </div>
-                  )}
+
+                        {directRoomId ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void toggleMuteRoom(directRoomId);
+                            }}
+                            className={`min-h-[54px] rounded-2xl border ${t.border} ${t.surface} hover:bg-black/5 dark:hover:bg-white/5 flex flex-col items-center justify-center gap-1 transition-colors`}
+                          >
+                            {directRoomMuted ? (
+                              <BellOff className="w-4 h-4 text-amber-500" />
+                            ) : (
+                              <Bell className={`w-4 h-4 ${t.text}`} />
+                            )}
+                            <span className={`text-[11px] font-medium ${t.text}`}>
+                              {directRoomMuted ? 'Unmute' : 'Mute'}
+                            </span>
+                          </button>
+                        ) : onJumpToSearch ? (
+                          <button
+                            type="button"
+                            onClick={onJumpToSearch}
+                            className={`min-h-[54px] rounded-2xl border ${t.border} ${t.surface} hover:bg-black/5 dark:hover:bg-white/5 flex flex-col items-center justify-center gap-1 transition-colors`}
+                          >
+                            <Search className={`w-4 h-4 ${t.text}`} />
+                            <span className={`text-[11px] font-medium ${t.text}`}>Search</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setShowAddGroupPanel((v) => !v)}
+                            className={`min-h-[54px] rounded-2xl border ${t.border} ${t.surface} hover:bg-black/5 dark:hover:bg-white/5 flex flex-col items-center justify-center gap-1 transition-colors`}
+                          >
+                            <Users className={`w-4 h-4 ${t.text}`} />
+                            <span className={`text-[11px] font-medium ${t.text}`}>Group</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
 
-                {/* Segmented Tabs */}
+                {/* Segmented Tabs for Contact Profile */}
                 {!isSelf && (
-                  <div className={`sticky top-0 z-10 flex border-b ${t.border} ${t.card} px-2`}>
+                  <div className={`sticky top-0 z-10 flex border-y ${t.border} ${t.card} px-2`}>
                     {(
                       [
                         { id: 'info', label: 'Info' },
@@ -1272,21 +1173,245 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({
                   </div>
                 )}
 
-                {/* TAB: INFO */}
-                {(isSelf || activeTab === 'info') && (
-                  <div className="p-5 space-y-5">
-                    {/* Bio & About */}
-                    {profile.bio && (
-                      <div>
-                        <p className={`text-[11px] font-semibold uppercase tracking-wider ${t.muted} mb-1.5`}>
-                          About
-                        </p>
-                        <p className={`text-sm leading-relaxed ${t.text}`}>{profile.bio}</p>
+                {/* OWNER PROFILE SECTIONS (Organized: Public -> Private Account -> Security Keys) */}
+                {isSelf && (
+                  <div className="px-5 pb-6 space-y-5 border-t border-black/5 dark:border-white/5 pt-5">
+                    {/* Section 1: Public Profile */}
+                    <section className="space-y-2">
+                      <div className="flex items-center justify-between px-1">
+                        <h3 className={`text-[11px] font-bold uppercase tracking-wider ${t.muted}`}>
+                          Public Profile
+                        </h3>
+                        <span className={`text-[11px] ${t.muted} inline-flex items-center gap-1`}>
+                          <Globe className="w-3 h-3" />
+                          <span>Visible to others</span>
+                        </span>
                       </div>
+                      <div className={`rounded-2xl border ${t.border} ${t.surface} divide-y ${t.border} overflow-hidden`}>
+                        <div className="px-4 py-3 space-y-1">
+                          <p className={`text-[11px] font-medium ${t.muted}`}>Bio</p>
+                          <p className={`text-sm leading-relaxed ${profile.bio ? t.text : t.muted}`}>
+                            {profile.bio || 'No bio added yet.'}
+                          </p>
+                        </div>
+                        <div className="px-4 py-3 flex items-center justify-between gap-3">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <Sparkles className={`w-4 h-4 shrink-0 text-[var(--cheza-accent,#007BFF)]`} />
+                            <span className={`text-xs font-medium ${t.muted}`}>Vibe</span>
+                          </div>
+                          <span className={`text-xs font-semibold truncate ${profile.vibe ? t.text : t.muted}`}>
+                            {profile.vibe || 'Not set'}
+                          </span>
+                        </div>
+                        <div className="px-4 py-3 flex items-center justify-between gap-3">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <MapPin className={`w-4 h-4 shrink-0 ${t.muted}`} />
+                            <span className={`text-xs font-medium ${t.muted}`}>Location</span>
+                          </div>
+                          <span className={`text-xs font-semibold truncate ${profile.location ? t.text : t.muted}`}>
+                            {profile.location || 'Not set'}
+                          </span>
+                        </div>
+                        {memberSinceLabel && (
+                          <div className="px-4 py-3 flex items-center justify-between gap-3">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <Calendar className={`w-4 h-4 shrink-0 ${t.muted}`} />
+                              <span className={`text-xs font-medium ${t.muted}`}>Member since</span>
+                            </div>
+                            <span className={`text-xs font-semibold tabular-nums ${t.text}`}>
+                              {memberSinceLabel}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    </section>
+
+                    {/* Section 2: Private Account Details (Owner-Only) */}
+                    <section className="space-y-2">
+                      <div className="flex items-center justify-between px-1">
+                        <h3 className={`text-[11px] font-bold uppercase tracking-wider ${t.muted}`}>
+                          Private Account Info
+                        </h3>
+                        <span className="text-[11px] font-medium text-emerald-500 inline-flex items-center gap-1">
+                          <Lock className="w-3 h-3" />
+                          <span>Only visible to you</span>
+                        </span>
+                      </div>
+                      <div className={`rounded-2xl border ${t.border} ${t.surface} divide-y ${t.border} overflow-hidden`}>
+                        <div className="px-4 py-3 flex items-center justify-between gap-3">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <Mail className={`w-4 h-4 shrink-0 ${t.muted}`} />
+                            <span className={`text-xs font-medium ${t.muted}`}>Email</span>
+                          </div>
+                          <span className={`text-xs font-semibold truncate ${ownerEmail ? t.text : t.muted}`}>
+                            {ownerEmail || 'Not linked'}
+                          </span>
+                        </div>
+                        <div className="px-4 py-3 flex items-center justify-between gap-3">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <Phone className={`w-4 h-4 shrink-0 ${t.muted}`} />
+                            <span className={`text-xs font-medium ${t.muted}`}>Phone</span>
+                          </div>
+                          <span className={`text-xs font-semibold tabular-nums truncate ${ownerPhone ? t.text : t.muted}`}>
+                            {ownerPhone || 'Not added'}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleCopyAccountId}
+                          className="w-full min-h-[44px] px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+                        >
+                          <span className={`text-xs font-medium ${t.muted}`}>Account ID</span>
+                          <span className={`inline-flex items-center gap-1.5 text-xs font-mono ${t.text}`}>
+                            <span>{copiedAccountId ? 'Copied' : profile.id.slice(0, 12)}</span>
+                            {copiedAccountId ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-500" />
+                            ) : (
+                              <Copy className="w-3 h-3 opacity-60" />
+                            )}
+                          </span>
+                        </button>
+                      </div>
+                    </section>
+
+                    {/* Section 3: Security Keys (Owner-Only) */}
+                    <section className="space-y-2">
+                      <div className="flex items-center justify-between px-1">
+                        <h3 className={`text-[11px] font-bold uppercase tracking-wider ${t.muted}`}>
+                          Security Keys
+                        </h3>
+                        <span className="text-[11px] font-medium text-emerald-500 inline-flex items-center gap-1">
+                          <ShieldCheck className="w-3 h-3" />
+                          <span>Only visible to you</span>
+                        </span>
+                      </div>
+                      <div className={`rounded-2xl border ${t.border} ${t.surface} p-4 space-y-3`}>
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-start gap-2.5 min-w-0">
+                            <div className="w-9 h-9 rounded-xl bg-emerald-500/12 text-emerald-500 flex items-center justify-center shrink-0">
+                              <KeyRound className="w-4 h-4" />
+                            </div>
+                            <div className="min-w-0">
+                              <p className={`text-xs font-bold ${t.text}`}>End-to-End Identity Key</p>
+                              <p className={`text-[11px] leading-relaxed ${t.muted}`}>
+                                Your private device fingerprint is hidden from other users&apos; profile views.
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+
+                        {ownerKeyFingerprint ? (
+                          <div className={`p-3 rounded-xl border ${t.border} ${t.card} flex items-center justify-between gap-2`}>
+                            <span className={`font-mono text-xs font-semibold tracking-wider ${t.text} truncate`}>
+                              {formatFingerprintShort(ownerKeyFingerprint)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={handleCopyOwnerKey}
+                              aria-label="Copy security key fingerprint"
+                              className={`min-h-[32px] px-2.5 rounded-lg border ${t.border} ${t.surface} text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 ${t.text} hover:border-[var(--cheza-accent,#007BFF)]`}
+                            >
+                              {copiedKey ? (
+                                <>
+                                  <Check className="w-3 h-3 text-emerald-500" />
+                                  <span>Copied</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3 h-3" />
+                                  <span>Copy</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        ) : (
+                          <p className={`text-xs ${t.muted}`}>
+                            {e2eeSupported
+                              ? 'Security key has not been synced on this device yet.'
+                              : 'Encryption keys require a modern browser context.'}
+                          </p>
+                        )}
+
+                        <div className={`pt-2 border-t ${t.border} flex items-center justify-between gap-3 text-xs`}>
+                          <span className={t.muted}>Cloud key backup</span>
+                          <span
+                            className={`font-semibold ${
+                              e2eeHasBackupToRestore || e2eeKeyMismatch
+                                ? 'text-amber-500'
+                                : profile.hasE2eeBackup
+                                  ? 'text-emerald-500'
+                                  : t.muted
+                            }`}
+                          >
+                            {e2eeHasBackupToRestore
+                              ? 'Restore available'
+                              : e2eeKeyMismatch
+                                ? 'Sync needed'
+                                : profile.hasE2eeBackup
+                                  ? 'Saved'
+                                  : 'Not backed up'}
+                          </span>
+                        </div>
+
+                        {profile.e2eeKeyUpdatedAt ? (
+                          <div className="flex items-center justify-between gap-3 text-xs">
+                            <span className={t.muted}>Last key update</span>
+                            <span className={`font-medium tabular-nums ${t.text}`}>
+                              {new Date(profile.e2eeKeyUpdatedAt).toLocaleDateString()}
+                            </span>
+                          </div>
+                        ) : null}
+
+                        {onOpenSettings && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              triggerHaptic('light');
+                              onOpenSettings();
+                            }}
+                            className={`w-full min-h-[40px] rounded-xl border ${t.border} ${t.card} hover:border-[var(--cheza-accent,#007BFF)] ${t.text} text-xs font-semibold flex items-center justify-center gap-2 transition-colors`}
+                          >
+                            <Lock className="w-3.5 h-3.5 text-[var(--cheza-accent,#007BFF)]" />
+                            <span>Manage Key Backup &amp; Security</span>
+                          </button>
+                        )}
+                      </div>
+                    </section>
+                  </div>
+                )}
+
+                {/* TAB: INFO (Non-owner cleanly organized sections) */}
+                {!isSelf && activeTab === 'info' && (
+                  <div className="p-5 space-y-5">
+                    {/* Section 1: About & Privacy */}
+                    {(profile.bio || directRoomId) && (
+                      <section className="space-y-2">
+                        <h3 className={`px-1 text-[11px] font-bold uppercase tracking-wider ${t.muted}`}>
+                          About
+                        </h3>
+                        <div className={`rounded-2xl border ${t.border} ${t.surface} divide-y ${t.border} overflow-hidden`}>
+                          {profile.bio && (
+                            <p className={`px-4 py-3 text-sm leading-relaxed ${t.text}`}>
+                              {profile.bio}
+                            </p>
+                          )}
+                          {directRoomId && (
+                            <div className="px-4 py-2.5 flex items-center gap-2.5">
+                              <Lock className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                              <span className={`text-xs ${t.muted}`}>
+                                Direct messages are encrypted and auto-expire after 48h.
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      </section>
                     )}
 
-                    {/* Friend Connection & Close Friends */}
-                    {!isSelf && (
+                    {/* Section 2: Friend Connection & Close Friends */}
+                    <section className="space-y-2">
+                      <h3 className={`px-1 text-[11px] font-bold uppercase tracking-wider ${t.muted}`}>
+                        Connection
+                      </h3>
                       <div className="space-y-2.5">
                         {isFriend ? (
                           confirmRemove ? (
@@ -1408,10 +1533,13 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({
                           </button>
                         )}
                       </div>
-                    )}
+                    </section>
 
-                    {/* Conversation Controls & Group Actions */}
-                    {!isSelf && (
+                    {/* Section 3: Conversation Controls & Group Actions */}
+                    <section className="space-y-2">
+                      <h3 className={`px-1 text-[11px] font-bold uppercase tracking-wider ${t.muted}`}>
+                        Chat &amp; Preferences
+                      </h3>
                       <div className={`rounded-2xl border ${t.border} ${t.surface} divide-y ${t.border} overflow-hidden`}>
                         {/* Per-Person Custom Theme & Appearance */}
                         <div>
@@ -1963,10 +2091,13 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({
                           )}
                         </div>
                       </div>
-                    )}
+                    </section>
 
-                    {/* Danger Zone: Clear Chat, Block / Unblock, Report */}
-                    {!isSelf && (
+                    {/* Section 4: Danger Zone: Clear Chat, Block / Unblock, Report */}
+                    <section className="space-y-2">
+                      <h3 className={`px-1 text-[11px] font-bold uppercase tracking-wider ${t.muted}`}>
+                        Safety &amp; Moderation
+                      </h3>
                       <div className={`rounded-2xl border ${t.border} ${t.surface} divide-y ${t.border} overflow-hidden`}>
                         {clearTargetRoomId && (
                           <div>
@@ -2136,7 +2267,7 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({
                           )}
                         </div>
                       </div>
-                    )}
+                    </section>
 
                     {error && (
                       <p role="alert" className="text-xs text-center text-rose-500">
@@ -2449,6 +2580,7 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({
           allowScopeChoice={themeAudience === 'me' && Boolean(directRoomId || isFriend)}
           defaultScope={directRoomId || isFriend ? 'chat' : 'all'}
           scopeChatLabel={firstName}
+          activeWallpaper={dmWallpaper || dmSharedWallpaper || chatBg}
         />
       )}
       {profile && showTipModal && (

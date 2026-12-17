@@ -6,6 +6,7 @@ import {
   Alert,
   Modal,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -15,23 +16,32 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'expo-router';
 import { Image } from 'expo-image';
 import {
+  Calendar,
   Check,
   ChevronDown,
   ChevronRight,
   Coins,
+  Copy,
   Film,
   Flag,
   Globe,
+  KeyRound,
   Lock,
+  Mail,
   MapPin,
   MessageSquare,
   Palette,
+  Pencil,
+  Phone,
   Shield,
+  ShieldCheck,
   ShieldOff,
+  Sparkles,
   Star,
   UserCheck,
   UserMinus,
   UserPlus,
+  Wallet,
   X,
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -45,12 +55,15 @@ import {
   extractChatBgMedia,
 } from '../context/ThemeContext';
 import { useAuth } from '../context/AuthContext';
+import { useWallet } from '../context/WalletContext';
 import VideoThemePickerModal from './VideoThemePickerModal';
 import TipModal from './TipModal';
+import VerifiedBadge from './VerifiedBadge';
+import WalletModal from './WalletModal';
 
 export interface ChatProfileModalProps {
   visible: boolean;
-  roomId: string;
+  roomId?: string;
   userId: string;
   onClose: () => void;
   onRoomUpdated?: (patch: Partial<Room>) => void;
@@ -109,8 +122,9 @@ export default function ChatProfileModal({
 }: ChatProfileModalProps) {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const { theme, accent } = useTheme();
+  const { theme, accent, chatBg, setVideoChatBg } = useTheme();
   const { token, user } = useAuth();
+  const { wallet } = useWallet();
 
   const [profile, setProfile] = useState<ProfileApiResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -129,6 +143,7 @@ export default function ChatProfileModal({
   const [savingTheme, setSavingTheme] = useState(false);
   const [showMediaPicker, setShowMediaPicker] = useState(false);
   const [showTipModal, setShowTipModal] = useState(false);
+  const [showWalletModal, setShowWalletModal] = useState(false);
 
   const baseUrl = (getApiBase() || process.env.EXPO_PUBLIC_API_URL || '').replace(/\/+$/, '');
 
@@ -142,6 +157,7 @@ export default function ChatProfileModal({
     setShowThemePanel(false);
     setShowMediaPicker(false);
     setShowTipModal(false);
+    setShowWalletModal(false);
 
     (async () => {
       try {
@@ -746,13 +762,29 @@ export default function ChatProfileModal({
     }
   }, [profile, working, reportReason, roomId, token, baseUrl]);
 
-  const isSelf = profile?.id === user?.id;
+  const isSelf = Boolean(profile && (profile.isOwnProfile || profile.id === user?.id));
   const firstName = (profile?.name || 'User').split(' ')[0];
+  const memberSinceLabel = useMemo(() => {
+    if (!profile?.createdAt) return '';
+    try {
+      return new Date(profile.createdAt).toLocaleDateString(undefined, {
+        month: 'short',
+        year: 'numeric',
+      });
+    } catch {
+      return '';
+    }
+  }, [profile?.createdAt]);
+  const ownerKeyFingerprint = isSelf
+    ? profile?.e2eeKeyFingerprint || user?.e2eeKeyFingerprint || ''
+    : '';
+  const ownerEmail = isSelf ? profile?.email || user?.email || '' : '';
+  const ownerPhone = isSelf ? profile?.phone || user?.phone || '' : '';
 
   return (
     <>
       <Modal
-        visible={visible && !showMediaPicker && !showTipModal}
+        visible={visible && !showMediaPicker && !showTipModal && !showWalletModal}
         transparent
         animationType="slide"
         onRequestClose={onClose}
@@ -762,7 +794,7 @@ export default function ChatProfileModal({
           style={[
             styles.sheet,
             {
-              paddingBottom: insets.bottom + 16,
+              paddingBottom: insets.bottom + 12,
               backgroundColor: theme.card,
             },
           ]}
@@ -770,11 +802,33 @@ export default function ChatProfileModal({
           {/* Handle */}
           <View style={[styles.handle, { backgroundColor: theme.border }]} />
 
-          {/* Close */}
-          <View style={styles.closeBtnRow}>
-            <TouchableOpacity onPress={onClose} hitSlop={8}>
-              <X color={theme.muted} size={20} />
-            </TouchableOpacity>
+          {/* Header Bar */}
+          <View style={[styles.topBar, { borderBottomColor: theme.border }]}>
+            <Text style={[styles.topBarTitle, { color: theme.muted }]}>
+              {isSelf ? 'My Profile' : 'Profile'}
+            </Text>
+            <View style={styles.topBarActions}>
+              {isSelf && (
+                <TouchableOpacity
+                  style={styles.topEditBtn}
+                  onPress={() => {
+                    onClose();
+                    router.push('/settings' as never);
+                  }}
+                  activeOpacity={0.75}
+                >
+                  <Pencil color={accent.hex} size={14} />
+                  <Text style={[styles.topEditText, { color: accent.hex }]}>Edit</Text>
+                </TouchableOpacity>
+              )}
+              <TouchableOpacity
+                onPress={onClose}
+                style={styles.closeHitbox}
+                accessibilityLabel="Close profile"
+              >
+                <X color={theme.muted} size={20} />
+              </TouchableOpacity>
+            </View>
           </View>
 
           <ScrollView
@@ -782,73 +836,410 @@ export default function ChatProfileModal({
             showsVerticalScrollIndicator={false}
           >
             {loading && !profile ? (
-              <ActivityIndicator color={accent.hex} style={{ marginVertical: 32 }} />
+              <ActivityIndicator color={accent.hex} style={{ marginVertical: 40 }} />
             ) : error && !profile ? (
               <Text style={[styles.errorText, { color: '#EF4444' }]}>{error}</Text>
             ) : profile ? (
               <>
-                {/* Avatar */}
-                <View style={styles.avatarBlock}>
-                  {profile.avatarUrl ? (
-                    <Image
-                      source={{ uri: profile.avatarUrl }}
-                      style={styles.avatar}
-                      contentFit="cover"
-                    />
-                  ) : (
-                    <View
-                      style={[
-                        styles.avatar,
-                        {
-                          backgroundColor: avatarColor(profile.name),
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                        },
-                      ]}
+                {/* Identity Hero Banner */}
+                <View
+                  style={[
+                    styles.heroWrap,
+                    { backgroundColor: `${accent.hex}12`, borderBottomColor: theme.border },
+                  ]}
+                >
+                  <View style={styles.avatarBlock}>
+                    {profile.avatarUrl ? (
+                      <Image
+                        source={{ uri: profile.avatarUrl }}
+                        style={[styles.avatar, { borderColor: theme.card }]}
+                        contentFit="cover"
+                      />
+                    ) : (
+                      <View
+                        style={[
+                          styles.avatar,
+                          {
+                            backgroundColor: avatarColor(profile.name),
+                            borderColor: theme.card,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          },
+                        ]}
+                      >
+                        <Text style={styles.avatarInitials}>{getInitials(profile.name)}</Text>
+                      </View>
+                    )}
+                    {!isSelf && (
+                      <View
+                        style={[
+                          styles.onlineDot,
+                          {
+                            backgroundColor: profile.isOnline ? '#10B981' : '#94A3B8',
+                            borderColor: theme.card,
+                          },
+                        ]}
+                      />
+                    )}
+                  </View>
+
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
+                    <Text style={[styles.name, { color: theme.text }]}>{profile.name}</Text>
+                    {profile.isVerified && <VerifiedBadge size="md" />}
+                  </View>
+
+                  {profile.username ? (
+                    <TouchableOpacity
+                      onPress={() => {
+                        void Share.share({ message: `@${profile.username}` }).catch(() => {});
+                      }}
+                      activeOpacity={0.75}
+                      style={styles.usernameBtn}
                     >
-                      <Text style={styles.avatarInitials}>{getInitials(profile.name)}</Text>
+                      <Text style={[styles.username, { color: accent.hex }]}>
+                        @{profile.username}
+                      </Text>
+                      <Copy size={12} color={accent.hex} style={{ opacity: 0.7 }} />
+                    </TouchableOpacity>
+                  ) : isSelf && profile.isAnonymous ? (
+                    <Text style={[styles.metaLine, { color: '#F59E0B', fontWeight: '600' }]}>
+                      Guest account
+                    </Text>
+                  ) : null}
+
+                  <Text style={[styles.metaLine, { color: theme.muted }]}>
+                    {!isSelf
+                      ? profile.isOnline
+                        ? 'Online'
+                        : formatLastSeen(profile.lastSeen)
+                      : 'Active now'}
+                    {profile.location ? ` · ${profile.location}` : ''}
+                    {memberSinceLabel ? ` · Joined ${memberSinceLabel}` : ''}
+                  </Text>
+
+                  {profile.vibe ? (
+                    <Text style={[styles.vibe, { color: theme.text }]}>{profile.vibe}</Text>
+                  ) : null}
+
+                  {/* Owner Quick Actions */}
+                  {isSelf && (
+                    <View style={styles.ownerQuickRow}>
+                      <TouchableOpacity
+                        style={[styles.ownerPrimaryBtn, { backgroundColor: accent.hex }]}
+                        onPress={() => {
+                          onClose();
+                          router.push('/settings' as never);
+                        }}
+                        activeOpacity={0.85}
+                      >
+                        <Pencil size={15} color="#ffffff" />
+                        <Text style={styles.ownerPrimaryBtnText}>Edit Profile</Text>
+                      </TouchableOpacity>
+                      {!profile.isAnonymous && (
+                        <TouchableOpacity
+                          style={[
+                            styles.ownerSecondaryBtn,
+                            { backgroundColor: theme.card, borderColor: theme.border },
+                          ]}
+                          onPress={() => setShowWalletModal(true)}
+                          activeOpacity={0.85}
+                        >
+                          <Wallet size={15} color="#10B981" />
+                          <Text style={[styles.ownerSecondaryBtnText, { color: theme.text }]}>
+                            KES {(wallet?.balanceKes ?? 0).toLocaleString()}
+                          </Text>
+                        </TouchableOpacity>
+                      )}
                     </View>
-                  )}
-                  {!isSelf && (
-                    <View
-                      style={[
-                        styles.onlineDot,
-                        {
-                          backgroundColor: profile.isOnline ? '#10B981' : '#94A3B8',
-                          borderColor: theme.card,
-                        },
-                      ]}
-                    />
                   )}
                 </View>
 
-                <Text style={[styles.name, { color: theme.text }]}>{profile.name}</Text>
-                {profile.username && (
-                  <Text style={[styles.username, { color: accent.hex }]}>@{profile.username}</Text>
-                )}
-                {!isSelf && (
-                  <Text style={[styles.lastSeen, { color: profile.isOnline ? '#10B981' : theme.muted }]}>
-                    {profile.isOnline ? 'Online' : formatLastSeen(profile.lastSeen)}
-                  </Text>
-                )}
-                {profile.vibe && (
-                  <Text style={[styles.vibe, { color: theme.muted }]}>{profile.vibe}</Text>
-                )}
-                {profile.bio && (
-                  <Text style={[styles.bio, { color: theme.text }]}>{profile.bio}</Text>
-                )}
-                {profile.location && (
-                  <View style={styles.locationRow}>
-                    <MapPin color={theme.muted} size={13} />
-                    <Text style={[styles.locationText, { color: theme.muted }]}>
-                      {profile.location}
-                    </Text>
+                {/* OWNER SECTIONS (Public Profile -> Private Account Info -> Security Keys) */}
+                {isSelf && (
+                  <View style={styles.sectionsWrap}>
+                    {/* 1. Public Profile */}
+                    <View style={styles.sectionBlock}>
+                      <View style={styles.sectionHeaderRow}>
+                        <Text style={[styles.sectionTitle, { color: theme.muted }]}>
+                          PUBLIC PROFILE
+                        </Text>
+                        <View style={styles.sectionHintRow}>
+                          <Globe size={12} color={theme.muted} />
+                          <Text style={[styles.sectionHint, { color: theme.muted }]}>
+                            Visible to others
+                          </Text>
+                        </View>
+                      </View>
+                      <View
+                        style={[
+                          styles.groupCard,
+                          { backgroundColor: theme.bg, borderColor: theme.border },
+                        ]}
+                      >
+                        <View style={styles.detailStackRow}>
+                          <Text style={[styles.detailLabel, { color: theme.muted }]}>Bio</Text>
+                          <Text
+                            style={[
+                              styles.detailBody,
+                              { color: profile.bio ? theme.text : theme.muted },
+                            ]}
+                          >
+                            {profile.bio || 'No bio added yet.'}
+                          </Text>
+                        </View>
+                        <View style={[styles.hairline, { backgroundColor: theme.border }]} />
+                        <View style={styles.detailLineRow}>
+                          <View style={styles.detailLeft}>
+                            <Sparkles size={15} color={accent.hex} />
+                            <Text style={[styles.detailLabel, { color: theme.muted }]}>Vibe</Text>
+                          </View>
+                          <Text
+                            style={[
+                              styles.detailValue,
+                              { color: profile.vibe ? theme.text : theme.muted },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {profile.vibe || 'Not set'}
+                          </Text>
+                        </View>
+                        <View style={[styles.hairline, { backgroundColor: theme.border }]} />
+                        <View style={styles.detailLineRow}>
+                          <View style={styles.detailLeft}>
+                            <MapPin size={15} color={theme.muted} />
+                            <Text style={[styles.detailLabel, { color: theme.muted }]}>Location</Text>
+                          </View>
+                          <Text
+                            style={[
+                              styles.detailValue,
+                              { color: profile.location ? theme.text : theme.muted },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {profile.location || 'Not set'}
+                          </Text>
+                        </View>
+                        {memberSinceLabel ? (
+                          <>
+                            <View style={[styles.hairline, { backgroundColor: theme.border }]} />
+                            <View style={styles.detailLineRow}>
+                              <View style={styles.detailLeft}>
+                                <Calendar size={15} color={theme.muted} />
+                                <Text style={[styles.detailLabel, { color: theme.muted }]}>
+                                  Member since
+                                </Text>
+                              </View>
+                              <Text style={[styles.detailValue, { color: theme.text }]}>
+                                {memberSinceLabel}
+                              </Text>
+                            </View>
+                          </>
+                        ) : null}
+                      </View>
+                    </View>
+
+                    {/* 2. Private Account Info (Owner-Only) */}
+                    <View style={styles.sectionBlock}>
+                      <View style={styles.sectionHeaderRow}>
+                        <Text style={[styles.sectionTitle, { color: theme.muted }]}>
+                          PRIVATE ACCOUNT INFO
+                        </Text>
+                        <View style={styles.sectionHintRow}>
+                          <Lock size={12} color="#10B981" />
+                          <Text style={[styles.sectionHint, { color: '#10B981' }]}>
+                            Only visible to you
+                          </Text>
+                        </View>
+                      </View>
+                      <View
+                        style={[
+                          styles.groupCard,
+                          { backgroundColor: theme.bg, borderColor: theme.border },
+                        ]}
+                      >
+                        <View style={styles.detailLineRow}>
+                          <View style={styles.detailLeft}>
+                            <Mail size={15} color={theme.muted} />
+                            <Text style={[styles.detailLabel, { color: theme.muted }]}>Email</Text>
+                          </View>
+                          <Text
+                            style={[
+                              styles.detailValue,
+                              { color: ownerEmail ? theme.text : theme.muted },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {ownerEmail || 'Not linked'}
+                          </Text>
+                        </View>
+                        <View style={[styles.hairline, { backgroundColor: theme.border }]} />
+                        <View style={styles.detailLineRow}>
+                          <View style={styles.detailLeft}>
+                            <Phone size={15} color={theme.muted} />
+                            <Text style={[styles.detailLabel, { color: theme.muted }]}>Phone</Text>
+                          </View>
+                          <Text
+                            style={[
+                              styles.detailValue,
+                              { color: ownerPhone ? theme.text : theme.muted },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {ownerPhone || 'Not added'}
+                          </Text>
+                        </View>
+                        <View style={[styles.hairline, { backgroundColor: theme.border }]} />
+                        <TouchableOpacity
+                          style={styles.detailLineRow}
+                          onPress={() => {
+                            void Share.share({ message: profile.id }).catch(() => {});
+                          }}
+                          activeOpacity={0.75}
+                        >
+                          <Text style={[styles.detailLabel, { color: theme.muted }]}>
+                            Account ID
+                          </Text>
+                          <View style={styles.sectionHintRow}>
+                            <Text style={[styles.monoShort, { color: theme.text }]}>
+                              {profile.id.slice(0, 12)}
+                            </Text>
+                            <Copy size={12} color={theme.muted} />
+                          </View>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+
+                    {/* 3. Security Keys (Owner-Only) */}
+                    <View style={styles.sectionBlock}>
+                      <View style={styles.sectionHeaderRow}>
+                        <Text style={[styles.sectionTitle, { color: theme.muted }]}>
+                          SECURITY KEYS
+                        </Text>
+                        <View style={styles.sectionHintRow}>
+                          <ShieldCheck size={12} color="#10B981" />
+                          <Text style={[styles.sectionHint, { color: '#10B981' }]}>
+                            Only visible to you
+                          </Text>
+                        </View>
+                      </View>
+                      <View
+                        style={[
+                          styles.groupCard,
+                          styles.securityCardPad,
+                          { backgroundColor: theme.bg, borderColor: theme.border },
+                        ]}
+                      >
+                        <View style={styles.securityTopRow}>
+                          <View style={styles.securityIconTile}>
+                            <KeyRound size={17} color="#10B981" />
+                          </View>
+                          <View style={{ flex: 1 }}>
+                            <Text style={[styles.safetyTitle, { color: theme.text }]}>
+                              End-to-End Identity Key
+                            </Text>
+                            <Text style={[styles.securitySub, { color: theme.muted }]}>
+                              Your security keys are private and never shown on public profile views.
+                            </Text>
+                          </View>
+                        </View>
+
+                        {ownerKeyFingerprint ? (
+                          <TouchableOpacity
+                            style={[
+                              styles.fingerprintBox,
+                              { backgroundColor: theme.card, borderColor: theme.border },
+                            ]}
+                            onPress={() => {
+                              void Share.share({
+                                message: formatFingerprintShort(ownerKeyFingerprint),
+                              }).catch(() => {});
+                            }}
+                            activeOpacity={0.75}
+                          >
+                            <Text
+                              style={[styles.safetyValue, { color: theme.text, flex: 1 }]}
+                              numberOfLines={1}
+                            >
+                              {formatFingerprintShort(ownerKeyFingerprint)}
+                            </Text>
+                            <Copy size={14} color={accent.hex} />
+                          </TouchableOpacity>
+                        ) : (
+                          <Text style={[styles.securitySub, { color: theme.muted }]}>
+                            Security key not synced on this account yet.
+                          </Text>
+                        )}
+
+                        <View style={[styles.hairline, { backgroundColor: theme.border }]} />
+
+                        <View style={styles.securityMetaRow}>
+                          <Text style={[styles.detailLabel, { color: theme.muted }]}>
+                            Cloud key backup
+                          </Text>
+                          <Text
+                            style={[
+                              styles.detailValue,
+                              { color: profile.hasE2eeBackup ? '#10B981' : theme.muted },
+                            ]}
+                          >
+                            {profile.hasE2eeBackup ? 'Saved' : 'Not backed up'}
+                          </Text>
+                        </View>
+
+                        {profile.e2eeKeyUpdatedAt ? (
+                          <View style={styles.securityMetaRow}>
+                            <Text style={[styles.detailLabel, { color: theme.muted }]}>
+                              Last key update
+                            </Text>
+                            <Text style={[styles.detailValue, { color: theme.text }]}>
+                              {new Date(profile.e2eeKeyUpdatedAt).toLocaleDateString()}
+                            </Text>
+                          </View>
+                        ) : null}
+                      </View>
+                    </View>
                   </View>
                 )}
 
-                {/* Friend action buttons */}
+                {/* NON-OWNER SECTIONS (Contact Profile) */}
                 {!isSelf && (
-                  <View style={styles.actionsBlock}>
+                  <View style={styles.sectionsWrap}>
+                    {/* About & Privacy Note */}
+                    {(profile.bio || profile.directRoomId) && (
+                      <View style={styles.sectionBlock}>
+                        <Text style={[styles.sectionTitle, { color: theme.muted }]}>ABOUT</Text>
+                        <View
+                          style={[
+                            styles.groupCard,
+                            { backgroundColor: theme.bg, borderColor: theme.border },
+                          ]}
+                        >
+                          {profile.bio ? (
+                            <View style={styles.detailStackRow}>
+                              <Text style={[styles.detailBody, { color: theme.text }]}>
+                                {profile.bio}
+                              </Text>
+                            </View>
+                          ) : null}
+                          {profile.bio && profile.directRoomId ? (
+                            <View style={[styles.hairline, { backgroundColor: theme.border }]} />
+                          ) : null}
+                          {profile.directRoomId ? (
+                            <View style={styles.privacyReassuranceRow}>
+                              <Lock size={14} color="#10B981" />
+                              <Text style={[styles.privacyReassuranceText, { color: theme.muted }]}>
+                                Direct messages are encrypted and auto-expire after 48h.
+                              </Text>
+                            </View>
+                          ) : null}
+                        </View>
+                      </View>
+                    )}
+
+                    {/* Friend Connection & Actions */}
+                    <View style={styles.sectionBlock}>
+                      <Text style={[styles.sectionTitle, { color: theme.muted }]}>CONNECTION</Text>
+                      <View style={styles.actionsBlock}>
                     {friendStatus === 'friends' ? (
                       confirmRemove ? (
                         <View style={styles.confirmRow}>
@@ -992,15 +1383,22 @@ export default function ChatProfileModal({
                         </Text>
                       </TouchableOpacity>
                     )}
+                      </View>
+                    </View>
 
-                    {/* Per-person & shared Chat Theme */}
+                    {/* Chat Theme & Close Friends */}
                     {(profile.directRoomId || friendStatus === 'friends') && (
-                      <View
-                        style={[
-                          styles.themePanelContainer,
-                          { borderColor: theme.border, backgroundColor: theme.bg },
-                        ]}
-                      >
+                      <View style={styles.sectionBlock}>
+                        <Text style={[styles.sectionTitle, { color: theme.muted }]}>
+                          CHAT &amp; PREFERENCES
+                        </Text>
+                        <View style={styles.actionsBlock}>
+                          <View
+                            style={[
+                              styles.themePanelContainer,
+                              { borderColor: theme.border, backgroundColor: theme.bg },
+                            ]}
+                          >
                         <TouchableOpacity
                           style={styles.themePanelHeader}
                           onPress={() => setShowThemePanel((v) => !v)}
@@ -1215,7 +1613,7 @@ export default function ChatProfileModal({
                                     ? ownMedia.kind === 'image'
                                       ? 'Photo Active'
                                       : 'Video Active'
-                                    : 'Photo / Video'}
+                                    : 'Video Themes'}
                                 </Text>
                               </TouchableOpacity>
                               {ownMedia ? (
@@ -1235,132 +1633,138 @@ export default function ChatProfileModal({
                           </View>
                         )}
                       </View>
+
+                          {/* Close Friends (friends only) */}
+                          {friendStatus === 'friends' && (
+                            <TouchableOpacity
+                              style={[styles.dmBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                              onPress={handleToggleCloseFriend}
+                              disabled={working}
+                              activeOpacity={0.8}
+                            >
+                              <Star color={isCloseFriend ? '#F59E0B' : theme.muted} size={18} />
+                              <Text style={[styles.dmBtnText, { color: theme.text }]}>
+                                {isCloseFriend
+                                  ? 'Close Friend — sees Close Friends Moments'
+                                  : 'Add to Close Friends'}
+                              </Text>
+                            </TouchableOpacity>
+                          )}
+                        </View>
+                      </View>
                     )}
 
-                    {/* Close Friends (friends only) */}
-                    {friendStatus === 'friends' && (
-                      <TouchableOpacity
-                        style={[styles.dmBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-                        onPress={handleToggleCloseFriend}
-                        disabled={working}
-                        activeOpacity={0.8}
-                      >
-                        <Star color={isCloseFriend ? '#F59E0B' : theme.muted} size={18} />
-                        <Text style={[styles.dmBtnText, { color: theme.text }]}>
-                          {isCloseFriend
-                            ? 'Close Friend — sees Close Friends Moments'
-                            : 'Add to Close Friends'}
+                    {/* Mutual groups */}
+                    {profile.mutualGroups && profile.mutualGroups.length > 0 ? (
+                      <View style={styles.sectionBlock}>
+                        <Text style={[styles.sectionTitle, { color: theme.muted }]}>
+                          {profile.mutualGroups.length} MUTUAL GROUP
+                          {profile.mutualGroups.length === 1 ? '' : 'S'}
                         </Text>
-                      </TouchableOpacity>
-                    )}
-
-                    {/* Safety fingerprint */}
-                    {profile.e2eeKeyFingerprint ? (
-                      <View
-                        style={[styles.safetyBox, { borderColor: theme.border, backgroundColor: theme.bg }]}
-                      >
-                        <Shield color={accent.hex} size={16} />
-                        <View style={{ flex: 1 }}>
-                          <Text style={[styles.safetyTitle, { color: theme.text }]}>
-                            Safety fingerprint
-                          </Text>
-                          <Text style={[styles.safetyValue, { color: theme.muted }]}>
-                            {formatFingerprintShort(profile.e2eeKeyFingerprint)}
-                          </Text>
+                        <View
+                          style={[
+                            styles.groupCard,
+                            { backgroundColor: theme.bg, borderColor: theme.border },
+                          ]}
+                        >
+                          {profile.mutualGroups.slice(0, 5).map((g, idx) => (
+                            <View key={g.id}>
+                              {idx > 0 && (
+                                <View style={[styles.hairline, { backgroundColor: theme.border }]} />
+                              )}
+                              <View style={styles.detailLineRow}>
+                                <Text
+                                  style={[styles.mutualItem, { color: theme.text, flex: 1 }]}
+                                  numberOfLines={1}
+                                >
+                                  {g.name}
+                                </Text>
+                                <Text style={[styles.detailLabel, { color: theme.muted }]}>
+                                  {g.memberCount} members{g.isBroadcast ? ' · Live' : ''}
+                                </Text>
+                              </View>
+                            </View>
+                          ))}
                         </View>
                       </View>
                     ) : null}
 
-                    {/* Mutual groups */}
-                    {profile.mutualGroups && profile.mutualGroups.length > 0 ? (
-                      <View style={styles.mutualBlock}>
-                        <Text style={[styles.mutualTitle, { color: theme.muted }]}>
-                          {profile.mutualGroups.length} mutual group
-                          {profile.mutualGroups.length === 1 ? '' : 's'}
-                        </Text>
-                        {profile.mutualGroups.slice(0, 5).map((g) => (
-                          <Text
-                            key={g.id}
-                            style={[styles.mutualItem, { color: theme.text }]}
-                            numberOfLines={1}
-                          >
-                            {g.name} · {g.memberCount} members{g.isBroadcast ? ' · Live' : ''}
-                          </Text>
-                        ))}
-                      </View>
-                    ) : null}
-
                     {/* Block / Report */}
-                    <View style={styles.safetyRow}>
-                      <TouchableOpacity
-                        style={[
-                          styles.safetyBtn,
-                          { borderColor: '#EF444444', backgroundColor: '#EF444411' },
-                        ]}
-                        onPress={handleToggleBlock}
-                        disabled={working}
-                        activeOpacity={0.8}
-                      >
-                        {isBlocked ? (
-                          <ShieldOff color="#EF4444" size={16} />
-                        ) : (
-                          <Shield color="#EF4444" size={16} />
-                        )}
-                        <Text style={[styles.safetyBtnText, { color: '#EF4444' }]}>
-                          {isBlocked ? 'Unblock' : 'Block'}
-                        </Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        style={[styles.safetyBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-                        onPress={() => setShowReport((v) => !v)}
-                        activeOpacity={0.8}
-                      >
-                        <Flag color={theme.muted} size={16} />
-                        <Text style={[styles.safetyBtnText, { color: theme.text }]}>Report</Text>
-                      </TouchableOpacity>
-                    </View>
-
-                    {showReport && (
-                      <View
-                        style={[styles.reportBox, { borderColor: theme.border, backgroundColor: theme.bg }]}
-                      >
-                        <Text style={[styles.reportTitle, { color: theme.text }]}>
-                          Why are you reporting this user?
-                        </Text>
-                        {REPORT_REASONS.map((reason) => (
-                          <TouchableOpacity
-                            key={reason}
-                            style={styles.reportOption}
-                            onPress={() => setReportReason(reason)}
-                            activeOpacity={0.7}
-                          >
-                            <View
-                              style={[
-                                styles.reportRadio,
-                                {
-                                  borderColor: reportReason === reason ? accent.hex : theme.muted,
-                                  backgroundColor:
-                                    reportReason === reason ? accent.hex : 'transparent',
-                                },
-                              ]}
-                            />
-                            <Text style={[styles.reportOptionText, { color: theme.text }]}>
-                              {reason}
-                            </Text>
-                          </TouchableOpacity>
-                        ))}
+                    <View style={styles.sectionBlock}>
+                      <Text style={[styles.sectionTitle, { color: theme.muted }]}>
+                        SAFETY &amp; MODERATION
+                      </Text>
+                      <View style={styles.safetyRow}>
                         <TouchableOpacity
-                          style={[styles.reportSubmitBtn, { backgroundColor: '#EF4444' }]}
-                          onPress={handleSubmitReport}
+                          style={[
+                            styles.safetyBtn,
+                            { borderColor: '#EF444444', backgroundColor: '#EF444411' },
+                          ]}
+                          onPress={handleToggleBlock}
                           disabled={working}
                           activeOpacity={0.8}
                         >
-                          <Text style={styles.reportSubmitText}>
-                            {working ? 'Submitting…' : 'Submit report'}
+                          {isBlocked ? (
+                            <ShieldOff color="#EF4444" size={16} />
+                          ) : (
+                            <Shield color="#EF4444" size={16} />
+                          )}
+                          <Text style={[styles.safetyBtnText, { color: '#EF4444' }]}>
+                            {isBlocked ? 'Unblock' : 'Block'}
                           </Text>
                         </TouchableOpacity>
+                        <TouchableOpacity
+                          style={[styles.safetyBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                          onPress={() => setShowReport((v) => !v)}
+                          activeOpacity={0.8}
+                        >
+                          <Flag color={theme.muted} size={16} />
+                          <Text style={[styles.safetyBtnText, { color: theme.text }]}>Report</Text>
+                        </TouchableOpacity>
                       </View>
-                    )}
+
+                      {showReport && (
+                        <View
+                          style={[styles.reportBox, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                        >
+                          <Text style={[styles.reportTitle, { color: theme.text }]}>
+                            Why are you reporting this user?
+                          </Text>
+                          {REPORT_REASONS.map((reason) => (
+                            <TouchableOpacity
+                              key={reason}
+                              style={styles.reportOption}
+                              onPress={() => setReportReason(reason)}
+                              activeOpacity={0.7}
+                            >
+                              <View
+                                style={[
+                                  styles.reportRadio,
+                                  {
+                                    borderColor: reportReason === reason ? accent.hex : theme.muted,
+                                    backgroundColor:
+                                      reportReason === reason ? accent.hex : 'transparent',
+                                  },
+                                ]}
+                              />
+                              <Text style={[styles.reportOptionText, { color: theme.text }]}>
+                                {reason}
+                              </Text>
+                            </TouchableOpacity>
+                          ))}
+                          <TouchableOpacity
+                            style={[styles.reportSubmitBtn, { backgroundColor: '#EF4444' }]}
+                            onPress={handleSubmitReport}
+                            disabled={working}
+                            activeOpacity={0.8}
+                          >
+                            <Text style={styles.reportSubmitText}>
+                              {working ? 'Submitting…' : 'Submit report'}
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+                      )}
+                    </View>
                   </View>
                 )}
               </>
@@ -1372,8 +1776,26 @@ export default function ChatProfileModal({
       <VideoThemePickerModal
         visible={showMediaPicker}
         onClose={() => setShowMediaPicker(false)}
-        onSelect={async (themeValue) => {
-          await applyPersonThemeUpdates({ wallpaper: themeValue });
+        onSelect={async (themeValue, scope) => {
+          if (scope === 'all') {
+            setVideoChatBg(themeValue);
+            if (token) {
+              await fetch(`${baseUrl}/api/users/me`, {
+                method: 'PATCH',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'X-Requested-With': 'ChezaDM',
+                  Authorization: `Bearer ${token}`,
+                },
+                body: JSON.stringify({ chatBg: themeValue }),
+              }).catch(() => {});
+            }
+            if (profile?.directRoomWallpaper) {
+              await applyPersonThemeUpdates({ wallpaper: '' }, 'me');
+            }
+          } else {
+            await applyPersonThemeUpdates({ wallpaper: themeValue });
+          }
         }}
         authToken={token}
         title={
@@ -1386,6 +1808,10 @@ export default function ChatProfileModal({
             ? `Visible to both you and ${firstName}.`
             : `Only you see this look with ${firstName}.`
         }
+        allowScopeChoice={themeAudience === 'me'}
+        defaultScope={profile?.directRoomId || friendStatus === 'friends' ? 'chat' : 'all'}
+        scopeChatLabel={firstName}
+        activeWallpaper={displayedWallpaper || profile?.directRoomSharedWallpaper || chatBg}
       />
 
       {profile && (
@@ -1401,6 +1827,8 @@ export default function ChatProfileModal({
           onClose={() => setShowTipModal(false)}
         />
       )}
+
+      <WalletModal visible={showWalletModal} onClose={() => setShowWalletModal(false)} />
     </>
   );
 }
@@ -1424,42 +1852,81 @@ const styles = StyleSheet.create({
     height: 5,
     borderRadius: 3,
     alignSelf: 'center',
-    marginVertical: 10,
-  },
-  closeBtnRow: {
-    alignItems: 'flex-end',
-    paddingHorizontal: 16,
+    marginTop: 10,
     marginBottom: 4,
   },
-  scrollContent: {
+  topBar: {
+    flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 24,
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingBottom: 8,
+    borderBottomWidth: 1,
+  },
+  topBarTitle: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  topBarActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  topEditBtn: {
+    minHeight: 44,
+    paddingHorizontal: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  topEditText: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  closeHitbox: {
+    minWidth: 44,
+    minHeight: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  scrollContent: {
+    width: '100%',
+  },
+  heroWrap: {
+    width: '100%',
+    alignItems: 'center',
+    paddingHorizontal: 20,
+    paddingTop: 20,
+    paddingBottom: 18,
+    borderBottomWidth: 1,
   },
   errorText: {
     marginTop: 32,
     fontSize: 14,
+    textAlign: 'center',
   },
   avatarBlock: {
     position: 'relative',
     marginBottom: 12,
   },
   avatar: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
+    width: 76,
+    height: 76,
+    borderRadius: 38,
+    borderWidth: 3,
   },
   avatarInitials: {
     color: '#ffffff',
-    fontSize: 22,
+    fontSize: 24,
     fontWeight: '700',
   },
   onlineDot: {
     position: 'absolute',
     bottom: 2,
     right: 2,
-    width: 14,
-    height: 14,
-    borderRadius: 7,
+    width: 15,
+    height: 15,
+    borderRadius: 8,
     borderWidth: 2,
   },
   name: {
@@ -1468,41 +1935,194 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginBottom: 2,
   },
+  usernameBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    minHeight: 32,
+    paddingHorizontal: 8,
+  },
   username: {
     fontSize: 14,
     fontWeight: '600',
     textAlign: 'center',
-    marginBottom: 4,
   },
-  lastSeen: {
+  metaLine: {
     fontSize: 12,
     textAlign: 'center',
-    marginBottom: 4,
+    marginTop: 2,
   },
   vibe: {
     fontSize: 13,
+    fontWeight: '500',
     textAlign: 'center',
-    marginBottom: 6,
+    marginTop: 6,
   },
-  bio: {
-    fontSize: 14,
-    lineHeight: 20,
-    textAlign: 'center',
-    marginBottom: 8,
+  ownerQuickRow: {
+    flexDirection: 'row',
+    gap: 10,
+    width: '100%',
+    marginTop: 14,
   },
-  locationRow: {
+  ownerPrimaryBtn: {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+  },
+  ownerPrimaryBtnText: {
+    color: '#ffffff',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  ownerSecondaryBtn: {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: 12,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+  },
+  ownerSecondaryBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  sectionsWrap: {
+    width: '100%',
+    paddingHorizontal: 18,
+    paddingTop: 16,
+    gap: 18,
+  },
+  sectionBlock: {
+    width: '100%',
+    gap: 8,
+  },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 2,
+  },
+  sectionTitle: {
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.6,
+  },
+  sectionHintRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    marginBottom: 16,
   },
-  locationText: {
+  sectionHint: {
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  groupCard: {
+    width: '100%',
+    borderWidth: 1,
+    borderRadius: 16,
+    overflow: 'hidden',
+  },
+  hairline: {
+    height: StyleSheet.hairlineWidth,
+    width: '100%',
+  },
+  detailStackRow: {
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    gap: 4,
+  },
+  detailLineRow: {
+    minHeight: 46,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  detailLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+  },
+  detailLabel: {
     fontSize: 12,
+    fontWeight: '500',
+  },
+  detailValue: {
+    fontSize: 13,
+    fontWeight: '600',
+    maxWidth: '58%',
+    textAlign: 'right',
+  },
+  detailBody: {
+    fontSize: 14,
+    lineHeight: 20,
+  },
+  monoShort: {
+    fontSize: 12,
+    fontFamily: 'monospace',
+    fontWeight: '600',
+  },
+  securityCardPad: {
+    padding: 14,
+    gap: 11,
+  },
+  securityTopRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+  },
+  securityIconTile: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: 'rgba(16,185,129,0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  securitySub: {
+    fontSize: 12,
+    lineHeight: 17,
+    marginTop: 2,
+  },
+  fingerprintBox: {
+    minHeight: 44,
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  securityMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  privacyReassuranceRow: {
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  privacyReassuranceText: {
+    flex: 1,
+    fontSize: 12,
+    lineHeight: 17,
   },
   actionsBlock: {
     width: '100%',
     gap: 10,
-    marginTop: 8,
   },
   confirmRow: {
     flexDirection: 'row',

@@ -73,6 +73,7 @@ import {
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { useApp } from '../context/AppContext';
 import { useNotifications } from '../context/NotificationContext';
+import { VerifiedBadge } from './VerifiedBadge';
 import {
   MessageType,
   Message,
@@ -3077,6 +3078,9 @@ export const ChatRoom: React.FC = () => {
                         ? `@${currentRoom.directParticipant.username}`
                         : currentRoom?.name}
                     </h1>
+                    {currentRoom?.isDirect && currentRoom.directParticipant?.isVerified && (
+                      <VerifiedBadge size="xs" />
+                    )}
                     {currentRoom?.isBroadcast && (
                       <span
                         ref={headerLiveRef}

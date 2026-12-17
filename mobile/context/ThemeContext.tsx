@@ -5,7 +5,9 @@
 import React, { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import * as SecureStore from 'expo-secure-store';
 import type { ThemeType } from '@shared/types';
+import { getApiBase } from '@shared/services/apiClient';
 import { resolveApiMediaUrl } from '@shared/utils/safeUrl';
+import { isCuratedVideoAssetUrl } from '@shared/constants/videoThemes';
 
 export interface AccentOption {
   id: string;
@@ -192,6 +194,9 @@ export function extractVideoChatBgUrl(bgKey?: string | null): string | null {
   if (!trimmed.startsWith('video:')) return null;
   const rawUrl = trimmed.slice('video:'.length).trim();
   if (!rawUrl) return null;
+  if (isCuratedVideoAssetUrl(rawUrl)) {
+    return rawUrl;
+  }
   if (/^\/api\/chat-theme-videos\/[a-f0-9-]+(?:\?s=[a-f0-9]{32})?$/i.test(rawUrl)) {
     return rawUrl;
   }
@@ -225,18 +230,19 @@ export function extractChatBgMedia(
   bgKey?: string | null,
   apiBase?: string
 ): { kind: 'video' | 'image'; url: string } | null {
+  const resolvedBase = apiBase ?? (getApiBase() || process.env.EXPO_PUBLIC_API_URL || '');
   const videoUrl = extractVideoChatBgUrl(bgKey);
   if (videoUrl) {
     return {
       kind: 'video',
-      url: resolveApiMediaUrl(videoUrl, apiBase ?? (process.env.EXPO_PUBLIC_API_URL ?? '')),
+      url: resolveApiMediaUrl(videoUrl, resolvedBase),
     };
   }
   const imageUrl = extractImageChatBgUrl(bgKey);
   if (imageUrl) {
     return {
       kind: 'image',
-      url: resolveApiMediaUrl(imageUrl, apiBase ?? (process.env.EXPO_PUBLIC_API_URL ?? '')),
+      url: resolveApiMediaUrl(imageUrl, resolvedBase),
     };
   }
   return null;
@@ -253,7 +259,7 @@ export function resolveBackdropOption(bgKey?: string | null): BackdropOption | u
 export function resolveVideoChatBgUri(bgKey?: string | null): string | null {
   const pathOrUrl = extractVideoChatBgUrl(bgKey);
   if (!pathOrUrl) return null;
-  return resolveApiMediaUrl(pathOrUrl, process.env.EXPO_PUBLIC_API_URL ?? '');
+  return resolveApiMediaUrl(pathOrUrl, getApiBase() || process.env.EXPO_PUBLIC_API_URL || '');
 }
 
 interface ThemeContextValue {

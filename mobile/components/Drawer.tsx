@@ -30,6 +30,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { Room, User } from '@shared/types';
 import { useTheme } from '../context/ThemeContext';
 import AvatarWithRings from './AvatarWithRings';
+import VerifiedBadge from './VerifiedBadge';
 
 interface DrawerProps {
   visible: boolean;
@@ -149,14 +150,23 @@ export default function Drawer({
           </TouchableOpacity>
 
           {/* User section */}
-          <View style={styles.userSection}>
+          <TouchableOpacity
+            style={styles.userSection}
+            onPress={() => onNavigate('profile')}
+            activeOpacity={0.75}
+            accessibilityRole="button"
+            accessibilityLabel="View your profile"
+          >
             <AvatarWithRings
               name={user.name || user.username || 'User'}
               avatarUrl={user.avatarUrl}
               size="lg"
               style={{ marginBottom: 10 }}
             />
-            <Text style={[styles.userName, { color: theme.text }]}>{user.name}</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5 }}>
+              <Text style={[styles.userName, { color: theme.text }]}>{user.name}</Text>
+              {user.isVerified && <VerifiedBadge size="xs" />}
+            </View>
             {user.username ? (
               <Text style={[styles.userUsername, { color: theme.muted }]}>@{user.username}</Text>
             ) : null}
@@ -166,7 +176,8 @@ export default function Drawer({
                 <Text style={[styles.locationText, { color: theme.muted }]}>{user.location}</Text>
               </View>
             ) : null}
-          </View>
+            <Text style={[styles.viewProfileCue, { color: accent.hex }]}>View profile</Text>
+          </TouchableOpacity>
 
           {/* Workspace section */}
           <Text style={[styles.sectionLabel, { color: theme.muted }]}>WORKSPACE</Text>
@@ -360,6 +371,11 @@ const styles = StyleSheet.create({
   locationText: {
     fontSize: 12,
     marginLeft: 4,
+  },
+  viewProfileCue: {
+    fontSize: 11,
+    fontWeight: '600',
+    marginTop: 6,
   },
   sectionLabel: {
     fontSize: 11,

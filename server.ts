@@ -60,6 +60,7 @@ import {
   getRoomById,
   getRoomMemberIds,
   getMomentMedia,
+  getMonetizationStatus,
   getRoomReadReceipts,
   getRoomWithMessages,
   getUserByToken,
@@ -99,6 +100,7 @@ import {
   markUserCallsSeen,
   markWalletWithdrawalProcessing,
   playDuelMove,
+  purchaseMonetizationItemFromWalletOrFree,
   purgeExpiredMessages,
   purgeExpiredPasswordResetOtps,
   purgeExpiredSessions,
@@ -158,7 +160,20 @@ import {
   sendPasswordResetOtpEmail,
 } from './server/email.ts';
 import type { UserRecord } from './server/db.ts';
-import type { MessageMeta, MomentAudience, Room, RoomMemberSummary, RoomReadReceipt } from './types.ts';
+import type {
+  MessageMeta,
+  MomentAudience,
+  MonetizationItemType,
+  MonetizationPaymentMethod,
+  Room,
+  RoomMemberSummary,
+  RoomReadReceipt,
+} from './types.ts';
+import {
+  MONETIZATION_PRICING,
+  findCuratedVideoThemeById,
+  findCuratedVideoThemeByValue,
+} from './shared/constants/videoThemes.ts';
 import {
   checkModeration,
   editChatImage,
@@ -1079,6 +1094,15 @@ app.patch('/api/users/me', requireAuth, async (req: AuthenticatedRequest, res, n
 
     if (!updated) {
       res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    if ('paymentRequired' in updated) {
+      res.status(402).json({
+        error: updated.error,
+        code: 'THEME_LOCKED',
+        themeId: updated.themeId,
+        priceKes: updated.priceKes,
+      });
       return;
     }
     if ('conflict' in updated) {
@@ -2088,6 +2112,341 @@ async function notifyAndBroadcastTipSettled(input: {
   }
 }
 
+function isPlatformAdminEmail(email?: string | null): boolean {
+  const clean = (email || '').trim().toLowerCase();
+  if (!clean) return false;
+  const configured = (process.env.CHEZADM_ADMIN_EMAILS || '')
+    .split(',')
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean);
+  if (configured.length > 0) {
+    return configured.includes(clean);
+  }
+  return clean === 'kennyleyy0@gmail.com';
+}
+
+async function notifyAndBroadcastPurchaseSettled(input: {
+  userId: string;
+  itemType?: MonetizationItemType;
+  itemId?: string;
+  amountKes: number;
+  reference: string;
+  wallet?: any;
+  updatedUser?: any;
+  updatedRoom?: Room;
+  includeAdminRevenue?: boolean;
+}): Promise<{ monetization: any; enrichedRoom?: Room }> {
+  const monetization = await getMonetizationStatus(input.userId, Boolean(input.includeAdminRevenue));
+  if (input.updatedUser) {
+    sendToUser(input.userId, {
+      type: 'USER_UPDATED',
+      user: input.updatedUser,
+      monetization,
+    });
+  }
+  if (input.wallet) {
+    sendToUser(input.userId, {
+      type: 'WALLET_UPDATED',
+      wallet: input.wallet,
+      event: {
+        kind: 'PURCHASE',
+        itemType: input.itemType || 'VERIFIED_BADGE',
+        itemId: input.itemId || '',
+        amountKes: input.amountKes,
+        reference: input.reference,
+      },
+    });
+  }
+  let enrichedRoom: Room | undefined;
+  if (input.updatedRoom) {
+    enrichedRoom = enrichRoomWithPresence(input.updatedRoom);
+    broadcastToRoom(enrichedRoom.id, { type: 'ROOM_UPDATED', room: enrichedRoom });
+    const memberIds = await getRoomMemberIds(enrichedRoom.id);
+    for (const memberId of memberIds) {
+      sendToUser(memberId, { type: 'ROOM_UPDATED', room: enrichedRoom });
+    }
+  }
+  return { monetization, enrichedRoom };
+}
+
+app.get('/api/monetization/status', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const user = req.auth!.user;
+    if (user.isAnonymous) {
+      res.json({
+        isVerified: false,
+        premiumExpiresAt: 0,
+        unlockedThemeIds: ['zen_fountain'],
+        verifiedPriceKes: MONETIZATION_PRICING.VERIFIED_BADGE_KES,
+        verifiedDurationDays: MONETIZATION_PRICING.VERIFIED_BADGE_DAYS,
+        videoThemePriceKes: MONETIZATION_PRICING.VIDEO_THEME_KES,
+        roomBoostPriceKes: MONETIZATION_PRICING.ROOM_BOOST_KES,
+        roomBoostDurationDays: MONETIZATION_PRICING.ROOM_BOOST_DAYS,
+      });
+      return;
+    }
+    const status = await getMonetizationStatus(user.id, isPlatformAdminEmail(user.email));
+    res.json(status);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/monetization/purchase', requireAuth, tipRateLimit, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const user = req.auth!.user;
+    if (user.isAnonymous) {
+      res.status(403).json({ error: 'Register or sign in to unlock ChezaDM Verified or themes.' });
+      return;
+    }
+
+    const rawItemType = typeof req.body?.itemType === 'string' ? req.body.itemType.trim().toUpperCase() : '';
+    if (rawItemType !== 'VERIFIED_BADGE' && rawItemType !== 'VIDEO_THEME' && rawItemType !== 'ROOM_BOOST') {
+      res.status(400).json({ error: 'Invalid item type.' });
+      return;
+    }
+    const itemType = rawItemType as MonetizationItemType;
+    const rawItemId = typeof req.body?.itemId === 'string' ? req.body.itemId.trim().slice(0, 120) : '';
+    const rawRoomId = typeof req.body?.roomId === 'string' ? req.body.roomId.trim().toUpperCase().slice(0, 24) : '';
+    const rawMethod = typeof req.body?.paymentMethod === 'string' ? req.body.paymentMethod.trim().toUpperCase() : 'WALLET';
+    const paymentMethod: MonetizationPaymentMethod =
+      rawMethod === 'STK_PUSH' || rawMethod === 'CHECKOUT' ? (rawMethod as MonetizationPaymentMethod) : 'WALLET';
+
+    const includeAdmin = isPlatformAdminEmail(user.email);
+    const configured = isPaystackConfigured();
+    const isVerifiedNow = Number(user.premiumExpiresAt || 0) > Date.now();
+
+    let serverPriceKes = 0;
+    let resolvedItemId = rawItemId;
+    let resolvedRoomId: string | undefined;
+    let description = '';
+
+    if (itemType === 'VERIFIED_BADGE') {
+      serverPriceKes = MONETIZATION_PRICING.VERIFIED_BADGE_KES;
+      resolvedItemId = 'verified_30d';
+      description = `ChezaDM Verified Badge (${MONETIZATION_PRICING.VERIFIED_BADGE_DAYS} days)`;
+    } else if (itemType === 'VIDEO_THEME') {
+      const theme = findCuratedVideoThemeById(rawItemId) || findCuratedVideoThemeByValue(rawItemId);
+      if (!theme) {
+        res.status(404).json({ error: 'Video theme not found.' });
+        return;
+      }
+      resolvedItemId = theme.id;
+      serverPriceKes = theme.isFree || isVerifiedNow ? 0 : theme.priceKes;
+      description = `Video Theme: ${theme.title}`;
+    } else {
+      const targetRoomId = rawRoomId || rawItemId.toUpperCase();
+      if (!targetRoomId || !(await isRoomMember(targetRoomId, user.id))) {
+        res.status(403).json({ error: 'Join this chat before boosting its expiry.' });
+        return;
+      }
+      resolvedRoomId = targetRoomId;
+      resolvedItemId = targetRoomId;
+      serverPriceKes = isVerifiedNow ? 0 : MONETIZATION_PRICING.ROOM_BOOST_KES;
+      description = `7-Day Room Boost (${targetRoomId})`;
+    }
+
+    if (serverPriceKes === 0 || paymentMethod === 'WALLET') {
+      const instant = await purchaseMonetizationItemFromWalletOrFree({
+        userId: user.id,
+        itemType,
+        itemId: resolvedItemId,
+        roomId: resolvedRoomId,
+        paystackConfigured: configured,
+        includePlatformRevenue: includeAdmin,
+      });
+      if ('error' in instant) {
+        const status = instant.code === 'FORBIDDEN' ? 403 : instant.code === 'INVALID_ITEM' ? 404 : 400;
+        res.status(status).json({ error: instant.error });
+        return;
+      }
+
+      const broadcast = await notifyAndBroadcastPurchaseSettled({
+        userId: user.id,
+        itemType,
+        itemId: resolvedItemId,
+        amountKes: instant.amountKes,
+        reference: instant.reference,
+        wallet: instant.wallet,
+        updatedUser: instant.user,
+        updatedRoom: instant.room,
+        includeAdminRevenue: includeAdmin,
+      });
+
+      res.json({
+        status: 'COMPLETED',
+        paymentMethod: instant.isFreeUnlock ? 'FREE' : 'WALLET',
+        reference: instant.reference,
+        amountKes: instant.amountKes,
+        itemType,
+        itemId: resolvedItemId,
+        user: instant.user,
+        wallet: instant.wallet,
+        monetization: broadcast.monetization,
+        room: broadcast.enrichedRoom,
+      });
+      return;
+    }
+
+    if (!configured) {
+      res.status(400).json({ error: 'Add PAYSTACK_SECRET_KEY on the server or pay from your wallet balance.' });
+      return;
+    }
+
+    const email =
+      user.email && user.email.includes('@')
+        ? user.email
+        : `${(user.username || user.id).replace(/[^a-zA-Z0-9._-]/g, '')}@chezadm.app`;
+    const reference = `CHZ_PUR_${crypto.randomUUID().replace(/-/g, '').slice(0, 14).toUpperCase()}`;
+
+    if (paymentMethod === 'STK_PUSH') {
+      let rawPhone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
+      if (!rawPhone) {
+        const { wallet: payoutRow } = await getWalletPayoutRow(user.id);
+        if (payoutRow?.payout_method === 'MPESA' && payoutRow?.payout_account_number) {
+          rawPhone = String(payoutRow.payout_account_number);
+        } else if (user.phone) {
+          rawPhone = user.phone;
+        }
+      }
+      if (!normalizeKenyaPhoneForPaystack(rawPhone)) {
+        res.status(400).json({ error: 'Enter a valid Kenyan M-Pesa phone number (e.g. 0712345678).' });
+        return;
+      }
+
+      const charge = await chargeMpesaStkPush({
+        email,
+        amountKobo: serverPriceKes * 100,
+        reference,
+        phone: rawPhone,
+        metadata: {
+          kind: 'PURCHASE',
+          itemType,
+          itemId: resolvedItemId,
+          senderId: user.id,
+          senderName: user.name,
+          roomId: resolvedRoomId || '',
+          phone: rawPhone,
+          description,
+        },
+      });
+
+      await createPendingPaystackPayment({
+        reference: charge.reference,
+        kind: 'PURCHASE',
+        senderId: user.id,
+        recipientId: user.id,
+        roomId: resolvedRoomId,
+        itemType,
+        itemId: resolvedItemId,
+        amountKobo: serverPriceKes * 100,
+        currency: 'KES',
+        note: description,
+      });
+
+      if (charge.status === 'success') {
+        const settled = await completePaystackPayment({
+          reference: charge.reference,
+          verifiedAmountKobo: serverPriceKes * 100,
+          verifiedCurrency: 'KES',
+          channel: 'mobile_money',
+          paystackConfigured: true,
+        });
+        if ('ok' in settled && settled.ok) {
+          const broadcast = await notifyAndBroadcastPurchaseSettled({
+            userId: user.id,
+            itemType,
+            itemId: resolvedItemId,
+            amountKes: serverPriceKes,
+            reference: charge.reference,
+            wallet: settled.recipientWallet,
+            updatedUser: settled.updatedUser,
+            updatedRoom: settled.updatedRoom,
+            includeAdminRevenue: includeAdmin,
+          });
+          res.json({
+            status: 'COMPLETED',
+            paymentMethod: 'STK_PUSH',
+            reference: charge.reference,
+            displayText: charge.displayText,
+            amountKes: serverPriceKes,
+            itemType,
+            itemId: resolvedItemId,
+            user: settled.updatedUser,
+            wallet: settled.recipientWallet,
+            monetization: broadcast.monetization,
+            room: broadcast.enrichedRoom,
+          });
+          return;
+        }
+      }
+
+      res.json({
+        status: 'STK_SENT',
+        paymentMethod: 'STK_PUSH',
+        reference: charge.reference,
+        displayText: charge.displayText,
+        amountKes: serverPriceKes,
+        itemType,
+        itemId: resolvedItemId,
+      });
+      return;
+    }
+
+    const appOrigin = resolveSafeAppOrigin(req);
+    const callbackUrl = appOrigin
+      ? `${appOrigin}/?paystack_ref=${encodeURIComponent(reference)}`
+      : undefined;
+
+    const init = await initializePaystackTransaction({
+      email,
+      amountKobo: serverPriceKes * 100,
+      reference,
+      callbackUrl,
+      metadata: {
+        kind: 'PURCHASE',
+        itemType,
+        itemId: resolvedItemId,
+        senderId: user.id,
+        senderName: user.name,
+        roomId: resolvedRoomId || '',
+        description,
+      },
+    });
+
+    await createPendingPaystackPayment({
+      reference: init.reference,
+      kind: 'PURCHASE',
+      senderId: user.id,
+      recipientId: user.id,
+      roomId: resolvedRoomId,
+      itemType,
+      itemId: resolvedItemId,
+      amountKobo: serverPriceKes * 100,
+      currency: 'KES',
+      note: description,
+      accessCode: init.accessCode,
+      authorizationUrl: init.authorizationUrl,
+    });
+
+    res.json({
+      status: 'PENDING_CHECKOUT',
+      paymentMethod: 'CHECKOUT',
+      reference: init.reference,
+      authorizationUrl: init.authorizationUrl,
+      amountKes: serverPriceKes,
+      itemType,
+      itemId: resolvedItemId,
+    });
+  } catch (err: any) {
+    if (err?.message?.includes('Paystack') || err?.message?.includes('M-Pesa')) {
+      res.status(502).json({ error: err.message });
+      return;
+    }
+    next(err);
+  }
+});
+
 app.get('/api/wallet', requireAuth, async (req: AuthenticatedRequest, res, next) => {
   try {
     const configured = isPaystackConfigured();
@@ -2776,18 +3135,34 @@ app.post('/api/payments/paystack/verify', requireAuth, tipRateLimit, async (req:
 
     const configured = isPaystackConfigured();
     if (existingTx.creditedAt) {
-      const [wallet, recipientSummary] = await Promise.all([
+      const isPurchase = existingTx.kind === 'PURCHASE';
+      const [wallet, recipientSummary, monetization, boostedRoom] = await Promise.all([
         getUserWallet(callerId, configured),
         getUserSummaryById(existingTx.recipientId),
+        isPurchase
+          ? getMonetizationStatus(callerId, isPlatformAdminEmail(req.auth!.user.email))
+          : Promise.resolve(undefined),
+        isPurchase && existingTx.itemType === 'ROOM_BOOST' && existingTx.roomId
+          ? getRoomWithMessages(existingTx.roomId, callerId)
+          : Promise.resolve(null),
       ]);
       res.json({
         status: 'SUCCESS',
         alreadyCredited: true,
         kind: existingTx.kind,
+        itemType: existingTx.itemType,
+        itemId: existingTx.itemId,
         reference: existingTx.reference,
         amountKes: existingTx.amountKobo / 100,
         recipientName: recipientSummary?.name || '',
         wallet,
+        ...(isPurchase
+          ? {
+              user: req.auth!.user,
+              monetization,
+              room: boostedRoom?.room ? enrichRoomWithPresence(boostedRoom.room) : undefined,
+            }
+          : {}),
       });
       return;
     }
@@ -2830,8 +3205,21 @@ app.post('/api/payments/paystack/verify', requireAuth, tipRateLimit, async (req:
       return;
     }
 
+    let purchaseResult: { monetization: any; enrichedRoom?: Room } | null = null;
     if (!settled.alreadyCredited) {
-      if (settled.transaction.kind === 'TIP') {
+      if (settled.transaction.kind === 'PURCHASE') {
+        purchaseResult = await notifyAndBroadcastPurchaseSettled({
+          userId: settled.transaction.senderId,
+          itemType: settled.transaction.itemType,
+          itemId: settled.transaction.itemId,
+          amountKes: settled.transaction.amountKobo / 100,
+          reference: settled.transaction.reference,
+          wallet: settled.recipientWallet,
+          updatedUser: settled.updatedUser,
+          updatedRoom: settled.updatedRoom,
+          includeAdminRevenue: isPlatformAdminEmail(req.auth!.user.email),
+        });
+      } else if (settled.transaction.kind === 'TIP') {
         await notifyAndBroadcastTipSettled({
           senderId: settled.transaction.senderId,
           senderName: settled.senderSummary?.name || 'Someone',
@@ -2858,6 +3246,12 @@ app.post('/api/payments/paystack/verify', requireAuth, tipRateLimit, async (req:
           },
         });
       }
+    } else if (settled.transaction.kind === 'PURCHASE') {
+      const monetization = await getMonetizationStatus(
+        settled.transaction.senderId,
+        isPlatformAdminEmail(req.auth!.user.email)
+      );
+      purchaseResult = { monetization };
     }
 
     const callerWallet =
@@ -2869,10 +3263,15 @@ app.post('/api/payments/paystack/verify', requireAuth, tipRateLimit, async (req:
       status: 'SUCCESS',
       alreadyCredited: settled.alreadyCredited,
       kind: settled.transaction.kind,
+      itemType: settled.transaction.itemType,
+      itemId: settled.transaction.itemId,
       reference: settled.transaction.reference,
       amountKes: settled.transaction.amountKobo / 100,
       recipientName: settled.recipientSummary?.name || '',
       wallet: callerWallet,
+      user: settled.updatedUser,
+      monetization: purchaseResult?.monetization,
+      room: purchaseResult?.enrichedRoom,
     });
   } catch (err: any) {
     if (err?.message?.includes('Paystack')) {
@@ -2921,7 +3320,18 @@ app.post(
           paystackConfigured: configured,
         });
         if (settled.ok && !settled.alreadyCredited) {
-          if (settled.transaction.kind === 'TIP') {
+          if (settled.transaction.kind === 'PURCHASE') {
+            await notifyAndBroadcastPurchaseSettled({
+              userId: settled.transaction.senderId,
+              itemType: settled.transaction.itemType,
+              itemId: settled.transaction.itemId,
+              amountKes: settled.transaction.amountKobo / 100,
+              reference: settled.transaction.reference,
+              wallet: settled.recipientWallet,
+              updatedUser: settled.updatedUser,
+              updatedRoom: settled.updatedRoom,
+            });
+          } else if (settled.transaction.kind === 'TIP') {
             await notifyAndBroadcastTipSettled({
               senderId: settled.transaction.senderId,
               senderName: settled.senderSummary?.name || 'Someone',
@@ -3500,6 +3910,15 @@ app.patch('/api/rooms/:roomId/prefs', requireAuth, async (req: AuthenticatedRequ
       res.status(403).json({ error: 'Join the room before updating preferences' });
       return;
     }
+    if ('paymentRequired' in prefs) {
+      res.status(402).json({
+        error: prefs.error,
+        code: 'THEME_LOCKED',
+        themeId: prefs.themeId,
+        priceKes: prefs.priceKes,
+      });
+      return;
+    }
     res.json({ roomId, prefs });
   } catch (err) {
     next(err);
@@ -3516,6 +3935,15 @@ app.patch('/api/rooms/:roomId/shared-theme', requireAuth, async (req: Authentica
       preserveCallerPrefs: Boolean(req.body?.preserveCallerPrefs),
     });
 
+    if (!result.ok && 'error' in result) {
+      res.status(402).json({
+        error: result.error,
+        code: 'THEME_LOCKED',
+        themeId: result.themeId,
+        priceKes: result.priceKes,
+      });
+      return;
+    }
     if (!result.ok && 'reason' in result) {
       const errMap: Record<string, { status: number; error: string }> = {
         NOT_FOUND: { status: 404, error: 'Room not found' },
@@ -6233,6 +6661,14 @@ async function startServer() {
     if (res.headersSent) return;
     res.status(err?.status || 500).json({ error: 'Internal server error' });
   });
+
+  app.use(
+    '/assets/aistudio',
+    express.static(path.resolve(process.cwd(), 'public', 'assets', 'aistudio'), {
+      maxAge: '7d',
+      acceptRanges: true,
+    })
+  );
 
   if (!IS_PROD) {
     if (!process.env.CHEZADM_DEV_BUILD_ID) {

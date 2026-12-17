@@ -35,6 +35,10 @@ import {
   WalletTransactionItem,
   WalletPayoutMethod,
   PaystackBankOption,
+  MonetizationItemType,
+  MonetizationPaymentMethod,
+  MonetizationPurchaseResponse,
+  MonetizationStatus,
 } from '../types';
 import { generateUUID } from '../utils';
 import { resolveAccentHex, THEMES, THEME_BACKDROP, withAlpha } from '../constants';
@@ -355,17 +359,32 @@ interface AppContextType {
   verifyPaystackPayment: (reference: string) => Promise<{
     status: 'SUCCESS' | 'PENDING' | 'FAILED';
     alreadyCredited?: boolean;
-    kind?: 'TIP' | 'TOPUP';
+    kind?: 'TIP' | 'TOPUP' | 'PURCHASE';
+    itemType?: MonetizationItemType;
+    itemId?: string;
     reference?: string;
     amountKes?: number;
     recipientName?: string;
     message?: string;
     wallet?: WalletSummary;
+    user?: User;
+    monetization?: MonetizationStatus;
+    room?: Room;
   }>;
   wallet: WalletSummary | null;
   walletTransactions: WalletTransactionItem[];
   walletLoading: boolean;
   refreshWallet: () => Promise<WalletSummary | null>;
+  monetization: MonetizationStatus | null;
+  refreshMonetization: () => Promise<MonetizationStatus | null>;
+  purchaseMonetizationItem: (input: {
+    itemType: MonetizationItemType;
+    itemId: string;
+    paymentMethod?: MonetizationPaymentMethod;
+    phone?: string;
+    roomId?: string;
+  }) => Promise<MonetizationPurchaseResponse>;
+  applyPurchaseRoomUpdate: (updatedRoom?: Room | null) => void;
   initializeWalletTopup: (
     amountKes: number,
     options?: { phone?: string; method?: 'STK_PUSH' | 'CHECKOUT' }
@@ -562,6 +581,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const [wallet, setWallet] = useState<WalletSummary | null>(null);
   const [walletTransactions, setWalletTransactions] = useState<WalletTransactionItem[]>([]);
   const [walletLoading, setWalletLoading] = useState(false);
+  const [monetization, setMonetization] = useState<MonetizationStatus | null>(null);
 
   const push = usePushNotifications(authToken, Boolean(currentUser));
 
@@ -584,6 +604,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const friendsRef = useRef<FriendSummary[]>([]);
   const messagesRef = useRef<Message[]>([]);
   const fetchRecentRoomsRef = useRef<((token: string | null) => Promise<void>) | null>(null);
+  const refreshMonetizationRef = useRef<(() => Promise<MonetizationStatus | null>) | null>(null);
   const broadcastRoomsRef = useRef<Room[]>([]);
   const e2eeBundleRef = useRef<StoredIdentityBundle | null>(null);
   const e2eeInitPromiseRef = useRef<Promise<StoredIdentityBundle | null> | null>(null);
@@ -2459,6 +2480,19 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             }
             break;
           }
+          case 'USER_UPDATED': {
+            if (data.user && data.user.id === currentUserIdRef.current) {
+              const nextUser = { ...(currentUserRef.current || {}), ...data.user } as User;
+              currentUserRef.current = nextUser;
+              setCurrentUser(nextUser);
+            }
+            if (data.monetization) {
+              setMonetization(data.monetization as MonetizationStatus);
+            } else {
+              refreshMonetizationRef.current?.().catch(() => {});
+            }
+            break;
+          }
           case 'WALLET_UPDATED': {
             if (data.wallet) {
               setWallet(data.wallet as WalletSummary);
@@ -2482,6 +2516,24 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                 kind: 'success',
                 title: 'Wallet topped up',
                 body: `KES ${amt.toLocaleString()} was added to your wallet.`,
+              });
+            } else if (data.event?.kind === 'PURCHASE') {
+              refreshMonetizationRef.current?.().catch(() => {});
+              const itemType = data.event.itemType;
+              notify({
+                kind: 'success',
+                title:
+                  itemType === 'VERIFIED_BADGE'
+                    ? 'ChezaDM Verified active'
+                    : itemType === 'ROOM_BOOST'
+                      ? '7-Day Chat Boost active'
+                      : 'Video theme unlocked',
+                body:
+                  itemType === 'VERIFIED_BADGE'
+                    ? 'Your Verified badge, curated video themes, and 7-day room boosts are active for 30 days.'
+                    : itemType === 'ROOM_BOOST'
+                      ? 'This conversation now stays active for 7 days.'
+                      : 'Your new looping chat theme is unlocked and ready to apply.',
               });
             } else if (data.event?.kind === 'WITHDRAWAL_SUCCESS') {
               notify({
@@ -2670,6 +2722,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       setBlockedUserIds([]);
       setWallet(null);
       setWalletTransactions([]);
+      setMonetization(null);
       return;
     }
 
@@ -2680,9 +2733,11 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     if (!currentUser.isAnonymous) {
       refreshFriends().catch(() => {});
       refreshWallet().catch(() => {});
+      refreshMonetizationRef.current?.().catch(() => {});
     } else {
       setWallet(null);
       setWalletTransactions([]);
+      setMonetization(null);
     }
     try {
       const raw = localStorage.getItem(`chezadm_drafts_${uid}`);
@@ -3457,6 +3512,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     setCallLogs([]);
     setUnseenMissedCalls(0);
     setConnectionError(null);
+    setWallet(null);
+    setWalletTransactions([]);
+    setMonetization(null);
     resetChangelogSessionEvaluation();
   };
 
@@ -4091,6 +4149,92 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     };
   };
 
+  const applyPurchaseRoomUpdate = useCallback((updatedRoom?: Room | null) => {
+    if (!updatedRoom?.id) return;
+    const cleanId = updatedRoom.id;
+    const enriched = reconcileRoomPresence(updatedRoom);
+    setRecentRooms((prev) =>
+      prev.map((r) => (r.id === cleanId ? { ...r, ...enriched, expiresAt: enriched.expiresAt } : r))
+    );
+    setCurrentRoom((prev) =>
+      prev && prev.id === cleanId ? { ...prev, ...enriched, expiresAt: enriched.expiresAt } : prev
+    );
+    const cached = roomCacheRef.current.get(cleanId);
+    if (cached) {
+      roomCacheRef.current.set(cleanId, {
+        ...cached,
+        room: { ...cached.room, ...enriched, expiresAt: enriched.expiresAt },
+      });
+    }
+  }, [reconcileRoomPresence]);
+
+  const refreshMonetization = useCallback(async (): Promise<MonetizationStatus | null> => {
+    if (!currentUserIdRef.current) {
+      setMonetization(null);
+      return null;
+    }
+    try {
+      const res = await fetch('/api/monetization/status', {
+        credentials: 'include',
+        headers: buildAuthHeaders(authTokenRef.current, false),
+        cache: 'no-store',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return null;
+      const status = data as MonetizationStatus;
+      setMonetization(status);
+      return status;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshMonetizationRef.current = refreshMonetization;
+  }, [refreshMonetization]);
+
+  const purchaseMonetizationItem = useCallback(
+    async (input: {
+      itemType: MonetizationItemType;
+      itemId: string;
+      paymentMethod?: MonetizationPaymentMethod;
+      phone?: string;
+      roomId?: string;
+    }): Promise<MonetizationPurchaseResponse> => {
+      const res = await fetch('/api/monetization/purchase', {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildAuthHeaders(authTokenRef.current, true),
+        body: JSON.stringify(input),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not complete purchase');
+      }
+      if (data.wallet) {
+        setWallet(data.wallet as WalletSummary);
+      }
+      if (data.user && data.user.id === currentUserIdRef.current) {
+        const merged = { ...(currentUserRef.current || {}), ...data.user } as User;
+        currentUserRef.current = merged;
+        setCurrentUser(merged);
+      }
+      if (data.monetization) {
+        setMonetization(data.monetization as MonetizationStatus);
+      } else if (data.status === 'COMPLETED') {
+        refreshMonetization().catch(() => {});
+      }
+      if (data.room) {
+        applyPurchaseRoomUpdate(data.room as Room);
+      }
+      if (data.status === 'COMPLETED') {
+        refreshWallet().catch(() => {});
+      }
+      return data as MonetizationPurchaseResponse;
+    },
+    [applyPurchaseRoomUpdate, refreshMonetization, refreshWallet]
+  );
+
   const verifyPaystackPayment = useCallback(
     async (reference: string) => {
       const res = await fetch('/api/payments/paystack/verify', {
@@ -4106,21 +4250,40 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       if (data.wallet) {
         setWallet(data.wallet as WalletSummary);
       }
+      if (data.user && data.user.id === currentUserIdRef.current) {
+        const merged = { ...(currentUserRef.current || {}), ...data.user } as User;
+        currentUserRef.current = merged;
+        setCurrentUser(merged);
+      }
+      if (data.monetization) {
+        setMonetization(data.monetization as MonetizationStatus);
+      }
+      if (data.room) {
+        applyPurchaseRoomUpdate(data.room as Room);
+      }
       if (data.status === 'SUCCESS') {
         refreshWallet().catch(() => {});
+        if (data.kind === 'PURCHASE' && !data.monetization) {
+          refreshMonetization().catch(() => {});
+        }
       }
       return data as {
         status: 'SUCCESS' | 'PENDING' | 'FAILED';
         alreadyCredited?: boolean;
-        kind?: 'TIP' | 'TOPUP';
+        kind?: 'TIP' | 'TOPUP' | 'PURCHASE';
+        itemType?: MonetizationItemType;
+        itemId?: string;
         reference?: string;
         amountKes?: number;
         recipientName?: string;
         message?: string;
         wallet?: WalletSummary;
+        user?: User;
+        monetization?: MonetizationStatus;
+        room?: Room;
       };
     },
-    [refreshWallet]
+    [applyPurchaseRoomUpdate, refreshMonetization, refreshWallet]
   );
 
   const initializeWalletTopup = async (
@@ -4238,13 +4401,28 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         if (res.status === 'SUCCESS') {
           notify({
             kind: 'success',
-            title: res.kind === 'TOPUP' ? 'Wallet topped up!' : 'Tip confirmed!',
+            title:
+              res.kind === 'TOPUP'
+                ? 'Wallet topped up!'
+                : res.kind === 'PURCHASE'
+                  ? res.itemType === 'VERIFIED_BADGE'
+                    ? 'ChezaDM Verified active!'
+                    : res.itemType === 'ROOM_BOOST'
+                      ? '7-Day Chat Boost active!'
+                      : 'Video theme unlocked!'
+                  : 'Tip confirmed!',
             body:
               res.kind === 'TOPUP'
                 ? `KES ${(res.amountKes || 0).toLocaleString()} added to your wallet.`
-                : `KES ${(res.amountKes || 0).toLocaleString()} tip delivered to ${
-                    res.recipientName || 'recipient'
-                  }.`,
+                : res.kind === 'PURCHASE'
+                  ? res.itemType === 'VERIFIED_BADGE'
+                    ? 'Your Verified badge and all curated video themes are active for 30 days.'
+                    : res.itemType === 'ROOM_BOOST'
+                      ? 'This chat has been boosted for 7 days.'
+                      : 'Your selected looping theme is unlocked permanently.'
+                  : `KES ${(res.amountKes || 0).toLocaleString()} tip delivered to ${
+                      res.recipientName || 'recipient'
+                    }.`,
           });
         } else if (res.status === 'FAILED') {
           notify({
@@ -6399,6 +6577,10 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         walletTransactions,
         walletLoading,
         refreshWallet,
+        monetization,
+        refreshMonetization,
+        purchaseMonetizationItem,
+        applyPurchaseRoomUpdate,
         initializeWalletTopup,
         listPaystackBanks,
         saveWalletPayoutSettings,

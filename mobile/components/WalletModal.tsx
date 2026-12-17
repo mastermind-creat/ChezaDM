@@ -22,6 +22,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Coins,
+  Crown,
   ExternalLink,
   RefreshCw,
   ShieldCheck,
@@ -30,6 +31,7 @@ import {
   X,
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { MONETIZATION_PRICING } from '@shared/constants/videoThemes';
 import type {
   PaystackBankOption,
   WalletPayoutMethod,
@@ -39,6 +41,8 @@ import { isPaystackCheckoutUrl } from '@shared/utils/safeUrl';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { useWallet } from '../context/WalletContext';
+import MonetizationModal from './MonetizationModal';
+import VerifiedBadge from './VerifiedBadge';
 
 interface WalletModalProps {
   visible: boolean;
@@ -78,6 +82,8 @@ function getTxTitle(tx: WalletTransactionItem): string {
           : 'Tip sent';
     case 'TOPUP':
       return 'Wallet top-up';
+    case 'PURCHASE':
+      return tx.description || 'ChezaDM Store purchase';
     case 'WITHDRAWAL':
       return 'Wallet withdrawal';
     case 'WITHDRAWAL_REFUND':
@@ -95,6 +101,7 @@ export default function WalletModal({ visible, onClose }: WalletModalProps) {
     wallet,
     transactions,
     loading: walletLoading,
+    monetization,
     refreshWallet,
     initializeWalletTopup,
     verifyPaystackPayment,
@@ -105,6 +112,7 @@ export default function WalletModal({ visible, onClose }: WalletModalProps) {
 
   const [activeTab, setActiveTab] = useState<WalletTab>('overview');
   const [refreshing, setRefreshing] = useState(false);
+  const [showMonetization, setShowMonetization] = useState(false);
 
   // Top-up state
   const [topupAmount, setTopupAmount] = useState('250');
@@ -423,13 +431,14 @@ export default function WalletModal({ visible, onClose }: WalletModalProps) {
   );
 
   return (
-    <Modal
-      visible={visible}
-      transparent
-      animationType="slide"
-      onRequestClose={onClose}
-      statusBarTranslucent
-    >
+    <>
+      <Modal
+        visible={visible && !showMonetization && !bankPickerOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={onClose}
+        statusBarTranslucent
+      >
       <KeyboardAvoidingView
         style={styles.overlay}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
@@ -583,6 +592,36 @@ export default function WalletModal({ visible, onClose }: WalletModalProps) {
                         <Text style={styles.quickSecondaryText}>Withdraw Funds</Text>
                       </TouchableOpacity>
                     </View>
+
+                    {/* ChezaDM Verified Pass / Profit Account Card */}
+                    <TouchableOpacity
+                      style={styles.verifiedPromoCard}
+                      onPress={() => setShowMonetization(true)}
+                      activeOpacity={0.85}
+                    >
+                      <View style={styles.verifiedPromoIcon}>
+                        {monetization?.isVerified || user?.isVerified ? (
+                          <VerifiedBadge size="md" />
+                        ) : (
+                          <Crown size={18} color="#F59E0B" />
+                        )}
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.verifiedPromoTitle}>
+                          {monetization?.isVerified || user?.isVerified
+                            ? 'ChezaDM Verified Active'
+                            : `ChezaDM Verified Pass · KES ${MONETIZATION_PRICING.VERIFIED_BADGE_KES}/30d`}
+                        </Text>
+                        <Text style={styles.verifiedPromoSub} numberOfLines={1}>
+                          {monetization?.platformRevenue
+                            ? `ChezaDM Profit Account: KES ${monetization.platformRevenue.totalKes.toLocaleString()}`
+                            : 'All 8 video themes + 7-day room boosts free'}
+                        </Text>
+                      </View>
+                      <Text style={styles.verifiedPromoAction}>
+                        {monetization?.isVerified || user?.isVerified ? 'Manage' : 'Get Verified'}
+                      </Text>
+                    </TouchableOpacity>
 
                     <View style={styles.txHeaderRow}>
                       <Text style={styles.sectionLabel}>RECENT TRANSACTIONS</Text>
@@ -1081,6 +1120,7 @@ export default function WalletModal({ visible, onClose }: WalletModalProps) {
           )}
         </View>
       </KeyboardAvoidingView>
+      </Modal>
 
       {/* Kenyan Bank Picker Modal */}
       <Modal
@@ -1132,7 +1172,12 @@ export default function WalletModal({ visible, onClose }: WalletModalProps) {
           </View>
         </View>
       </Modal>
-    </Modal>
+
+      <MonetizationModal
+        visible={showMonetization}
+        onClose={() => setShowMonetization(false)}
+      />
+    </>
   );
 }
 
@@ -1725,5 +1770,38 @@ const styles = StyleSheet.create({
     fontSize: 13,
     flex: 1,
     marginRight: 8,
+  },
+  verifiedPromoCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: 'rgba(14,165,233,0.10)',
+    borderWidth: 1,
+    borderColor: 'rgba(14,165,233,0.32)',
+    borderRadius: 14,
+    padding: 12,
+  },
+  verifiedPromoIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: 'rgba(14,165,233,0.16)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  verifiedPromoTitle: {
+    color: '#ffffff',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  verifiedPromoSub: {
+    color: '#94A3B8',
+    fontSize: 11,
+    marginTop: 1,
+  },
+  verifiedPromoAction: {
+    color: '#0EA5E9',
+    fontSize: 12,
+    fontWeight: '700',
   },
 });

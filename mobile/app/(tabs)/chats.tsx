@@ -31,7 +31,9 @@ import {
   X,
 } from 'lucide-react-native';
 import AvatarWithRings from '../../components/AvatarWithRings';
+import ChatProfileModal from '../../components/ChatProfileModal';
 import TipModal, { TipTarget } from '../../components/TipModal';
+import VerifiedBadge from '../../components/VerifiedBadge';
 import WalletModal from '../../components/WalletModal';
 import {
   Camera,
@@ -161,6 +163,7 @@ export default function ChatsScreen() {
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [walletOpen, setWalletOpen] = useState(false);
+  const [showMyProfile, setShowMyProfile] = useState(false);
   const [activeFilter, setActiveFilter] = useState<Filter>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [tipTarget, setTipTarget] = useState<TipTarget | null>(null);
@@ -311,15 +314,18 @@ export default function ChatsScreen() {
 
         {/* Center content */}
         <View style={styles.rowCenter}>
-          {/* Row 1: name + pin + timestamp */}
+          {/* Row 1: name + verified + pin + timestamp */}
           <View style={styles.row1}>
-            <Text
-              style={[styles.roomName, { color: theme.text }, isUnread && styles.roomNameUnread]}
-              numberOfLines={1}
-            >
-              {title}
-              {item.isPinned ? '  📌' : ''}
-            </Text>
+            <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 4, minWidth: 0 }}>
+              <Text
+                style={[styles.roomName, { color: theme.text, flex: 0, flexShrink: 1 }, isUnread && styles.roomNameUnread]}
+                numberOfLines={1}
+              >
+                {title}
+                {item.isPinned ? '  📌' : ''}
+              </Text>
+              {item.isDirect && item.directParticipant?.isVerified && <VerifiedBadge size="xs" />}
+            </View>
             <Text
               style={[
                 styles.timestamp,
@@ -630,6 +636,7 @@ export default function ChatsScreen() {
             else if (dest === 'friends') router.push('/(tabs)/friends');
             else if (dest === 'live') router.push('/(tabs)/live' as never);
             else if (dest === 'join') router.push('/(tabs)/join');
+            else if (dest === 'profile') setShowMyProfile(true);
             else if (dest === 'wallet') setWalletOpen(true);
             else if (dest === 'preferences') router.push('/settings');
             else if (dest === 'notifications') setShowInbox(true);
@@ -655,6 +662,15 @@ export default function ChatsScreen() {
 
       {/* Wallet Modal */}
       <WalletModal visible={walletOpen} onClose={() => setWalletOpen(false)} />
+
+      {/* Owner Profile Modal */}
+      {user && (
+        <ChatProfileModal
+          visible={showMyProfile}
+          userId={user.id}
+          onClose={() => setShowMyProfile(false)}
+        />
+      )}
 
       {/* Notification Inbox */}
       <NotificationInbox visible={showInbox} onClose={() => setShowInbox(false)} />

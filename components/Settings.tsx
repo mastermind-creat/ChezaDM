@@ -7,6 +7,7 @@ import {
   Check,
   Clock,
   Copy,
+  Crown,
   Download,
   Eye,
   EyeOff,
@@ -44,10 +45,13 @@ import { useApp } from '../context/AppContext';
 import { useNotifications } from '../context/NotificationContext';
 import { FriendSummary, ThemeType } from '../types';
 import { THEMES, CHAT_BGS, ACCENT_THEMES, extractChatBgMedia } from '../constants';
+import { MONETIZATION_PRICING } from '../shared';
 import { VIBE_PRESETS } from '../data/funPrompts';
 import { ThemeIcon } from './Icons';
 import { PWAInstallButton } from './PWAInstallButton';
 import { VideoThemePickerModal } from './VideoThemePickerModal';
+import { VerifiedBadge } from './VerifiedBadge';
+import { MonetizationModal } from './MonetizationModal';
 import { getDefaultAvatarUrl } from '../utils/avatar';
 import { setShowBubbleExpiryTimer, useShowBubbleExpiryTimer } from '../utils/chatPreferences';
 import { formatFingerprintShort } from '../utils/e2ee';
@@ -161,6 +165,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose, onOpenWallet }) => 
     restoreE2eeKey,
     rotateE2eeKey,
     wallet,
+    monetization,
   } = useApp();
   const {
     prefs,
@@ -230,6 +235,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose, onOpenWallet }) => 
   const avatarInputRef = useRef<HTMLInputElement>(null);
   const showBubbleExpiryTimer = useShowBubbleExpiryTimer();
   const [showVideoThemeModal, setShowVideoThemeModal] = useState(false);
+  const [showMonetizationModal, setShowMonetizationModal] = useState(false);
   const activeMediaTheme = extractChatBgMedia(chatBg);
 
   // Close Friends state (for Moments)
@@ -733,10 +739,11 @@ export const Settings: React.FC<SettingsProps> = ({ onClose, onOpenWallet }) => 
             </button>
 
             <div className="flex-1 min-w-0">
-              <div className="flex items-center gap-2 min-w-0">
+              <div className="flex items-center gap-1.5 min-w-0">
                 <p className={`text-sm font-bold truncate ${t.text}`}>
                   {profileName.trim() || currentUser?.name || 'ChezaDM User'}
                 </p>
+                {currentUser?.isVerified && <VerifiedBadge size="sm" />}
                 {currentUser?.isAnonymous && (
                   <span className="shrink-0 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-500 border border-amber-500/25">
                     Guest
@@ -881,35 +888,77 @@ export const Settings: React.FC<SettingsProps> = ({ onClose, onOpenWallet }) => 
               )}
 
               {!currentUser?.isAnonymous && (
-                <section className={`p-4 rounded-2xl ${t.surface} border ${t.border} flex items-center justify-between gap-3 flex-wrap`}>
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-10 h-10 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
-                      <Wallet className="w-5 h-5" />
+                <>
+                  <section className={`p-4 rounded-2xl ${t.surface} border ${t.border} flex items-center justify-between gap-3 flex-wrap`}>
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-10 h-10 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
+                        <Wallet className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className={`text-xs font-bold ${t.text} tabular-nums`}>
+                          Wallet · KES {(wallet?.balanceKes ?? 0).toLocaleString()}
+                        </p>
+                        <p className={`text-[11px] truncate ${t.muted} tabular-nums`}>
+                          Received KES {(wallet?.totalReceivedKes ?? 0).toLocaleString()} · Withdrawn KES{' '}
+                          {(wallet?.totalWithdrawnKes ?? 0).toLocaleString()}
+                        </p>
+                      </div>
                     </div>
-                    <div className="min-w-0">
-                      <p className={`text-xs font-bold ${t.text} tabular-nums`}>
-                        Wallet · KES {(wallet?.balanceKes ?? 0).toLocaleString()}
-                      </p>
-                      <p className={`text-[11px] truncate ${t.muted} tabular-nums`}>
-                        Received KES {(wallet?.totalReceivedKes ?? 0).toLocaleString()} · Withdrawn KES{' '}
-                        {(wallet?.totalWithdrawnKes ?? 0).toLocaleString()}
-                      </p>
+                    {onOpenWallet && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic('light');
+                          onOpenWallet();
+                        }}
+                        className="min-h-[40px] px-3.5 rounded-xl text-white text-xs font-semibold shrink-0"
+                        style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
+                      >
+                        Open Wallet
+                      </button>
+                    )}
+                  </section>
+
+                  <section className={`p-4 rounded-2xl ${t.surface} border ${t.border} flex items-center justify-between gap-3 flex-wrap`}>
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-10 h-10 rounded-xl bg-amber-500/15 text-amber-500 flex items-center justify-center shrink-0">
+                        {currentUser?.isVerified ? <VerifiedBadge size="md" /> : <Crown className="w-5 h-5" />}
+                      </div>
+                      <div className="min-w-0">
+                        <p className={`text-xs font-bold ${t.text}`}>
+                          {currentUser?.isVerified ? 'ChezaDM Verified Active' : 'Get ChezaDM Verified'}
+                        </p>
+                        <p className={`text-[11px] truncate ${t.muted}`}>
+                          {currentUser?.isVerified
+                            ? `Free video themes & +7d room boosts${
+                                currentUser.premiumExpiresAt
+                                  ? ` · Renews ${new Date(currentUser.premiumExpiresAt).toLocaleDateString()}`
+                                  : ''
+                              }`
+                            : `KES ${MONETIZATION_PRICING.VERIFIED_BADGE_KES} for ${MONETIZATION_PRICING.VERIFIED_BADGE_DAYS} days · Themes & boosts free`}
+                        </p>
+                      </div>
                     </div>
-                  </div>
-                  {onOpenWallet && (
                     <button
                       type="button"
                       onClick={() => {
                         triggerHaptic('light');
-                        onOpenWallet();
+                        setShowMonetizationModal(true);
                       }}
-                      className="min-h-[40px] px-3.5 rounded-xl text-white text-xs font-semibold shrink-0"
-                      style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
+                      className={`min-h-[40px] px-3.5 rounded-xl text-xs font-semibold shrink-0 ${
+                        currentUser?.isVerified
+                          ? `border ${t.border} ${t.card} ${t.text}`
+                          : 'bg-amber-500 text-slate-950 font-bold'
+                      }`}
                     >
-                      Open Wallet
+                      {monetization?.platformRevenue
+                        ? 'Pass & Profit'
+                        : currentUser?.isVerified
+                          ? 'Manage Pass'
+                          : `Verify · KES ${MONETIZATION_PRICING.VERIFIED_BADGE_KES}`}
                     </button>
-                  )}
-                </section>
+                  </section>
+                </>
               )}
 
               <section className={`p-4 rounded-2xl ${t.surface} border ${t.border} space-y-3.5`}>
@@ -2108,7 +2157,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose, onOpenWallet }) => 
                         style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
                       >
                         <Film className="w-3.5 h-3.5" />
-                        <span>{activeMediaTheme ? 'Replace' : 'Upload Photo / Video'}</span>
+                        <span>{activeMediaTheme ? 'Change Theme' : 'Choose Video Theme'}</span>
                       </button>
                       {activeMediaTheme && (
                         <button
@@ -2278,8 +2327,16 @@ export const Settings: React.FC<SettingsProps> = ({ onClose, onOpenWallet }) => 
         }}
         authToken={authToken}
         theme={theme}
-        title="Global Photo or Video Theme"
-        subtitle="Active across your chats unless overridden per chat."
+        title="Default Video or Photo Theme"
+        subtitle="Applies to all chats without a custom wallpaper."
+        allowScopeChoice={false}
+        defaultScope="all"
+        activeWallpaper={chatBg}
+      />
+
+      <MonetizationModal
+        isOpen={showMonetizationModal}
+        onClose={() => setShowMonetizationModal(false)}
       />
     </>
   );

@@ -6,6 +6,7 @@ import {
   Building2,
   CheckCircle2,
   Coins,
+  Crown,
   ExternalLink,
   Loader2,
   RefreshCw,
@@ -16,10 +17,13 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { THEMES } from '../constants';
+import { MONETIZATION_PRICING } from '../shared';
 import { PaystackBankOption, WalletPayoutMethod, WalletTransactionItem } from '../types';
 import { triggerHaptic } from '../utils/haptics';
 import { isPaystackCheckoutUrl } from '../utils/safeUrl';
 import { useBackHandler } from '../utils/backNavigation';
+import { VerifiedBadge } from './VerifiedBadge';
+import { MonetizationModal } from './MonetizationModal';
 
 interface WalletModalProps {
   onClose: () => void;
@@ -62,6 +66,8 @@ function getTxTitle(tx: WalletTransactionItem): string {
       return 'Wallet withdrawal';
     case 'WITHDRAWAL_REFUND':
       return 'Withdrawal refund';
+    case 'PURCHASE':
+      return tx.description || 'ChezaDM Store purchase';
     default:
       return tx.description || 'Wallet transaction';
   }
@@ -74,6 +80,7 @@ export const WalletModal: React.FC<WalletModalProps> = ({ onClose }) => {
     wallet,
     walletTransactions,
     walletLoading,
+    monetization,
     refreshWallet,
     initializeWalletTopup,
     verifyPaystackPayment,
@@ -87,6 +94,7 @@ export const WalletModal: React.FC<WalletModalProps> = ({ onClose }) => {
 
   const [activeTab, setActiveTab] = useState<WalletTab>('overview');
   const [refreshing, setRefreshing] = useState(false);
+  const [showMonetization, setShowMonetization] = useState(false);
 
   // Top-up state
   const [topupAmount, setTopupAmount] = useState('250');
@@ -573,6 +581,47 @@ export const WalletModal: React.FC<WalletModalProps> = ({ onClose }) => {
                     >
                       <ArrowUpRight className="w-4 h-4 text-emerald-500" />
                       <span>Withdraw Funds</span>
+                    </button>
+                  </div>
+
+                  {/* ChezaDM Verified Pass & Admin Profit Account shortcut */}
+                  <div className={`p-3.5 rounded-2xl border ${t.border} ${t.surface} flex items-center justify-between gap-3 flex-wrap`}>
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-500 flex items-center justify-center shrink-0">
+                        {monetization?.isVerified ? (
+                          <VerifiedBadge size="md" />
+                        ) : (
+                          <Crown className="w-4 h-4" />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold truncate">
+                          {monetization?.isVerified ? 'ChezaDM Verified Active' : 'ChezaDM Verified Pass'}
+                        </p>
+                        <p className={`text-[11px] truncate ${t.muted}`}>
+                          {monetization?.isVerified
+                            ? 'All 8 video themes & 7-day room boosts included'
+                            : `KES ${MONETIZATION_PRICING.VERIFIED_BADGE_KES} / ${MONETIZATION_PRICING.VERIFIED_BADGE_DAYS}d · Unlock themes & boosts`}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('light');
+                        setShowMonetization(true);
+                      }}
+                      className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold shrink-0 ${
+                        monetization?.isVerified
+                          ? `border ${t.border} ${t.card} ${t.text}`
+                          : 'bg-amber-500 text-slate-950 font-bold'
+                      }`}
+                    >
+                      {monetization?.platformRevenue
+                        ? 'Pass & Profit'
+                        : monetization?.isVerified
+                          ? 'Manage'
+                          : `Get Verified`}
                     </button>
                   </div>
 
@@ -1067,6 +1116,11 @@ export const WalletModal: React.FC<WalletModalProps> = ({ onClose }) => {
           </>
         )}
       </motion.div>
+
+      <MonetizationModal
+        isOpen={showMonetization}
+        onClose={() => setShowMonetization(false)}
+      />
     </motion.div>
   );
 };

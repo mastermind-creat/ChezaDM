@@ -5,6 +5,7 @@ import {
   ActivityIndicator,
   Alert,
   FlatList,
+  Linking,
   Modal,
   ScrollView,
   Share,
@@ -15,13 +16,16 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Image } from 'expo-image';
 import {
   Bell,
   BellOff,
   Check,
+  CheckCircle2,
   Clock,
+  Crown,
+  ExternalLink,
   Film,
   Globe,
   Lock,
@@ -30,15 +34,20 @@ import {
   PinOff,
   Share2,
   ShieldCheck,
+  Smartphone,
   Trash2,
   UserMinus,
   Users,
+  Wallet,
   X,
+  Zap,
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { MONETIZATION_PRICING } from '@shared/constants/videoThemes';
 import type { Room, RoomMemberSummary, ThemeType } from '@shared/types';
 import { RoomType } from '@shared/types';
 import { getApiBase } from '@shared/services/apiClient';
+import { isPaystackCheckoutUrl } from '@shared/utils/safeUrl';
 import {
   useTheme,
   THEME_OPTIONS,
@@ -46,6 +55,9 @@ import {
   extractChatBgMedia,
 } from '../context/ThemeContext';
 import { useAuth } from '../context/AuthContext';
+import { useWallet } from '../context/WalletContext';
+import MonetizationModal from './MonetizationModal';
+import VerifiedBadge from './VerifiedBadge';
 import VideoThemePickerModal from './VideoThemePickerModal';
 
 export interface RoomInfoModalProps {
@@ -96,8 +108,15 @@ export default function RoomInfoModal({
   token,
 }: RoomInfoModalProps) {
   const insets = useSafeAreaInsets();
-  const { theme, accent } = useTheme();
+  const { theme, accent, chatBg, setVideoChatBg } = useTheme();
   const { user } = useAuth();
+  const {
+    wallet,
+    monetization,
+    purchaseMonetizationItem,
+    verifyPaystackPayment,
+    refreshMonetization,
+  } = useWallet();
 
   const [roomName, setRoomName] = useState(room.name);
   const [isMuted, setIsMuted] = useState(room.isMuted ?? false);
@@ -111,9 +130,31 @@ export default function RoomInfoModal({
   const [allowMemberApproval, setAllowMemberApproval] = useState(room.allowMemberApproval ?? false);
   const [broadcastNote, setBroadcastNote] = useState(room.broadcastNote ?? '');
   const [showMediaPicker, setShowMediaPicker] = useState(false);
+  const [showMonetization, setShowMonetization] = useState(false);
+  const [showBoostPanel, setShowBoostPanel] = useState(false);
+  const [boostPhone, setBoostPhone] = useState(
+    wallet?.payoutSettings.method === 'MPESA'
+      ? wallet.payoutSettings.accountNumber
+      : user?.phone || ''
+  );
+  const [boostBusy, setBoostBusy] = useState<'WALLET' | 'STK_PUSH' | 'CHECKOUT' | null>(null);
+  const [boostVerifying, setBoostVerifying] = useState(false);
+  const [boostError, setBoostError] = useState<string | null>(null);
+  const [pendingBoost, setPendingBoost] = useState<{
+    mode: 'STK_PUSH' | 'CHECKOUT';
+    reference: string;
+    displayText?: string;
+    authorizationUrl?: string;
+  } | null>(null);
+  const boostVerifyingRef = useRef(false);
   const [togglingAdminId, setTogglingAdminId] = useState<string | null>(null);
   const [adminActionError, setAdminActionError] = useState<string | null>(null);
   const [localMembers, setLocalMembers] = useState<RoomMemberSummary[]>(members);
+
+  const isVerified = useMemo(() => {
+    const exp = Number(monetization?.premiumExpiresAt || user?.premiumExpiresAt || 0);
+    return Boolean(monetization?.isVerified || user?.isVerified) && exp > Date.now();
+  }, [monetization?.isVerified, monetization?.premiumExpiresAt, user?.isVerified, user?.premiumExpiresAt]);
 
   const isAdmin =
     room.adminIds?.includes(user?.id ?? '') || room.createdBy === user?.id;
@@ -147,6 +188,9 @@ export default function RoomInfoModal({
     setIsMuted(room.isMuted ?? false);
     setIsPinned(room.isPinned ?? false);
     setAdminActionError(null);
+    setShowBoostPanel(false);
+    setPendingBoost(null);
+    setBoostError(null);
     if (room.isDirect) {
       setThemeAudience(hasSharedRoomTheme ? 'shared' : 'me');
     } else if (isAdmin) {
@@ -168,6 +212,110 @@ export default function RoomInfoModal({
     hasSharedRoomTheme,
     hasPersonalRoomTheme,
   ]);
+
+  useEffect(() => {
+    if (boostPhone.trim()) return;
+    const fallback =
+      wallet?.payoutSettings.method === 'MPESA'
+        ? wallet.payoutSettings.accountNumber
+        : user?.phone || '';
+    if (fallback) setBoostPhone(fallback);
+  }, [wallet?.payoutSettings.method, wallet?.payoutSettings.accountNumber, user?.phone, boostPhone]);
+
+  const handleVerifyBoost = useCallback(
+    async (silentIfPending = false) => {
+      const ref = pendingBoost?.reference;
+      if (!ref || boostVerifyingRef.current) return;
+      boostVerifyingRef.current = true;
+      setBoostVerifying(true);
+      if (!silentIfPending) setBoostError(null);
+      try {
+        const res = await verifyPaystackPayment(ref);
+        if (res.status === 'SUCCESS') {
+          setPendingBoost(null);
+          setShowBoostPanel(false);
+          if (res.room?.expiresAt) {
+            onUpdateRoom?.({ expiresAt: res.room.expiresAt });
+          }
+          await refreshMonetization().catch(() => {});
+          Alert.alert(
+            'Room Boosted!',
+            `Extended room expiry by ${MONETIZATION_PRICING.ROOM_BOOST_DAYS} days.`
+          );
+        } else if (res.status === 'FAILED') {
+          setPendingBoost(null);
+          setBoostError(res.message || 'Payment declined or cancelled.');
+        } else if (!silentIfPending) {
+          setBoostError(res.message || 'Still awaiting confirmation.');
+        }
+      } catch (err) {
+        if (!silentIfPending) {
+          setBoostError(err instanceof Error ? err.message : 'Unable to verify payment.');
+        }
+      } finally {
+        boostVerifyingRef.current = false;
+        setBoostVerifying(false);
+      }
+    },
+    [pendingBoost?.reference, verifyPaystackPayment, onUpdateRoom, refreshMonetization]
+  );
+
+  useEffect(() => {
+    if (!visible || pendingBoost?.mode !== 'STK_PUSH' || !pendingBoost.reference) return;
+    let attempts = 0;
+    const timer = setInterval(() => {
+      attempts += 1;
+      if (attempts > 30) {
+        clearInterval(timer);
+        return;
+      }
+      void handleVerifyBoost(true);
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [visible, pendingBoost?.mode, pendingBoost?.reference, handleVerifyBoost]);
+
+  const handleBoostRoom = useCallback(
+    async (method: 'WALLET' | 'STK_PUSH' | 'CHECKOUT') => {
+      if (boostBusy) return;
+      if (method === 'STK_PUSH' && !isVerified && !boostPhone.trim()) {
+        setBoostError('Enter your M-Pesa phone number (e.g. 0712345678).');
+        return;
+      }
+      setBoostError(null);
+      setBoostBusy(method);
+      try {
+        const res = await purchaseMonetizationItem({
+          itemType: 'ROOM_BOOST',
+          itemId: room.id,
+          roomId: room.id,
+          paymentMethod: isVerified ? 'WALLET' : method,
+          phone: method === 'STK_PUSH' && !isVerified ? boostPhone.trim() : undefined,
+        });
+        if (res.status === 'COMPLETED') {
+          setShowBoostPanel(false);
+          if (res.room?.expiresAt) {
+            onUpdateRoom?.({ expiresAt: res.room.expiresAt });
+          }
+          Alert.alert(
+            'Room Boosted!',
+            `Extended room expiry by ${MONETIZATION_PRICING.ROOM_BOOST_DAYS} days.`
+          );
+        } else if (res.reference) {
+          setPendingBoost({
+            mode: res.paymentMethod === 'CHECKOUT' ? 'CHECKOUT' : 'STK_PUSH',
+            reference: res.reference,
+            displayText: res.displayText,
+            authorizationUrl: res.authorizationUrl,
+          });
+        }
+      } catch (err) {
+        setBoostError(err instanceof Error ? err.message : 'Could not boost room.');
+      } finally {
+        setBoostBusy(null);
+      }
+    },
+    [boostBusy, isVerified, boostPhone, purchaseMonetizationItem, room.id, onUpdateRoom]
+  );
 
   const effectiveAudience: 'me' | 'shared' = canEditSharedTheme ? themeAudience : 'me';
   const displayedTheme =
@@ -600,7 +748,7 @@ export default function RoomInfoModal({
   return (
     <>
       <Modal
-        visible={visible && !showMediaPicker}
+        visible={visible && !showMediaPicker && !showMonetization}
         transparent
         animationType="slide"
         onRequestClose={onClose}
@@ -771,6 +919,178 @@ export default function RoomInfoModal({
               </TouchableOpacity>
             </View>
 
+            {/* ── 7-Day Room Expiry Boost Card ── */}
+            {!room.isDirect && !user?.isAnonymous && (
+              <View
+                style={[
+                  styles.section,
+                  {
+                    borderColor: isVerified ? 'rgba(14,165,233,0.35)' : 'rgba(245,158,11,0.35)',
+                    backgroundColor: isVerified ? 'rgba(14,165,233,0.08)' : 'rgba(245,158,11,0.08)',
+                  },
+                ]}
+              >
+                <View style={styles.boostHeaderRow}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+                    <View
+                      style={[
+                        styles.boostIconBox,
+                        { backgroundColor: isVerified ? 'rgba(14,165,233,0.16)' : 'rgba(245,158,11,0.18)' },
+                      ]}
+                    >
+                      <Zap size={16} color={isVerified ? '#0EA5E9' : '#F59E0B'} />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.boostTitle, { color: theme.text }]}>
+                        Boost Room +{MONETIZATION_PRICING.ROOM_BOOST_DAYS} Days
+                      </Text>
+                      <Text style={[styles.boostSub, { color: theme.muted }]}>
+                        {isVerified
+                          ? 'Free unlimited perk with ChezaDM Verified'
+                          : `KES ${MONETIZATION_PRICING.ROOM_BOOST_KES} via M-Pesa or Wallet · Free with Verified`}
+                      </Text>
+                    </View>
+                  </View>
+
+                  {isVerified ? (
+                    <TouchableOpacity
+                      style={[styles.boostCtaBtn, { backgroundColor: '#0EA5E9', opacity: boostBusy ? 0.6 : 1 }]}
+                      disabled={Boolean(boostBusy)}
+                      onPress={() => void handleBoostRoom('WALLET')}
+                      activeOpacity={0.85}
+                    >
+                      {boostBusy ? (
+                        <ActivityIndicator size="small" color="#ffffff" />
+                      ) : (
+                        <Text style={styles.boostCtaText}>Boost Free</Text>
+                      )}
+                    </TouchableOpacity>
+                  ) : (
+                    <TouchableOpacity
+                      style={[styles.boostCtaBtn, { backgroundColor: '#F59E0B' }]}
+                      onPress={() => setShowBoostPanel((v) => !v)}
+                      activeOpacity={0.85}
+                    >
+                      <Text style={styles.boostCtaText}>
+                        {showBoostPanel ? 'Close' : `KES ${MONETIZATION_PRICING.ROOM_BOOST_KES}`}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+
+                {boostError ? (
+                  <Text style={{ color: '#EF4444', fontSize: 12, marginTop: 8, fontWeight: '600' }}>
+                    {boostError}
+                  </Text>
+                ) : null}
+
+                {showBoostPanel && !isVerified && (
+                  <View style={{ marginTop: 12, gap: 8 }}>
+                    {pendingBoost ? (
+                      <View style={{ gap: 8 }}>
+                        <Text style={{ color: theme.text, fontSize: 12, fontWeight: '600' }}>
+                          {pendingBoost.displayText ||
+                            `Check ${boostPhone} and enter M-Pesa PIN for KES ${MONETIZATION_PRICING.ROOM_BOOST_KES}.`}
+                        </Text>
+                        {pendingBoost.mode === 'CHECKOUT' &&
+                        pendingBoost.authorizationUrl &&
+                        isPaystackCheckoutUrl(pendingBoost.authorizationUrl) ? (
+                          <TouchableOpacity
+                            style={[styles.boostPayBtn, { backgroundColor: accent.hex }]}
+                            onPress={() => void Linking.openURL(pendingBoost.authorizationUrl!)}
+                            activeOpacity={0.85}
+                          >
+                            <ExternalLink size={14} color="#ffffff" />
+                            <Text style={styles.boostPayBtnText}>Open Paystack Checkout</Text>
+                          </TouchableOpacity>
+                        ) : null}
+                        <View style={{ flexDirection: 'row', gap: 8 }}>
+                          <TouchableOpacity
+                            style={[styles.boostPayBtn, { flex: 1, backgroundColor: '#10B981' }]}
+                            disabled={boostVerifying}
+                            onPress={() => void handleVerifyBoost(false)}
+                          >
+                            {boostVerifying ? (
+                              <ActivityIndicator size="small" color="#ffffff" />
+                            ) : (
+                              <CheckCircle2 size={14} color="#ffffff" />
+                            )}
+                            <Text style={styles.boostPayBtnText}>
+                              {boostVerifying ? 'Checking...' : "I've Paid · Apply"}
+                            </Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            style={[styles.boostOutlineBtn, { borderColor: theme.border, backgroundColor: theme.card }]}
+                            onPress={() => setPendingBoost(null)}
+                          >
+                            <Text style={{ color: theme.text, fontSize: 12, fontWeight: '600' }}>Cancel</Text>
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+                    ) : (
+                      <>
+                        <TextInput
+                          style={[
+                            styles.boostPhoneInput,
+                            { borderColor: theme.border, color: theme.text, backgroundColor: theme.card },
+                          ]}
+                          value={boostPhone}
+                          onChangeText={setBoostPhone}
+                          keyboardType="phone-pad"
+                          placeholder="M-Pesa number (0712345678)"
+                          placeholderTextColor={theme.muted}
+                        />
+                        <View style={{ flexDirection: 'row', gap: 8 }}>
+                          <TouchableOpacity
+                            style={[styles.boostPayBtn, { flex: 1, backgroundColor: '#10B981' }]}
+                            disabled={Boolean(boostBusy)}
+                            onPress={() => void handleBoostRoom('STK_PUSH')}
+                            activeOpacity={0.85}
+                          >
+                            <Smartphone size={14} color="#ffffff" />
+                            <Text style={styles.boostPayBtnText}>
+                              M-Pesa KES {MONETIZATION_PRICING.ROOM_BOOST_KES}
+                            </Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            style={[
+                              styles.boostOutlineBtn,
+                              {
+                                flex: 1,
+                                borderColor: theme.border,
+                                backgroundColor: theme.card,
+                                opacity:
+                                  (wallet?.balanceKes ?? 0) < MONETIZATION_PRICING.ROOM_BOOST_KES ? 0.45 : 1,
+                              },
+                            ]}
+                            disabled={
+                              Boolean(boostBusy) ||
+                              (wallet?.balanceKes ?? 0) < MONETIZATION_PRICING.ROOM_BOOST_KES
+                            }
+                            onPress={() => void handleBoostRoom('WALLET')}
+                            activeOpacity={0.85}
+                          >
+                            <Wallet size={14} color="#10B981" />
+                            <Text style={{ color: theme.text, fontSize: 12, fontWeight: '700' }}>
+                              Wallet ({(wallet?.balanceKes ?? 0).toLocaleString()})
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+                        <TouchableOpacity
+                          style={{ alignItems: 'center', paddingVertical: 4 }}
+                          onPress={() => setShowMonetization(true)}
+                        >
+                          <Text style={{ color: '#0EA5E9', fontSize: 11, fontWeight: '700' }}>
+                            Or unlock ChezaDM Verified (KES {MONETIZATION_PRICING.VERIFIED_BADGE_KES}) for free boosts
+                          </Text>
+                        </TouchableOpacity>
+                      </>
+                    )}
+                  </View>
+                )}
+              </View>
+            )}
+
             {/* ── Confirm end session ── */}
             {confirmEnd && (
               <View style={[styles.section, { borderColor: '#EF444444', backgroundColor: '#EF444411' }]}>
@@ -876,9 +1196,12 @@ export default function RoomInfoModal({
                         </View>
 
                         <View style={{ flex: 1 }}>
-                          <Text style={[styles.memberName, { color: theme.text }]} numberOfLines={1}>
-                            {m.name}
-                          </Text>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                            <Text style={[styles.memberName, { color: theme.text, flexShrink: 1 }]} numberOfLines={1}>
+                              {m.name}
+                            </Text>
+                            {m.isVerified && <VerifiedBadge size="xs" />}
+                          </View>
                           <Text style={[styles.memberUsername, { color: theme.muted }]} numberOfLines={1}>
                             @{m.username ?? m.name}
                           </Text>
@@ -1226,7 +1549,7 @@ export default function RoomInfoModal({
                         ? ownRoomMedia.kind === 'image'
                           ? 'Photo Active'
                           : 'Video Active'
-                        : 'Photo / Video'}
+                        : 'Video Themes'}
                     </Text>
                   </TouchableOpacity>
                   {ownRoomMedia ? (
@@ -1338,24 +1661,50 @@ export default function RoomInfoModal({
       <VideoThemePickerModal
         visible={showMediaPicker}
         onClose={() => setShowMediaPicker(false)}
-        onSelect={async (themeValue) => {
-          await applyThemeUpdate({ wallpaper: themeValue });
+        onSelect={async (themeValue, scope) => {
+          if (scope === 'all') {
+            setVideoChatBg(themeValue);
+            if (token) {
+              await fetch(`${baseUrl}/api/users/me`, {
+                method: 'PATCH',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'X-Requested-With': 'ChezaDM',
+                  Authorization: `Bearer ${token}`,
+                },
+                body: JSON.stringify({ chatBg: themeValue }),
+              }).catch(() => {});
+            }
+            if (room.wallpaper) {
+              await applyThemeUpdate({ wallpaper: '' });
+            }
+          } else {
+            await applyThemeUpdate({ wallpaper: themeValue });
+          }
         }}
         authToken={token}
         title={
           effectiveAudience === 'shared'
             ? room.isDirect
               ? `Shared theme with ${room.name}`
-              : 'Group Photo or Video Theme'
-            : 'Chat Photo or Video Theme'
+              : 'Group Video Theme'
+            : 'Chat Video Theme'
         }
         subtitle={
           effectiveAudience === 'shared'
             ? room.isDirect
               ? 'Visible to both of you in this DM.'
               : 'Visible to everyone in this group.'
-            : 'Visible to you in this chat.'
+            : 'Choose for this chat or set as default.'
         }
+        allowScopeChoice={effectiveAudience === 'me'}
+        defaultScope="chat"
+        scopeChatLabel={room.isDirect ? room.name : 'This chat'}
+        activeWallpaper={displayedWallpaper || room.sharedWallpaper || chatBg}
+      />
+      <MonetizationModal
+        visible={showMonetization}
+        onClose={() => setShowMonetization(false)}
       />
     </>
   );
@@ -1748,5 +2097,70 @@ const styles = StyleSheet.create({
     color: '#ffffff',
     fontWeight: '700',
     fontSize: 14,
+  },
+  boostHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  boostIconBox: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  boostTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  boostSub: {
+    fontSize: 11,
+    marginTop: 1,
+  },
+  boostCtaBtn: {
+    minHeight: 34,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  boostCtaText: {
+    color: '#ffffff',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  boostPhoneInput: {
+    minHeight: 42,
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  boostPayBtn: {
+    minHeight: 42,
+    borderRadius: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+  },
+  boostPayBtnText: {
+    color: '#ffffff',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  boostOutlineBtn: {
+    minHeight: 42,
+    borderRadius: 10,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
   },
 });

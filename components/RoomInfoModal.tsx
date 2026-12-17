@@ -21,14 +21,17 @@ import {
   UserPlus,
   Users,
   X,
+  Zap,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { ACCENT_THEMES, CHAT_BGS, THEMES, extractChatBgMedia, resolveAccentHex } from '../constants';
+import { MONETIZATION_PRICING } from '../shared';
 import { getDefaultAvatarUrl } from '../utils/avatar';
 import { formatLastSeen } from '../utils/presence';
 import { triggerHaptic } from '../utils/haptics';
 import { MessageType, RoomType, ThemeType, TriviaData } from '../types';
 import { VideoThemePickerModal } from './VideoThemePickerModal';
+import { VerifiedBadge } from './VerifiedBadge';
 
 interface RoomInfoModalProps {
   onClose: () => void;
@@ -61,6 +64,11 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
     setChatBg,
     chatBg,
     theme,
+    wallet,
+    monetization,
+    purchaseMonetizationItem,
+    verifyPaystackPayment,
+    applyPurchaseRoomUpdate,
   } = useApp();
   const [nameInput, setNameInput] = useState(currentRoom?.name || '');
   const [saving, setSaving] = useState(false);
@@ -90,6 +98,13 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
   const [showVideoThemeModal, setShowVideoThemeModal] = useState(false);
   const [togglingAdminId, setTogglingAdminId] = useState<string | null>(null);
   const [adminActionError, setAdminActionError] = useState<string | null>(null);
+
+  // 7-day Room Boost state
+  const [boostPanelOpen, setBoostPanelOpen] = useState(false);
+  const [boostPhone, setBoostPhone] = useState(currentUser?.phone || '');
+  const [boostBusy, setBoostBusy] = useState(false);
+  const [boostPendingRef, setBoostPendingRef] = useState<string | null>(null);
+  const [boostFeedback, setBoostFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   const hasSharedRoomTheme = Boolean(
     currentRoom?.sharedTheme || currentRoom?.sharedAccentColor || currentRoom?.sharedWallpaper
@@ -476,6 +491,186 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
             </button>
           </div>
 
+          {/* 7-Day Room Expiry Boost (Free for Verified, or KES 15) */}
+          {!currentRoom.isDirect && (
+            <div className={`p-3.5 rounded-2xl ${t.surface} border ${t.border} space-y-2.5`}>
+              <div className="flex items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-xl bg-amber-500/15 text-amber-500 flex items-center justify-center shrink-0">
+                    <Zap className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className={`text-xs font-bold truncate ${t.text}`}>
+                      Boost Room +{MONETIZATION_PRICING.ROOM_BOOST_DAYS} Days
+                    </p>
+                    <p className={`text-[11px] truncate ${t.muted}`}>
+                      {monetization?.isVerified || currentUser?.isVerified
+                        ? 'Included free with your Verified pass'
+                        : `Keep this room alive a full week · KES ${MONETIZATION_PRICING.ROOM_BOOST_KES}`}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={boostBusy}
+                  onClick={async () => {
+                    triggerHaptic('light');
+                    setBoostFeedback(null);
+                    if (monetization?.isVerified || currentUser?.isVerified) {
+                      setBoostBusy(true);
+                      try {
+                        const res = await purchaseMonetizationItem({
+                          itemType: 'ROOM_BOOST',
+                          itemId: currentRoom.id,
+                          roomId: currentRoom.id,
+                          paymentMethod: 'WALLET',
+                        });
+                        if (res.room) applyPurchaseRoomUpdate(res.room);
+                        triggerHaptic('success');
+                        setBoostFeedback({
+                          kind: 'ok',
+                          text: 'Room expiry extended by 7 days!',
+                        });
+                      } catch (err: any) {
+                        setBoostFeedback({ kind: 'err', text: err?.message || 'Boost failed.' });
+                      } finally {
+                        setBoostBusy(false);
+                      }
+                    } else {
+                      setBoostPanelOpen((prev) => !prev);
+                    }
+                  }}
+                  className="min-h-[38px] px-3 rounded-xl bg-amber-500 text-slate-950 text-xs font-bold shrink-0 disabled:opacity-50"
+                >
+                  {boostBusy
+                    ? 'Boosting...'
+                    : monetization?.isVerified || currentUser?.isVerified
+                      ? 'Boost Free'
+                      : `KES ${MONETIZATION_PRICING.ROOM_BOOST_KES}`}
+                </button>
+              </div>
+
+              {boostPanelOpen && !(monetization?.isVerified || currentUser?.isVerified) && !currentUser?.isAnonymous && (
+                <div className={`pt-2.5 border-t ${t.border} space-y-2`}>
+                  <div className="flex gap-2">
+                    <input
+                      type="tel"
+                      value={boostPhone}
+                      onChange={(e) => setBoostPhone(e.target.value)}
+                      placeholder="M-Pesa number (07...)"
+                      className={`flex-1 min-w-0 min-h-[40px] px-3 rounded-xl border text-xs outline-none ${t.card} ${t.border} ${t.text}`}
+                    />
+                    <button
+                      type="button"
+                      disabled={boostBusy}
+                      onClick={async () => {
+                        if (!boostPhone.trim()) {
+                          setBoostFeedback({ kind: 'err', text: 'Enter M-Pesa number.' });
+                          return;
+                        }
+                        setBoostBusy(true);
+                        setBoostFeedback(null);
+                        try {
+                          const res = await purchaseMonetizationItem({
+                            itemType: 'ROOM_BOOST',
+                            itemId: currentRoom.id,
+                            roomId: currentRoom.id,
+                            paymentMethod: 'STK_PUSH',
+                            phone: boostPhone.trim(),
+                          });
+                          if (res.status === 'COMPLETED') {
+                            if (res.room) applyPurchaseRoomUpdate(res.room);
+                            setBoostFeedback({ kind: 'ok', text: 'Room boosted +7 days!' });
+                            setBoostPanelOpen(false);
+                          } else if (res.reference) {
+                            setBoostPendingRef(res.reference);
+                            setBoostFeedback({
+                              kind: 'ok',
+                              text: 'STK Push sent! Approve on your phone, then tap Verify.',
+                            });
+                          }
+                        } catch (err: any) {
+                          setBoostFeedback({ kind: 'err', text: err?.message || 'STK Push failed.' });
+                        } finally {
+                          setBoostBusy(false);
+                        }
+                      }}
+                      className="min-h-[40px] px-3 rounded-xl bg-emerald-600 text-white text-xs font-semibold shrink-0 disabled:opacity-50"
+                    >
+                      M-Pesa
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {(wallet?.balanceKes ?? 0) >= MONETIZATION_PRICING.ROOM_BOOST_KES && (
+                      <button
+                        type="button"
+                        disabled={boostBusy}
+                        onClick={async () => {
+                          setBoostBusy(true);
+                          setBoostFeedback(null);
+                          try {
+                            const res = await purchaseMonetizationItem({
+                              itemType: 'ROOM_BOOST',
+                              itemId: currentRoom.id,
+                              roomId: currentRoom.id,
+                              paymentMethod: 'WALLET',
+                            });
+                            if (res.room) applyPurchaseRoomUpdate(res.room);
+                            setBoostFeedback({ kind: 'ok', text: 'Room boosted +7 days!' });
+                            setBoostPanelOpen(false);
+                          } catch (err: any) {
+                            setBoostFeedback({ kind: 'err', text: err?.message || 'Wallet boost failed.' });
+                          } finally {
+                            setBoostBusy(false);
+                          }
+                        }}
+                        className={`flex-1 min-h-[38px] px-3 rounded-xl border ${t.border} ${t.card} text-xs font-semibold`}
+                      >
+                        Use Wallet (KES {wallet?.balanceKes ?? 0})
+                      </button>
+                    )}
+                    {boostPendingRef && (
+                      <button
+                        type="button"
+                        disabled={boostBusy}
+                        onClick={async () => {
+                          setBoostBusy(true);
+                          try {
+                            const v = await verifyPaystackPayment(boostPendingRef);
+                            if (v.status === 'SUCCESS') {
+                              setBoostPendingRef(null);
+                              setBoostPanelOpen(false);
+                              setBoostFeedback({ kind: 'ok', text: 'Boost confirmed (+7 days)!' });
+                            } else {
+                              setBoostFeedback({ kind: 'err', text: v.message || 'Still awaiting payment.' });
+                            }
+                          } catch (err: any) {
+                            setBoostFeedback({ kind: 'err', text: err?.message || 'Verification failed.' });
+                          } finally {
+                            setBoostBusy(false);
+                          }
+                        }}
+                        className="min-h-[38px] px-3 rounded-xl bg-[var(--cheza-accent,#007BFF)] text-white text-xs font-semibold"
+                      >
+                        Verify M-Pesa
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {boostFeedback && (
+                <p
+                  className={`text-[11px] font-medium ${
+                    boostFeedback.kind === 'ok' ? 'text-emerald-500' : 'text-rose-500'
+                  }`}
+                >
+                  {boostFeedback.text}
+                </p>
+              )}
+            </div>
+          )}
+
           {/* Per-Chat / Shared Accent & Wallpaper */}
           <div className={`p-4 rounded-2xl ${t.surface} border ${t.border} space-y-3.5`}>
             <div className="flex items-center justify-between gap-2">
@@ -756,7 +951,7 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
                     style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
                   >
                     <Film className="w-3 h-3" />
-                    <span>{ownRoomMedia ? 'Change' : 'Set Media'}</span>
+                    <span>{ownRoomMedia ? 'Change' : 'Video Themes'}</span>
                   </button>
                   {ownRoomMedia && (
                     <button
@@ -1140,7 +1335,10 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
                         )}
                       </div>
                       <div className="min-w-0">
-                        <p className={`text-sm font-semibold truncate ${t.text}`}>{member.name}</p>
+                        <div className="flex items-center gap-1 min-w-0">
+                          <p className={`text-sm font-semibold truncate ${t.text}`}>{member.name}</p>
+                          {member.isVerified && <VerifiedBadge size="xs" />}
+                        </div>
                         <p className={`text-[11px] truncate ${t.muted} flex items-center gap-1.5 tabular-nums`}>
                           <span className={isOnline ? 'text-emerald-500 font-medium' : undefined}>
                             {statusLabel}
@@ -1297,6 +1495,7 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
         allowScopeChoice={effectiveThemeAudience === 'me'}
         defaultScope="chat"
         scopeChatLabel={currentRoom.isDirect ? currentRoom.name : 'This chat'}
+        activeWallpaper={displayedWallpaper || currentRoom.sharedWallpaper || chatBg}
       />
     </>
   );
