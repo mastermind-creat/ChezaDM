@@ -10,6 +10,7 @@
     "prebuild": "expo prebuild --no-install"
   },
   "dependencies": {
+    "@react-native/virtualized-lists": "0.79.6",
     "@shopify/flash-list": "1.7.6",
     "expo": "~53.0.0",
     "expo-asset": "~11.1.7",

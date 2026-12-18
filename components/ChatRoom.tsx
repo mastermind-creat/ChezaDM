@@ -14,6 +14,7 @@ import {
   Clock,
   Coins,
   Copy,
+  CornerUpLeft,
   Download,
   Eye,
   EyeOff,
@@ -26,6 +27,7 @@ import {
   Image as ImageIcon,
   Info,
   KeyRound,
+  Link2,
   Loader2,
   Lock,
   Maximize2,
@@ -64,6 +66,7 @@ import {
   Users,
   Video,
   Volume2,
+  VolumeX,
   Wand2,
   Wifi,
   WifiOff,
@@ -108,6 +111,7 @@ import { triggerHaptic } from '../utils/haptics';
 import { renderRichMessageText, stripMarkdownFormatting } from '../utils/richText';
 import { formatFingerprintShort } from '../utils/e2ee';
 import { getMomentBgGradient } from '../utils/videoTrim';
+import { sanitizeExternalUrl } from '../utils/safeUrl';
 import { useShowBubbleExpiryTimer } from '../utils/chatPreferences';
 import {
   ALLOWED_CLIENT_MEDIA_MIMES,
@@ -660,6 +664,9 @@ export const ChatRoom: React.FC = () => {
   const [mobileActionMsgId, setMobileActionMsgId] = useState<string | null>(null);
   const [swipeReplyState, setSwipeReplyState] = useState<{ msgId: string; offset: number } | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; msg: Message } | null>(null);
+  useBackHandler(Boolean(contextMenu), () => setContextMenu(null));
+  useBackHandler(Boolean(mobileActionMsgId), () => setMobileActionMsgId(null));
+  const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const [imageToEdit, setImageToEdit] = useState<{ id: string; content: string } | null>(null);
   const [editPrompt, setEditPrompt] = useState('');
   const [isEditingImage, setIsEditingImage] = useState(false);
@@ -778,18 +785,35 @@ export const ChatRoom: React.FC = () => {
 
   useEffect(() => {
     setMobileActionMsgId(null);
+    setContextMenu(null);
     setSwipeReplyState(null);
     swipeOffsetRef.current = null;
     if (touchGestureRef.current?.longPressTimer) {
       window.clearTimeout(touchGestureRef.current.longPressTimer);
     }
     touchGestureRef.current = null;
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    setSpeakingMsgId(null);
   }, [currentRoom?.id]);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setContextMenu(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [contextMenu]);
 
   useEffect(() => {
     return () => {
       if (touchGestureRef.current?.longPressTimer) {
         window.clearTimeout(touchGestureRef.current.longPressTimer);
+      }
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
       }
       for (const item of stagedAttachmentsRef.current) {
         if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
@@ -1671,11 +1695,128 @@ export const ChatRoom: React.FC = () => {
     setMobileActionMsgId(null);
   };
 
+  const extractMessageMediaInfo = (msg: Message) => {
+    if (msg.isDeleted || msg.e2eeError) return null;
+    if (msg.type === MessageType.IMAGE || msg.type === MessageType.STICKER) {
+      const url = msg.meta?.file?.url || msg.content;
+      if (!url) return null;
+      return {
+        url,
+        kind: 'image' as const,
+        fileName: msg.meta?.file?.name || `chezadm-photo-${msg.timestamp}.png`,
+        mimeType: msg.meta?.file?.mimeType || 'image/png',
+        e2eeKey: msg.meta?.file?.e2eeKey,
+        e2eeIv: msg.meta?.file?.e2eeIv,
+        viewOnceId: msg.meta?.file?.viewOnceId,
+        label: msg.meta?.file?.name || 'Shared photo',
+      };
+    }
+    if (msg.type === MessageType.GIF) {
+      const url = msg.meta?.gif?.url || msg.content;
+      if (!url) return null;
+      return {
+        url,
+        kind: 'gif' as const,
+        fileName: `chezadm-gif-${msg.timestamp}.gif`,
+        mimeType: 'image/gif',
+        label: msg.meta?.gif?.title || 'Animated GIF',
+      };
+    }
+    if (msg.type === MessageType.VIDEO) {
+      const url = msg.meta?.file?.url || msg.content;
+      if (!url) return null;
+      return {
+        url,
+        kind: 'video' as const,
+        fileName: msg.meta?.file?.name || `chezadm-video-${msg.timestamp}.mp4`,
+        mimeType: msg.meta?.file?.mimeType || 'video/mp4',
+        e2eeKey: msg.meta?.file?.e2eeKey,
+        e2eeIv: msg.meta?.file?.e2eeIv,
+        viewOnceId: msg.meta?.file?.viewOnceId,
+        label: msg.meta?.file?.name || 'Shared video',
+      };
+    }
+    if (msg.type === MessageType.AUDIO) {
+      const url = msg.meta?.file?.url || msg.content;
+      if (!url) return null;
+      return {
+        url,
+        kind: 'audio' as const,
+        fileName: msg.meta?.file?.name || `chezadm-voice-${msg.timestamp}.webm`,
+        mimeType: msg.meta?.file?.mimeType || 'audio/webm',
+        e2eeKey: msg.meta?.file?.e2eeKey,
+        e2eeIv: msg.meta?.file?.e2eeIv,
+        viewOnceId: msg.meta?.file?.viewOnceId,
+        label: msg.meta?.file?.name || 'Voice note',
+      };
+    }
+    if (msg.type === MessageType.FILE) {
+      let parsed: any = null;
+      try {
+        parsed = JSON.parse(msg.content);
+      } catch {
+        parsed = null;
+      }
+      const url = msg.meta?.file?.url || parsed?.url || parsed?.data || '';
+      if (!url) return null;
+      return {
+        url,
+        kind: 'file' as const,
+        fileName: msg.meta?.file?.name || parsed?.name || 'attachment',
+        mimeType: msg.meta?.file?.mimeType || parsed?.mimeType || 'application/octet-stream',
+        e2eeKey: msg.meta?.file?.e2eeKey,
+        e2eeIv: msg.meta?.file?.e2eeIv,
+        viewOnceId: msg.meta?.file?.viewOnceId,
+        label: msg.meta?.file?.name || parsed?.name || 'Attachment',
+      };
+    }
+    return null;
+  };
+
+  const toAbsoluteMediaUrl = (rawUrl: string): string | null => {
+    if (!rawUrl || rawUrl.startsWith('data:') || rawUrl.startsWith('blob:')) return null;
+    const candidate = rawUrl.startsWith('/') && typeof window !== 'undefined'
+      ? `${window.location.origin}${rawUrl}`
+      : rawUrl;
+    return sanitizeExternalUrl(candidate);
+  };
+
   const handleShareMessage = async (msg: Message) => {
-    if (msg.isDeleted || msg.type !== MessageType.TEXT) return;
+    if (msg.isDeleted || msg.e2eeError || msg.meta?.file?.viewOnceId) return;
     setContextMenu(null);
     setMobileActionMsgId(null);
     const senderLabel = msg.senderUsername ? `@${msg.senderUsername}` : msg.senderName;
+    const mediaInfo = extractMessageMediaInfo(msg);
+
+    if (mediaInfo) {
+      const shareText = msg.meta?.caption?.trim()
+        ? `${senderLabel}: ${msg.meta.caption.trim()}`
+        : `${mediaInfo.label} from ${senderLabel}`;
+      const absUrl = !mediaInfo.e2eeKey ? toAbsoluteMediaUrl(mediaInfo.url) : null;
+      try {
+        if (typeof navigator.share === 'function') {
+          if (absUrl) {
+            await navigator.share({
+              title: mediaInfo.label,
+              text: shareText,
+              url: absUrl,
+            });
+            return;
+          }
+        }
+        if (absUrl) {
+          await navigator.clipboard.writeText(absUrl);
+          notify({ kind: 'success', title: 'Link copied', body: 'Media link copied to share.', skipInbox: true });
+          return;
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+      }
+      notify({ kind: 'error', title: 'Cannot share encrypted media', body: 'Download the file to share it directly.', skipInbox: true });
+      return;
+    }
+
+    if (msg.type !== MessageType.TEXT) return;
     const text = `${senderLabel}: ${msg.content}`;
     try {
       if (typeof navigator.share === 'function') {
@@ -1689,6 +1830,79 @@ export const ChatRoom: React.FC = () => {
       if (err instanceof DOMException && err.name === 'AbortError') return;
       notify({ kind: 'error', title: 'Could not share message', body: 'Check your browser sharing permissions and try again.', skipInbox: true });
     }
+  };
+
+  const handleDownloadMessageMedia = async (msg: Message) => {
+    const mediaInfo = extractMessageMediaInfo(msg);
+    if (!mediaInfo || mediaInfo.viewOnceId) return;
+    setContextMenu(null);
+    setMobileActionMsgId(null);
+    try {
+      await downloadMaybeEncryptedFile({
+        url: mediaInfo.url,
+        fileName: mediaInfo.fileName,
+        e2eeKey: mediaInfo.e2eeKey,
+        e2eeIv: mediaInfo.e2eeIv,
+        mimeType: mediaInfo.mimeType,
+        authToken,
+      });
+      notify({ kind: 'success', title: 'Download started', body: mediaInfo.fileName, skipInbox: true });
+    } catch {
+      notify({ kind: 'error', title: 'Download failed', body: 'Could not save this media file.', skipInbox: true });
+    }
+  };
+
+  const handleCopyMediaLink = async (msg: Message) => {
+    const mediaInfo = extractMessageMediaInfo(msg);
+    if (!mediaInfo || mediaInfo.e2eeKey || mediaInfo.viewOnceId) return;
+    const absUrl = toAbsoluteMediaUrl(mediaInfo.url);
+    setContextMenu(null);
+    setMobileActionMsgId(null);
+    if (!absUrl) {
+      notify({ kind: 'error', title: 'Link unavailable', body: 'This media does not have a shareable URL.', skipInbox: true });
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(absUrl);
+      notify({ kind: 'success', title: 'Link copied', body: 'Media URL copied to clipboard.', skipInbox: true });
+    } catch {
+      notify({ kind: 'error', title: 'Copy failed', body: 'Clipboard access unavailable.', skipInbox: true });
+    }
+  };
+
+  const handleCopyCaption = async (msg: Message) => {
+    const caption = msg.meta?.caption?.trim();
+    if (!caption) return;
+    setContextMenu(null);
+    setMobileActionMsgId(null);
+    try {
+      await navigator.clipboard.writeText(caption);
+      notify({ kind: 'success', title: 'Copied', body: 'Caption copied to clipboard.', skipInbox: true });
+    } catch {
+      notify({ kind: 'error', title: 'Copy failed', body: 'Clipboard access unavailable.', skipInbox: true });
+    }
+  };
+
+  const handleToggleSpeakMessage = (msg: Message) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const textToRead =
+      msg.type === MessageType.TEXT
+        ? stripMarkdownFormatting(msg.content)
+        : msg.meta?.caption?.trim() || '';
+    setContextMenu(null);
+    setMobileActionMsgId(null);
+    if (!textToRead) return;
+    if (speakingMsgId === msg.id) {
+      window.speechSynthesis.cancel();
+      setSpeakingMsgId(null);
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(textToRead);
+    utterance.onend = () => setSpeakingMsgId((curr) => (curr === msg.id ? null : curr));
+    utterance.onerror = () => setSpeakingMsgId((curr) => (curr === msg.id ? null : curr));
+    setSpeakingMsgId(msg.id);
+    window.speechSynthesis.speak(utterance);
   };
 
   const handleEdit = (msg: Message) => {
@@ -2075,7 +2289,8 @@ export const ChatRoom: React.FC = () => {
               e2eeIv={msg.meta?.file?.e2eeIv}
               mimeType={msg.meta?.file?.mimeType}
               authToken={authToken}
-              onOpenViewer={() =>
+              onOpenViewer={() => {
+                if (Date.now() - lastTouchLongPressRef.current < 650) return;
                 openMediaInViewer({
                   id: msg.id,
                   messageId: msg.id,
@@ -2089,8 +2304,8 @@ export const ChatRoom: React.FC = () => {
                   e2eeKey: msg.meta?.file?.e2eeKey,
                   e2eeIv: msg.meta?.file?.e2eeIv,
                   mimeType: msg.meta?.file?.mimeType,
-                })
-              }
+                });
+              }}
               onEditAi={
                 msg.e2eeEncrypted
                   ? undefined
@@ -2105,7 +2320,8 @@ export const ChatRoom: React.FC = () => {
           return (
             <button
               type="button"
-              onClick={() =>
+              onClick={() => {
+                if (Date.now() - lastTouchLongPressRef.current < 650) return;
                 openMediaInViewer({
                   id: msg.id,
                   messageId: msg.id,
@@ -2116,8 +2332,8 @@ export const ChatRoom: React.FC = () => {
                   senderName: msg.senderUsername ? `@${msg.senderUsername}` : msg.senderName,
                   timestamp: msg.timestamp,
                   fileName: `chezadm-gif-${msg.timestamp}.gif`,
-                })
-              }
+                });
+              }}
               className="block w-full rounded-[13px] overflow-hidden focus:outline-none bg-black/15"
               aria-label="Open GIF in full screen"
             >
@@ -4234,9 +4450,12 @@ export const ChatRoom: React.FC = () => {
                 </div>
 
                 <div
-                  className={`mt-1 flex-wrap items-center gap-1 transition-opacity ${
+                  onClick={(event) => event.stopPropagation()}
+                  className={`mt-1.5 flex-nowrap items-center gap-0.5 sm:gap-1 w-fit max-w-[calc(100vw-1.5rem)] whitespace-nowrap transition-opacity ${
+                    isMe ? 'self-end' : 'self-start'
+                  } ${
                     isMobileActionsOpen
-                      ? 'flex opacity-100 animate-pop-in'
+                      ? `flex opacity-100 animate-pop-in px-1 py-0.5 rounded-2xl border ${t.border} ${t.card} shadow-lg backdrop-blur-md`
                       : 'hidden sm:flex sm:opacity-0 sm:group-hover/msg:opacity-100 focus-within:opacity-100'
                   }`}
                 >
@@ -4248,13 +4467,13 @@ export const ChatRoom: React.FC = () => {
                     }}
                     disabled={msg.isDeleted}
                     aria-label="Reply to message"
-                    className={`min-w-[36px] min-h-[36px] px-2 rounded-lg flex items-center justify-center gap-1 ${t.muted} hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-40`}
+                    className={`shrink-0 min-w-[36px] min-h-[36px] px-2 rounded-xl flex items-center justify-center gap-1 ${t.muted} hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-40 whitespace-nowrap`}
                   >
-                    <Reply className="w-3.5 h-3.5" />
-                    <span className="text-[10px] font-medium">Reply</span>
+                    <Reply className="w-3.5 h-3.5 shrink-0" />
+                    <span className="text-[11px] font-medium">Reply</span>
                   </button>
                   {!msg.isDeleted && (
-                    <div className="relative">
+                    <div className="relative shrink-0">
                       <button
                         type="button"
                         onClick={(event) => {
@@ -4263,16 +4482,16 @@ export const ChatRoom: React.FC = () => {
                         }}
                         aria-label="React to message"
                         aria-expanded={reactionPickerId === msg.id}
-                        className={`min-w-[36px] min-h-[36px] px-2 rounded-lg flex items-center justify-center gap-1 ${t.muted} hover:bg-black/5 dark:hover:bg-white/5`}
+                        className={`min-w-[36px] min-h-[36px] px-2 rounded-xl flex items-center justify-center gap-1 ${t.muted} hover:bg-black/5 dark:hover:bg-white/5 whitespace-nowrap`}
                       >
-                        <Heart className="w-3.5 h-3.5" />
-                        <span className="text-[10px] font-medium">React</span>
+                        <Heart className="w-3.5 h-3.5 shrink-0" />
+                        <span className="text-[11px] font-medium">React</span>
                       </button>
                       {reactionPickerId === msg.id && (
                         <div
                           className={`absolute bottom-full ${
                             isMe ? 'right-0' : 'left-0'
-                          } z-30 mb-1 flex items-center gap-0.5 p-1 rounded-xl ${t.card} border ${t.border} shadow-lg`}
+                          } z-30 mb-1.5 flex items-center gap-0.5 p-1 rounded-xl ${t.card} border ${t.border} shadow-lg`}
                         >
                           {REACTION_ITEMS.map((item) => (
                             <button
@@ -4304,24 +4523,10 @@ export const ChatRoom: React.FC = () => {
                         setForwardMsg(msg);
                       }}
                       aria-label="Forward message"
-                      className={`min-w-[36px] min-h-[36px] px-2 rounded-lg flex items-center justify-center gap-1 ${t.muted} hover:bg-black/5 dark:hover:bg-white/5`}
+                      className={`shrink-0 min-w-[36px] min-h-[36px] px-2 rounded-xl flex items-center justify-center gap-1 ${t.muted} hover:bg-black/5 dark:hover:bg-white/5 whitespace-nowrap`}
                     >
-                      <Forward className="w-3.5 h-3.5" />
-                      <span className="text-[10px] font-medium">Forward</span>
-                    </button>
-                  )}
-                  {!msg.isDeleted && msg.type === MessageType.TEXT && (
-                    <button
-                      type="button"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        handleShareMessage(msg);
-                      }}
-                      aria-label="Share message"
-                      className={`min-w-[36px] min-h-[36px] px-2 rounded-lg flex items-center justify-center gap-1 ${t.muted} hover:bg-black/5 dark:hover:bg-white/5`}
-                    >
-                      <Share2 className="w-3.5 h-3.5" />
-                      <span className="text-[10px] font-medium">Share</span>
+                      <Forward className="w-3.5 h-3.5 shrink-0" />
+                      <span className="text-[11px] font-medium">Forward</span>
                     </button>
                   )}
                   {!msg.isDeleted && (
@@ -4335,12 +4540,12 @@ export const ChatRoom: React.FC = () => {
                         }
                       }}
                       aria-label={isStarred ? 'Unstar message' : 'Star message'}
-                      className={`min-w-[36px] min-h-[36px] px-2 rounded-lg flex items-center justify-center gap-1 ${
+                      className={`${canForward ? 'hidden sm:flex' : 'flex'} shrink-0 min-w-[36px] min-h-[36px] px-2 rounded-xl items-center justify-center gap-1 ${
                         isStarred ? 'text-amber-500' : t.muted
-                      } hover:bg-black/5 dark:hover:bg-white/5`}
+                      } hover:bg-black/5 dark:hover:bg-white/5 whitespace-nowrap`}
                     >
-                      <Star className={`w-3.5 h-3.5 ${isStarred ? 'fill-amber-400' : ''}`} />
-                      <span className="text-[10px] font-medium">{isStarred ? 'Starred' : 'Star'}</span>
+                      <Star className={`w-3.5 h-3.5 shrink-0 ${isStarred ? 'fill-amber-400' : ''}`} />
+                      <span className="text-[11px] font-medium">{isStarred ? 'Starred' : 'Star'}</span>
                     </button>
                   )}
                   {canSaveVault && (
@@ -4352,27 +4557,27 @@ export const ChatRoom: React.FC = () => {
                         handleSaveMessageToVault(msg);
                       }}
                       aria-label="Save to room resources"
-                      className={`min-w-[36px] min-h-[36px] px-2 rounded-lg flex items-center justify-center gap-1 ${t.muted} hover:bg-black/5 dark:hover:bg-white/5`}
+                      className={`hidden sm:flex shrink-0 min-w-[36px] min-h-[36px] px-2 rounded-xl items-center justify-center gap-1 ${t.muted} hover:bg-black/5 dark:hover:bg-white/5 whitespace-nowrap`}
                     >
-                      <BookmarkPlus className="w-3.5 h-3.5" />
-                      <span className="text-[10px] font-medium">Save</span>
+                      <BookmarkPlus className="w-3.5 h-3.5 shrink-0" />
+                      <span className="text-[11px] font-medium">Save</span>
                     </button>
                   )}
-                  {isMobileActionsOpen && (
-                    <button
-                      type="button"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        const rect = event.currentTarget.getBoundingClientRect();
-                        setMobileActionMsgId(null);
-                        setContextMenu({ x: rect.left, y: rect.top, msg });
-                      }}
-                      aria-label="More message actions"
-                      className={`sm:hidden min-w-[36px] min-h-[36px] px-2 rounded-lg flex items-center justify-center ${t.muted} hover:bg-black/5 dark:hover:bg-white/5`}
-                    >
-                      <MoreVertical className="w-3.5 h-3.5" />
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      const rect = event.currentTarget.getBoundingClientRect();
+                      setReactionPickerId(null);
+                      setMobileActionMsgId(null);
+                      setContextMenu({ x: rect.right, y: rect.bottom + 6, msg });
+                    }}
+                    aria-label="More message actions"
+                    title="More actions"
+                    className={`shrink-0 min-w-[36px] min-h-[36px] px-2 ml-0.5 border-l ${t.border} rounded-r-xl flex items-center justify-center gap-1 ${t.muted} hover:bg-black/5 dark:hover:bg-white/5`}
+                  >
+                    <MoreVertical className="w-4 h-4 shrink-0" />
+                  </button>
                 </div>
 
                 {reactionEntries.length > 0 && (
@@ -4440,181 +4645,454 @@ export const ChatRoom: React.FC = () => {
         </button>
       )}
 
-      {/* Context Menu */}
-      {contextMenu && (
-        <div
-          className={`fixed z-[100] ${t.card} shadow-xl rounded-2xl p-1.5 border ${t.border} animate-pop-in min-w-[205px]`}
-          style={{
-            left: Math.min(contextMenu.x, window.innerWidth - 220),
-            top: Math.min(contextMenu.y, window.innerHeight - 330),
-          }}
-        >
-          {!contextMenu.msg.isDeleted && (
-            <div className={`flex items-center justify-between px-1.5 py-1.5 border-b ${t.border} mb-1`}>
-              {REACTION_ITEMS.map((item) => (
-                <button
-                  key={item.key}
-                  aria-label={item.label}
-                  onClick={() => {
-                    addReaction(contextMenu.msg.id, item.key);
-                    setContextMenu(null);
-                  }}
-                  className="min-w-[36px] min-h-[36px] flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/5 rounded-lg transition-colors"
-                >
-                  <ReactionIcon reactionKey={item.key} className="w-4 h-4" />
-                </button>
-              ))}
-            </div>
-          )}
-          {!contextMenu.msg.isDeleted && (
-            <button
-              onClick={() => {
-                togglePin(contextMenu.msg.id);
-                setContextMenu(null);
-              }}
-              className={`w-full text-left px-3 py-2.5 text-xs font-medium ${t.text} hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors flex items-center gap-2.5`}
-            >
-              {contextMenu.msg.isPinned ? <PinOff className="w-4 h-4" /> : <Pin className="w-4 h-4" />}
-              <span>{contextMenu.msg.isPinned ? 'Unpin' : 'Pin message'}</span>
-            </button>
-          )}
-          {!contextMenu.msg.isDeleted && (
-            <button
-              onClick={() => {
-                if (currentRoom?.id) {
-                  toggleStarMessage(currentRoom.id, contextMenu.msg.id).catch(() => {});
+      {/* Expandable Message Actions Menu (Mobile Bottom Sheet + Desktop Popover) */}
+      {contextMenu && (() => {
+        const cmMsg = contextMenu.msg;
+        const isOwnMsg = cmMsg.senderId === currentUser?.id;
+        const mediaInfo = extractMessageMediaInfo(cmMsg);
+        const isViewOnce = Boolean(cmMsg.meta?.file?.viewOnceId);
+        const canOpenViewer = Boolean(
+          mediaInfo &&
+            !isViewOnce &&
+            (mediaInfo.kind === 'image' || mediaInfo.kind === 'gif' || mediaInfo.kind === 'video')
+        );
+        const canDownload = Boolean(mediaInfo && !isViewOnce);
+        const canEditAi = Boolean(
+          !cmMsg.isDeleted &&
+            !cmMsg.e2eeEncrypted &&
+            !isViewOnce &&
+            cmMsg.type === MessageType.IMAGE &&
+            mediaInfo?.url
+        );
+        const canSaveVault = Boolean(
+          !cmMsg.isDeleted &&
+            !isViewOnce &&
+            (cmMsg.type === MessageType.IMAGE ||
+              cmMsg.type === MessageType.VIDEO ||
+              cmMsg.type === MessageType.GIF ||
+              cmMsg.type === MessageType.FILE ||
+              (cmMsg.type === MessageType.TEXT && /https?:\/\/[^\s<>"'`]+/.test(cmMsg.content)))
+        );
+        const canForward = Boolean(
+          !cmMsg.isDeleted &&
+            !cmMsg.e2eeError &&
+            !isViewOnce &&
+            cmMsg.type !== MessageType.DUEL &&
+            cmMsg.type !== MessageType.TIMER
+        );
+        const shareableAbsUrl =
+          mediaInfo && !mediaInfo.e2eeKey && !isViewOnce ? toAbsoluteMediaUrl(mediaInfo.url) : null;
+        const canShare = Boolean(
+          !cmMsg.isDeleted &&
+            !cmMsg.e2eeError &&
+            !isViewOnce &&
+            (cmMsg.type === MessageType.TEXT || Boolean(shareableAbsUrl))
+        );
+        const canCopyText = Boolean(!cmMsg.isDeleted && !cmMsg.e2eeError && cmMsg.type === MessageType.TEXT);
+        const captionText = cmMsg.meta?.caption?.trim() || '';
+        const canSpeak = Boolean(
+          !cmMsg.isDeleted &&
+            !cmMsg.e2eeError &&
+            typeof window !== 'undefined' &&
+            'speechSynthesis' in window &&
+            (cmMsg.type === MessageType.TEXT || Boolean(captionText))
+        );
+        const canJumpToReply = Boolean(
+          cmMsg.replyTo && messages.some((m) => m.id === cmMsg.replyTo)
+        );
+        const canViewProfile = Boolean(!isOwnMsg && !cmMsg.isBot && cmMsg.senderId);
+        const tipPeerUsername =
+          cmMsg.senderUsername ||
+          (currentRoom?.isDirect && currentRoom.directParticipant?.id === cmMsg.senderId
+            ? currentRoom.directParticipant.username
+            : undefined);
+        const canTipSender = Boolean(
+          !isOwnMsg && !cmMsg.isBot && !currentUser?.isAnonymous && tipPeerUsername
+        );
+        const isStarred = starredMessageIds.has(cmMsg.id);
+        const senderDisplay = cmMsg.senderUsername ? `@${cmMsg.senderUsername}` : cmMsg.senderName;
+        const previewSnippet = cmMsg.isDeleted
+          ? 'Deleted message'
+          : cmMsg.e2eeError
+            ? 'Encrypted message'
+            : formatReplyPreview(cmMsg);
+
+        const menuWidth = 256;
+        const clampedLeft =
+          typeof window !== 'undefined'
+            ? Math.max(12, Math.min(contextMenu.x - menuWidth + 32, window.innerWidth - menuWidth - 12))
+            : contextMenu.x;
+        const openUpward =
+          typeof window !== 'undefined' && contextMenu.y > window.innerHeight * 0.56;
+        const desktopPosStyle: React.CSSProperties | undefined = isMobileViewport
+          ? undefined
+          : openUpward && typeof window !== 'undefined'
+            ? {
+                left: clampedLeft,
+                bottom: Math.max(12, window.innerHeight - contextMenu.y + 8),
+              }
+            : typeof window !== 'undefined'
+              ? {
+                  left: clampedLeft,
+                  top: Math.max(12, Math.min(contextMenu.y, window.innerHeight - 260)),
                 }
-                setContextMenu(null);
-              }}
-              className={`w-full text-left px-3 py-2.5 text-xs font-medium ${t.text} hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors flex items-center gap-2.5`}
-            >
-              <Star
-                className={`w-4 h-4 ${
-                  starredMessageIds.has(contextMenu.msg.id)
-                    ? 'text-amber-500 fill-amber-400'
-                    : ''
-                }`}
-              />
-              <span>
-                {starredMessageIds.has(contextMenu.msg.id) ? 'Unstar message' : 'Star message'}
-              </span>
-            </button>
-          )}
-          <button
-            onClick={() => handleReply(contextMenu.msg)}
-            className={`w-full text-left px-3 py-2.5 text-xs font-medium ${t.text} hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors flex items-center gap-2.5`}
+              : undefined;
+
+        const actionBtnClass = `w-full min-h-[42px] text-left px-3 py-2 text-xs font-medium ${t.text} hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors flex items-center gap-3`;
+
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Message actions"
+            onClick={() => setContextMenu(null)}
+            className="fixed inset-0 z-[120] bg-black/45 backdrop-blur-[2px] sm:bg-transparent sm:backdrop-blur-none flex items-end sm:block justify-center"
           >
-            <Reply className="w-4 h-4" />
-            <span>Reply</span>
-          </button>
-          {!contextMenu.msg.isDeleted && !contextMenu.msg.e2eeError && contextMenu.msg.type === MessageType.TEXT && (
-            <button
-              onClick={() => handleCopyText(contextMenu.msg)}
-              className={`w-full text-left px-3 py-2.5 text-xs font-medium ${t.text} hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors flex items-center gap-2.5`}
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={
+                isMobileViewport
+                  ? `w-full ${t.card} border-t ${t.border} rounded-t-3xl shadow-2xl max-h-[82dvh] flex flex-col overflow-hidden animate-slide-up pb-safe`
+                  : `fixed z-[121] w-[256px] max-h-[min(78dvh,540px)] ${t.card} shadow-2xl rounded-2xl border ${t.border} flex flex-col overflow-hidden animate-pop-in`
+              }
+              style={desktopPosStyle}
             >
-              <Copy className="w-4 h-4" />
-              <span>Copy text</span>
-            </button>
-          )}
-          {!contextMenu.msg.isDeleted &&
-            !contextMenu.msg.e2eeError &&
-            !contextMenu.msg.meta?.file?.viewOnceId &&
-            contextMenu.msg.type !== MessageType.DUEL &&
-            contextMenu.msg.type !== MessageType.TIMER && (
-              <button
-                onClick={() => {
-                  setForwardMsg(contextMenu.msg);
-                  setContextMenu(null);
-                }}
-                className={`w-full text-left px-3 py-2.5 text-xs font-medium ${t.text} hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors flex items-center gap-2.5`}
-              >
-                <Forward className="w-4 h-4" />
-                <span>Forward</span>
-              </button>
-            )}
-          {!contextMenu.msg.isDeleted && !contextMenu.msg.e2eeError && contextMenu.msg.type === MessageType.TEXT && (
-            <button
-              onClick={() => handleShareMessage(contextMenu.msg)}
-              className={`w-full text-left px-3 py-2.5 text-xs font-medium ${t.text} hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors flex items-center gap-2.5`}
-            >
-              <Share2 className="w-4 h-4" />
-              <span>Share</span>
-            </button>
-          )}
-          {!contextMenu.msg.isDeleted &&
-            !contextMenu.msg.e2eeEncrypted &&
-            !contextMenu.msg.meta?.file?.viewOnceId &&
-            contextMenu.msg.type === MessageType.IMAGE &&
-            (contextMenu.msg.meta?.file?.url || contextMenu.msg.content) && (
-              <button
-                onClick={() => {
-                  const targetMsg = contextMenu.msg;
-                  setContextMenu(null);
-                  setImageToEdit({
-                    id: targetMsg.id,
-                    content: targetMsg.meta?.file?.url || targetMsg.content,
-                  });
-                }}
-                className={`w-full text-left px-3 py-2.5 text-xs font-medium ${t.text} hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors flex items-center gap-2.5`}
-              >
-                <Wand2 className="w-4 h-4" />
-                <span>Edit image with AI</span>
-              </button>
-            )}
-          {!contextMenu.msg.isDeleted &&
-            !contextMenu.msg.meta?.file?.viewOnceId &&
-            (contextMenu.msg.type === MessageType.IMAGE ||
-              contextMenu.msg.type === MessageType.VIDEO ||
-              contextMenu.msg.type === MessageType.GIF ||
-              contextMenu.msg.type === MessageType.FILE ||
-              (contextMenu.msg.type === MessageType.TEXT &&
-                /https?:\/\/[^\s<>"'`]+/.test(contextMenu.msg.content))) && (
-              <button
-                onClick={() => {
-                  const targetMsg = contextMenu.msg;
-                  setContextMenu(null);
-                  handleSaveMessageToVault(targetMsg);
-                }}
-                className={`w-full text-left px-3 py-2.5 text-xs font-medium ${t.text} hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors flex items-center gap-2.5`}
-              >
-                <BookmarkPlus className="w-4 h-4" />
-                <span>Save to resources</span>
-              </button>
-            )}
-          {contextMenu.msg.senderId === currentUser?.id && !contextMenu.msg.isDeleted && (
-            <button
-              onClick={() => {
-                setMessageInfoMsg(contextMenu.msg);
-                setContextMenu(null);
-              }}
-              className={`w-full text-left px-3 py-2.5 text-xs font-medium ${t.text} hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors flex items-center gap-2.5`}
-            >
-              <Info className="w-4 h-4" />
-              <span>Message info</span>
-            </button>
-          )}
-          {contextMenu.msg.senderId === currentUser?.id &&
-            !contextMenu.msg.isDeleted &&
-            contextMenu.msg.type === MessageType.TEXT && (
-              <button
-                onClick={() => handleEdit(contextMenu.msg)}
-                className={`w-full text-left px-3 py-2.5 text-xs font-medium ${t.text} hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors flex items-center gap-2.5`}
-              >
-                <Pencil className="w-4 h-4" />
-                <span>Edit</span>
-              </button>
-            )}
-          {contextMenu.msg.senderId === currentUser?.id && !contextMenu.msg.isDeleted && (
-            <button
-              onClick={() => handleDelete(contextMenu.msg)}
-              className="w-full text-left px-3 py-2.5 text-xs font-medium text-rose-500 hover:bg-rose-500/10 rounded-xl transition-colors flex items-center gap-2.5"
-            >
-              <Trash2 className="w-4 h-4" />
-              <span>Delete</span>
-            </button>
-          )}
-        </div>
-      )}
+              {isMobileViewport && (
+                <div className="pt-2.5 pb-1 shrink-0 flex justify-center">
+                  <div className="w-10 h-1 rounded-full bg-slate-400/40" />
+                </div>
+              )}
+
+              {/* Compact Message Context Header */}
+              <div className={`px-3.5 py-2.5 border-b ${t.border} flex items-center justify-between gap-2 shrink-0`}>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className={`text-xs font-bold truncate ${t.text}`}>{senderDisplay}</span>
+                    {cmMsg.e2eeEncrypted && <Lock className={`w-3 h-3 shrink-0 ${t.muted}`} />}
+                    <span className={`text-[10px] font-mono tabular-nums shrink-0 ${t.muted}`}>
+                      {new Date(cmMsg.timestamp).toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </span>
+                  </div>
+                  <p className={`text-[11px] truncate mt-0.5 ${t.muted}`}>{previewSnippet}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setContextMenu(null)}
+                  aria-label="Close actions menu"
+                  className={`min-w-[36px] min-h-[36px] rounded-xl flex items-center justify-center ${t.muted} hover:bg-black/5 dark:hover:bg-white/5 shrink-0`}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Quick Reactions Row */}
+              {!cmMsg.isDeleted && (
+                <div className={`flex items-center justify-between px-2.5 py-2 border-b ${t.border} shrink-0`}>
+                  {REACTION_ITEMS.map((item) => {
+                    const reacted = Boolean(
+                      currentUser?.id && cmMsg.reactions?.[item.key]?.includes(currentUser.id)
+                    );
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        aria-label={item.label}
+                        title={item.label}
+                        onClick={() => {
+                          addReaction(cmMsg.id, item.key);
+                          setContextMenu(null);
+                        }}
+                        className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl transition-colors ${
+                          reacted
+                            ? 'bg-[var(--cheza-accent-soft)] ring-1 ring-[var(--cheza-accent,#007BFF)]'
+                            : 'hover:bg-black/5 dark:hover:bg-white/5'
+                        }`}
+                      >
+                        <ReactionIcon reactionKey={item.key} className="w-5 h-5" />
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Scrollable Grouped Actions */}
+              <div className="overflow-y-auto p-1.5 space-y-0.5 flex-1">
+                {/* Media Section */}
+                {(canOpenViewer || canDownload || canEditAi || canSaveVault || Boolean(shareableAbsUrl)) && (
+                  <div className={`pb-1 mb-1 border-b ${t.border} space-y-0.5`}>
+                    {canOpenViewer && mediaInfo && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setContextMenu(null);
+                          openMediaInViewer({
+                            id: cmMsg.id,
+                            messageId: cmMsg.id,
+                            src: mediaInfo.url,
+                            alt: mediaInfo.label,
+                            kind: mediaInfo.kind as 'image' | 'gif' | 'video',
+                            caption: cmMsg.meta?.caption,
+                            senderName: senderDisplay,
+                            timestamp: cmMsg.timestamp,
+                            fileName: mediaInfo.fileName,
+                            e2eeKey: mediaInfo.e2eeKey,
+                            e2eeIv: mediaInfo.e2eeIv,
+                            mimeType: mediaInfo.mimeType,
+                          });
+                        }}
+                        className={actionBtnClass}
+                      >
+                        <Maximize2 className="w-4 h-4 shrink-0 text-[var(--cheza-accent,#007BFF)]" />
+                        <span className="flex-1">View full screen</span>
+                      </button>
+                    )}
+                    {canDownload && (
+                      <button
+                        type="button"
+                        onClick={() => void handleDownloadMessageMedia(cmMsg)}
+                        className={actionBtnClass}
+                      >
+                        <Download className="w-4 h-4 shrink-0" />
+                        <span className="flex-1">Download to device</span>
+                      </button>
+                    )}
+                    {canEditAi && mediaInfo && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setContextMenu(null);
+                          setImageToEdit({ id: cmMsg.id, content: mediaInfo.url });
+                        }}
+                        className={actionBtnClass}
+                      >
+                        <Wand2 className="w-4 h-4 shrink-0 text-violet-500" />
+                        <span className="flex-1">Edit image with AI</span>
+                      </button>
+                    )}
+                    {canSaveVault && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setContextMenu(null);
+                          handleSaveMessageToVault(cmMsg);
+                        }}
+                        className={actionBtnClass}
+                      >
+                        <BookmarkPlus className="w-4 h-4 shrink-0" />
+                        <span className="flex-1">Save to Room Vault</span>
+                      </button>
+                    )}
+                    {shareableAbsUrl && (
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyMediaLink(cmMsg)}
+                        className={actionBtnClass}
+                      >
+                        <Link2 className="w-4 h-4 shrink-0" />
+                        <span className="flex-1">Copy media link</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Core Message Actions */}
+                <button
+                  type="button"
+                  onClick={() => handleReply(cmMsg)}
+                  disabled={cmMsg.isDeleted}
+                  className={`${actionBtnClass} disabled:opacity-40`}
+                >
+                  <Reply className="w-4 h-4 shrink-0" />
+                  <span className="flex-1">Reply</span>
+                </button>
+                {canForward && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setForwardMsg(cmMsg);
+                      setContextMenu(null);
+                    }}
+                    className={actionBtnClass}
+                  >
+                    <Forward className="w-4 h-4 shrink-0" />
+                    <span className="flex-1">Forward</span>
+                  </button>
+                )}
+                {canShare && (
+                  <button
+                    type="button"
+                    onClick={() => void handleShareMessage(cmMsg)}
+                    className={actionBtnClass}
+                  >
+                    <Share2 className="w-4 h-4 shrink-0" />
+                    <span className="flex-1">Share</span>
+                  </button>
+                )}
+                {canCopyText && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyText(cmMsg)}
+                    className={actionBtnClass}
+                  >
+                    <Copy className="w-4 h-4 shrink-0" />
+                    <span className="flex-1">Copy text</span>
+                  </button>
+                )}
+                {!cmMsg.isDeleted && cmMsg.type !== MessageType.TEXT && Boolean(captionText) && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyCaption(cmMsg)}
+                    className={actionBtnClass}
+                  >
+                    <Copy className="w-4 h-4 shrink-0" />
+                    <span className="flex-1">Copy caption</span>
+                  </button>
+                )}
+                {canSpeak && (
+                  <button
+                    type="button"
+                    onClick={() => handleToggleSpeakMessage(cmMsg)}
+                    className={actionBtnClass}
+                  >
+                    {speakingMsgId === cmMsg.id ? (
+                      <VolumeX className="w-4 h-4 shrink-0 text-[var(--cheza-accent,#007BFF)]" />
+                    ) : (
+                      <Volume2 className="w-4 h-4 shrink-0" />
+                    )}
+                    <span className="flex-1">
+                      {speakingMsgId === cmMsg.id ? 'Stop reading' : 'Read aloud'}
+                    </span>
+                  </button>
+                )}
+                {canJumpToReply && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (cmMsg.replyTo) scrollToMessage(cmMsg.replyTo);
+                      setContextMenu(null);
+                    }}
+                    className={actionBtnClass}
+                  >
+                    <CornerUpLeft className="w-4 h-4 shrink-0" />
+                    <span className="flex-1">Jump to replied message</span>
+                  </button>
+                )}
+                {!cmMsg.isDeleted && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (currentRoom?.id) {
+                        toggleStarMessage(currentRoom.id, cmMsg.id).catch(() => {});
+                      }
+                      setContextMenu(null);
+                    }}
+                    className={actionBtnClass}
+                  >
+                    <Star
+                      className={`w-4 h-4 shrink-0 ${
+                        isStarred ? 'text-amber-500 fill-amber-400' : ''
+                      }`}
+                    />
+                    <span className="flex-1">{isStarred ? 'Unstar message' : 'Star message'}</span>
+                  </button>
+                )}
+                {!cmMsg.isDeleted && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      togglePin(cmMsg.id);
+                      setContextMenu(null);
+                    }}
+                    className={actionBtnClass}
+                  >
+                    {cmMsg.isPinned ? (
+                      <PinOff className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <Pin className="w-4 h-4 shrink-0" />
+                    )}
+                    <span className="flex-1">{cmMsg.isPinned ? 'Unpin' : 'Pin message'}</span>
+                  </button>
+                )}
+
+                {/* Details & Sender Section */}
+                {!cmMsg.isDeleted && (
+                  <div className={`pt-1 mt-1 border-t ${t.border} space-y-0.5`}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMessageInfoMsg(cmMsg);
+                        setContextMenu(null);
+                      }}
+                      className={actionBtnClass}
+                    >
+                      <Info className="w-4 h-4 shrink-0" />
+                      <span className="flex-1">Message info</span>
+                    </button>
+                    {canViewProfile && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedProfileId(cmMsg.senderId);
+                          setContextMenu(null);
+                        }}
+                        className={actionBtnClass}
+                      >
+                        <UserRound className="w-4 h-4 shrink-0" />
+                        <span className="flex-1">View sender profile</span>
+                      </button>
+                    )}
+                    {canTipSender && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTipTarget({
+                            id: cmMsg.senderId,
+                            name: cmMsg.senderName,
+                            username: tipPeerUsername,
+                          });
+                          setContextMenu(null);
+                        }}
+                        className={actionBtnClass}
+                      >
+                        <Coins className="w-4 h-4 shrink-0 text-emerald-500" />
+                        <span className="flex-1">Tip {cmMsg.senderName}</span>
+                        <span className={`text-[10px] font-semibold ${t.muted}`}>KES</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Owner / Destructive Section */}
+                {isOwnMsg && !cmMsg.isDeleted && (
+                  <div className={`pt-1 mt-1 border-t ${t.border} space-y-0.5`}>
+                    {cmMsg.type === MessageType.TEXT && (
+                      <button
+                        type="button"
+                        onClick={() => handleEdit(cmMsg)}
+                        className={actionBtnClass}
+                      >
+                        <Pencil className="w-4 h-4 shrink-0" />
+                        <span className="flex-1">Edit</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleDelete(cmMsg)}
+                      className="w-full min-h-[42px] text-left px-3 py-2 text-xs font-medium text-rose-500 hover:bg-rose-500/10 rounded-xl transition-colors flex items-center gap-3"
+                    >
+                      <Trash2 className="w-4 h-4 shrink-0" />
+                      <span className="flex-1">Delete</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Refactored WhatsApp-style Composer or Blocked Banner */}
       {currentRoom?.isDirect &&
@@ -5199,7 +5677,35 @@ export const ChatRoom: React.FC = () => {
             </div>
 
             <div className="space-y-2">
-              {(() => {
+              {messageInfoMsg.senderId !== currentUser?.id ? (
+                <div className="space-y-2">
+                  <div className={`p-3 rounded-xl ${t.surface} border ${t.border} flex items-center justify-between gap-3`}>
+                    <span className={`text-xs font-medium ${t.muted}`}>Sender</span>
+                    <span className={`text-xs font-semibold ${t.text}`}>
+                      {messageInfoMsg.senderUsername
+                        ? `@${messageInfoMsg.senderUsername}`
+                        : messageInfoMsg.senderName}
+                    </span>
+                  </div>
+                  <div className={`p-3 rounded-xl ${t.surface} border ${t.border} flex items-center justify-between gap-3`}>
+                    <span className={`text-xs font-medium ${t.muted}`}>Security</span>
+                    <span className={`text-xs font-semibold ${t.text}`}>
+                      {messageInfoMsg.e2eeEncrypted ? 'End-to-end encrypted' : 'Standard room transport'}
+                    </span>
+                  </div>
+                  {messageInfoMsg.meta?.file?.name && (
+                    <div className={`p-3 rounded-xl ${t.surface} border ${t.border} flex items-center justify-between gap-3`}>
+                      <span className={`text-xs font-medium ${t.muted}`}>File</span>
+                      <span className={`text-xs font-semibold truncate max-w-[65%] ${t.text}`}>
+                        {messageInfoMsg.meta.file.name}
+                        {messageInfoMsg.meta.file.size
+                          ? ` · ${formatFileSize(messageInfoMsg.meta.file.size)}`
+                          : ''}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              ) : (() => {
                 const others =
                   roomMembers.length > 0
                     ? roomMembers.filter((m) => m.id !== currentUser?.id)

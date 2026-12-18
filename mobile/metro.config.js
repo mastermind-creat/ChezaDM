@@ -11,14 +11,20 @@ const config = getDefaultConfig(projectRoot);
 // Watch only the shared/ folder at the repo root (do not watch repoRoot/.git/.next/node_modules)
 config.watchFolders = [sharedRoot];
 
-// Resolve packages strictly from mobile/node_modules so root web/Expo deps never shadow SDK 53
+// Prioritize mobile/node_modules while keeping hierarchical lookup enabled for nested packages
+// inside mobile/node_modules (e.g. react-native/node_modules/@react-native/virtualized-lists).
+// Root repo node_modules are excluded below via blockList so web deps never shadow SDK 53.
 config.resolver.nodeModulesPaths = [path.resolve(projectRoot, 'node_modules')];
-config.resolver.disableHierarchicalLookup = true;
+config.resolver.disableHierarchicalLookup = false;
 
 // Exclude native build outputs and root node_modules from Metro's file map and watcher
 const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const existingBlockSource =
-  config.resolver.blockList instanceof RegExp ? config.resolver.blockList.source : null;
+const existingBlockList = config.resolver.blockList;
+const existingBlockSources = Array.isArray(existingBlockList)
+  ? existingBlockList.map((r) => `(?:${r.source})`)
+  : existingBlockList instanceof RegExp
+    ? [`(?:${existingBlockList.source})`]
+    : [];
 const nativeBuildPatterns = [
   `${escapeRegex(path.resolve(projectRoot, 'android'))}[\\\\/].*`,
   `${escapeRegex(path.resolve(projectRoot, 'ios'))}[\\\\/].*`,
@@ -26,7 +32,7 @@ const nativeBuildPatterns = [
   `${escapeRegex(path.resolve(repoRoot, 'node_modules'))}[\\\\/].*`,
 ];
 config.resolver.blockList = new RegExp(
-  [...(existingBlockSource ? [existingBlockSource] : []), ...nativeBuildPatterns].join('|')
+  [...existingBlockSources, ...nativeBuildPatterns].join('|')
 );
 
 // @shared alias

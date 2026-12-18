@@ -50,6 +50,7 @@ import {
   Info,
   Keyboard as KeyboardIcon,
   Lock,
+  Maximize2,
   Mic,
   MoreVertical,
   Paperclip,
@@ -64,6 +65,7 @@ import {
   RotateCcw,
   Search,
   Send,
+  Share2,
   Siren,
   Smile,
   Sparkles,
@@ -73,6 +75,7 @@ import {
   Timer,
   Trash2,
   Trophy,
+  UserRound,
   Users,
   Video,
   Volume2,
@@ -3392,12 +3395,12 @@ export default function RoomScreen() {
       </Modal>
 
       {/* ================================================================== */}
-      {/* Reaction picker + message actions modal */}
+      {/* Reaction picker + expandable message actions bottom sheet */}
       {/* ================================================================== */}
       <Modal
         visible={reactionPickerMessageId !== null}
         transparent
-        animationType="fade"
+        animationType="slide"
         onRequestClose={() => setReactionPickerMessageId(null)}
       >
         <TouchableOpacity
@@ -3406,7 +3409,16 @@ export default function RoomScreen() {
           onPress={() => setReactionPickerMessageId(null)}
         />
         {reactionTargetMessage && (
-          <View style={[styles.reactionPickerContainer, { backgroundColor: theme.card }]}>
+          <View
+            style={[
+              styles.reactionPickerContainer,
+              {
+                backgroundColor: theme.card,
+                paddingBottom: Math.max(insets.bottom + 12, 20),
+              },
+            ]}
+          >
+            <View style={styles.sheetDragHandle} />
             {/* Quick reactions */}
             <View style={styles.quickReactionsRow}>
               {QUICK_REACTIONS.map((emoji) => (
@@ -3425,6 +3437,24 @@ export default function RoomScreen() {
 
             {/* Message actions */}
             <View style={[styles.msgActionsRow, { borderTopColor: theme.border }]}>
+              {/* View full screen — media only */}
+              {!reactionTargetMessage.isDeleted &&
+                !isEncryptedMessage(reactionTargetMessage) &&
+                (reactionTargetMessage.type === MessageType.IMAGE ||
+                  reactionTargetMessage.type === MessageType.VIDEO ||
+                  reactionTargetMessage.type === MessageType.GIF) && (
+                  <TouchableOpacity
+                    style={styles.msgActionBtn}
+                    onPress={() => {
+                      const targetId = reactionTargetMessage.id;
+                      setReactionPickerMessageId(null);
+                      openMedia(targetId);
+                    }}
+                  >
+                    <Maximize2 color={roomAccentHex} size={18} />
+                    <Text style={[styles.msgActionLabel, { color: theme.text }]}>View</Text>
+                  </TouchableOpacity>
+                )}
               {/* Reply */}
               <TouchableOpacity
                 style={styles.msgActionBtn}
@@ -3436,17 +3466,30 @@ export default function RoomScreen() {
                 <Reply color={theme.muted} size={18} />
                 <Text style={[styles.msgActionLabel, { color: theme.muted }]}>Reply</Text>
               </TouchableOpacity>
-              {/* Copy */}
-              {!isEncryptedMessage(reactionTargetMessage) && (
+              {/* Share / Copy */}
+              {!isEncryptedMessage(reactionTargetMessage) && !reactionTargetMessage.isDeleted && (
                 <TouchableOpacity
                   style={styles.msgActionBtn}
                   onPress={() => {
-                    Share.share({ message: formatSafeMessagePreview(reactionTargetMessage).text });
+                    const mediaSrc =
+                      reactionTargetMessage.meta?.file?.url ||
+                      reactionTargetMessage.meta?.gif?.url ||
+                      (reactionTargetMessage.type !== MessageType.TEXT
+                        ? reactionTargetMessage.content
+                        : '');
+                    const sharePayload = mediaSrc || formatSafeMessagePreview(reactionTargetMessage).text;
+                    Share.share({ message: sharePayload });
                     setReactionPickerMessageId(null);
                   }}
                 >
-                  <Copy color={theme.muted} size={18} />
-                  <Text style={[styles.msgActionLabel, { color: theme.muted }]}>Copy</Text>
+                  {reactionTargetMessage.type === MessageType.TEXT ? (
+                    <Copy color={theme.muted} size={18} />
+                  ) : (
+                    <Share2 color={theme.muted} size={18} />
+                  )}
+                  <Text style={[styles.msgActionLabel, { color: theme.muted }]}>
+                    {reactionTargetMessage.type === MessageType.TEXT ? 'Copy' : 'Share'}
+                  </Text>
                 </TouchableOpacity>
               )}
               {/* Star / Unstar */}
@@ -3501,6 +3544,20 @@ export default function RoomScreen() {
                   {reactionTargetMessage.isPinned ? 'Unpin' : 'Pin'}
                 </Text>
               </TouchableOpacity>
+              {/* View sender profile */}
+              {reactionTargetMessage.senderId !== user?.id && !reactionTargetMessage.isBot && Boolean(reactionTargetMessage.senderId) && (
+                <TouchableOpacity
+                  style={styles.msgActionBtn}
+                  onPress={() => {
+                    const senderId = reactionTargetMessage.senderId;
+                    setReactionPickerMessageId(null);
+                    setChatProfileTarget({ roomId: id, userId: senderId });
+                  }}
+                >
+                  <UserRound color={theme.muted} size={18} />
+                  <Text style={[styles.msgActionLabel, { color: theme.muted }]}>Profile</Text>
+                </TouchableOpacity>
+              )}
               {/* Edit — own non-deleted, non-encrypted only */}
               {reactionTargetMessage.senderId === user?.id && !reactionTargetMessage.isDeleted && !isEncryptedMessage(reactionTargetMessage) && (
                 <TouchableOpacity
@@ -4821,24 +4878,34 @@ const styles = StyleSheet.create({
   emptyStateText: {
     fontSize: 14,
   },
-  // ---- Reaction picker modal ----
+  // ---- Reaction picker bottom sheet ----
   reactionPickerContainer: {
     position: 'absolute',
-    left: 20,
-    right: 20,
-    top: '35%',
-    borderRadius: 16,
-    padding: 16,
-    elevation: 8,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    elevation: 12,
     shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.4,
-    shadowRadius: 8,
+    shadowOffset: { width: 0, height: -4 },
+    shadowOpacity: 0.25,
+    shadowRadius: 12,
+  },
+  sheetDragHandle: {
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: 'rgba(148, 163, 184, 0.45)',
+    alignSelf: 'center',
+    marginBottom: 12,
   },
   quickReactionsRow: {
     flexDirection: 'row',
     justifyContent: 'space-around',
-    marginBottom: 16,
+    marginBottom: 14,
   },
   quickReactionBtn: {
     padding: 6,
@@ -4848,18 +4915,26 @@ const styles = StyleSheet.create({
   },
   msgActionsRow: {
     flexDirection: 'row',
-    justifyContent: 'space-around',
+    justifyContent: 'flex-start',
     flexWrap: 'wrap',
+    gap: 4,
     borderTopWidth: 1,
     paddingTop: 12,
   },
   msgActionBtn: {
     alignItems: 'center',
-    padding: 8,
+    justifyContent: 'center',
+    width: '23.5%',
+    minHeight: 56,
+    paddingVertical: 8,
+    paddingHorizontal: 4,
+    borderRadius: 12,
   },
   msgActionLabel: {
     fontSize: 11,
+    fontWeight: '500',
     marginTop: 4,
+    textAlign: 'center',
   },
   // ---- Room info avatar ----
   roomInfoAvatar: {

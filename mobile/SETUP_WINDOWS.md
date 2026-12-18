@@ -91,3 +91,4 @@ Scan the QR code with the Expo Dev Client app, or press `a` to launch on the con
 | SDK license not accepted | Run `sdkmanager --licenses` from `%ANDROID_HOME%\cmdline-tools\latest\bin\` |
 | `JAVA_HOME` not found | Restart terminal after setting env var; check path has no trailing slash |
 | Build fails with `Could not find react-native` | Run `npm install` from inside `mobile/` |
+| `Unable to resolve "@react-native/virtualized-lists"` | From `mobile/`, run `npm install` then `npx expo start --dev-client --clear` |
