@@ -92,3 +92,4 @@ Scan the QR code with the Expo Dev Client app, or press `a` to launch on the con
 | `JAVA_HOME` not found | Restart terminal after setting env var; check path has no trailing slash |
 | Build fails with `Could not find react-native` | Run `npm install` from inside `mobile/` |
 | `Unable to resolve "@react-native/virtualized-lists"` | From `mobile/`, run `npm install` then `npx expo start --dev-client --clear` |
+| `TypeError: Cannot read property 'NativeModule' of undefined` / `"main" has not been registered` | From `mobile/`, run `Remove-Item -Recurse -Force node_modules, .expo, android -ErrorAction SilentlyContinue; npm install --legacy-peer-deps; npx expo install --fix; npx expo prebuild --clean; npx expo run:android`, then `npx expo start --dev-client --clear` |
