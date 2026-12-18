@@ -731,6 +731,125 @@ function getAndroidShellInfo(): AndroidShellInfo | null {
   return androidShellInfoCache;
 }
 
+// --- Native Expo/React Native Android APK release ---
+const NATIVE_ANDROID_GITHUB_LATEST_API =
+  'https://api.github.com/repos/mastermind-creat/ChezaDM/releases/latest';
+const NATIVE_ANDROID_DEFAULT_APK_URL = `${ANDROID_RELEASES_URL}/latest/download/app-release.apk`;
+const NATIVE_RELEASE_CACHE_TTL_MS = 5 * 60 * 1000;
+
+interface NativeAndroidReleaseInfo {
+  versionName: string;
+  versionCode: number | null;
+  apkUrl: string;
+  releasesUrl: string;
+  releaseNotes?: string | null;
+  publishedAt?: string | null;
+}
+
+let nativeAndroidReleaseCache: { data: NativeAndroidReleaseInfo; fetchedAt: number } | null = null;
+
+function readMobileAppJsonVersion(): { versionName: string; versionCode: number | null } {
+  try {
+    const appJsonPath = path.resolve(process.cwd(), 'mobile/app.json');
+    if (fs.existsSync(appJsonPath)) {
+      const parsed = JSON.parse(fs.readFileSync(appJsonPath, 'utf8'));
+      const versionName =
+        typeof parsed?.expo?.version === 'string' ? parsed.expo.version.trim() : '';
+      const versionCode = Number(parsed?.expo?.android?.versionCode) || null;
+      return { versionName, versionCode };
+    }
+  } catch {
+    // ignore read error
+  }
+  return { versionName: '', versionCode: null };
+}
+
+async function getNativeAndroidReleaseInfo(): Promise<NativeAndroidReleaseInfo | null> {
+  if (
+    nativeAndroidReleaseCache &&
+    Date.now() - nativeAndroidReleaseCache.fetchedAt < NATIVE_RELEASE_CACHE_TTL_MS
+  ) {
+    return nativeAndroidReleaseCache.data;
+  }
+
+  const localMeta = readMobileAppJsonVersion();
+  const envVersionName = (process.env.MOBILE_ANDROID_VERSION_NAME || '').trim().replace(/^v/i, '');
+  const envVersionCode = Number.parseInt(process.env.MOBILE_ANDROID_VERSION_CODE || '', 10) || null;
+  const envApkUrl = (process.env.MOBILE_ANDROID_APK_URL || '').trim();
+  const releasesBaseUrl = (process.env.ANDROID_RELEASES_URL || '').trim() || ANDROID_RELEASES_URL;
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    const ghRes = await fetch(NATIVE_ANDROID_GITHUB_LATEST_API, {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'ChezaDM-Server',
+      },
+      signal: controller.signal,
+    }).finally(() => clearTimeout(timer));
+
+    if (ghRes.ok) {
+      const release = (await ghRes.json()) as {
+        tag_name?: string;
+        html_url?: string;
+        body?: string;
+        published_at?: string;
+        assets?: Array<{ name?: string; browser_download_url?: string }>;
+      };
+      const tagVersion = String(release.tag_name || '').trim().replace(/^v/i, '');
+      const assets = Array.isArray(release.assets) ? release.assets : [];
+      const apkAsset =
+        assets.find((a) => typeof a.name === 'string' && a.name.toLowerCase() === 'app-release.apk') ||
+        assets.find((a) => typeof a.name === 'string' && a.name.toLowerCase().endsWith('.apk'));
+
+      const versionName = envVersionName || tagVersion || localMeta.versionName;
+      if (versionName) {
+        const info: NativeAndroidReleaseInfo = {
+          versionName,
+          versionCode:
+            envVersionCode ??
+            (localMeta.versionName === versionName ? localMeta.versionCode : null),
+          apkUrl: envApkUrl || apkAsset?.browser_download_url || NATIVE_ANDROID_DEFAULT_APK_URL,
+          releasesUrl: release.html_url || releasesBaseUrl,
+          releaseNotes: typeof release.body === 'string' ? release.body.slice(0, 600) : null,
+          publishedAt: typeof release.published_at === 'string' ? release.published_at : null,
+        };
+        nativeAndroidReleaseCache = { data: info, fetchedAt: Date.now() };
+        return info;
+      }
+    }
+  } catch (err) {
+    console.warn('[android] Could not fetch latest GitHub release:', err);
+  }
+
+  const fallbackVersion = envVersionName || localMeta.versionName;
+  if (!fallbackVersion) return null;
+
+  const fallback: NativeAndroidReleaseInfo = {
+    versionName: fallbackVersion,
+    versionCode: envVersionCode ?? localMeta.versionCode,
+    apkUrl: envApkUrl || NATIVE_ANDROID_DEFAULT_APK_URL,
+    releasesUrl: releasesBaseUrl,
+    releaseNotes: null,
+    publishedAt: null,
+  };
+  nativeAndroidReleaseCache = { data: fallback, fetchedAt: Date.now() - (NATIVE_RELEASE_CACHE_TTL_MS - 30_000) };
+  return fallback;
+}
+
+app.get('/api/android-release', async (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  const info = await getNativeAndroidReleaseInfo();
+  if (!info) {
+    res.status(404).json({ error: 'No Android release configured' });
+    return;
+  }
+  res.json(info);
+});
+
 // Auth & User Profile
 app.post('/api/auth/register', authRateLimit, async (req, res, next) => {
   try {
@@ -3848,12 +3967,15 @@ app.post('/api/rooms/:roomId/dropout', requireAuth, async (req: AuthenticatedReq
 app.get('/api/rooms/:roomId', requireAuth, async (req: AuthenticatedRequest, res, next) => {
   try {
     const roomId = String(req.params.roomId || '').trim().toUpperCase();
-    const result = await getRoomWithMessages(roomId, req.auth!.user.id);
+    const [result, readReceipts] = await Promise.all([
+      getRoomWithMessages(roomId, req.auth!.user.id),
+      getRoomReadReceipts(roomId),
+    ]);
     if (!result) {
       res.status(404).json({ error: 'Room not found or access denied' });
       return;
     }
-    res.json({ ...result, room: enrichRoomWithPresence(result.room) });
+    res.json({ ...result, room: enrichRoomWithPresence(result.room), readReceipts });
   } catch (err) {
     next(err);
   }

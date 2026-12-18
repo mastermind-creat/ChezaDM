@@ -18,7 +18,7 @@ import {
   type AppStateStatus,
 } from 'react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { Image } from 'expo-image';
 import { Audio } from 'expo-av';
 import * as SecureStore from 'expo-secure-store';
@@ -158,7 +158,14 @@ interface RoomStatePayload {
 }
 interface ChatMessagePayload { type: 'CHAT_MESSAGE'; message: Message; }
 interface MessagePatchPayload { type: string; message: Message; }
-interface TypingPayload { type: 'TYPING_INDICATOR'; userId: string; userName: string; isTyping: boolean; }
+interface TypingPayload {
+  type: 'TYPING_INDICATOR';
+  roomId?: string;
+  userId: string;
+  userName?: string;
+  userUsername?: string;
+  isTyping: boolean;
+}
 interface RoomEndedPayload { type: 'ROOM_ENDED'; roomId: string; }
 interface ReactionPayload { type: 'REACTION'; messageId: string; emoji: string; userId: string; reactions: Record<string, string[]>; }
 interface MessagePinPayload { type: 'MESSAGE_PIN'; message: Message; }
@@ -408,7 +415,7 @@ export default function RoomScreen() {
     () => !(initialSnapshot && (initialSnapshot.updatedAt > 0 || initialSnapshot.messages.length > 0))
   );
   const [inputText, setInputText] = useState('');
-  const [typingLabel, setTypingLabel] = useState<string | null>(null);
+  const [typingUsers, setTypingUsers] = useState<Record<string, string>>({});
   const [dotCount, setDotCount] = useState(1);
   const [revealedSpoilers, setRevealedSpoilers] = useState<Set<string>>(new Set());
 
@@ -452,7 +459,9 @@ export default function RoomScreen() {
   const [isUploading, setIsUploading] = useState(false);
 
   // Read receipts / live presence
-  const [readReceipts, setReadReceipts] = useState<RoomReadReceipt[]>([]);
+  const [readReceipts, setReadReceipts] = useState<RoomReadReceipt[]>(
+    () => initialSnapshot?.readReceipts ?? []
+  );
 
   // Scroll-to-bottom FAB
   const [isScrolledUp, setIsScrolledUp] = useState(false);
@@ -632,8 +641,10 @@ export default function RoomScreen() {
   // ---------------------------------------------------------------------------
   // Refs
   // ---------------------------------------------------------------------------
-  const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const typingTimersMapRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const typingDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const typingActiveRef = useRef(false);
+  const typingLastSentAtRef = useRef(0);
   const messageMapRef = useRef<Map<string, Message>>(new Map());
   const roomRef = useRef<Room | null>(room);
   roomRef.current = room;
@@ -665,16 +676,20 @@ export default function RoomScreen() {
       setRoom(syncSnap.room);
       setMessages(syncSnap.messages);
       if (syncSnap.members && syncSnap.members.length > 0) setRoomInfoMembers(syncSnap.members);
+      if (Array.isArray(syncSnap.readReceipts)) setReadReceipts(syncSnap.readReceipts);
       setLoadingMessages(!(syncSnap.updatedAt > 0 || syncSnap.messages.length > 0));
     } else if (listRoom) {
       setRoom(listRoom);
       setMessages([]);
+      setReadReceipts([]);
       setLoadingMessages(true);
     } else {
       setRoom(null);
       setMessages([]);
+      setReadReceipts([]);
       setLoadingMessages(true);
     }
+    setTypingUsers({});
 
     // 2. Warm disk cache in parallel (covers cold start in a few milliseconds)
     void loadRoomDiskSnapshot(normalizedRoomId).then((diskSnap) => {
@@ -683,6 +698,9 @@ export default function RoomScreen() {
       setMessages((prev) => (prev.length > 0 ? prev : diskSnap.messages));
       if (diskSnap.members && diskSnap.members.length > 0) {
         setRoomInfoMembers((prev) => (prev.length > 0 ? prev : diskSnap.members!));
+      }
+      if (Array.isArray(diskSnap.readReceipts) && diskSnap.readReceipts.length > 0) {
+        setReadReceipts((prev) => (prev.length > 0 ? prev : diskSnap.readReceipts!));
       }
       setLoadingMessages(false);
     });
@@ -701,6 +719,9 @@ export default function RoomScreen() {
           if (httpSnap.members && httpSnap.members.length > 0) {
             setRoomInfoMembers(httpSnap.members);
           }
+          if (Array.isArray(httpSnap.readReceipts) && httpSnap.readReceipts.length > 0) {
+            setReadReceipts((prev) => (prev.length > 0 ? prev : httpSnap.readReceipts!));
+          }
         }
         setLoadingMessages(false);
       });
@@ -709,6 +730,10 @@ export default function RoomScreen() {
     return () => {
       active = false;
       controller.abort();
+      if (typingActiveRef.current) {
+        send({ type: 'TYPING_INDICATOR', isTyping: false });
+        typingActiveRef.current = false;
+      }
       send({ type: 'LEAVE_ROOM' });
     };
   }, [normalizedRoomId, token]);
@@ -719,6 +744,12 @@ export default function RoomScreen() {
     send({ type: 'JOIN_ROOM', roomId: normalizedRoomId });
     send({ type: 'MARK_ROOM_READ', roomId: normalizedRoomId });
   }, [normalizedRoomId]));
+
+  useFocusEffect(
+    useCallback(() => {
+      markRead();
+    }, [markRead])
+  );
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state: AppStateStatus) => {
@@ -740,7 +771,7 @@ export default function RoomScreen() {
     if (Array.isArray(data.members) && data.members.length > 0) {
       setRoomInfoMembers(data.members);
     }
-    saveRoomSnapshot(normalizedRoomId, data.room, sorted, data.members, true);
+    saveRoomSnapshot(normalizedRoomId, data.room, sorted, data.members, true, data.readReceipts);
   }, [normalizedRoomId]));
 
   // ---------------------------------------------------------------------------
@@ -748,6 +779,20 @@ export default function RoomScreen() {
   // ---------------------------------------------------------------------------
   useWS<ChatMessagePayload>('CHAT_MESSAGE', useCallback((data) => {
     if (data.message.roomId?.toUpperCase() !== normalizedRoomId) return;
+    const senderId = data.message.senderId;
+    if (senderId) {
+      const existingTimer = typingTimersMapRef.current.get(senderId);
+      if (existingTimer) {
+        clearTimeout(existingTimer);
+        typingTimersMapRef.current.delete(senderId);
+      }
+      setTypingUsers((prev) => {
+        if (!prev[senderId]) return prev;
+        const next = { ...prev };
+        delete next[senderId];
+        return next;
+      });
+    }
     setMessages((prev) => {
       if (prev.some((m) => m.id === data.message.id)) return prev;
       const next = [...prev, data.message];
@@ -794,7 +839,7 @@ export default function RoomScreen() {
   // WS: READ_RECEIPT_UPDATED
   // ---------------------------------------------------------------------------
   useWS<ReadReceiptPayload>('READ_RECEIPT_UPDATED', useCallback((data) => {
-    if (data.roomId && data.roomId !== id) return;
+    if (data.roomId && data.roomId.toUpperCase() !== normalizedRoomId) return;
     const incoming = data.receipt ?? null;
     if (incoming) {
       setReadReceipts((prev) => {
@@ -807,13 +852,13 @@ export default function RoomScreen() {
     } else if (Array.isArray(data.readReceipts)) {
       setReadReceipts(data.readReceipts);
     }
-  }, [id]));
+  }, [normalizedRoomId]));
 
   // ---------------------------------------------------------------------------
   // WS: PRESENCE_UPDATE
   // ---------------------------------------------------------------------------
   useWS<PresencePayload>('PRESENCE_UPDATE', useCallback((data) => {
-    if (data.roomId && data.roomId !== id) return;
+    if (data.roomId && data.roomId.toUpperCase() !== normalizedRoomId) return;
     const ids = (data.onlineUsers ?? [])
       .map((u) => (typeof u === 'string' ? u : u.id))
       .filter((uid): uid is string => Boolean(uid));
@@ -828,7 +873,7 @@ export default function RoomScreen() {
       }
       return next;
     });
-  }, [id]));
+  }, [normalizedRoomId]));
 
   // ---------------------------------------------------------------------------
   // WS: ROOM_UPDATED & BOTS_UPDATED
@@ -866,33 +911,58 @@ export default function RoomScreen() {
   // WS: TYPING_INDICATOR
   // ---------------------------------------------------------------------------
   useWS<TypingPayload>('TYPING_INDICATOR', useCallback((data) => {
-    if (data.userId === user?.id) return;
-    if (data.isTyping) {
-      setTypingLabel(`${data.userName} is typing…`);
-      if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
-      typingTimerRef.current = setTimeout(() => setTypingLabel(null), 3000);
-    } else {
-      setTypingLabel(null);
-      if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+    if (data.roomId && data.roomId.toUpperCase() !== normalizedRoomId) return;
+    if (!data.userId || data.userId === user?.id) return;
+
+    const existingTimer = typingTimersMapRef.current.get(data.userId);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      typingTimersMapRef.current.delete(data.userId);
     }
-  }, [user?.id]));
+
+    if (data.isTyping) {
+      const displayLabel = data.userUsername
+        ? `@${data.userUsername}`
+        : data.userName || 'Someone';
+      const tid = setTimeout(() => {
+        typingTimersMapRef.current.delete(data.userId);
+        setTypingUsers((prev) => {
+          if (!prev[data.userId]) return prev;
+          const next = { ...prev };
+          delete next[data.userId];
+          return next;
+        });
+      }, 5000);
+      typingTimersMapRef.current.set(data.userId, tid);
+      setTypingUsers((prev) => ({ ...prev, [data.userId]: displayLabel }));
+    } else {
+      setTypingUsers((prev) => {
+        if (!prev[data.userId]) return prev;
+        const next = { ...prev };
+        delete next[data.userId];
+        return next;
+      });
+    }
+  }, [normalizedRoomId, user?.id]));
 
   // ---------------------------------------------------------------------------
   // WS: ROOM_ENDED
   // ---------------------------------------------------------------------------
   useWS<RoomEndedPayload>('ROOM_ENDED', useCallback((data) => {
-    if (data.roomId !== id) return;
+    if (data.roomId && data.roomId.toUpperCase() !== normalizedRoomId) return;
     Alert.alert('Room ended', 'This room has been ended.', [
       { text: 'OK', onPress: () => router.back() },
     ]);
-  }, [id, router]));
+  }, [normalizedRoomId, router]));
 
   // ---------------------------------------------------------------------------
   // Cleanup refs on unmount
   // ---------------------------------------------------------------------------
   useEffect(() => {
+    const timers = typingTimersMapRef.current;
     return () => {
-      if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+      for (const t of timers.values()) clearTimeout(t);
+      timers.clear();
       if (typingDebounceRef.current) clearTimeout(typingDebounceRef.current);
       // Silently stop any active recording
       if (recordingRef.current) {
@@ -907,6 +977,13 @@ export default function RoomScreen() {
   // ---------------------------------------------------------------------------
   // Typing indicator dots animation
   // ---------------------------------------------------------------------------
+  const typingNames = useMemo(() => Object.values(typingUsers), [typingUsers]);
+  const typingLabel = useMemo(() => {
+    if (typingNames.length === 0) return null;
+    if (typingNames.length === 1) return `${typingNames[0]} is typing`;
+    return `${typingNames.join(', ')} are typing`;
+  }, [typingNames]);
+
   useEffect(() => {
     if (!typingLabel) return;
     const interval = setInterval(() => {
@@ -949,20 +1026,42 @@ export default function RoomScreen() {
   }, [showRoomInfoModal, id, token]);
 
   // ---------------------------------------------------------------------------
-  // Outgoing typing indicator (debounced)
+  // Outgoing typing indicator (throttled + clean stop)
   // ---------------------------------------------------------------------------
+  const stopOutgoingTyping = useCallback(() => {
+    if (typingDebounceRef.current) {
+      clearTimeout(typingDebounceRef.current);
+      typingDebounceRef.current = null;
+    }
+    if (typingActiveRef.current) {
+      typingActiveRef.current = false;
+      typingLastSentAtRef.current = 0;
+      send({ type: 'TYPING_INDICATOR', isTyping: false });
+    }
+  }, []);
+
   const handleInputChange = useCallback((text: string) => {
     setInputText(text);
-    if (!text) return;
-    if (!typingDebounceRef.current) {
+    if (!text.trim()) {
+      stopOutgoingTyping();
+      return;
+    }
+    const now = Date.now();
+    if (!typingActiveRef.current || now - typingLastSentAtRef.current >= 1800) {
+      typingActiveRef.current = true;
+      typingLastSentAtRef.current = now;
       send({ type: 'TYPING_INDICATOR', isTyping: true });
     }
     if (typingDebounceRef.current) clearTimeout(typingDebounceRef.current);
     typingDebounceRef.current = setTimeout(() => {
-      send({ type: 'TYPING_INDICATOR', isTyping: false });
       typingDebounceRef.current = null;
-    }, 2000);
-  }, []);
+      if (typingActiveRef.current) {
+        typingActiveRef.current = false;
+        typingLastSentAtRef.current = 0;
+        send({ type: 'TYPING_INDICATOR', isTyping: false });
+      }
+    }, 2500);
+  }, [stopOutgoingTyping]);
 
   const handlePolishDraft = useCallback(async () => {
     const trimmed = inputText.trim();
@@ -1036,6 +1135,7 @@ export default function RoomScreen() {
   const handleSend = useCallback((notificationMode?: 'SILENT' | 'URGENT') => {
     const content = inputText.trim();
     if (!content) return;
+    stopOutgoingTyping();
     setShowSendOptions(false);
     if (editingMessage) {
       send({ type: 'MESSAGE_EDIT', messageId: editingMessage.id, content });
@@ -1149,7 +1249,7 @@ export default function RoomScreen() {
     setIsSpoilerMode(false);
     setInputText('');
     setShowEmojiPicker(false);
-  }, [inputText, editingMessage, replyingTo, sendWS, ghostSeconds, isSpoilerMode, setShowEmojiPicker, user?.id, user?.name, user?.username]);
+  }, [inputText, editingMessage, replyingTo, sendWS, ghostSeconds, isSpoilerMode, setShowEmojiPicker, stopOutgoingTyping, user?.id, user?.name, user?.username]);
 
   // ---------------------------------------------------------------------------
   // GIF / fun activity senders
@@ -2375,15 +2475,17 @@ export default function RoomScreen() {
                 : ''}
               {formatTime(message.timestamp)}
             </Text>
-            {isOwn && !message.isDeleted && (
-              message.status === MessageStatus.PENDING || message.status === MessageStatus.ERROR
-                ? <Clock color="#64748B" size={12} style={{ marginLeft: 3 }} />
-                : readReceipts.some((r) => r.lastReadAt >= message.timestamp)
-                  ? <CheckCheck color="#10B981" size={13} style={{ marginLeft: 3 }} />
-                  : readReceipts.some((r) => r.lastDeliveredAt >= message.timestamp)
-                    ? <CheckCheck color="#64748B" size={13} style={{ marginLeft: 3 }} />
-                    : <Check color="#64748B" size={13} style={{ marginLeft: 3 }} />
-            )}
+            {isOwn && !message.isDeleted && (() => {
+              const otherReceipts = readReceipts.filter((r) => r.userId !== user?.id);
+              const isPending =
+                message.status === MessageStatus.PENDING || message.status === MessageStatus.ERROR;
+              const hasRead = otherReceipts.some((r) => r.lastReadAt >= message.timestamp);
+              const hasDelivered = otherReceipts.some((r) => r.lastDeliveredAt >= message.timestamp);
+              if (isPending) return <Clock color="#64748B" size={12} style={{ marginLeft: 3 }} />;
+              if (hasRead) return <CheckCheck color="#10B981" size={13} strokeWidth={2.5} style={{ marginLeft: 3 }} />;
+              if (hasDelivered) return <CheckCheck color="#64748B" size={13} style={{ marginLeft: 3 }} />;
+              return <Check color="#64748B" size={13} style={{ marginLeft: 3 }} />;
+            })()}
           </View>
 
           {/* Reactions */}

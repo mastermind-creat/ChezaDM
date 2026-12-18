@@ -1,11 +1,12 @@
 import * as FileSystem from 'expo-file-system';
-import type { Message, Room, RoomMemberSummary } from '@shared/types';
+import type { Message, Room, RoomMemberSummary, RoomReadReceipt } from '@shared/types';
 import { getApiBase } from '@shared/services/apiClient';
 
 export interface CachedRoomSnapshot {
   room: Room;
   messages: Message[];
   members?: RoomMemberSummary[];
+  readReceipts?: RoomReadReceipt[];
   updatedAt: number;
 }
 
@@ -55,7 +56,8 @@ export function saveRoomSnapshot(
   room: Room,
   messages: Message[],
   members?: RoomMemberSummary[],
-  persistToDisk = true
+  persistToDisk = true,
+  readReceipts?: RoomReadReceipt[]
 ): void {
   const key = normalizeRoomId(roomId);
   if (!key) return;
@@ -68,6 +70,8 @@ export function saveRoomSnapshot(
     room,
     messages: sorted,
     members: members && members.length > 0 ? members : prev?.members,
+    readReceipts:
+      Array.isArray(readReceipts) ? readReceipts : prev?.readReceipts,
     updatedAt: Date.now(),
   };
   roomMemoryCache.set(key, snapshot);
@@ -165,10 +169,11 @@ export function fetchRoomHttp(
         room?: Room;
         messages?: Message[];
         members?: RoomMemberSummary[];
+        readReceipts?: RoomReadReceipt[];
       };
       if (!data.room) return null;
       const messages = Array.isArray(data.messages) ? data.messages : [];
-      saveRoomSnapshot(key, data.room, messages, data.members, true);
+      saveRoomSnapshot(key, data.room, messages, data.members, true, data.readReceipts);
       return getRoomSnapshotSync(key);
     })
     .catch(() => null);

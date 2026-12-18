@@ -85,6 +85,10 @@ import ChatBackdropView from '../../components/ChatBackdropView';
 import ChatBubbleSurface from '../../components/ChatBubbleSurface';
 import BubbleStyleModal from '../../components/BubbleStyleModal';
 import VideoThemePickerModal from '../../components/VideoThemePickerModal';
+import {
+  checkForAndroidAppUpdate,
+  openApkDownload,
+} from '../../services/appUpdater';
 
 // ---------------------------------------------------------------------------
 // Constants & Helpers
@@ -527,35 +531,28 @@ export default function SettingsScreen() {
     setCheckingUpdate(true);
     setUpdateMsg(null);
     try {
-      const res = await fetch(`${API_BASE}/api/android-release`, {
-        headers: { 'X-Requested-With': 'ChezaDM' },
-      });
-      if (!res.ok) {
-        setUpdateMsg(`ChezaDM v${appVersion} (Build ${buildCode}) is up to date.`);
+      const result = await checkForAndroidAppUpdate();
+      if (result.offline) {
+        setUpdateMsg(`ChezaDM v${result.installedVersion} (#${result.installedBuildCode}) — offline check.`);
         return;
       }
-      const data = (await res.json()) as {
-        versionName?: string;
-        versionCode?: number;
-        releasesUrl?: string;
-      };
-      if (data.versionCode && data.versionCode > Number(buildCode)) {
-        setUpdateMsg(`Update available: v${data.versionName ?? data.versionCode}`);
+      if (result.hasUpdate && result.release) {
+        setUpdateMsg(`Update available: v${result.release.versionName}`);
         Alert.alert(
           'Update available',
-          `ChezaDM v${data.versionName ?? ''} is available on GitHub Releases.`,
+          `ChezaDM v${result.release.versionName} is ready to install on GitHub Releases.`,
           [
             { text: 'Later', style: 'cancel' },
             {
-              text: 'Download',
+              text: 'Download APK',
               onPress: () => {
-                if (data.releasesUrl) void Linking.openURL(data.releasesUrl);
+                void openApkDownload(result.release);
               },
             },
           ]
         );
       } else {
-        setUpdateMsg(`You are on the latest version (v${appVersion}).`);
+        setUpdateMsg(`You are on the latest version (v${result.installedVersion}).`);
       }
     } catch {
       setUpdateMsg(`ChezaDM v${appVersion} (Build ${buildCode}) — offline check.`);

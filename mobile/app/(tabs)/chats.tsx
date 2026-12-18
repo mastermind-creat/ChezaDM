@@ -14,11 +14,12 @@ import {
   View,
 } from 'react-native';
 import { FlashList } from '@shopify/flash-list';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import {
   Bell,
   BellOff,
   ChevronLeft,
+  Download,
   Hash,
   Lock,
   Mail,
@@ -76,6 +77,12 @@ import {
   areSystemNotificationsEnabled,
   openAppNotificationSettings,
 } from '../../services/nativeNotifications';
+import {
+  checkForAndroidAppUpdate,
+  dismissAndroidUpdateVersion,
+  openApkDownload,
+  type NativeAndroidRelease,
+} from '../../services/appUpdater';
 
 const FORTY_EIGHT_H = 48 * 3600 * 1000;
 const ACCENT_COLORS = ['#007BFF', '#10B981', '#F97316', '#E11D48', '#8B5CF6'] as const;
@@ -164,7 +171,7 @@ export default function ChatsScreen() {
   const router = useRouter();
   const { user, logout, token } = useAuth();
   const { wallet } = useWallet();
-  const { rooms, loading, refresh } = useRooms();
+  const { rooms, loading, typingByRoom, refresh } = useRooms();
   const { theme, accent } = useTheme();
   const { unreadCount } = useNotifications();
 
@@ -186,6 +193,14 @@ export default function ChatsScreen() {
   const [peekRoom, setPeekRoom] = useState<Room | null>(null);
   const [themeRoom, setThemeRoom] = useState<Room | null>(null);
   const [notifBlocked, setNotifBlocked] = useState(false);
+  const [availableApkRelease, setAvailableApkRelease] = useState<NativeAndroidRelease | null>(null);
+  const lastUpdateCheckRef = React.useRef<number>(0);
+
+  useFocusEffect(
+    React.useCallback(() => {
+      void refresh();
+    }, [refresh])
+  );
 
   React.useEffect(() => {
     let active = true;
@@ -193,9 +208,25 @@ export default function ChatsScreen() {
       const enabled = await areSystemNotificationsEnabled();
       if (active) setNotifBlocked(!enabled);
     };
+    const checkAppUpdate = async (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastUpdateCheckRef.current < 10 * 60 * 1000) return;
+      lastUpdateCheckRef.current = now;
+      const result = await checkForAndroidAppUpdate();
+      if (!active) return;
+      if (result.hasUpdate && !result.dismissed && result.release) {
+        setAvailableApkRelease(result.release);
+      } else {
+        setAvailableApkRelease(null);
+      }
+    };
     void checkNotif();
+    void checkAppUpdate(true);
     const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') void checkNotif();
+      if (state === 'active') {
+        void checkNotif();
+        void checkAppUpdate(false);
+      }
     });
     return () => {
       active = false;
@@ -367,19 +398,39 @@ export default function ChatsScreen() {
             {statusLine}
           </Text>
 
-          {/* Row 3: preview + tip + badge */}
+          {/* Row 3: preview / typing indicator + tip + ticks + badge */}
           <View style={styles.row3}>
             <View style={styles.previewLeft}>
-              {preview.icon ? <PreviewIcon name={preview.icon} /> : null}
-              <Text
-                style={[
-                  styles.previewText,
-                  { color: previewColor, fontWeight: previewFontWeight, marginLeft: preview.icon ? 4 : 0 },
-                ]}
-                numberOfLines={1}
-              >
-                {preview.text}
-              </Text>
+              {(() => {
+                const typingText = typingByRoom[item.id.toUpperCase()];
+                if (typingText) {
+                  return (
+                    <Text
+                      style={[
+                        styles.previewText,
+                        { color: '#10B981', fontWeight: '600' },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {item.isDirect ? 'typing…' : `${typingText} is typing…`}
+                    </Text>
+                  );
+                }
+                return (
+                  <>
+                    {preview.icon ? <PreviewIcon name={preview.icon} /> : null}
+                    <Text
+                      style={[
+                        styles.previewText,
+                        { color: previewColor, fontWeight: previewFontWeight, marginLeft: preview.icon ? 4 : 0 },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {preview.text}
+                    </Text>
+                  </>
+                );
+              })()}
             </View>
             <View style={styles.row3Right}>
               {item.isDirect && (
@@ -402,7 +453,7 @@ export default function ChatsScreen() {
                   <Text style={styles.tipBtnText}>💰 Tip</Text>
                 </TouchableOpacity>
               )}
-              {/* Delivery/read ticks for own last message */}
+              {/* Delivery/read ticks for own last message (green when read) */}
               {(() => {
                 const lastMsg = item.lastMessage;
                 const isOwn = lastMsg && lastMsg.senderId === user?.id && !lastMsg.isBot;
@@ -484,6 +535,42 @@ export default function ChatsScreen() {
             <Text style={styles.notifBannerBtnText}>Enable</Text>
           </View>
         </TouchableOpacity>
+      )}
+
+      {availableApkRelease && (
+        <View
+          style={[
+            styles.notifBanner,
+            { backgroundColor: 'rgba(16,185,129,0.12)', borderColor: 'rgba(16,185,129,0.35)' },
+          ]}
+        >
+          <Download size={16} color="#10B981" />
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.notifBannerTitle, { color: theme.text }]}>
+              App update available · v{availableApkRelease.versionName}
+            </Text>
+            <Text style={[styles.notifBannerSub, { color: theme.muted }]}>
+              Tap Download to install the latest Android APK.
+            </Text>
+          </View>
+          <TouchableOpacity
+            activeOpacity={0.85}
+            onPress={() => void openApkDownload(availableApkRelease)}
+            style={[styles.notifBannerBtn, { backgroundColor: '#10B981' }]}
+          >
+            <Text style={styles.notifBannerBtnText}>Download</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            hitSlop={8}
+            onPress={() => {
+              const ver = availableApkRelease.versionName;
+              setAvailableApkRelease(null);
+              void dismissAndroidUpdateVersion(ver);
+            }}
+          >
+            <X size={16} color={theme.muted} />
+          </TouchableOpacity>
+        </View>
       )}
 
       {/* Search bar */}

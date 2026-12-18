@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   Animated,
   Modal,
@@ -31,6 +32,11 @@ import type { Room, User } from '@shared/types';
 import { useTheme } from '../context/ThemeContext';
 import AvatarWithRings from './AvatarWithRings';
 import VerifiedBadge from './VerifiedBadge';
+import {
+  checkForAndroidAppUpdate,
+  getInstalledAppVersion,
+  openApkDownload,
+} from '../services/appUpdater';
 
 interface DrawerProps {
   visible: boolean;
@@ -67,8 +73,44 @@ export default function Drawer({
 }: DrawerProps) {
   const slideAnim = useRef(new Animated.Value(-DRAWER_WIDTH)).current;
   const [quietHours, setQuietHours] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const { theme, accent } = useTheme();
   const insets = useSafeAreaInsets();
+  const installedVersion = getInstalledAppVersion().versionName;
+
+  async function handleCheckUpdates() {
+    if (checkingUpdate) return;
+    setCheckingUpdate(true);
+    try {
+      const result = await checkForAndroidAppUpdate();
+      if (result.offline) {
+        Alert.alert(
+          'Updates',
+          `ChezaDM v${result.installedVersion} — could not reach update server. Check your connection.`
+        );
+        return;
+      }
+      if (result.hasUpdate && result.release) {
+        Alert.alert(
+          'Update available',
+          `ChezaDM v${result.release.versionName} is ready to install (you have v${result.installedVersion}).`,
+          [
+            { text: 'Later', style: 'cancel' },
+            {
+              text: 'Download APK',
+              onPress: () => {
+                void openApkDownload(result.release);
+              },
+            },
+          ]
+        );
+      } else {
+        Alert.alert('Up to date', `You are on the latest version (v${result.installedVersion}).`);
+      }
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }
 
   useEffect(() => {
     Animated.timing(slideAnim, {
@@ -263,13 +305,23 @@ export default function Drawer({
 
           <TouchableOpacity
             style={styles.navRow}
-            onPress={() => Alert.alert('Updates', 'You are on the latest version.')}
+            onPress={() => void handleCheckUpdates()}
+            disabled={checkingUpdate}
             activeOpacity={0.7}
           >
             <View style={[styles.navIconWrap, { backgroundColor: theme.bg }]}>
-              <RefreshCw size={16} color={theme.text} />
+              {checkingUpdate ? (
+                <ActivityIndicator size="small" color={accent.hex} />
+              ) : (
+                <RefreshCw size={16} color={theme.text} />
+              )}
             </View>
-            <Text style={[styles.navLabel, { color: theme.text }]}>Check for updates</Text>
+            <Text style={[styles.navLabel, { color: theme.text }]}>
+              {checkingUpdate ? 'Checking updates…' : 'Check for updates'}
+            </Text>
+            <Text style={{ color: theme.muted, fontSize: 11, fontWeight: '600' }}>
+              v{installedVersion}
+            </Text>
           </TouchableOpacity>
 
           <TouchableOpacity

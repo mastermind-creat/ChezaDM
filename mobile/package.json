@@ -1,6 +1,6 @@
 {
   "name": "chezadm-mobile",
-  "version": "1.0.2",
+  "version": "2.5.1",
   "private": true,
   "main": "expo-router/entry",
   "scripts": {
