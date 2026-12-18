@@ -1,6 +1,6 @@
 import '../global.css';
 import { useCallback, useEffect, useState } from 'react';
-import { PermissionsAndroid, Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -15,6 +15,13 @@ import { ToastProvider } from '../context/ToastContext';
 import { useToast } from '../context/ToastContext';
 import { connect, disconnect } from '../services/wsClient';
 import { useWS } from '../hooks/useWS';
+import {
+  cancelSystemNotification,
+  dispatchSystemNotification,
+  ensureNotificationChannels,
+  hashNotificationId,
+  requestSystemNotificationPermission,
+} from '../services/nativeNotifications';
 import CallModal from '../components/CallModal';
 import OfflineIndicator from '../components/OfflineIndicator';
 
@@ -28,13 +35,35 @@ interface CallInvitePayload {
   roomId: string;
   roomName: string;
   kind: 'audio' | 'video';
-  callerName: string;
+  callerName?: string;
   callerAvatar?: string;
+  caller?: {
+    id?: string;
+    name?: string;
+    username?: string;
+    avatarUrl?: string;
+  };
+}
+
+interface CallEndPayload {
+  type: 'CALL_END';
+  callId?: string;
+}
+
+interface ChatMessageGlobalPayload {
+  roomId?: string;
+  message?: {
+    id?: string;
+    senderId?: string;
+    senderName?: string;
+    content?: string;
+    type?: string;
+  };
 }
 
 interface RoomNotificationPayload {
   roomName?: string;
-  message?: { content?: string };
+  message?: { id?: string; senderId?: string; senderName?: string; content?: string; type?: string };
   roomId?: string;
 }
 
@@ -80,19 +109,23 @@ function AppShell() {
     }
   }, [token]);
 
+  // Ensure Android notification channels exist immediately at startup
+  useEffect(() => {
+    void ensureNotificationChannels();
+  }, []);
+
   // Ensure Android 13+ notification permission is requested automatically once for authenticated users
   useEffect(() => {
-    if (!user || Platform.OS !== 'android' || Number(Platform.Version) < 33) return;
+    if (!user || Platform.OS !== 'android') return;
     let cancelled = false;
     (async () => {
       try {
-        const perm = PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS;
-        const alreadyGranted = await PermissionsAndroid.check(perm);
-        if (alreadyGranted || cancelled) return;
+        await ensureNotificationChannels();
+        if (Number(Platform.Version) < 33 || cancelled) return;
         const prompted = await SecureStore.getItemAsync('chezadm_notif_auto_prompted');
         if (prompted === '1' || cancelled) return;
         await SecureStore.setItemAsync('chezadm_notif_auto_prompted', '1');
-        await PermissionsAndroid.request(perm);
+        await requestSystemNotificationPermission();
       } catch {
         // ignore unsupported runtime errors
       }
@@ -116,29 +149,92 @@ function AppShell() {
     }
   }, [user, isLoading, segments, router]);
 
-  // Global CALL_INVITE listener — fires from any screen.
+  // Global CALL_INVITE listener — fires from any screen & wakes device screen.
   useWS<CallInvitePayload>('CALL_INVITE', useCallback((data) => {
+    const resolvedCallerName =
+      data.callerName ?? data.caller?.name ?? data.roomName ?? 'Incoming call';
+    const resolvedCallerAvatar = data.callerAvatar ?? data.caller?.avatarUrl;
     setCallModalData({
       callId: data.callId,
       roomId: data.roomId,
       roomName: data.roomName,
       kind: data.kind,
-      callerName: data.callerName,
-      callerAvatar: data.callerAvatar,
+      callerName: resolvedCallerName,
+      callerAvatar: resolvedCallerAvatar,
+    });
+    void dispatchSystemNotification({
+      id: hashNotificationId(`call_${data.callId}`),
+      title: `Incoming ${data.kind === 'video' ? 'Video' : 'Voice'} Call`,
+      body: `${resolvedCallerName} is calling in ${data.roomName || 'ChezaDM'}`,
+      channel: 'calls',
+      roomId: data.roomId,
+      isCall: true,
+      wakeScreen: true,
     });
   }, []));
 
-  // ROOM_NOTIFICATION — add to inbox AND show toast
+  useWS<CallEndPayload>('CALL_END', useCallback((data) => {
+    if (data.callId) {
+      cancelSystemNotification(hashNotificationId(`call_${data.callId}`));
+    }
+  }, []));
+
+  // ROOM_NOTIFICATION — add to inbox, show toast, and post wake-capable OS notification
   useWS<RoomNotificationPayload>(
     'ROOM_NOTIFICATION',
     useCallback(
       (data) => {
+        if (data.message?.senderId && data.message.senderId === user?.id) return;
         const title = data.roomName ?? 'New message';
-        const body = (data.message?.content ?? '').slice(0, 80) || 'New message';
+        const senderPrefix = data.message?.senderName ? `${data.message.senderName}: ` : '';
+        const rawText = (data.message?.content ?? '').trim();
+        const fallbackBody =
+          data.message?.type === 'IMAGE'
+            ? 'Sent a photo'
+            : data.message?.type === 'AUDIO'
+              ? 'Sent a voice note'
+              : data.message?.type === 'FILE'
+                ? 'Shared a file'
+                : 'New message';
+        const body = `${senderPrefix}${rawText || fallbackBody}`.slice(0, 140);
         addNotification({ kind: 'message', title, body, roomId: data.roomId });
         showToast({ kind: 'message', title, body: body.slice(0, 60), roomId: data.roomId });
+        void dispatchSystemNotification({
+          id: hashNotificationId(`msg_${data.message?.id ?? data.roomId ?? Date.now()}`),
+          title,
+          body,
+          channel: 'messages',
+          roomId: data.roomId,
+          wakeScreen: true,
+        });
       },
-      [addNotification, showToast]
+      [addNotification, showToast, user?.id]
+    )
+  );
+
+  // CHAT_MESSAGE while app is backgrounded or screen is off — wake screen & alert user
+  useWS<ChatMessageGlobalPayload>(
+    'CHAT_MESSAGE',
+    useCallback(
+      (data) => {
+        const msg = data.message;
+        if (!msg || (msg.senderId && msg.senderId === user?.id)) return;
+        if (msg.type === 'SYSTEM') return;
+        if (AppState.currentState === 'active') return;
+        const title = msg.senderName ?? 'New message';
+        const body =
+          (msg.content ?? '').trim().slice(0, 140) ||
+          (msg.type === 'IMAGE' ? 'Sent a photo' : msg.type === 'AUDIO' ? 'Sent a voice note' : 'New message');
+        void dispatchSystemNotification({
+          id: hashNotificationId(`chat_${msg.id ?? Date.now()}`),
+          title,
+          body,
+          channel: 'messages',
+          roomId: data.roomId,
+          wakeScreen: true,
+        });
+      },
+      [user?.id]
     )
   );
 
@@ -147,10 +243,17 @@ function AppShell() {
     'FRIEND_REQUEST_RECEIVED',
     useCallback(
       (data) => {
+        const body = `${data.senderName ?? 'Someone'} sent you a friend request`;
         addNotification({
           kind: 'presence',
           title: 'Friend Request',
-          body: `${data.senderName ?? 'Someone'} sent you a friend request`,
+          body,
+        });
+        void dispatchSystemNotification({
+          title: 'Friend Request',
+          body,
+          channel: 'social',
+          wakeScreen: true,
         });
       },
       [addNotification]
@@ -162,18 +265,26 @@ function AppShell() {
     'ADDED_TO_ROOM',
     useCallback(
       (data) => {
+        const body = `${data.addedByName ?? 'Someone'} added you to ${data.room?.name ?? 'a room'}`;
         addNotification({
           kind: 'info',
           title: 'Added to room',
-          body: `${data.addedByName ?? 'Someone'} added you to ${data.room?.name ?? 'a room'}`,
+          body,
           roomId: data.room?.id,
+        });
+        void dispatchSystemNotification({
+          title: 'Added to room',
+          body,
+          channel: 'social',
+          roomId: data.room?.id,
+          wakeScreen: true,
         });
       },
       [addNotification]
     )
   );
 
-  // MOMENT_REACTION — add to inbox AND show toast
+  // MOMENT_REACTION — add to inbox, show toast, and wake screen
   useWS<MomentReactionPayload>(
     'MOMENT_REACTION',
     useCallback(
@@ -193,6 +304,12 @@ function AppShell() {
         const title = `${reactorLabel} reacted ${emoji} to your status`;
         addNotification({ kind: 'info', title, body });
         showToast({ kind: 'info', title, body });
+        void dispatchSystemNotification({
+          title,
+          body,
+          channel: 'social',
+          wakeScreen: true,
+        });
       },
       [addNotification, showToast]
     )

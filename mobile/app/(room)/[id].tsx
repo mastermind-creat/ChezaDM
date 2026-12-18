@@ -3353,7 +3353,7 @@ export default function RoomScreen() {
           {/* Notifications */}
           <TouchableOpacity
             style={styles.kebabRow}
-            onPress={() => { Alert.alert('Notifications', 'Manage in Settings'); setShowKebabMenu(false); }}
+            onPress={() => { setShowKebabMenu(false); router.push('/settings' as never); }}
           >
             <Bell color={theme.muted} size={18} />
             <Text style={[styles.kebabLabel, { color: theme.text }]}>Notifications</Text>

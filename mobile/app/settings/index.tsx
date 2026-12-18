@@ -4,7 +4,6 @@ import {
   Alert,
   AppState,
   Linking,
-  PermissionsAndroid,
   Platform,
   ScrollView,
   Share,
@@ -57,6 +56,7 @@ import {
   User,
   Volume2,
   Wallet,
+  Zap,
 } from 'lucide-react-native';
 import { findBubbleStyleById, DEFAULT_BUBBLE_STYLE_ID } from '@shared/constants/bubbleStyles';
 import { MONETIZATION_PRICING } from '@shared/constants/videoThemes';
@@ -66,6 +66,13 @@ import WalletModal from '../../components/WalletModal';
 import MonetizationModal from '../../components/MonetizationModal';
 import VerifiedBadge from '../../components/VerifiedBadge';
 import { getApiBase } from '@shared/services/apiClient';
+import {
+  areSystemNotificationsEnabled,
+  dispatchSystemNotification,
+  openAppNotificationSettings,
+  PREF_KEY_WAKE_SCREEN,
+  requestSystemNotificationPermission,
+} from '../../services/nativeNotifications';
 import {
   useTheme,
   THEME_OPTIONS,
@@ -230,6 +237,7 @@ export default function SettingsScreen() {
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [quietHours, setQuietHours] = useState(false);
   const [bgAlertsEnabled, setBgAlertsEnabled] = useState(true);
+  const [wakeScreenEnabled, setWakeScreenEnabled] = useState(true);
   const [showBubbleExpiryTimer, setShowBubbleExpiryTimer] = useState(true);
 
   // ── Permissions snapshot ────────────────────────────────────────────────
@@ -255,15 +263,17 @@ export default function SettingsScreen() {
   // Restore local preferences on mount
   useEffect(() => {
     (async () => {
-      const [s, q, bg, exp] = await Promise.all([
+      const [s, q, bg, wake, exp] = await Promise.all([
         SecureStore.getItemAsync(PREF_KEY_SOUND),
         SecureStore.getItemAsync(PREF_KEY_QUIET),
         SecureStore.getItemAsync(PREF_KEY_BG_ALERTS),
+        SecureStore.getItemAsync(PREF_KEY_WAKE_SCREEN),
         SecureStore.getItemAsync(PREF_KEY_BUBBLE_EXPIRY),
       ]);
       if (s !== null) setSoundEnabled(s === '1');
       if (q !== null) setQuietHours(q === '1');
       if (bg !== null) setBgAlertsEnabled(bg === '1');
+      if (wake !== null) setWakeScreenEnabled(wake === '1');
       if (exp !== null) setShowBubbleExpiryTimer(exp === '1');
     })();
   }, []);
@@ -279,11 +289,16 @@ export default function SettingsScreen() {
       setMicPerm(mic.granted ? 'granted' : mic.canAskAgain ? 'prompt' : 'denied');
       setMediaPerm(media.granted ? 'granted' : media.canAskAgain ? 'prompt' : 'denied');
 
-      if (Platform.OS === 'android' && Number(Platform.Version) >= 33) {
-        const granted = await PermissionsAndroid.check(
-          PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS
-        );
-        setNotifPerm(granted ? 'granted' : 'prompt');
+      if (Platform.OS === 'android') {
+        const enabled = await areSystemNotificationsEnabled();
+        if (enabled) {
+          setNotifPerm('granted');
+        } else if (Number(Platform.Version) >= 33) {
+          const prompted = await SecureStore.getItemAsync('chezadm_notif_auto_prompted');
+          setNotifPerm(prompted === '1' ? 'denied' : 'prompt');
+        } else {
+          setNotifPerm('denied');
+        }
       } else {
         setNotifPerm('granted');
       }
@@ -475,15 +490,13 @@ export default function SettingsScreen() {
     setBusyPerm(kind);
     try {
       if (kind === 'notifications') {
-        if (Platform.OS === 'android' && Number(Platform.Version) >= 33) {
-          const result = await PermissionsAndroid.request(
-            PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS
-          );
-          if (result === PermissionsAndroid.RESULTS.GRANTED) {
+        if (Platform.OS === 'android') {
+          const status = await requestSystemNotificationPermission();
+          if (status === 'granted') {
             setNotifPerm('granted');
           } else {
             setNotifPerm('denied');
-            await Linking.openSettings();
+            await openAppNotificationSettings();
           }
         } else {
           await Linking.openSettings();
@@ -1376,6 +1389,32 @@ export default function SettingsScreen() {
               trackColor={{ false: theme.border, true: accent.hex }}
             />
           </View>
+          <View style={[styles.divider, { backgroundColor: theme.border }]} />
+
+          <View style={styles.alertRow}>
+            <View
+              style={[
+                styles.iconTile,
+                { backgroundColor: theme.card, borderWidth: 1, borderColor: theme.border },
+              ]}
+            >
+              <Zap size={16} color="#10B981" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.rowTitle, { color: theme.text }]}>
+                Wake Screen on Alerts
+              </Text>
+              <Text style={[styles.rowSub, { color: theme.muted }]}>
+                Turn screen on for incoming messages, calls &amp; notifications
+              </Text>
+            </View>
+            <Switch
+              value={wakeScreenEnabled}
+              onValueChange={(v) => togglePref(PREF_KEY_WAKE_SCREEN, v, setWakeScreenEnabled)}
+              thumbColor="#ffffff"
+              trackColor={{ false: theme.border, true: accent.hex }}
+            />
+          </View>
         </View>
 
         <View style={styles.actionBtnRow}>
@@ -1384,17 +1423,27 @@ export default function SettingsScreen() {
               styles.secondaryCardBtn,
               { flex: 1, backgroundColor: theme.card, borderColor: theme.border },
             ]}
-            onPress={() => {
-              if (notifPerm !== 'granted') {
+            onPress={async () => {
+              const enabled = await areSystemNotificationsEnabled();
+              if (!enabled) {
                 Alert.alert(
                   'Notifications disabled',
-                  'Allow ChezaDM notifications in Android App Settings first.',
+                  'Enable Allow notifications for ChezaDM in Android Notification Settings.',
                   [
                     { text: 'Cancel', style: 'cancel' },
-                    { text: 'Open Settings', onPress: () => void Linking.openSettings() },
+                    { text: 'Open Settings', onPress: () => void openAppNotificationSettings() },
                   ]
                 );
-              } else {
+                return;
+              }
+              const sent = await dispatchSystemNotification({
+                title: 'ChezaDM Alerts Active',
+                body: 'Incoming messages, calls, and screen-wake alerts are working!',
+                channel: 'messages',
+                wakeScreen: true,
+                ignoreBgPref: true,
+              });
+              if (!sent) {
                 Alert.alert('Test alert', 'ChezaDM system alerts are enabled and ready.');
               }
             }}
@@ -1411,7 +1460,7 @@ export default function SettingsScreen() {
               styles.secondaryCardBtn,
               { backgroundColor: theme.surface, borderColor: theme.border },
             ]}
-            onPress={() => void Linking.openSettings()}
+            onPress={() => void openAppNotificationSettings()}
             activeOpacity={0.8}
           >
             <Smartphone size={15} color={theme.text} />

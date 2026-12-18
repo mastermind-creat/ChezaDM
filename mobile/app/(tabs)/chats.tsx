@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Alert,
   Animated,
+  AppState,
   Modal,
   RefreshControl,
   ScrollView,
@@ -71,6 +72,10 @@ import NotificationInbox from '../../components/NotificationInbox';
 import MomentsBar from '../../components/MomentsBar';
 import { generateShortID } from '@shared/utils/id';
 import { getApiBase } from '@shared/services/apiClient';
+import {
+  areSystemNotificationsEnabled,
+  openAppNotificationSettings,
+} from '../../services/nativeNotifications';
 
 const FORTY_EIGHT_H = 48 * 3600 * 1000;
 const ACCENT_COLORS = ['#007BFF', '#10B981', '#F97316', '#E11D48', '#8B5CF6'] as const;
@@ -180,6 +185,23 @@ export default function ChatsScreen() {
   const [creatingRoom, setCreatingRoom] = useState(false);
   const [peekRoom, setPeekRoom] = useState<Room | null>(null);
   const [themeRoom, setThemeRoom] = useState<Room | null>(null);
+  const [notifBlocked, setNotifBlocked] = useState(false);
+
+  React.useEffect(() => {
+    let active = true;
+    const checkNotif = async () => {
+      const enabled = await areSystemNotificationsEnabled();
+      if (active) setNotifBlocked(!enabled);
+    };
+    void checkNotif();
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void checkNotif();
+    });
+    return () => {
+      active = false;
+      sub.remove();
+    };
+  }, []);
 
   async function patchRoomPrefs(room: Room, updates: { isPinned?: boolean; isMuted?: boolean }) {
     if (!token) return;
@@ -439,6 +461,30 @@ export default function ChatsScreen() {
           </View>
         </TouchableOpacity>
       </View>
+
+      {notifBlocked && (
+        <TouchableOpacity
+          activeOpacity={0.85}
+          onPress={() => void openAppNotificationSettings()}
+          style={[
+            styles.notifBanner,
+            { backgroundColor: 'rgba(244,63,94,0.12)', borderColor: 'rgba(244,63,94,0.32)' },
+          ]}
+        >
+          <BellOff size={16} color="#F43F5E" />
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.notifBannerTitle, { color: theme.text }]}>
+              Notifications are blocked by Android
+            </Text>
+            <Text style={[styles.notifBannerSub, { color: theme.muted }]}>
+              Tap Enable to turn on message, call, and screen-wake alerts.
+            </Text>
+          </View>
+          <View style={[styles.notifBannerBtn, { backgroundColor: '#F43F5E' }]}>
+            <Text style={styles.notifBannerBtnText}>Enable</Text>
+          </View>
+        </TouchableOpacity>
+      )}
 
       {/* Search bar */}
       <View style={[styles.searchBar, { backgroundColor: theme.card, borderWidth: 1, borderColor: theme.border }]}>
@@ -1280,5 +1326,34 @@ const styles = StyleSheet.create({
   peekActionLabel: {
     fontSize: 15,
     fontWeight: '600',
+  },
+  notifBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginHorizontal: 12,
+    marginTop: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 14,
+    borderWidth: 1,
+  },
+  notifBannerTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  notifBannerSub: {
+    fontSize: 11,
+    marginTop: 1,
+  },
+  notifBannerBtn: {
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
+  notifBannerBtnText: {
+    color: '#ffffff',
+    fontSize: 12,
+    fontWeight: '700',
   },
 });
