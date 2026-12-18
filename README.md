@@ -51,4 +51,4 @@ This is a PWA. You can add it to your home screen:
 - **iOS**: Safari > Share > Add to Home Screen.
 
 ---
-*Designed with ❤️ for Kenya.*
+*Designed with ❤️ for The World.*
