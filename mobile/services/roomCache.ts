@@ -90,6 +90,34 @@ export function saveRoomSnapshot(
   }
 }
 
+export function patchCachedRoomMeta(roomId: string, patch: Partial<Room>): void {
+  const key = normalizeRoomId(roomId);
+  if (!key) return;
+
+  const existing = roomMemoryCache.get(key);
+  if (existing) {
+    const updated: CachedRoomSnapshot = {
+      ...existing,
+      room: { ...existing.room, ...patch },
+      updatedAt: Date.now(),
+    };
+    roomMemoryCache.set(key, updated);
+    const path = getRoomDiskPath(key);
+    if (path) {
+      FileSystem.writeAsStringAsync(path, JSON.stringify(updated)).catch(() => {});
+    }
+  }
+
+  if (cachedRoomsList.length > 0) {
+    const idx = cachedRoomsList.findIndex((r) => normalizeRoomId(r.id) === key);
+    if (idx !== -1) {
+      const next = [...cachedRoomsList];
+      next[idx] = { ...next[idx], ...patch };
+      cachedRoomsList = next;
+    }
+  }
+}
+
 export async function loadRoomDiskSnapshot(roomId: string): Promise<CachedRoomSnapshot | null> {
   const key = normalizeRoomId(roomId);
   const mem = roomMemoryCache.get(key);

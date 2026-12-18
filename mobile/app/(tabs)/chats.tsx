@@ -23,6 +23,7 @@ import {
   Mail,
   MailOpen,
   Menu,
+  Palette,
   Pin,
   Plus,
   Radio,
@@ -32,6 +33,7 @@ import {
 } from 'lucide-react-native';
 import AvatarWithRings from '../../components/AvatarWithRings';
 import ChatProfileModal from '../../components/ChatProfileModal';
+import RoomThemeModal from '../../components/RoomThemeModal';
 import TipModal, { TipTarget } from '../../components/TipModal';
 import VerifiedBadge from '../../components/VerifiedBadge';
 import WalletModal from '../../components/WalletModal';
@@ -177,6 +179,7 @@ export default function ChatsScreen() {
   const [newRoomNote, setNewRoomNote] = useState('');
   const [creatingRoom, setCreatingRoom] = useState(false);
   const [peekRoom, setPeekRoom] = useState<Room | null>(null);
+  const [themeRoom, setThemeRoom] = useState<Room | null>(null);
 
   async function patchRoomPrefs(room: Room, updates: { isPinned?: boolean; isMuted?: boolean }) {
     if (!token) return;
@@ -861,6 +864,21 @@ export default function ChatsScreen() {
             </TouchableOpacity>
             <TouchableOpacity
               style={styles.peekAction}
+              onPress={() => {
+                const target = peekRoom;
+                setPeekRoom(null);
+                setThemeRoom(target);
+              }}
+              activeOpacity={0.7}
+            >
+              <Palette color={accent.hex} size={18} />
+              <Text style={[styles.peekActionLabel, { color: theme.text, flex: 1 }]}>Chat theme</Text>
+              {(peekRoom.sharedTheme || peekRoom.sharedAccentColor || peekRoom.sharedWallpaper) ? (
+                <Text style={{ color: accent.hex, fontSize: 11, fontWeight: '700' }}>Shared</Text>
+              ) : null}
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.peekAction}
               onPress={() => void patchRoomPrefs(peekRoom, { isPinned: !peekRoom.isPinned })}
               activeOpacity={0.7}
             >
@@ -899,6 +917,19 @@ export default function ChatsScreen() {
           </View>
         ) : null}
       </Modal>
+
+      {themeRoom ? (
+        <RoomThemeModal
+          visible={themeRoom !== null}
+          room={themeRoom}
+          onClose={() => setThemeRoom(null)}
+          onUpdateRoom={(patch) => {
+            setThemeRoom((prev) => (prev ? { ...prev, ...patch } : prev));
+            void refresh();
+          }}
+          token={token}
+        />
+      ) : null}
     </View>
   );
 }

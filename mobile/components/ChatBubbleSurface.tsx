@@ -87,13 +87,13 @@ export default function ChatBubbleSurface({
         Animated.timing(glowAnim, {
           toValue: 0.9,
           duration: pulseDuration,
-          easing: Easing.inOut(Easing.sine),
+          easing: Easing.inOut(Easing.sin),
           useNativeDriver: true,
         }),
         Animated.timing(glowAnim, {
           toValue: 0.28,
           duration: pulseDuration,
-          easing: Easing.inOut(Easing.sine),
+          easing: Easing.inOut(Easing.sin),
           useNativeDriver: true,
         }),
       ])

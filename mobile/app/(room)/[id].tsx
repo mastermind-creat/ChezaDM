@@ -53,6 +53,7 @@ import {
   Maximize2,
   Mic,
   MoreVertical,
+  Palette,
   Paperclip,
   Pause,
   Pencil,
@@ -111,6 +112,7 @@ import {
   fetchRoomHttp,
   getRoomSnapshotSync,
   loadRoomDiskSnapshot,
+  patchCachedRoomMeta,
   saveRoomSnapshot,
 } from '../../services/roomCache';
 import {
@@ -122,6 +124,7 @@ import { useRooms } from '../../hooks/useRooms';
 import AvatarWithRings from '../../components/AvatarWithRings';
 import CallModal from '../../components/CallModal';
 import RoomInfoModal from '../../components/RoomInfoModal';
+import RoomThemeModal from '../../components/RoomThemeModal';
 import ChatProfileModal from '../../components/ChatProfileModal';
 import PollModal from '../../components/PollModal';
 import ResourceVaultModal from '../../components/ResourceVaultModal';
@@ -429,6 +432,7 @@ export default function RoomScreen() {
     callerName: string; callerAvatar?: string; isIncoming: boolean;
   } | null>(null);
   const [showRoomInfoModal, setShowRoomInfoModal] = useState(false);
+  const [showRoomThemeModal, setShowRoomThemeModal] = useState(false);
   const [roomInfoMembers, setRoomInfoMembers] = useState<RoomMemberSummary[]>([]);
   const [chatProfileTarget, setChatProfileTarget] = useState<{ roomId: string; userId: string } | null>(null);
   const [showPollModal, setShowPollModal] = useState(false);
@@ -2444,7 +2448,17 @@ export default function RoomScreen() {
             </TouchableOpacity>
           </View>
         ) : (
-          <TouchableOpacity style={styles.headerCenter} onPress={() => setShowRoomInfoModal(true)} activeOpacity={0.7}>
+          <TouchableOpacity
+            style={styles.headerCenter}
+            onPress={() => {
+              if (isDirect && room?.directParticipant?.id) {
+                setChatProfileTarget({ roomId: id, userId: room.directParticipant.id });
+              } else {
+                setShowRoomInfoModal(true);
+              }
+            }}
+            activeOpacity={0.7}
+          >
             {isDirect ? (
               <>
                 <AvatarWithRings
@@ -3219,7 +3233,19 @@ export default function RoomScreen() {
           activeOpacity={1}
           onPress={() => setShowKebabMenu(false)}
         />
-        <View style={[styles.kebabPanel, { paddingBottom: insets.bottom + 8, backgroundColor: theme.card }]}>
+        <View style={[styles.kebabPanel, { paddingBottom: insets.bottom + 8, backgroundColor: theme.card, maxHeight: '82%' }]}>
+          <ScrollView showsVerticalScrollIndicator={false} bounces={false}>
+          {/* Chat theme */}
+          <TouchableOpacity
+            style={styles.kebabRow}
+            onPress={() => { setShowRoomThemeModal(true); setShowKebabMenu(false); }}
+          >
+            <Palette color={roomAccentHex} size={18} />
+            <Text style={[styles.kebabLabel, { color: theme.text, flex: 1 }]}>Chat theme</Text>
+            {(room?.sharedTheme || room?.sharedAccentColor || room?.sharedWallpaper) ? (
+              <Text style={{ color: roomAccentHex, fontSize: 11, fontWeight: '700' }}>Shared</Text>
+            ) : null}
+          </TouchableOpacity>
           {/* Search messages */}
           <TouchableOpacity
             style={styles.kebabRow}
@@ -3339,6 +3365,7 @@ export default function RoomScreen() {
           >
             <Text style={[styles.kebabDismissLabel, { color: theme.muted }]}>Dismiss</Text>
           </TouchableOpacity>
+          </ScrollView>
         </View>
       </Modal>
 
@@ -3717,7 +3744,26 @@ export default function RoomScreen() {
           room={room}
           members={roomInfoMembers}
           onClose={() => setShowRoomInfoModal(false)}
-          onUpdateRoom={(patch) => setRoom((prev) => (prev ? { ...prev, ...patch } : prev))}
+          onUpdateRoom={(patch) => {
+            patchCachedRoomMeta(room.id, patch);
+            setRoom((prev) => (prev ? { ...prev, ...patch } : prev));
+          }}
+          token={token}
+        />
+      )}
+
+      {/* ================================================================== */}
+      {/* RoomThemeModal — focused per-chat / shared theme sheet (matches web) */}
+      {/* ================================================================== */}
+      {room && (
+        <RoomThemeModal
+          visible={showRoomThemeModal}
+          room={room}
+          onClose={() => setShowRoomThemeModal(false)}
+          onUpdateRoom={(patch) => {
+            patchCachedRoomMeta(room.id, patch);
+            setRoom((prev) => (prev ? { ...prev, ...patch } : prev));
+          }}
           token={token}
         />
       )}
