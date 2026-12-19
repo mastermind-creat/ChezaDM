@@ -376,3 +376,86 @@ export async function initiatePaystackTransfer(input: {
     status: String(data.data.status || 'pending').toLowerCase(),
   };
 }
+
+export async function createPaystackRefund(input: {
+  reference: string;
+  amountKobo: number;
+  currency?: string;
+  merchantNote: string;
+}): Promise<{
+  refundId: string;
+  status: string;
+  amountKobo: number;
+  raw: Record<string, unknown>;
+}> {
+  const secret = getPaystackSecret();
+  if (!secret) {
+    throw new Error('PAYSTACK_SECRET_KEY is not configured on the server.');
+  }
+
+  const resp = await fetch(`${PAYSTACK_BASE_URL}/refund`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${secret}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      transaction: input.reference,
+      amount: Math.round(input.amountKobo),
+      currency: (input.currency || 'KES').toUpperCase(),
+      merchant_note: input.merchantNote.slice(0, 250),
+    }),
+    signal: AbortSignal.timeout(25000),
+  });
+
+  const data: any = await resp.json().catch(() => null);
+  if (!resp.ok || !data?.status || !data?.data) {
+    throw new Error(data?.message || 'Paystack refund request failed.');
+  }
+
+  return {
+    refundId: String(data.data.id ?? data.data.transaction ?? ''),
+    status: String(data.data.status || 'pending').toLowerCase(),
+    amountKobo: Number(data.data.amount || input.amountKobo),
+    raw: data.data as Record<string, unknown>,
+  };
+}
+
+export async function listRecentPaystackTransactions(perPage = 50): Promise<
+  Array<{
+    reference: string;
+    status: string;
+    amountKobo: number;
+    currency: string;
+    channel: string;
+    paidAt?: string;
+  }>
+> {
+  const secret = getPaystackSecret();
+  if (!secret) {
+    throw new Error('PAYSTACK_SECRET_KEY is not configured on the server.');
+  }
+
+  const safePerPage = Math.min(100, Math.max(10, Math.round(perPage)));
+  const resp = await fetch(`${PAYSTACK_BASE_URL}/transaction?perPage=${safePerPage}`, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${secret}`,
+    },
+    signal: AbortSignal.timeout(20000),
+  });
+
+  const data: any = await resp.json().catch(() => null);
+  if (!resp.ok || !data?.status || !Array.isArray(data?.data)) {
+    throw new Error(data?.message || 'Unable to list Paystack transactions.');
+  }
+
+  return data.data.map((row: any) => ({
+    reference: String(row?.reference || ''),
+    status: String(row?.status || '').toLowerCase(),
+    amountKobo: Number(row?.amount || 0),
+    currency: String(row?.currency || 'KES').toUpperCase(),
+    channel: String(row?.channel || ''),
+    paidAt: typeof row?.paid_at === 'string' ? row.paid_at : undefined,
+  }));
+}

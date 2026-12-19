@@ -37,6 +37,8 @@ services:
         sync: false
       - key: PAYSTACK_SECRET_KEY
         sync: false
+      - key: PAYSTACK_TRANSFERS_ENABLED
+        sync: false
       - key: ADMIN_SEED_USERNAME
         sync: false
       - key: ADMIN_SEED_PASSWORD

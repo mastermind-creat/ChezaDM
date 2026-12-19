@@ -492,3 +492,148 @@ export interface AdminUserThemesSummary {
     priceKesSubunits: number;
   }>;
 }
+
+export interface AdminPaymentTransactionItem {
+  id: string;
+  reference: string;
+  kind: string;
+  provider: string;
+  itemType: string;
+  itemId: string;
+  senderId: string;
+  senderName: string;
+  senderUsername: string;
+  recipientId: string;
+  recipientName: string;
+  recipientUsername: string;
+  roomId: string | null;
+  amountKobo: number;
+  refundedKobo: number;
+  refundStatus: string;
+  currency: string;
+  status: string;
+  channel: string;
+  note: string;
+  creditedAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AdminPaymentTransactionDetail {
+  transaction: AdminPaymentTransactionItem;
+  timeline: Array<{ at: number; stage: string; detail: string; status: string }>;
+  refunds: Array<{
+    id: string;
+    reference: string;
+    idempotencyKey: string;
+    amountKobo: number;
+    currency: string;
+    reason: string;
+    status: string;
+    paystackRefundId: string;
+    requestedBy: string;
+    requestedByUsername: string;
+    createdAt: number;
+  }>;
+  webhooks: Array<{
+    id: string;
+    eventType: string;
+    status: string;
+    errorMessage: string;
+    receivedAt: number;
+    reprocessedCount: number;
+  }>;
+  ledgerEntries: Array<{
+    id: string;
+    userId: string;
+    txType: string;
+    direction: string;
+    amountKobo: number;
+    status: string;
+    createdAt: number;
+  }>;
+}
+
+export interface AdminWebhookEventItem {
+  id: string;
+  eventType: string;
+  reference: string;
+  status: string;
+  errorMessage: string;
+  payloadJson: string;
+  receivedAt: number;
+  processedAt: number | null;
+  reprocessedCount: number;
+  lastReprocessedAt: number | null;
+  lastReprocessedBy: string | null;
+}
+
+export interface ReconciliationMismatchItem {
+  reference: string;
+  transactionId: string | null;
+  mismatchType: string;
+  localStatus: string;
+  localAmountKobo: number;
+  paystackStatus: string;
+  paystackAmountKobo: number;
+  detail: string;
+}
+
+export interface AdminPaymentSettingsData {
+  platformFeePercent: number;
+  largePayoutThresholdKes: number;
+  paystackTransfersEnabled: boolean;
+  paystackConfigured: boolean;
+  updatedAt: number;
+  updatedBy: string;
+}
+
+export interface AdminRevenueReportData {
+  totals: {
+    grossTipsKobo: number;
+    grossTopupsKobo: number;
+    grossPurchasesKobo: number;
+    platformStoreKobo: number;
+    refundedTotalKobo: number;
+    netVolumeKobo: number;
+  };
+  byTransactionKind: Array<{
+    kind: string;
+    provider: string;
+    count: number;
+    grossKobo: number;
+    refundedKobo: number;
+  }>;
+  byRevenueItem: Array<{
+    itemType: string;
+    source: string;
+    count: number;
+    grossKobo: number;
+  }>;
+}
+
+export interface AdminPayoutQueueItem {
+  id: string;
+  userId: string;
+  userName: string;
+  userUsername: string;
+  reference: string;
+  amountKobo: number;
+  currency: string;
+  payoutMethod: string;
+  accountName: string;
+  maskedAccountNumber: string;
+  status: string;
+  approvalStatus: string;
+  requiresSecondApproval: boolean;
+  firstApprovedBy: string | null;
+  firstApprovedByUsername: string | null;
+  firstApprovedAt: number | null;
+  secondApprovedBy: string | null;
+  secondApprovedByUsername: string | null;
+  secondApprovedAt: number | null;
+  rejectedBy: string | null;
+  rejectedByUsername: string | null;
+  rejectionReason: string;
+  createdAt: number;
+}

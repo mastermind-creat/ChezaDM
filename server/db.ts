@@ -849,6 +849,42 @@ export async function initDb(): Promise<void> {
         CREATE INDEX IF NOT EXISTS idx_user_themes_theme ON user_themes(theme_id);
         ALTER TABLE tip_transactions ADD COLUMN IF NOT EXISTS item_type TEXT NOT NULL DEFAULT '';
         ALTER TABLE tip_transactions ADD COLUMN IF NOT EXISTS item_id TEXT NOT NULL DEFAULT '';
+        ALTER TABLE tip_transactions ADD COLUMN IF NOT EXISTS refunded_kobo BIGINT NOT NULL DEFAULT 0;
+        ALTER TABLE tip_transactions ADD COLUMN IF NOT EXISTS refund_status TEXT NOT NULL DEFAULT '';
+        ALTER TABLE paystack_webhook_events ADD COLUMN IF NOT EXISTS reprocessed_count INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE paystack_webhook_events ADD COLUMN IF NOT EXISTS last_reprocessed_at BIGINT;
+        ALTER TABLE paystack_webhook_events ADD COLUMN IF NOT EXISTS last_reprocessed_by TEXT;
+        ALTER TABLE wallet_payouts ADD COLUMN IF NOT EXISTS approval_status TEXT NOT NULL DEFAULT 'AUTO';
+        ALTER TABLE wallet_payouts ADD COLUMN IF NOT EXISTS first_approved_by TEXT;
+        ALTER TABLE wallet_payouts ADD COLUMN IF NOT EXISTS first_approved_at BIGINT;
+        ALTER TABLE wallet_payouts ADD COLUMN IF NOT EXISTS second_approved_by TEXT;
+        ALTER TABLE wallet_payouts ADD COLUMN IF NOT EXISTS second_approved_at BIGINT;
+        ALTER TABLE wallet_payouts ADD COLUMN IF NOT EXISTS rejected_by TEXT;
+        ALTER TABLE wallet_payouts ADD COLUMN IF NOT EXISTS rejected_at BIGINT;
+        ALTER TABLE wallet_payouts ADD COLUMN IF NOT EXISTS rejection_reason TEXT NOT NULL DEFAULT '';
+        ALTER TABLE wallet_payouts ADD COLUMN IF NOT EXISTS requires_second_approval INTEGER NOT NULL DEFAULT 0;
+        CREATE TABLE IF NOT EXISTS payment_refunds (
+          id TEXT PRIMARY KEY,
+          transaction_id TEXT NOT NULL,
+          reference TEXT NOT NULL,
+          idempotency_key TEXT NOT NULL UNIQUE,
+          amount_kobo BIGINT NOT NULL,
+          currency TEXT NOT NULL DEFAULT 'KES',
+          reason TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'PENDING',
+          paystack_refund_id TEXT NOT NULL DEFAULT '',
+          paystack_response_json TEXT NOT NULL DEFAULT '{}',
+          requested_by TEXT NOT NULL,
+          created_at BIGINT NOT NULL,
+          updated_at BIGINT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_payment_refunds_tx ON payment_refunds(transaction_id, created_at DESC);
+        CREATE TABLE IF NOT EXISTS admin_settings (
+          key TEXT PRIMARY KEY,
+          value_json TEXT NOT NULL,
+          updated_by TEXT NOT NULL DEFAULT 'system',
+          updated_at BIGINT NOT NULL
+        );
         ALTER TABLE users ALTER COLUMN token_hash DROP NOT NULL;
         ALTER TABLE rooms ADD COLUMN IF NOT EXISTS is_broadcast INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE rooms ADD COLUMN IF NOT EXISTS requires_approval INTEGER NOT NULL DEFAULT 0;
@@ -923,6 +959,7 @@ export async function initDb(): Promise<void> {
           await enablePostgresRls(client, ['admin_audit_log']);
           await enablePostgresRls(client, ['paystack_webhook_events']);
           await enablePostgresRls(client, ['themes', 'theme_versions', 'user_themes']);
+          await enablePostgresRls(client, ['payment_refunds', 'admin_settings']);
           console.info(
             `PostgreSQL startup schema initialized in ${Date.now() - schemaStartedAt}ms (attempt ${attempt + 1}).`
           );
@@ -1745,6 +1782,75 @@ export async function initDb(): Promise<void> {
       );
       CREATE INDEX IF NOT EXISTS idx_user_themes_user ON user_themes(user_id);
       CREATE INDEX IF NOT EXISTS idx_user_themes_theme ON user_themes(theme_id);
+    `);
+    const p4TipCols = sqliteDb.prepare("PRAGMA table_info('tip_transactions')").all() as Array<{ name: string }>;
+    if (!p4TipCols.some((c) => c.name === 'refunded_kobo')) {
+      sqliteDb.exec('ALTER TABLE tip_transactions ADD COLUMN refunded_kobo BIGINT NOT NULL DEFAULT 0');
+    }
+    if (!p4TipCols.some((c) => c.name === 'refund_status')) {
+      sqliteDb.exec("ALTER TABLE tip_transactions ADD COLUMN refund_status TEXT NOT NULL DEFAULT ''");
+    }
+    const p4WebhookCols = sqliteDb.prepare("PRAGMA table_info('paystack_webhook_events')").all() as Array<{ name: string }>;
+    if (!p4WebhookCols.some((c) => c.name === 'reprocessed_count')) {
+      sqliteDb.exec('ALTER TABLE paystack_webhook_events ADD COLUMN reprocessed_count INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!p4WebhookCols.some((c) => c.name === 'last_reprocessed_at')) {
+      sqliteDb.exec('ALTER TABLE paystack_webhook_events ADD COLUMN last_reprocessed_at BIGINT');
+    }
+    if (!p4WebhookCols.some((c) => c.name === 'last_reprocessed_by')) {
+      sqliteDb.exec('ALTER TABLE paystack_webhook_events ADD COLUMN last_reprocessed_by TEXT');
+    }
+    const p4PayoutCols = sqliteDb.prepare("PRAGMA table_info('wallet_payouts')").all() as Array<{ name: string }>;
+    if (!p4PayoutCols.some((c) => c.name === 'approval_status')) {
+      sqliteDb.exec("ALTER TABLE wallet_payouts ADD COLUMN approval_status TEXT NOT NULL DEFAULT 'AUTO'");
+    }
+    if (!p4PayoutCols.some((c) => c.name === 'first_approved_by')) {
+      sqliteDb.exec('ALTER TABLE wallet_payouts ADD COLUMN first_approved_by TEXT');
+    }
+    if (!p4PayoutCols.some((c) => c.name === 'first_approved_at')) {
+      sqliteDb.exec('ALTER TABLE wallet_payouts ADD COLUMN first_approved_at BIGINT');
+    }
+    if (!p4PayoutCols.some((c) => c.name === 'second_approved_by')) {
+      sqliteDb.exec('ALTER TABLE wallet_payouts ADD COLUMN second_approved_by TEXT');
+    }
+    if (!p4PayoutCols.some((c) => c.name === 'second_approved_at')) {
+      sqliteDb.exec('ALTER TABLE wallet_payouts ADD COLUMN second_approved_at BIGINT');
+    }
+    if (!p4PayoutCols.some((c) => c.name === 'rejected_by')) {
+      sqliteDb.exec('ALTER TABLE wallet_payouts ADD COLUMN rejected_by TEXT');
+    }
+    if (!p4PayoutCols.some((c) => c.name === 'rejected_at')) {
+      sqliteDb.exec('ALTER TABLE wallet_payouts ADD COLUMN rejected_at BIGINT');
+    }
+    if (!p4PayoutCols.some((c) => c.name === 'rejection_reason')) {
+      sqliteDb.exec("ALTER TABLE wallet_payouts ADD COLUMN rejection_reason TEXT NOT NULL DEFAULT ''");
+    }
+    if (!p4PayoutCols.some((c) => c.name === 'requires_second_approval')) {
+      sqliteDb.exec('ALTER TABLE wallet_payouts ADD COLUMN requires_second_approval INTEGER NOT NULL DEFAULT 0');
+    }
+    sqliteDb.exec(`
+      CREATE TABLE IF NOT EXISTS payment_refunds (
+        id TEXT PRIMARY KEY,
+        transaction_id TEXT NOT NULL,
+        reference TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL UNIQUE,
+        amount_kobo BIGINT NOT NULL,
+        currency TEXT NOT NULL DEFAULT 'KES',
+        reason TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'PENDING',
+        paystack_refund_id TEXT NOT NULL DEFAULT '',
+        paystack_response_json TEXT NOT NULL DEFAULT '{}',
+        requested_by TEXT NOT NULL,
+        created_at BIGINT NOT NULL,
+        updated_at BIGINT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_payment_refunds_tx ON payment_refunds(transaction_id, created_at DESC);
+      CREATE TABLE IF NOT EXISTS admin_settings (
+        key TEXT PRIMARY KEY,
+        value_json TEXT NOT NULL,
+        updated_by TEXT NOT NULL DEFAULT 'system',
+        updated_at BIGINT NOT NULL
+      );
     `);
     sqliteDb.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users(username_lower)');
     sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users(LOWER(email))');
