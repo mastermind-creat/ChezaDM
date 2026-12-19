@@ -24,12 +24,39 @@ export interface PendingOAuthState {
 }
 
 export interface PendingOAuthPollResult {
-  type: 'OAUTH_AUTH_SUCCESS' | 'OAUTH_2FA_REQUIRED' | 'OAUTH_LINK_SUCCESS' | 'OAUTH_AUTH_ERROR';
+  type:
+    | 'OAUTH_AUTH_SUCCESS'
+    | 'OAUTH_2FA_REQUIRED'
+    | 'OAUTH_LINK_SUCCESS'
+    | 'OAUTH_AUTH_ERROR'
+    | 'PASSKEY_AUTH_SUCCESS'
+    | 'PASSKEY_REGISTER_SUCCESS'
+    | 'E2EE_UNLOCK_SUCCESS';
   provider?: OAuthProvider;
   ticket?: string;
   challengeToken?: string;
   methods?: { totp: boolean; passkey: boolean };
   error?: string;
+  passkeyName?: string;
+  e2eeSyncMode?: 'all_devices' | 'current_device';
+  createdAt: number;
+}
+
+export type MobileAuthHandoffKind =
+  | 'oauth_login'
+  | 'oauth_link'
+  | 'passkey_login'
+  | 'passkey_step_up'
+  | 'passkey_register'
+  | 'passkey_unlock_e2ee';
+
+export interface MobileAuthHandoff {
+  kind: MobileAuthHandoffKind;
+  pollId: string;
+  provider?: OAuthProvider;
+  userId?: string;
+  challengeToken?: string;
+  deviceLabel?: string;
   createdAt: number;
 }
 
@@ -62,6 +89,7 @@ interface SecurityAuthStores {
   oauthTickets: Map<string, PendingOAuthTicket>;
   twoFactorChallenges: Map<string, PendingTwoFactorChallenge>;
   webAuthnChallenges: Map<string, PendingWebAuthnChallenge>;
+  mobileHandoffs: Map<string, MobileAuthHandoff>;
 }
 
 const globalRef = globalThis as typeof globalThis & {
@@ -76,10 +104,14 @@ function getStores(): SecurityAuthStores {
       oauthTickets: new Map(),
       twoFactorChallenges: new Map(),
       webAuthnChallenges: new Map(),
+      mobileHandoffs: new Map(),
     };
   }
   if (!globalRef.__chezaSecurityAuthStores.oauthPolls) {
     globalRef.__chezaSecurityAuthStores.oauthPolls = new Map();
+  }
+  if (!globalRef.__chezaSecurityAuthStores.mobileHandoffs) {
+    globalRef.__chezaSecurityAuthStores.mobileHandoffs = new Map();
   }
   return globalRef.__chezaSecurityAuthStores;
 }
@@ -216,13 +248,16 @@ export function createPendingOAuthState(input: {
   provider: OAuthProvider;
   mode: 'login' | 'link';
   linkUserId?: string;
+  pollId?: string;
 }): { state: string; nonce: string; pollId: string; codeVerifier?: string; codeChallenge?: string } {
   const stores = getStores();
   pruneMap(stores.oauthStates, OAUTH_STATE_TTL_MS);
 
   const state = crypto.randomBytes(24).toString('base64url');
   const nonce = crypto.randomBytes(24).toString('base64url');
-  const pollId = crypto.randomBytes(32).toString('base64url');
+  const pollId = input.pollId && input.pollId.length >= 16
+    ? input.pollId
+    : crypto.randomBytes(32).toString('base64url');
   const nonceHash = sha256Hex(nonce);
 
   const entry: PendingOAuthState = {
@@ -281,6 +316,43 @@ export function consumeOAuthPollResult(pollId: string): PendingOAuthPollResult |
   if (!entry) return null;
   stores.oauthPolls.delete(pollId);
   if (Date.now() - entry.createdAt > OAUTH_TICKET_TTL_MS) return null;
+  return entry;
+}
+
+const MOBILE_HANDOFF_TTL_MS = 5 * 60 * 1000;
+
+export function createMobileAuthHandoff(
+  input: Omit<MobileAuthHandoff, 'pollId' | 'createdAt'>
+): { handoffId: string; pollId: string } {
+  const stores = getStores();
+  pruneMap(stores.mobileHandoffs, MOBILE_HANDOFF_TTL_MS);
+  const handoffId = crypto.randomBytes(24).toString('base64url');
+  const pollId = crypto.randomBytes(32).toString('base64url');
+  stores.mobileHandoffs.set(handoffId, {
+    ...input,
+    pollId,
+    createdAt: Date.now(),
+  });
+  return { handoffId, pollId };
+}
+
+export function peekMobileAuthHandoff(handoffId: string): MobileAuthHandoff | null {
+  if (!handoffId) return null;
+  const stores = getStores();
+  pruneMap(stores.mobileHandoffs, MOBILE_HANDOFF_TTL_MS);
+  const entry = stores.mobileHandoffs.get(handoffId);
+  if (!entry) return null;
+  if (Date.now() - entry.createdAt > MOBILE_HANDOFF_TTL_MS) {
+    stores.mobileHandoffs.delete(handoffId);
+    return null;
+  }
+  return entry;
+}
+
+export function consumeMobileAuthHandoff(handoffId: string): MobileAuthHandoff | null {
+  const entry = peekMobileAuthHandoff(handoffId);
+  if (!entry) return null;
+  getStores().mobileHandoffs.delete(handoffId);
   return entry;
 }
 

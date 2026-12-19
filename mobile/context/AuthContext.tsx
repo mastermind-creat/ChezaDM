@@ -2,13 +2,16 @@ import { createContext, useCallback, useContext, useEffect, useState, type React
 import * as SecureStore from 'expo-secure-store';
 import type { User } from '@shared/types';
 import * as auth from '../services/auth';
+import type { LoginOutcome } from '../services/auth';
 import { clearRoomCache } from '../services/roomCache';
 
 interface AuthContextValue {
   user: User | null;
   token: string | null;
   isLoading: boolean;
-  login: (identifier: string, password: string) => Promise<void>;
+  login: (identifier: string, password: string) => Promise<LoginOutcome>;
+  verifyTwoFactor: (challengeToken: string, code: string) => Promise<{ usedBackupCode?: boolean }>;
+  completeOAuthTicket: (ticket: string) => Promise<void>;
   register: (username: string, password: string, name: string, email?: string) => Promise<void>;
   setSession: (user: User, token: string) => Promise<void>;
   refreshUser: () => Promise<void>;
@@ -61,8 +64,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  async function login(identifier: string, password: string) {
+  async function login(identifier: string, password: string): Promise<LoginOutcome> {
     const result = await auth.login(identifier, password);
+    if (!result.requiresTwoFactor) {
+      setUser(result.user);
+      setToken(result.token);
+    }
+    return result;
+  }
+
+  async function verifyTwoFactor(challengeToken: string, code: string) {
+    const result = await auth.verifyTwoFactorLogin(challengeToken, code);
+    setUser(result.user);
+    setToken(result.token);
+    return { usedBackupCode: result.usedBackupCode };
+  }
+
+  async function completeOAuthTicket(ticket: string) {
+    const result = await auth.exchangeOAuthTicket(ticket);
     setUser(result.user);
     setToken(result.token);
   }
@@ -82,7 +101,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   return (
     <AuthContext.Provider
-      value={{ user, token, isLoading, login, register, setSession, refreshUser, updateUserLocal, logout }}
+      value={{
+        user,
+        token,
+        isLoading,
+        login,
+        verifyTwoFactor,
+        completeOAuthTicket,
+        register,
+        setSession,
+        refreshUser,
+        updateUserLocal,
+        logout,
+      }}
     >
       {children}
     </AuthContext.Provider>

@@ -65,6 +65,7 @@ import { useWallet } from '../../context/WalletContext';
 import WalletModal from '../../components/WalletModal';
 import MonetizationModal from '../../components/MonetizationModal';
 import VerifiedBadge from '../../components/VerifiedBadge';
+import SecurityAndE2eeSection from '../../components/SecurityAndE2eeSection';
 import { getApiBase } from '@shared/services/apiClient';
 import {
   areSystemNotificationsEnabled,
@@ -1195,6 +1196,8 @@ export default function SettingsScreen() {
             />
           </View>
         </View>
+
+        {!user?.isAnonymous && <SecurityAndE2eeSection />}
 
         {/* Save Changes + Sign Out */}
         <View style={{ gap: 10, paddingTop: 2 }}>

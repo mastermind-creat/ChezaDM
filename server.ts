@@ -195,12 +195,14 @@ import {
   buildOtpAuthUri,
   clearOAuthStateCookie,
   consumeBackupCode,
+  consumeMobileAuthHandoff,
   consumeOAuthHandoffTicket,
   consumeOAuthPollResult,
   consumePendingOAuthState,
   consumeTwoFactorChallenge,
   consumeWebAuthnChallenge,
   countBackupCodes,
+  createMobileAuthHandoff,
   createOAuthHandoffTicket,
   createPendingOAuthState,
   createTwoFactorChallenge,
@@ -217,12 +219,14 @@ import {
   getOAuthRedirectUri,
   isOAuthProviderConfigured,
   parseCookieValue,
+  peekMobileAuthHandoff,
   peekTwoFactorChallenge,
   recordOAuthPollResult,
   renderOAuthCallbackHtml,
   resolveWebAuthnRpConfig,
   verifyTotpCode,
   type OAuthProvider,
+  type MobileAuthHandoffKind,
 } from './server/securityAuth.ts';
 import {
   EmailNotConfiguredError,
@@ -1329,6 +1333,512 @@ app.post('/api/auth/oauth/exchange', authRateLimit, async (req, res, next) => {
       provider: entry.provider,
       isNewUser: entry.isNewUser,
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+function resolveServerBaseUrl(req: express.Request): string {
+  const configured = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+  if (configured) return configured;
+  const rawProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim().toLowerCase();
+  const proto = rawProto === 'http' ? 'http' : 'https';
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000').split(',')[0].trim();
+  return `${proto}://${host}`;
+}
+
+function escapeHtmlSafe(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+app.post('/api/auth/mobile-handoff', authRateLimit, async (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const rawKind = String(req.body?.kind || '') as MobileAuthHandoffKind;
+    const validKinds: MobileAuthHandoffKind[] = [
+      'oauth_login',
+      'oauth_link',
+      'passkey_login',
+      'passkey_step_up',
+      'passkey_register',
+      'passkey_unlock_e2ee',
+    ];
+    if (!validKinds.includes(rawKind)) {
+      res.status(400).json({ error: 'Unsupported mobile authentication action.' });
+      return;
+    }
+
+    let provider: OAuthProvider | undefined;
+    let userId: string | undefined;
+    let challengeToken: string | undefined;
+    let deviceLabel: string | undefined;
+
+    if (rawKind === 'oauth_login' || rawKind === 'oauth_link') {
+      const p = String(req.body?.provider || '').toLowerCase();
+      if (p !== 'google' && p !== 'github') {
+        res.status(400).json({ error: 'Unsupported OAuth provider.' });
+        return;
+      }
+      const missingEnv = getMissingOAuthEnvVars(p);
+      if (missingEnv.length > 0) {
+        res.status(400).json({
+          error: `${p === 'google' ? 'Google' : 'GitHub'} sign-in is not configured yet.`,
+        });
+        return;
+      }
+      provider = p;
+    }
+
+    if (rawKind === 'oauth_link' || rawKind === 'passkey_register' || rawKind === 'passkey_unlock_e2ee') {
+      const bearer = extractBearerToken(req) || parseCookieToken(req.headers.cookie);
+      if (!bearer) {
+        res.status(401).json({ error: 'Sign in required.' });
+        return;
+      }
+      const session = await getUserByToken(bearer);
+      if (!session) {
+        res.status(401).json({ error: 'Session expired. Please sign in again.' });
+        return;
+      }
+      userId = session.user.id;
+      if (rawKind === 'passkey_register') {
+        deviceLabel =
+          typeof req.body?.deviceLabel === 'string' && req.body.deviceLabel.trim()
+            ? req.body.deviceLabel.trim().slice(0, 60)
+            : 'Mobile Device';
+      }
+      if (rawKind === 'passkey_unlock_e2ee') {
+        const userPasskeys = await listUserPasskeys(userId);
+        if (userPasskeys.length === 0) {
+          res.status(400).json({ error: 'Add a passkey first in Sign-in & Security.' });
+          return;
+        }
+      }
+    }
+
+    if (rawKind === 'passkey_step_up') {
+      challengeToken = typeof req.body?.challengeToken === 'string' ? req.body.challengeToken : '';
+      const pending = peekTwoFactorChallenge(challengeToken);
+      if (!pending) {
+        res.status(401).json({ error: 'Verification expired. Please sign in again.' });
+        return;
+      }
+      userId = pending.userId;
+      const userPasskeys = await listUserPasskeys(userId);
+      if (userPasskeys.length === 0) {
+        res.status(400).json({ error: 'No passkey configured for this account.' });
+        return;
+      }
+    }
+
+    const { handoffId, pollId } = createMobileAuthHandoff({
+      kind: rawKind,
+      provider,
+      userId,
+      challengeToken,
+      deviceLabel,
+    });
+    const base = resolveServerBaseUrl(req);
+    const url =
+      rawKind === 'oauth_login' || rawKind === 'oauth_link'
+        ? `${base}/auth/mobile-oauth/${encodeURIComponent(handoffId)}`
+        : `${base}/auth/mobile-passkey/${encodeURIComponent(handoffId)}`;
+
+    res.json({ handoffId, pollId, url });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/auth/mobile-oauth/:handoffId', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const handoff = consumeMobileAuthHandoff(String(req.params.handoffId || ''));
+  if (!handoff || (handoff.kind !== 'oauth_login' && handoff.kind !== 'oauth_link') || !handoff.provider) {
+    res.status(400).send(
+      renderOAuthCallbackHtml(
+        { type: 'OAUTH_AUTH_ERROR', error: 'Sign-in link expired. Please try again.' },
+        { title: 'Link expired', message: 'Return to ChezaDM and try again.', isError: true }
+      )
+    );
+    return;
+  }
+  const redirectUri = getOAuthRedirectUri();
+  const { state, nonce, codeChallenge } = createPendingOAuthState({
+    provider: handoff.provider,
+    mode: handoff.kind === 'oauth_link' ? 'link' : 'login',
+    linkUserId: handoff.userId,
+    pollId: handoff.pollId,
+  });
+  res.append('Set-Cookie', buildOAuthStateCookie(nonce));
+  const authUrl =
+    handoff.provider === 'google'
+      ? buildGoogleAuthUrl({ state, codeChallenge: codeChallenge!, redirectUri })
+      : buildGitHubAuthUrl({ state, redirectUri });
+  res.redirect(302, authUrl);
+});
+
+app.get('/auth/mobile-passkey/:handoffId', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  const handoffId = String(req.params.handoffId || '');
+  const handoff = peekMobileAuthHandoff(handoffId);
+  if (
+    !handoff ||
+    (handoff.kind !== 'passkey_login' &&
+      handoff.kind !== 'passkey_step_up' &&
+      handoff.kind !== 'passkey_register' &&
+      handoff.kind !== 'passkey_unlock_e2ee')
+  ) {
+    res.status(400).send(
+      renderOAuthCallbackHtml(
+        { type: 'OAUTH_AUTH_ERROR', error: 'Passkey prompt expired.' },
+        { title: 'Prompt expired', message: 'Return to ChezaDM and try again.', isError: true }
+      )
+    );
+    return;
+  }
+
+  const labelMap: Record<string, { title: string; subtitle: string; btn: string }> = {
+    passkey_login: {
+      title: 'Sign in with Passkey',
+      subtitle: 'Verify with Face ID, fingerprint, or device screen lock to enter ChezaDM.',
+      btn: 'Continue with Passkey',
+    },
+    passkey_step_up: {
+      title: 'Verify Your Identity',
+      subtitle: 'Confirm with your passkey to finish signing in to ChezaDM.',
+      btn: 'Verify Passkey',
+    },
+    passkey_register: {
+      title: 'Add a Passkey',
+      subtitle: 'Create a passkey on this device for passwordless sign-in and encrypted chat unlock.',
+      btn: 'Create Passkey',
+    },
+    passkey_unlock_e2ee: {
+      title: 'Unlock Encrypted Chats',
+      subtitle: 'Verify with your passkey to sync and unlock your encrypted conversations.',
+      btn: 'Unlock with Passkey',
+    },
+  };
+  const copy = labelMap[handoff.kind];
+  const isRegister = handoff.kind === 'passkey_register';
+
+  res.status(200).send(`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1" />
+<title>${escapeHtmlSafe(copy.title)} · ChezaDM</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#0a0f1e;color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif}
+  .card{width:100%;max-width:380px;background:#111a2e;border:1px solid #1e2d4a;border-radius:24px;padding:28px 24px;text-align:center;box-shadow:0 24px 60px rgba(0,0,0,.45)}
+  .badge{width:56px;height:56px;border-radius:18px;margin:0 auto 16px;background:rgba(0,123,255,.16);color:#3b82f6;display:flex;align-items:center;justify-content:center;font-size:26px}
+  h1{margin:0 0 8px;font-size:20px;font-weight:800;letter-spacing:-.02em}
+  p{margin:0 0 22px;font-size:13.5px;line-height:1.5;color:#94a3b8}
+  button{width:100%;min-height:50px;border:0;border-radius:14px;background:#007bff;color:#fff;font-size:15px;font-weight:700;cursor:pointer}
+  button:disabled{opacity:.6}
+  .status{margin-top:14px;font-size:12.5px;color:#94a3b8;min-height:18px}
+  .ok{color:#34d399}.err{color:#fb7185}
+  a.back{display:inline-block;margin-top:16px;font-size:12.5px;color:#60a5fa;text-decoration:none;font-weight:600}
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="badge">&#128273;</div>
+  <h1>${escapeHtmlSafe(copy.title)}</h1>
+  <p>${escapeHtmlSafe(copy.subtitle)}</p>
+  <button id="go" type="button">${escapeHtmlSafe(copy.btn)}</button>
+  <div id="status" class="status"></div>
+  <a id="ret" class="back" href="chezadm://auth?done=1" style="display:none">Return to ChezaDM</a>
+</div>
+<script>
+(function(){
+  const handoffId = ${JSON.stringify(handoffId)};
+  const isRegister = ${JSON.stringify(isRegister)};
+  const btn = document.getElementById('go');
+  const statusEl = document.getElementById('status');
+  const retEl = document.getElementById('ret');
+
+  function b64uToBuf(str){
+    const pad = '='.repeat((4 - str.length % 4) % 4);
+    const b64 = (str + pad).replace(/-/g,'+').replace(/_/g,'/');
+    const raw = atob(b64);
+    const arr = new Uint8Array(raw.length);
+    for(let i=0;i<raw.length;i++) arr[i]=raw.charCodeAt(i);
+    return arr.buffer;
+  }
+  function bufToB64u(buf){
+    const bytes = new Uint8Array(buf);
+    let bin='';
+    for(let i=0;i<bytes.length;i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');
+  }
+
+  async function run(){
+    if(!window.PublicKeyCredential){
+      statusEl.className='status err';
+      statusEl.textContent='Passkeys are not supported in this browser.';
+      return;
+    }
+    btn.disabled = true;
+    statusEl.className='status';
+    statusEl.textContent='Starting passkey prompt…';
+    try{
+      const optRes = await fetch('/api/auth/mobile-passkey/' + encodeURIComponent(handoffId) + '/options',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+      const optData = await optRes.json();
+      if(!optRes.ok) throw new Error(optData.error || 'Could not start passkey request.');
+      const o = optData.options;
+      let cred, payload;
+      if(isRegister){
+        o.challenge = b64uToBuf(o.challenge);
+        if(o.user && o.user.id) o.user.id = b64uToBuf(o.user.id);
+        if(Array.isArray(o.excludeCredentials)){
+          o.excludeCredentials = o.excludeCredentials.map(c => Object.assign({}, c, { id: b64uToBuf(c.id) }));
+        }
+        cred = await navigator.credentials.create({ publicKey: o });
+        payload = {
+          id: cred.id,
+          rawId: bufToB64u(cred.rawId),
+          type: cred.type,
+          clientExtensionResults: cred.getClientExtensionResults ? cred.getClientExtensionResults() : {},
+          response: {
+            attestationObject: bufToB64u(cred.response.attestationObject),
+            clientDataJSON: bufToB64u(cred.response.clientDataJSON),
+            transports: cred.response.getTransports ? cred.response.getTransports() : []
+          }
+        };
+      } else {
+        o.challenge = b64uToBuf(o.challenge);
+        if(Array.isArray(o.allowCredentials)){
+          o.allowCredentials = o.allowCredentials.map(c => Object.assign({}, c, { id: b64uToBuf(c.id) }));
+        }
+        cred = await navigator.credentials.get({ publicKey: o });
+        payload = {
+          id: cred.id,
+          rawId: bufToB64u(cred.rawId),
+          type: cred.type,
+          clientExtensionResults: cred.getClientExtensionResults ? cred.getClientExtensionResults() : {},
+          response: {
+            authenticatorData: bufToB64u(cred.response.authenticatorData),
+            clientDataJSON: bufToB64u(cred.response.clientDataJSON),
+            signature: bufToB64u(cred.response.signature),
+            userHandle: cred.response.userHandle ? bufToB64u(cred.response.userHandle) : undefined
+          }
+        };
+      }
+      const verRes = await fetch('/api/auth/mobile-passkey/' + encodeURIComponent(handoffId) + '/verify',{
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ challengeId: optData.challengeId, response: payload })
+      });
+      const verData = await verRes.json();
+      if(!verRes.ok) throw new Error(verData.error || 'Verification failed.');
+      statusEl.className='status ok';
+      statusEl.textContent='Verified! Returning to ChezaDM…';
+      retEl.style.display='inline-block';
+      setTimeout(function(){ window.location.href = 'chezadm://auth?done=1'; }, 250);
+    } catch(err){
+      statusEl.className='status err';
+      statusEl.textContent = (err && err.message) ? err.message : 'Passkey prompt cancelled.';
+      btn.disabled = false;
+    }
+  }
+  btn.addEventListener('click', run);
+})();
+</script>
+</body>
+</html>`);
+});
+
+app.post('/api/auth/mobile-passkey/:handoffId/options', authRateLimit, async (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const handoff = peekMobileAuthHandoff(String(req.params.handoffId || ''));
+    if (!handoff) {
+      res.status(401).json({ error: 'Passkey prompt expired. Return to ChezaDM and try again.' });
+      return;
+    }
+    const { rpID } = resolveWebAuthnRpConfig(req);
+
+    if (handoff.kind === 'passkey_register' && handoff.userId) {
+      const security = await getUserSecurityRow(handoff.userId);
+      if (!security) {
+        res.status(404).json({ error: 'Account not found.' });
+        return;
+      }
+      const existing = await listUserPasskeys(handoff.userId);
+      const options = await generateRegistrationOptions({
+        rpName: 'ChezaDM',
+        rpID,
+        userID: new Uint8Array(Buffer.from(security.id, 'utf8')),
+        userName: security.email || security.username || security.name || security.id,
+        userDisplayName: security.name || security.username || 'ChezaDM User',
+        attestationType: 'none',
+        excludeCredentials: existing.map((pk) => ({
+          id: pk.id,
+          transports: pk.transports as AuthenticatorTransport[],
+        })),
+        authenticatorSelection: {
+          residentKey: 'preferred',
+          userVerification: 'preferred',
+        },
+      });
+      const challengeId = createWebAuthnChallenge({
+        challenge: options.challenge,
+        userId: security.id,
+        mode: 'register',
+      });
+      res.json({ options, challengeId });
+      return;
+    }
+
+    let allowCredentials: { id: string; transports?: AuthenticatorTransport[] }[] | undefined;
+    if (handoff.userId) {
+      const userPasskeys = await listUserPasskeys(handoff.userId);
+      if (userPasskeys.length === 0) {
+        res.status(400).json({ error: 'No passkey found for this account.' });
+        return;
+      }
+      allowCredentials = userPasskeys.map((pk) => ({
+        id: pk.id,
+        transports: pk.transports as AuthenticatorTransport[],
+      }));
+    }
+
+    const options = await generateAuthenticationOptions({
+      rpID,
+      allowCredentials,
+      userVerification: 'preferred',
+    });
+    const challengeId = createWebAuthnChallenge({
+      challenge: options.challenge,
+      userId: handoff.userId,
+      mode: 'login',
+    });
+    res.json({ options, challengeId });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/auth/mobile-passkey/:handoffId/verify', authRateLimit, async (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const handoffId = String(req.params.handoffId || '');
+    const handoff = peekMobileAuthHandoff(handoffId);
+    if (!handoff) {
+      res.status(401).json({ error: 'Passkey prompt expired.' });
+      return;
+    }
+    const challengeId = typeof req.body?.challengeId === 'string' ? req.body.challengeId : '';
+    const { rpID, expectedOrigins } = resolveWebAuthnRpConfig(req);
+
+    if (handoff.kind === 'passkey_register' && handoff.userId) {
+      const response = req.body?.response as RegistrationResponseJSON | undefined;
+      if (!challengeId || !response?.id) {
+        res.status(400).json({ error: 'Missing passkey registration response.' });
+        return;
+      }
+      const pending = consumeWebAuthnChallenge(challengeId, 'register', handoff.userId);
+      if (!pending) {
+        res.status(401).json({ error: 'Passkey challenge expired.' });
+        return;
+      }
+      const verification = await verifyRegistrationResponse({
+        response,
+        expectedChallenge: pending.challenge,
+        expectedOrigin: expectedOrigins,
+        expectedRPID: rpID,
+      });
+      if (!verification.verified || !verification.registrationInfo) {
+        res.status(400).json({ error: 'Could not verify passkey.' });
+        return;
+      }
+      const { credential } = verification.registrationInfo;
+      const saved = await saveUserPasskey({
+        id: credential.id,
+        userId: handoff.userId,
+        publicKey: Buffer.from(credential.publicKey).toString('base64url'),
+        counter: credential.counter,
+        deviceType: verification.registrationInfo.credentialDeviceType || 'singleDevice',
+        backedUp: Boolean(verification.registrationInfo.credentialBackedUp),
+        transports: Array.isArray(response.response?.transports) ? response.response.transports : [],
+        label: handoff.deviceLabel || 'Mobile Device',
+      });
+      consumeMobileAuthHandoff(handoffId);
+      recordOAuthPollResult(handoff.pollId, {
+        type: 'PASSKEY_REGISTER_SUCCESS',
+        passkeyName: saved.label,
+      });
+      res.json({ ok: true });
+      return;
+    }
+
+    const response = req.body?.response as AuthenticationResponseJSON | undefined;
+    if (!challengeId || !response?.id) {
+      res.status(400).json({ error: 'Missing passkey response.' });
+      return;
+    }
+    const pending = consumeWebAuthnChallenge(challengeId, 'login', handoff.userId);
+    if (!pending) {
+      res.status(401).json({ error: 'Passkey challenge expired.' });
+      return;
+    }
+    const stored = await getPasskeyById(response.id);
+    if (!stored || (handoff.userId && stored.userId !== handoff.userId)) {
+      res.status(401).json({ error: 'Passkey not recognized for this account.' });
+      return;
+    }
+    const verification = await verifyAuthenticationResponse({
+      response,
+      expectedChallenge: pending.challenge,
+      expectedOrigin: expectedOrigins,
+      expectedRPID: rpID,
+      credential: {
+        id: stored.id,
+        publicKey: new Uint8Array(Buffer.from(stored.publicKey, 'base64url')),
+        counter: stored.counter,
+        transports: stored.transports as AuthenticatorTransport[],
+      },
+    });
+    if (!verification.verified) {
+      res.status(401).json({ error: 'Passkey verification failed.' });
+      return;
+    }
+    await updatePasskeyCounter(stored.id, verification.authenticationInfo.newCounter);
+    consumeMobileAuthHandoff(handoffId);
+
+    if (handoff.kind === 'passkey_unlock_e2ee') {
+      const state = await getUserE2eeSyncState(stored.userId);
+      recordOAuthPollResult(handoff.pollId, {
+        type: 'E2EE_UNLOCK_SUCCESS',
+        e2eeSyncMode: state?.e2eeSyncMode || 'all_devices',
+      });
+      res.json({ ok: true });
+      return;
+    }
+
+    if (handoff.kind === 'passkey_step_up' && handoff.challengeToken) {
+      consumeTwoFactorChallenge(handoff.challengeToken);
+    }
+
+    const ticket = createOAuthHandoffTicket({
+      provider: 'google',
+      userId: stored.userId,
+      isNewUser: false,
+      mode: 'login',
+    });
+    recordOAuthPollResult(handoff.pollId, {
+      type: 'PASSKEY_AUTH_SUCCESS',
+      ticket,
+    });
+    res.json({ ok: true });
   } catch (err) {
     next(err);
   }

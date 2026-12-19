@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   KeyboardAvoidingView,
+  Linking,
   Platform,
   ScrollView,
   StyleSheet,
@@ -11,44 +11,114 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { useAuth } from '../../context/AuthContext';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
+import { Eye, EyeOff } from 'lucide-react-native';
+import { useAuth } from '../../context/AuthContext';
+import { useTheme } from '../../context/ThemeContext';
+import AuthShowcase from '../../components/AuthShowcase';
+import * as authService from '../../services/auth';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export default function RegisterScreen() {
-  const { register } = useAuth();
+  const { register, completeOAuthTicket } = useAuth();
+  const { theme, accent } = useTheme();
+  const insets = useSafeAreaInsets();
+  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const [name, setName] = useState('');
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [oauthBusy, setOauthBusy] = useState<'google' | 'github' | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const stopPolling = useCallback(() => {
+    if (pollRef.current) {
+      clearInterval(pollRef.current);
+      pollRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => stopPolling(), [stopPolling]);
+
+  const strengthScore =
+    password.length === 0
+      ? 0
+      : password.length >= 10 && /[A-Z]/.test(password) && /[\d\W]/.test(password)
+        ? 3
+        : password.length >= 6
+          ? 2
+          : 1;
+  const strengthLabel = strengthScore === 3 ? 'Strong' : strengthScore === 2 ? 'Fair' : 'Weak';
+  const strengthColor = strengthScore === 3 ? '#10B981' : strengthScore === 2 ? '#F59E0B' : '#F43F5E';
+
+  async function handleOAuth(provider: 'google' | 'github') {
+    setErrorMsg(null);
+    setOauthBusy(provider);
+    try {
+      const handoff = await authService.startMobileHandoff({ kind: 'oauth_login', provider });
+      await Linking.openURL(handoff.url);
+      stopPolling();
+      let attempts = 0;
+      pollRef.current = setInterval(async () => {
+        attempts += 1;
+        if (attempts > 150) {
+          stopPolling();
+          setOauthBusy(null);
+          return;
+        }
+        const res = await authService.pollMobileAuth(handoff.pollId);
+        if (res.status === 'ready') {
+          stopPolling();
+          try {
+            if (res.type === 'OAUTH_AUTH_SUCCESS' && res.ticket) {
+              await completeOAuthTicket(res.ticket);
+              router.replace('/(tabs)/chats');
+            } else if (res.type === 'OAUTH_2FA_REQUIRED') {
+              router.replace('/(auth)/login');
+            } else if (res.error) {
+              setErrorMsg(res.error);
+            }
+          } finally {
+            setOauthBusy(null);
+          }
+        }
+      }, 1300);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not start sign-up.');
+      setOauthBusy(null);
+    }
+  }
 
   async function handleRegister() {
+    setErrorMsg(null);
     const trimName = name.trim();
     const trimUsername = username.trim().replace(/^@+/, '');
     const trimEmail = email.trim();
 
     if (!trimName) {
-      Alert.alert('Required', 'Please enter your display name.');
+      setErrorMsg('Please enter your display name.');
       return;
     }
     if (!/^[a-zA-Z0-9._-]{3,24}$/.test(trimUsername)) {
-      Alert.alert('Invalid username', 'Username must be 3–24 characters: letters, numbers, . _ or -');
+      setErrorMsg('Username must be 3–24 characters: letters, numbers, . _ or -');
       return;
     }
     if (!EMAIL_REGEX.test(trimEmail)) {
-      Alert.alert('Valid email required', 'Enter a valid email address for password recovery OTP.');
+      setErrorMsg('Enter a valid email address.');
       return;
     }
     if (password.length < 6 || password.length > 128) {
-      Alert.alert('Invalid password', 'Password must be between 6 and 128 characters.');
+      setErrorMsg('Password must be at least 6 characters.');
       return;
     }
     if (password !== confirmPassword) {
-      Alert.alert('Mismatch', 'Passwords do not match.');
+      setErrorMsg('Passwords do not match.');
       return;
     }
 
@@ -57,10 +127,7 @@ export default function RegisterScreen() {
       await register(trimUsername, password, trimName, trimEmail);
       router.replace('/(tabs)/chats');
     } catch (err) {
-      Alert.alert(
-        'Registration failed',
-        err instanceof Error ? err.message : 'Please try again.'
-      );
+      setErrorMsg(err instanceof Error ? err.message : 'Registration failed.');
     } finally {
       setLoading(false);
     }
@@ -68,98 +135,147 @@ export default function RegisterScreen() {
 
   return (
     <KeyboardAvoidingView
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-      style={styles.flex}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      style={[styles.flex, { backgroundColor: theme.bg }]}
     >
       <ScrollView
-        contentContainerStyle={styles.scroll}
+        contentContainerStyle={[
+          styles.scroll,
+          { paddingTop: Math.max(16, insets.top + 8), paddingBottom: Math.max(24, insets.bottom + 14) },
+        ]}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
-        <Text style={styles.title}>Create Account</Text>
-        <Text style={styles.subtitle}>Join ChezaDM in seconds — finish your profile anytime</Text>
+        <AuthShowcase compact />
 
-        <Text style={styles.label}>Display name</Text>
-        <TextInput
-          style={styles.input}
-          placeholder="Your name"
-          placeholderTextColor="#64748B"
-          value={name}
-          onChangeText={setName}
-          autoCapitalize="words"
-          autoCorrect={false}
-          returnKeyType="next"
-        />
+        <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+          {errorMsg ? <Text style={styles.errBanner}>{errorMsg}</Text> : null}
 
-        <Text style={styles.label}>Username</Text>
-        <View style={styles.inputRow}>
-          <Text style={styles.atSign}>@</Text>
+          <View style={styles.socialRow}>
+            <TouchableOpacity
+              disabled={oauthBusy !== null}
+              onPress={() => handleOAuth('google')}
+              style={[styles.socialBtn, { backgroundColor: theme.bg, borderColor: theme.border }]}
+            >
+              {oauthBusy === 'google' ? (
+                <ActivityIndicator size="small" color={theme.text} />
+              ) : (
+                <Text style={[styles.socialBtnText, { color: theme.text }]}>Google</Text>
+              )}
+            </TouchableOpacity>
+            <TouchableOpacity
+              disabled={oauthBusy !== null}
+              onPress={() => handleOAuth('github')}
+              style={[styles.socialBtn, { backgroundColor: theme.bg, borderColor: theme.border }]}
+            >
+              {oauthBusy === 'github' ? (
+                <ActivityIndicator size="small" color={theme.text} />
+              ) : (
+                <Text style={[styles.socialBtnText, { color: theme.text }]}>GitHub</Text>
+              )}
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.dividerRow}>
+            <View style={[styles.dividerLine, { backgroundColor: theme.border }]} />
+            <Text style={[styles.dividerText, { color: theme.muted }]}>or email</Text>
+            <View style={[styles.dividerLine, { backgroundColor: theme.border }]} />
+          </View>
+
           <TextInput
-            style={[styles.input, styles.inputWithPrefix]}
-            placeholder="username"
-            placeholderTextColor="#64748B"
-            value={username}
-            onChangeText={(v) => setUsername(v.toLowerCase().replace(/[^a-z0-9._-]/g, ''))}
+            style={[styles.input, { backgroundColor: theme.bg, borderColor: theme.border, color: theme.text }]}
+            placeholder="Display name"
+            placeholderTextColor={theme.muted}
+            value={name}
+            onChangeText={setName}
+            autoCapitalize="words"
+            autoCorrect={false}
+          />
+
+          <View style={[styles.prefixWrap, { backgroundColor: theme.bg, borderColor: theme.border }]}>
+            <Text style={[styles.atSign, { color: theme.muted }]}>@</Text>
+            <TextInput
+              style={[styles.prefixInput, { color: theme.text }]}
+              placeholder="username"
+              placeholderTextColor={theme.muted}
+              value={username}
+              onChangeText={(v) => setUsername(v.toLowerCase().replace(/[^a-z0-9._-]/g, ''))}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+          </View>
+
+          <TextInput
+            style={[styles.input, { backgroundColor: theme.bg, borderColor: theme.border, color: theme.text }]}
+            placeholder="Email"
+            placeholderTextColor={theme.muted}
+            value={email}
+            onChangeText={setEmail}
+            keyboardType="email-address"
             autoCapitalize="none"
             autoCorrect={false}
-            returnKeyType="next"
           />
-        </View>
 
-        <Text style={styles.label}>Email (for password recovery OTP)</Text>
-        <TextInput
-          style={styles.input}
-          placeholder="you@example.com"
-          placeholderTextColor="#64748B"
-          value={email}
-          onChangeText={setEmail}
-          keyboardType="email-address"
-          autoCapitalize="none"
-          autoCorrect={false}
-          returnKeyType="next"
-        />
+          <View style={[styles.pwWrap, { backgroundColor: theme.bg, borderColor: theme.border }]}>
+            <TextInput
+              style={[styles.pwInput, { color: theme.text }]}
+              placeholder="Password (6+ chars)"
+              placeholderTextColor={theme.muted}
+              secureTextEntry={!showPassword}
+              value={password}
+              onChangeText={setPassword}
+            />
+            <TouchableOpacity onPress={() => setShowPassword((v) => !v)} hitSlop={8}>
+              {showPassword ? <EyeOff size={18} color={theme.muted} /> : <Eye size={18} color={theme.muted} />}
+            </TouchableOpacity>
+          </View>
 
-        <Text style={styles.label}>Password</Text>
-        <TextInput
-          style={styles.input}
-          placeholder="At least 6 characters"
-          placeholderTextColor="#64748B"
-          secureTextEntry
-          value={password}
-          onChangeText={setPassword}
-          returnKeyType="next"
-        />
-
-        <Text style={styles.label}>Confirm password</Text>
-        <TextInput
-          style={styles.input}
-          placeholder="Repeat password"
-          placeholderTextColor="#64748B"
-          secureTextEntry
-          value={confirmPassword}
-          onChangeText={setConfirmPassword}
-          returnKeyType="go"
-          onSubmitEditing={handleRegister}
-        />
-
-        <TouchableOpacity
-          style={[styles.btn, loading && styles.btnDisabled]}
-          onPress={handleRegister}
-          disabled={loading}
-          activeOpacity={0.85}
-        >
-          {loading ? (
-            <ActivityIndicator color="#fff" />
-          ) : (
-            <Text style={styles.btnText}>Create Account</Text>
+          {strengthScore > 0 && (
+            <View style={styles.meterWrap}>
+              <View style={styles.meterRow}>
+                {[1, 2, 3].map((lvl) => (
+                  <View
+                    key={lvl}
+                    style={[
+                      styles.meterSeg,
+                      { backgroundColor: lvl <= strengthScore ? strengthColor : theme.border },
+                    ]}
+                  />
+                ))}
+              </View>
+              <Text style={[styles.meterLabel, { color: strengthColor }]}>{strengthLabel}</Text>
+            </View>
           )}
-        </TouchableOpacity>
 
-        <View style={styles.switchRow}>
-          <Text style={styles.switchText}>Already have an account? </Text>
-          <TouchableOpacity onPress={() => router.replace('/(auth)/login')}>
-            <Text style={styles.switchLink}>Sign In</Text>
+          <TextInput
+            style={[styles.input, { backgroundColor: theme.bg, borderColor: theme.border, color: theme.text }]}
+            placeholder="Confirm password"
+            placeholderTextColor={theme.muted}
+            secureTextEntry={!showPassword}
+            value={confirmPassword}
+            onChangeText={setConfirmPassword}
+            onSubmitEditing={handleRegister}
+          />
+
+          <TouchableOpacity
+            style={[styles.btn, { backgroundColor: accent.hex, opacity: loading ? 0.6 : 1 }]}
+            onPress={handleRegister}
+            disabled={loading || oauthBusy !== null}
+            activeOpacity={0.85}
+          >
+            {loading ? (
+              <ActivityIndicator color="#fff" />
+            ) : (
+              <Text style={styles.btnText}>Create Account</Text>
+            )}
           </TouchableOpacity>
+
+          <View style={styles.switchRow}>
+            <Text style={[styles.switchText, { color: theme.muted }]}>Already have an account? </Text>
+            <TouchableOpacity onPress={() => router.replace('/(auth)/login')}>
+              <Text style={[styles.switchLink, { color: accent.hex }]}>Sign In</Text>
+            </TouchableOpacity>
+          </View>
         </View>
       </ScrollView>
     </KeyboardAvoidingView>
@@ -167,95 +283,70 @@ export default function RegisterScreen() {
 }
 
 const styles = StyleSheet.create({
-  flex: {
-    flex: 1,
-    backgroundColor: '#0a0f1e',
-  },
-  scroll: {
-    flexGrow: 1,
-    justifyContent: 'center',
-    paddingHorizontal: 28,
-    paddingVertical: 48,
-  },
-  title: {
-    color: '#ffffff',
-    fontSize: 30,
-    fontWeight: '700',
-    marginBottom: 6,
-  },
-  subtitle: {
-    color: '#64748B',
-    fontSize: 14,
-    marginBottom: 28,
-  },
-  label: {
-    color: '#94a3b8',
-    fontSize: 12,
+  flex: { flex: 1 },
+  scroll: { flexGrow: 1, justifyContent: 'center', paddingHorizontal: 20 },
+  card: { borderRadius: 24, borderWidth: 1, padding: 18, gap: 10 },
+  errBanner: {
+    backgroundColor: 'rgba(244,63,94,0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(244,63,94,0.32)',
+    color: '#FB7185',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    fontSize: 12.5,
     fontWeight: '600',
-    marginBottom: 6,
-    marginLeft: 2,
   },
+  socialRow: { flexDirection: 'row', gap: 10 },
+  socialBtn: {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: 14,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  socialBtnText: { fontSize: 13.5, fontWeight: '700' },
+  dividerRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginVertical: 2 },
+  dividerLine: { flex: 1, height: 1 },
+  dividerText: { fontSize: 11.5, fontWeight: '600' },
   input: {
-    backgroundColor: '#131C2E',
-    color: '#ffffff',
-    borderRadius: 10,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
+    borderRadius: 14,
+    paddingHorizontal: 15,
+    paddingVertical: 12,
     fontSize: 15,
-    marginBottom: 16,
     borderWidth: 1,
-    borderColor: '#1B273E',
   },
-  inputRow: {
+  prefixWrap: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#131C2E',
-    borderRadius: 10,
+    borderRadius: 14,
     borderWidth: 1,
-    borderColor: '#1B273E',
-    marginBottom: 16,
-    paddingLeft: 14,
+    paddingHorizontal: 14,
   },
-  atSign: {
-    color: '#64748B',
-    fontSize: 16,
-    marginRight: 2,
+  atSign: { fontSize: 15, marginRight: 2, fontWeight: '600' },
+  prefixInput: { flex: 1, paddingVertical: 12, fontSize: 15 },
+  pwWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 14,
+    borderWidth: 1,
+    paddingHorizontal: 15,
   },
-  inputWithPrefix: {
-    flex: 1,
-    marginBottom: 0,
-    borderWidth: 0,
-    backgroundColor: 'transparent',
-    paddingLeft: 2,
-  },
+  pwInput: { flex: 1, paddingVertical: 12, fontSize: 15 },
+  meterWrap: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 2 },
+  meterRow: { flex: 1, flexDirection: 'row', gap: 4 },
+  meterSeg: { flex: 1, height: 3, borderRadius: 99 },
+  meterLabel: { fontSize: 11, fontWeight: '700' },
   btn: {
-    backgroundColor: '#007BFF',
-    borderRadius: 10,
-    paddingVertical: 15,
+    borderRadius: 14,
+    minHeight: 50,
     alignItems: 'center',
-    marginTop: 6,
-    marginBottom: 24,
-  },
-  btnDisabled: {
-    opacity: 0.6,
-  },
-  btnText: {
-    color: '#ffffff',
-    fontSize: 16,
-    fontWeight: '700',
-  },
-  switchRow: {
-    flexDirection: 'row',
     justifyContent: 'center',
-    alignItems: 'center',
+    marginTop: 2,
   },
-  switchText: {
-    color: '#64748B',
-    fontSize: 14,
-  },
-  switchLink: {
-    color: '#007BFF',
-    fontSize: 14,
-    fontWeight: '600',
-  },
+  btnText: { color: '#fff', fontSize: 15, fontWeight: '700' },
+  switchRow: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', marginTop: 4 },
+  switchText: { fontSize: 13 },
+  switchLink: { fontSize: 13, fontWeight: '700' },
 });
