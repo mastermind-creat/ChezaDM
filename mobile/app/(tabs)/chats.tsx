@@ -161,6 +161,8 @@ function PreviewIcon({ name }: { name: string }) {
       return <PhoneCall size={size} color={color} />;
     case 'PhoneMissed':
       return <PhoneMissed size={size} color={color} />;
+    case 'Lock':
+      return <Lock size={size} color={color} />;
     default:
       return null;
   }
@@ -973,9 +975,20 @@ export default function ChatsScreen() {
                   {peekRoom.isDirect ? peekRoom.directParticipant?.name ?? peekRoom.name : peekRoom.name}
                 </Text>
                 <Text style={[styles.peekPreview, { color: theme.muted }]} numberOfLines={3}>
-                  {peekRoom.lastMessage?.content?.trim()
-                    ? `${peekRoom.lastMessage.senderName ? `${peekRoom.lastMessage.senderName}: ` : ''}${peekRoom.lastMessage.content}`
-                    : 'No messages yet'}
+                  {(() => {
+                    const last = peekRoom.lastMessage;
+                    if (!last) return 'No messages yet';
+                    if (
+                      last.e2eeError ||
+                      last.e2eeEncrypted ||
+                      (typeof last.content === 'string' && last.content.startsWith('e2ee:v1:'))
+                    ) {
+                      return `${last.senderName ? `${last.senderName}: ` : ''}Encrypted message`;
+                    }
+                    return last.content?.trim()
+                      ? `${last.senderName ? `${last.senderName}: ` : ''}${last.content}`
+                      : 'No messages yet';
+                  })()}
                 </Text>
               </View>
               <TouchableOpacity onPress={() => setPeekRoom(null)} hitSlop={8}>

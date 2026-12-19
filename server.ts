@@ -144,6 +144,10 @@ import {
   updateRoomMemberAdmin,
   updateRoomSharedTheme,
   updateUserE2eeKey,
+  getUserE2eeSyncState,
+  updateUserE2eeSyncMode,
+  saveUserE2eeSyncedBundle,
+  saveUserE2eePasskeyVault,
   updateUserLastSeen,
   updateUserProfile,
   updateUserRoomPrefs,
@@ -2346,12 +2350,433 @@ app.put('/api/users/me/e2ee-key', requireAuth, async (req: AuthenticatedRequest,
 
 app.get('/api/users/me/e2ee-backup', requireAuth, async (req: AuthenticatedRequest, res, next) => {
   try {
-    const backup = await getUserE2eeBackup(req.auth!.user.id);
+    const userId = req.auth!.user.id;
+    const backup = await getUserE2eeBackup(userId);
     if (!backup) {
       res.status(404).json({ error: 'User not found' });
       return;
     }
-    res.json(backup);
+    const passkeys = await listUserPasskeys(userId);
+    res.json({
+      ...backup,
+      hasPasskey: passkeys.length > 0,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+interface ValidatedKeyRecord {
+  fingerprint: string;
+  publicKeyJwk: { kty: 'EC'; crv: 'P-256'; x: string; y: string };
+  privateKeyJwk: Record<string, unknown>;
+  createdAt: number;
+}
+
+interface ValidatedE2eeBundle {
+  active: ValidatedKeyRecord;
+  history: Record<string, ValidatedKeyRecord>;
+}
+
+function validateE2eeKeyRecord(raw: unknown): { ok: true; record: ValidatedKeyRecord; canonicalPublicJson: string } | { ok: false; error: string } {
+  if (!raw || typeof raw !== 'object') {
+    return { ok: false, error: 'Invalid key record.' };
+  }
+  const item = raw as {
+    fingerprint?: unknown;
+    publicKeyJwk?: unknown;
+    privateKeyJwk?: unknown;
+    createdAt?: unknown;
+  };
+  const pubRaw =
+    typeof item.publicKeyJwk === 'string'
+      ? item.publicKeyJwk
+      : item.publicKeyJwk && typeof item.publicKeyJwk === 'object'
+        ? JSON.stringify(item.publicKeyJwk)
+        : '';
+  const claimedFp = typeof item.fingerprint === 'string' ? item.fingerprint.trim() : '';
+  const pubCheck = verifyP256PublicJwk(pubRaw, claimedFp);
+  if (!pubCheck.ok) {
+    return { ok: false, error: 'error' in pubCheck ? pubCheck.error : 'Invalid public key.' };
+  }
+  if (!item.privateKeyJwk || typeof item.privateKeyJwk !== 'object') {
+    return { ok: false, error: 'Missing private key material.' };
+  }
+  const priv = item.privateKeyJwk as Record<string, unknown>;
+  if (
+    priv.kty !== 'EC' ||
+    priv.crv !== 'P-256' ||
+    typeof priv.d !== 'string' ||
+    typeof priv.x !== 'string' ||
+    typeof priv.y !== 'string'
+  ) {
+    return { ok: false, error: 'Invalid private key format.' };
+  }
+  const canonicalPub = JSON.parse(pubCheck.canonicalJson) as {
+    kty: 'EC';
+    crv: 'P-256';
+    x: string;
+    y: string;
+  };
+  if (priv.x !== canonicalPub.x || priv.y !== canonicalPub.y) {
+    return { ok: false, error: 'Private key does not match public key.' };
+  }
+  return {
+    ok: true,
+    canonicalPublicJson: pubCheck.canonicalJson,
+    record: {
+      fingerprint: pubCheck.fingerprint,
+      publicKeyJwk: canonicalPub,
+      privateKeyJwk: {
+        kty: 'EC',
+        crv: 'P-256',
+        x: priv.x,
+        y: priv.y,
+        d: priv.d,
+        ext: true,
+        key_ops: ['deriveBits'],
+      },
+      createdAt:
+        typeof item.createdAt === 'number' && Number.isFinite(item.createdAt)
+          ? Math.floor(item.createdAt)
+          : Date.now(),
+    },
+  };
+}
+
+function validateE2eeBundlePayload(
+  raw: unknown
+): { ok: true; bundle: ValidatedE2eeBundle; canonicalPublicJson: string; serialized: string } | { ok: false; error: string } {
+  if (!raw || typeof raw !== 'object') {
+    return { ok: false, error: 'Invalid encryption key bundle.' };
+  }
+  const payload = raw as { active?: unknown; history?: unknown };
+  const activeCheck = validateE2eeKeyRecord(payload.active);
+  if (!activeCheck.ok) {
+    return { ok: false, error: 'error' in activeCheck ? activeCheck.error : 'Invalid active encryption key.' };
+  }
+  const history: Record<string, ValidatedKeyRecord> = {
+    [activeCheck.record.fingerprint]: activeCheck.record,
+  };
+  if (payload.history && typeof payload.history === 'object') {
+    const entries = Object.entries(payload.history as Record<string, unknown>).slice(0, 20);
+    for (const [, val] of entries) {
+      const check = validateE2eeKeyRecord(val);
+      if (check.ok) {
+        history[check.record.fingerprint] = check.record;
+      }
+    }
+  }
+  const bundle: ValidatedE2eeBundle = { active: activeCheck.record, history };
+  const serialized = JSON.stringify(bundle);
+  if (serialized.length > 65536) {
+    return { ok: false, error: 'Encryption key bundle exceeds size limit.' };
+  }
+  return {
+    ok: true,
+    bundle,
+    canonicalPublicJson: activeCheck.canonicalPublicJson,
+    serialized,
+  };
+}
+
+app.get('/api/users/me/e2ee-sync', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const userId = req.auth!.user.id;
+    const state = await getUserE2eeSyncState(userId);
+    if (!state) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    const passkeys = await listUserPasskeys(userId);
+    let syncedBundle: ValidatedE2eeBundle | undefined;
+    if (state.e2eeSyncMode === 'all_devices' && state.e2eeSyncedBundle) {
+      const decrypted = decryptSecret(state.e2eeSyncedBundle);
+      if (decrypted) {
+        try {
+          const parsed = JSON.parse(decrypted);
+          const validated = validateE2eeBundlePayload(parsed);
+          if (validated.ok) {
+            syncedBundle = validated.bundle;
+          }
+        } catch {
+          // ignore malformed stored payload
+        }
+      }
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      syncMode: state.e2eeSyncMode,
+      e2eeKeyFingerprint: state.e2eeKeyFingerprint || '',
+      hasSyncedBundle: Boolean(state.e2eeSyncMode === 'all_devices' && syncedBundle),
+      hasPasskeyVault: Boolean(state.e2eePasskeyVault),
+      hasPasskey: passkeys.length > 0,
+      hasBackup: Boolean(state.e2eeKeyBackup),
+      bundle: state.e2eeSyncMode === 'all_devices' ? syncedBundle : undefined,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.put('/api/users/me/e2ee-sync-mode', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const userId = req.auth!.user.id;
+    const rawMode = req.body?.syncMode;
+    if (rawMode !== 'all_devices' && rawMode !== 'current_device') {
+      res.status(400).json({ error: 'Invalid sync mode. Choose all_devices or current_device.' });
+      return;
+    }
+    let encryptedSyncedBundle: string | undefined;
+    let publicKey: string | undefined;
+    let fingerprint: string | undefined;
+    if (rawMode === 'all_devices' && req.body?.bundle) {
+      const validated = validateE2eeBundlePayload(req.body.bundle);
+      if (!validated.ok) {
+        res.status(400).json({ error: 'error' in validated ? validated.error : 'Invalid encryption key bundle.' });
+        return;
+      }
+      encryptedSyncedBundle = encryptSecret(validated.serialized);
+      publicKey = validated.canonicalPublicJson;
+      fingerprint = validated.bundle.active.fingerprint;
+    }
+
+    const updated = await updateUserE2eeSyncMode(userId, rawMode, {
+      encryptedSyncedBundle,
+      publicKey,
+      fingerprint,
+    });
+    if (!updated) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+
+    sendToUser(userId, {
+      type: 'E2EE_SYNC_MODE_UPDATED',
+      syncMode: rawMode,
+      hasE2eeSyncedKey: Boolean(updated.user.hasE2eeSyncedKey),
+    });
+
+    if (publicKey && fingerprint) {
+      listUserPresencePeerIds(userId)
+        .then((peerIds) => {
+          const event = { type: 'E2EE_KEY_UPDATED', userId, publicKey, fingerprint };
+          for (const peerId of peerIds) sendToUser(peerId, event);
+        })
+        .catch(() => {});
+    }
+
+    res.json({ user: updated.user, syncMode: rawMode });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.put('/api/users/me/e2ee-synced-bundle', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const userId = req.auth!.user.id;
+    const state = await getUserE2eeSyncState(userId);
+    if (!state) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    if (state.e2eeSyncMode !== 'all_devices') {
+      res.status(403).json({
+        error: 'Multi-device sync is disabled. Switch to All Devices mode to sync keys automatically.',
+      });
+      return;
+    }
+    const validated = validateE2eeBundlePayload(req.body?.bundle);
+    if (!validated.ok) {
+      res.status(400).json({ error: 'error' in validated ? validated.error : 'Invalid encryption key bundle.' });
+      return;
+    }
+    const encrypted = encryptSecret(validated.serialized);
+    const shouldUpdateKeyMeta = Boolean(req.body?.publishAsActive || !state.e2eeKeyFingerprint);
+    const updated = await saveUserE2eeSyncedBundle(
+      userId,
+      encrypted,
+      shouldUpdateKeyMeta
+        ? {
+            publicKey: validated.canonicalPublicJson,
+            fingerprint: validated.bundle.active.fingerprint,
+          }
+        : undefined
+    );
+    if (!updated) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    if (shouldUpdateKeyMeta) {
+      listUserPresencePeerIds(userId)
+        .then((peerIds) => {
+          const event = {
+            type: 'E2EE_KEY_UPDATED',
+            userId,
+            publicKey: validated.canonicalPublicJson,
+            fingerprint: validated.bundle.active.fingerprint,
+          };
+          for (const peerId of peerIds) sendToUser(peerId, event);
+        })
+        .catch(() => {});
+    }
+    res.json({ user: updated.user, synced: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.put('/api/users/me/e2ee-passkey-vault', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const userId = req.auth!.user.id;
+    const passkeys = await listUserPasskeys(userId);
+    if (passkeys.length === 0) {
+      res.status(400).json({
+        error: 'Add a passkey in Sign-in & Security before enabling passkey chat unlock.',
+      });
+      return;
+    }
+    const validated = validateE2eeBundlePayload(req.body?.bundle);
+    if (!validated.ok) {
+      res.status(400).json({ error: 'error' in validated ? validated.error : 'Invalid encryption key bundle.' });
+      return;
+    }
+    const encryptedVault = encryptSecret(validated.serialized);
+    const updated = await saveUserE2eePasskeyVault(userId, encryptedVault);
+    if (!updated) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    res.json({ user: updated.user, hasPasskeyVault: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/users/me/e2ee-passkey-vault', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const updated = await saveUserE2eePasskeyVault(req.auth!.user.id, '');
+    if (!updated) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    res.json({ user: updated.user, hasPasskeyVault: false });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/users/me/e2ee-passkey/unlock/options', requireAuth, authRateLimit, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const userId = req.auth!.user.id;
+    const state = await getUserE2eeSyncState(userId);
+    if (!state) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    if (!state.e2eePasskeyVault && !state.e2eeSyncedBundle) {
+      res.status(400).json({
+        error: 'No passkey-protected encryption key is saved yet. Save it from the device that currently reads your chats.',
+      });
+      return;
+    }
+    const userPasskeys = await listUserPasskeys(userId);
+    if (userPasskeys.length === 0) {
+      res.status(400).json({ error: 'No passkey is registered on your account.' });
+      return;
+    }
+    const { rpID } = resolveWebAuthnRpConfig(req);
+    const options = await generateAuthenticationOptions({
+      rpID,
+      allowCredentials: userPasskeys.map((pk) => ({
+        id: pk.id,
+        transports: pk.transports as AuthenticatorTransport[],
+      })),
+      userVerification: 'preferred',
+    });
+    const challengeId = createWebAuthnChallenge({
+      challenge: options.challenge,
+      userId,
+      mode: 'login',
+    });
+    res.json({ options, challengeId });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/users/me/e2ee-passkey/unlock/verify', requireAuth, authRateLimit, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const userId = req.auth!.user.id;
+    const challengeId = typeof req.body?.challengeId === 'string' ? req.body.challengeId : '';
+    const response = req.body?.response as AuthenticationResponseJSON | undefined;
+    if (!challengeId || !response?.id) {
+      res.status(400).json({ error: 'Missing passkey verification response.' });
+      return;
+    }
+    const pending = consumeWebAuthnChallenge(challengeId, 'login', userId);
+    if (!pending) {
+      res.status(401).json({ error: 'Passkey prompt expired. Please try again.' });
+      return;
+    }
+    const stored = await getPasskeyById(response.id);
+    if (!stored || stored.userId !== userId) {
+      res.status(401).json({ error: 'Passkey does not match your account.' });
+      return;
+    }
+    const { rpID, expectedOrigins } = resolveWebAuthnRpConfig(req);
+    const verification = await verifyAuthenticationResponse({
+      response,
+      expectedChallenge: pending.challenge,
+      expectedOrigin: expectedOrigins,
+      expectedRPID: rpID,
+      credential: {
+        id: stored.id,
+        publicKey: new Uint8Array(Buffer.from(stored.publicKey, 'base64url')),
+        counter: stored.counter,
+        transports: stored.transports as AuthenticatorTransport[],
+      },
+    });
+    if (!verification.verified) {
+      res.status(401).json({ error: 'Passkey verification failed.' });
+      return;
+    }
+    await updatePasskeyCounter(stored.id, verification.authenticationInfo.newCounter);
+
+    const state = await getUserE2eeSyncState(userId);
+    if (!state) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    const rawEncrypted = state.e2eePasskeyVault || state.e2eeSyncedBundle;
+    if (!rawEncrypted) {
+      res.status(404).json({ error: 'No saved encryption key found to unlock.' });
+      return;
+    }
+    const decrypted = decryptSecret(rawEncrypted);
+    if (!decrypted) {
+      res.status(500).json({ error: 'Could not unlock the saved encryption key.' });
+      return;
+    }
+    let validatedBundle: ValidatedE2eeBundle;
+    try {
+      const parsed = JSON.parse(decrypted);
+      const checked = validateE2eeBundlePayload(parsed);
+      if (!checked.ok) {
+        res.status(500).json({ error: 'Saved encryption key data is invalid.' });
+        return;
+      }
+      validatedBundle = checked.bundle;
+    } catch {
+      res.status(500).json({ error: 'Saved encryption key data could not be read.' });
+      return;
+    }
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      bundle: validatedBundle,
+      syncMode: state.e2eeSyncMode,
+    });
   } catch (err) {
     next(err);
   }

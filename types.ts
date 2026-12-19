@@ -18,6 +18,10 @@ export interface User {
   e2eePublicKey?: string;
   e2eeKeyFingerprint?: string;
   e2eeKeyUpdatedAt?: number;
+  e2eeSyncMode?: E2eeSyncMode;
+  hasE2eeSyncedKey?: boolean;
+  hasE2eePasskeyVault?: boolean;
+  hasE2eeBackup?: boolean;
   seenChangelogId?: string;
   isVerified?: boolean;
   premiumExpiresAt?: number;
@@ -26,6 +30,8 @@ export interface User {
   hasPassword?: boolean;
   linkedProviders?: ('google' | 'github')[];
 }
+
+export type E2eeSyncMode = 'all_devices' | 'current_device';
 
 export interface FriendSummary {
   id: string;

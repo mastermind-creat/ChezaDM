@@ -103,10 +103,13 @@ function buildSmartPreview(
       : `${last.senderName.split(' ')[0] || 'Member'}: `
     : '';
 
-  if (last.e2eeError) {
+  if (
+    last.e2eeError ||
+    (typeof last.content === 'string' && last.content.startsWith('e2ee:v1:'))
+  ) {
     return {
       icon: <Lock size={12} className={`shrink-0 ${mutedClass}`} aria-label="Encrypted message" />,
-      text: senderPrefix.trimEnd(),
+      text: `${senderPrefix}Encrypted message`,
       tone: 'default',
     };
   }

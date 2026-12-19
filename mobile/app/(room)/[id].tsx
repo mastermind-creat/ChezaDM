@@ -1653,7 +1653,7 @@ export default function RoomScreen() {
         <View style={styles.e2eeRow}>
           <Lock color={hasLightText ? '#ffffff' : theme.muted} size={15} />
           <Text style={[styles.e2eeText, { color: hasLightText ? 'rgba(255,255,255,0.85)' : theme.muted }]}>
-            Encrypted message — open on web to read
+            Encrypted message · Unlock in Settings
           </Text>
         </View>
       );

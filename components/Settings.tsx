@@ -12,6 +12,7 @@ import {
   Eye,
   EyeOff,
   Film,
+  Fingerprint,
   FolderOpen,
   HardDrive,
   KeyRound,
@@ -172,6 +173,15 @@ export const Settings: React.FC<SettingsProps> = ({ onClose, onOpenWallet }) => 
     e2eeFingerprint,
     e2eeHasBackupToRestore,
     e2eeKeyMismatch,
+    e2eeSyncMode,
+    e2eeHasSyncedKey,
+    e2eeHasPasskeyVault,
+    e2eeHasPasskey,
+    e2eeNeedsUnlock,
+    setE2eeSyncMode,
+    saveE2eePasskeyVault,
+    removeE2eePasskeyVault,
+    unlockE2eeWithPasskey,
     backupE2eeKey,
     restoreE2eeKey,
     rotateE2eeKey,
@@ -239,7 +249,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose, onOpenWallet }) => 
   const [clearWaSecret, setClearWaSecret] = useState(false);
   const [backupPassphrase, setBackupPassphrase] = useState('');
   const [restorePassphrase, setRestorePassphrase] = useState('');
-  const [e2eeBusy, setE2eeBusy] = useState<'backup' | 'restore' | 'rotate' | null>(null);
+  const [e2eeBusy, setE2eeBusy] = useState<'backup' | 'restore' | 'rotate' | 'syncMode' | 'passkeySave' | 'passkeyUnlock' | 'passkeyRemove' | null>(null);
   const [e2eeFeedback, setE2eeFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [confirmRotate, setConfirmRotate] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
@@ -1174,23 +1184,248 @@ export const Settings: React.FC<SettingsProps> = ({ onClose, onOpenWallet }) => 
                           <h3 className={`text-xs font-bold ${t.text}`}>End-to-End Encryption</h3>
                           <span
                             className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
-                              e2eeHasBackupToRestore || e2eeKeyMismatch
+                              e2eeNeedsUnlock || e2eeHasBackupToRestore || e2eeKeyMismatch
                                 ? 'bg-amber-500/15 text-amber-500 border-amber-500/25'
                                 : 'bg-emerald-500/15 text-emerald-500 border-emerald-500/25'
                             }`}
                           >
-                            {e2eeHasBackupToRestore
-                              ? 'Restore backup'
-                              : e2eeKeyMismatch
-                                ? 'Key mismatch'
-                                : 'Active on DMs'}
+                            {e2eeNeedsUnlock || e2eeHasBackupToRestore || e2eeKeyMismatch
+                              ? 'Unlock needed'
+                              : e2eeSyncMode === 'all_devices'
+                                ? 'Synced across devices'
+                                : 'This device only'}
                           </span>
                         </div>
                         <p className={`text-[11px] mt-0.5 ${t.muted}`}>
-                          Direct friend messages and attachments are encrypted on this device before upload.
+                          Direct messages stay encrypted. Choose whether unlocked chats sync across all your devices or stay strictly on this device.
                         </p>
                       </div>
                     </div>
+                  </div>
+
+                  {/* Unlock banner when this device does not hold the active key yet */}
+                  {(e2eeNeedsUnlock || e2eeHasBackupToRestore || e2eeKeyMismatch) && (
+                    <div className="p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 space-y-2.5">
+                      <p className="text-[11px] text-amber-600 dark:text-amber-300 leading-relaxed">
+                        {e2eeHasPasskeyVault || e2eeHasSyncedKey
+                          ? 'This device needs your encryption key to display older messages. Unlock instantly with your passkey or recovery passphrase below.'
+                          : e2eeHasBackupToRestore
+                            ? 'This device uses a different key than your earlier chats. Enter your recovery passphrase below to restore your DM history.'
+                            : 'This device uses a different key than your earlier chats. Enable All Devices sync from your original device, or unlock with your recovery passphrase.'}
+                      </p>
+                      {e2eeHasPasskey && (e2eeHasPasskeyVault || e2eeHasSyncedKey) && (
+                        <button
+                          type="button"
+                          disabled={e2eeBusy !== null}
+                          onClick={async () => {
+                            setE2eeBusy('passkeyUnlock');
+                            setE2eeFeedback(null);
+                            try {
+                              await unlockE2eeWithPasskey();
+                              triggerHaptic('success');
+                              setE2eeFeedback({
+                                kind: 'ok',
+                                text: 'Encrypted chats unlocked with your passkey.',
+                              });
+                            } catch (err: any) {
+                              setE2eeFeedback({
+                                kind: 'err',
+                                text: err?.message || 'Passkey unlock cancelled or failed.',
+                              });
+                            } finally {
+                              setE2eeBusy(null);
+                            }
+                          }}
+                          className="w-full min-h-[40px] px-3.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+                        >
+                          {e2eeBusy === 'passkeyUnlock' ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Fingerprint className="w-4 h-4" />
+                          )}
+                          <span>
+                            {e2eeBusy === 'passkeyUnlock'
+                              ? 'Verifying passkey...'
+                              : 'Unlock Chats with Passkey'}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Chat Visibility Mode Selector */}
+                  <div className="space-y-1.5">
+                    <p className={`text-[11px] font-semibold ${t.text}`}>Encrypted chat visibility</p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={e2eeBusy !== null}
+                        onClick={async () => {
+                          if (e2eeSyncMode === 'all_devices') return;
+                          setE2eeBusy('syncMode');
+                          setE2eeFeedback(null);
+                          try {
+                            await setE2eeSyncMode('all_devices');
+                            triggerHaptic('success');
+                            setE2eeFeedback({
+                              kind: 'ok',
+                              text: 'Encrypted chats will now sync across all your signed-in devices.',
+                            });
+                          } catch (err: any) {
+                            setE2eeFeedback({
+                              kind: 'err',
+                              text: err?.message || 'Could not update sync mode.',
+                            });
+                          } finally {
+                            setE2eeBusy(null);
+                          }
+                        }}
+                        className={`text-left p-3 rounded-xl border transition-all disabled:opacity-60 ${
+                          e2eeSyncMode === 'all_devices'
+                            ? 'border-emerald-500/60 bg-emerald-500/10 ring-1 ring-emerald-500/20'
+                            : `${t.border} ${t.card} hover:border-emerald-500/35`
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className={`text-xs font-bold flex items-center gap-1.5 ${t.text}`}>
+                            <Users className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                            All my devices
+                          </span>
+                          {e2eeSyncMode === 'all_devices' && (
+                            <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                          )}
+                        </div>
+                        <p className={`text-[10.5px] mt-1 leading-snug ${t.muted}`}>
+                          Encrypted end-to-end, automatically visible on web &amp; mobile when signed in.
+                        </p>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={e2eeBusy !== null}
+                        onClick={async () => {
+                          if (e2eeSyncMode === 'current_device') return;
+                          setE2eeBusy('syncMode');
+                          setE2eeFeedback(null);
+                          try {
+                            await setE2eeSyncMode('current_device');
+                            triggerHaptic('light');
+                            setE2eeFeedback({
+                              kind: 'ok',
+                              text: 'Locked to active device. New devices will need passkey or recovery passphrase to read.',
+                            });
+                          } catch (err: any) {
+                            setE2eeFeedback({
+                              kind: 'err',
+                              text: err?.message || 'Could not update sync mode.',
+                            });
+                          } finally {
+                            setE2eeBusy(null);
+                          }
+                        }}
+                        className={`text-left p-3 rounded-xl border transition-all disabled:opacity-60 ${
+                          e2eeSyncMode === 'current_device'
+                            ? 'border-[var(--cheza-accent,#007BFF)] bg-[var(--cheza-accent-soft)] ring-1 ring-[var(--cheza-accent,#007BFF)]/25'
+                            : `${t.border} ${t.card} hover:border-slate-500/40`
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className={`text-xs font-bold flex items-center gap-1.5 ${t.text}`}>
+                            <Smartphone className="w-3.5 h-3.5 text-[var(--cheza-accent,#007BFF)] shrink-0" />
+                            Current device only
+                          </span>
+                          {e2eeSyncMode === 'current_device' && (
+                            <Check className="w-3.5 h-3.5 text-[var(--cheza-accent,#007BFF)] shrink-0" />
+                          )}
+                        </div>
+                        <p className={`text-[10.5px] mt-1 leading-snug ${t.muted}`}>
+                          Strict local key. Other devices won&apos;t read chats unless unlocked explicitly.
+                        </p>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Passkey Chat Unlock Control */}
+                  <div className={`p-3 rounded-xl border ${t.border} ${t.card} flex items-center justify-between gap-3 flex-wrap`}>
+                    <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                      <div className="w-8 h-8 rounded-lg bg-[var(--cheza-accent-soft)] text-[var(--cheza-accent,#007BFF)] flex items-center justify-center shrink-0">
+                        <Fingerprint className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className={`text-[11px] font-bold ${t.text}`}>
+                          {e2eeHasPasskeyVault ? 'Passkey chat unlock is on' : 'Unlock chats with passkey'}
+                        </p>
+                        <p className={`text-[10.5px] ${t.muted} leading-snug`}>
+                          {!e2eeHasPasskey
+                            ? 'Add a passkey in Sign-in & Security below to unlock encrypted chats with Face ID, Touch ID, or device lock.'
+                            : e2eeHasPasskeyVault
+                              ? 'Your encrypted key can be unlocked seamlessly on any device using your passkey.'
+                              : 'Save an encrypted copy of your key so you can unlock web or mobile chats with one tap.'}
+                        </p>
+                      </div>
+                    </div>
+                    {e2eeHasPasskey && (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={e2eeBusy !== null}
+                          onClick={async () => {
+                            setE2eeBusy('passkeySave');
+                            setE2eeFeedback(null);
+                            try {
+                              await saveE2eePasskeyVault();
+                              triggerHaptic('success');
+                              setE2eeFeedback({
+                                kind: 'ok',
+                                text: 'Key protected with your passkey for instant unlock.',
+                              });
+                            } catch (err: any) {
+                              setE2eeFeedback({
+                                kind: 'err',
+                                text: err?.message || 'Could not enable passkey chat unlock.',
+                              });
+                            } finally {
+                              setE2eeBusy(null);
+                            }
+                          }}
+                          className="min-h-[34px] px-3 rounded-lg bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white text-[11px] font-semibold disabled:opacity-50"
+                        >
+                          {e2eeBusy === 'passkeySave'
+                            ? 'Saving...'
+                            : e2eeHasPasskeyVault
+                              ? 'Update key'
+                              : 'Enable'}
+                        </button>
+                        {e2eeHasPasskeyVault && (
+                          <button
+                            type="button"
+                            disabled={e2eeBusy !== null}
+                            onClick={async () => {
+                              setE2eeBusy('passkeyRemove');
+                              setE2eeFeedback(null);
+                              try {
+                                await removeE2eePasskeyVault();
+                                triggerHaptic('light');
+                                setE2eeFeedback({
+                                  kind: 'ok',
+                                  text: 'Passkey chat unlock disabled.',
+                                });
+                              } catch (err: any) {
+                                setE2eeFeedback({
+                                  kind: 'err',
+                                  text: err?.message || 'Could not disable passkey unlock.',
+                                });
+                              } finally {
+                                setE2eeBusy(null);
+                              }
+                            }}
+                            className={`min-h-[34px] px-2.5 rounded-lg border ${t.border} text-[11px] font-semibold ${t.muted} hover:text-rose-500 disabled:opacity-50`}
+                          >
+                            Off
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {e2eeFingerprint && (
@@ -1202,14 +1437,6 @@ export const Settings: React.FC<SettingsProps> = ({ onClose, onOpenWallet }) => 
                       <span className={`font-mono text-[11px] font-semibold ${t.text}`}>
                         {formatFingerprintShort(e2eeFingerprint)}
                       </span>
-                    </div>
-                  )}
-
-                  {(e2eeHasBackupToRestore || e2eeKeyMismatch) && (
-                    <div className="p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-600 dark:text-amber-300 leading-relaxed">
-                      {e2eeHasBackupToRestore
-                        ? 'Messages shown as "Encrypted message" were encrypted with a previous key backup. Enter your recovery passphrase below to restore and read your DM history on this device.'
-                        : 'Your active device key differs from older encrypted messages. Restore your key backup passphrase below to read previous encrypted messages on this device.'}
                     </div>
                   )}
 

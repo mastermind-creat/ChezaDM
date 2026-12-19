@@ -27,6 +27,18 @@ export function buildSmartPreview(
       : `${last.senderName.split(' ')[0] || 'Member'}: `
     : '';
 
+  if (
+    last.e2eeError ||
+    last.e2eeEncrypted ||
+    (typeof last.content === 'string' && last.content.startsWith('e2ee:v1:'))
+  ) {
+    return {
+      icon: 'Lock',
+      text: `${senderPrefix}Encrypted message`,
+      tone: 'default',
+    };
+  }
+
   if (last.isSpoiler) {
     return {
       icon: 'Sparkles',

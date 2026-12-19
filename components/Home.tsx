@@ -7,6 +7,7 @@ import {
   BellOff,
   Clock,
   Coins,
+  Fingerprint,
   Hash,
   KeyRound,
   Loader2,
@@ -143,6 +144,11 @@ export const Home: React.FC = () => {
     isConnecting,
     connectionError,
     theme,
+    e2eeNeedsUnlock,
+    e2eeHasPasskey,
+    e2eeHasPasskeyVault,
+    e2eeHasSyncedKey,
+    unlockE2eeWithPasskey,
   } = useApp();
   const { unreadCount, prefs, toggleQuietHours, notify } = useNotifications();
   const { updateAvailable, isChecking, isUpdating, checkForUpdates, applyUpdate } = useAppUpdate();
@@ -190,6 +196,8 @@ export const Home: React.FC = () => {
   const [createRoomType, setCreateRoomType] = useState<RoomType>(RoomType.PRIVATE);
 
   const [showSettings, setShowSettings] = useState(false);
+  const [e2eeUnlockBusy, setE2eeUnlockBusy] = useState(false);
+  const [e2eeUnlockDismissed, setE2eeUnlockDismissed] = useState(false);
   const [showWallet, setShowWallet] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
   const [showStarredSheet, setShowStarredSheet] = useState(false);
@@ -1059,6 +1067,67 @@ export const Home: React.FC = () => {
                   })}
                 </div>
               </div>
+              {e2eeNeedsUnlock && !e2eeUnlockDismissed && (
+                <div className="mx-3 my-2 px-3 py-2.5 rounded-2xl border border-amber-500/30 bg-amber-500/10 flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-xl bg-amber-500/20 text-amber-500 flex items-center justify-center shrink-0">
+                    <Lock className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className={`text-xs font-bold truncate ${t.text}`}>Encrypted chats locked</p>
+                    <p className={`text-[10.5px] leading-snug ${t.muted}`}>
+                      {e2eeHasPasskey && (e2eeHasPasskeyVault || e2eeHasSyncedKey)
+                        ? 'Unlock with your passkey to read older messages.'
+                        : 'Unlock in Settings to view older messages on this device.'}
+                    </p>
+                  </div>
+                  {e2eeHasPasskey && (e2eeHasPasskeyVault || e2eeHasSyncedKey) ? (
+                    <button
+                      type="button"
+                      disabled={e2eeUnlockBusy}
+                      onClick={async () => {
+                        setE2eeUnlockBusy(true);
+                        try {
+                          await unlockE2eeWithPasskey();
+                          triggerHaptic('success');
+                        } catch (err: any) {
+                          notify({
+                            kind: 'error',
+                            title: 'Passkey unlock failed',
+                            body: err?.message || 'Could not unlock encrypted chats.',
+                            skipInbox: true,
+                          });
+                        } finally {
+                          setE2eeUnlockBusy(false);
+                        }
+                      }}
+                      className="min-h-[34px] px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-semibold flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+                    >
+                      {e2eeUnlockBusy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Fingerprint className="w-3.5 h-3.5" />
+                      )}
+                      <span>Unlock</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setShowSettings(true)}
+                      className="min-h-[34px] px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-semibold shrink-0"
+                    >
+                      Settings
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    aria-label="Dismiss encryption unlock prompt"
+                    onClick={() => setE2eeUnlockDismissed(true)}
+                    className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${t.muted} hover:bg-black/10 dark:hover:bg-white/10`}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
               {/* Live Rooms Carousel Strip */}
               {broadcastRooms.length > 0 &&
                 !searchQuery.trim() &&

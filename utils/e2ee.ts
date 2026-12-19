@@ -423,6 +423,50 @@ export async function decryptAndRestoreIdentityBackup(
   return nextBundle;
 }
 
+export function isValidIdentityBundlePayload(
+  raw: unknown
+): raw is { active: StoredKeyRecord; history?: Record<string, StoredKeyRecord> } {
+  if (!raw || typeof raw !== 'object') return false;
+  const candidate = raw as { active?: StoredKeyRecord; history?: Record<string, StoredKeyRecord> };
+  const active = candidate.active;
+  if (
+    !active ||
+    typeof active.fingerprint !== 'string' ||
+    !active.fingerprint ||
+    !active.privateKeyJwk ||
+    !active.publicKeyJwk ||
+    active.privateKeyJwk.kty !== 'EC' ||
+    active.privateKeyJwk.crv !== 'P-256' ||
+    typeof active.privateKeyJwk.d !== 'string' ||
+    !normalizePublicJwk(active.publicKeyJwk)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export async function mergeIdentityBundles(
+  userId: string,
+  local: StoredIdentityBundle | null,
+  remote: { active: StoredKeyRecord; history?: Record<string, StoredKeyRecord> }
+): Promise<StoredIdentityBundle> {
+  const mergedHistory: Record<string, StoredKeyRecord> = {
+    ...(local?.history || {}),
+    ...(remote.history || {}),
+    [remote.active.fingerprint]: remote.active,
+  };
+  if (local?.active?.fingerprint && !mergedHistory[local.active.fingerprint]) {
+    mergedHistory[local.active.fingerprint] = local.active;
+  }
+  const nextBundle: StoredIdentityBundle = {
+    userId,
+    active: remote.active,
+    history: mergedHistory,
+  };
+  await saveIdentityBundle(nextBundle);
+  return nextBundle;
+}
+
 const derivedSharedKeyCache = new Map<string, CryptoKey>();
 
 export async function deriveSharedRoomKey(

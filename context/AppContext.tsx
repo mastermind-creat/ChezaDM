@@ -39,6 +39,7 @@ import {
   MonetizationPaymentMethod,
   MonetizationPurchaseResponse,
   MonetizationStatus,
+  E2eeSyncMode,
 } from '../types';
 import { generateUUID } from '../utils';
 import { resolveAccentHex, THEMES, THEME_BACKDROP, withAlpha } from '../constants';
@@ -61,7 +62,9 @@ import {
   hasEncryptedPayload,
   isE2eeSupported,
   isEncryptedEnvelope,
+  isValidIdentityBundlePayload,
   loadIdentityBundle,
+  mergeIdentityBundles,
   saveIdentityBundle,
   serializePublicJwk,
   computePublicJwkFingerprint,
@@ -453,6 +456,15 @@ interface AppContextType {
   e2eePublicKey: string | null;
   e2eeHasBackupToRestore: boolean;
   e2eeKeyMismatch: boolean;
+  e2eeSyncMode: E2eeSyncMode;
+  e2eeHasSyncedKey: boolean;
+  e2eeHasPasskeyVault: boolean;
+  e2eeHasPasskey: boolean;
+  e2eeNeedsUnlock: boolean;
+  setE2eeSyncMode: (mode: E2eeSyncMode) => Promise<void>;
+  saveE2eePasskeyVault: () => Promise<void>;
+  removeE2eePasskeyVault: () => Promise<void>;
+  unlockE2eeWithPasskey: () => Promise<void>;
   backupE2eeKey: (passphrase: string) => Promise<void>;
   restoreE2eeKey: (passphrase: string) => Promise<void>;
   rotateE2eeKey: () => Promise<void>;
@@ -632,7 +644,20 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const [e2eeHasBackupToRestore, setE2eeHasBackupToRestore] = useState(false);
   const e2eeHasBackupToRestoreRef = useRef(false);
   const [e2eeKeyMismatch, setE2eeKeyMismatch] = useState(false);
+  const [e2eeSyncMode, setE2eeSyncModeState] = useState<E2eeSyncMode>('all_devices');
+  const e2eeSyncModeRef = useRef<E2eeSyncMode>('all_devices');
+  const [e2eeHasSyncedKey, setE2eeHasSyncedKey] = useState(false);
+  const [e2eeHasPasskeyVault, setE2eeHasPasskeyVault] = useState(false);
+  const e2eeHasPasskeyVaultRef = useRef(false);
+  const [e2eeHasPasskey, setE2eeHasPasskey] = useState(false);
+  const [e2eeNeedsUnlock, setE2eeNeedsUnlock] = useState(false);
   const e2eeSupported = useMemo(() => isE2eeSupported(), []);
+  useEffect(() => {
+    e2eeSyncModeRef.current = e2eeSyncMode;
+  }, [e2eeSyncMode]);
+  useEffect(() => {
+    e2eeHasPasskeyVaultRef.current = e2eeHasPasskeyVault;
+  }, [e2eeHasPasskeyVault]);
   const presenceOverridesRef = useRef<
     Map<string, { isOnline: boolean; lastSeen?: number; at: number }>
   >(new Map());
@@ -2017,6 +2042,23 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             void reDecryptActiveState();
             break;
           }
+          case 'E2EE_SYNC_MODE_UPDATED': {
+            const nextMode: E2eeSyncMode =
+              data.syncMode === 'current_device' ? 'current_device' : 'all_devices';
+            setE2eeSyncModeState(nextMode);
+            e2eeSyncModeRef.current = nextMode;
+            setE2eeHasSyncedKey(Boolean(data.hasE2eeSyncedKey));
+            setCurrentUser((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    e2eeSyncMode: nextMode,
+                    hasE2eeSyncedKey: Boolean(data.hasE2eeSyncedKey),
+                  }
+                : prev
+            );
+            break;
+          }
           case 'CHAT_MESSAGE': {
             const rawMsg = data.message as Message;
             if (!rawMsg || rawMsg.roomId !== currentRoomIdRef.current) return;
@@ -2634,6 +2676,11 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       setE2eePublicKey(null);
       setE2eeHasBackupToRestore(false);
       setE2eeKeyMismatch(false);
+      setE2eeSyncModeState('all_devices');
+      setE2eeHasSyncedKey(false);
+      setE2eeHasPasskeyVault(false);
+      setE2eeHasPasskey(false);
+      setE2eeNeedsUnlock(false);
       return;
     }
     if (!isE2eeSupported()) return;
@@ -2641,48 +2688,81 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     let cancelled = false;
     const initTask = (async (): Promise<StoredIdentityBundle | null> => {
       try {
-        const { bundle, matchesServer } = await getOrCreateIdentityBundle(
+        const localResult = await getOrCreateIdentityBundle(
           uid,
           currentUser.e2eeKeyFingerprint
         );
+        let bundle = localResult.bundle;
+        let matchesServer = localResult.matchesServer;
         if (cancelled || currentUserIdRef.current !== uid) return null;
+
+        // Fetch server sync state (mode, encrypted synced key bundle, passkey vault flags)
+        const syncRes = await fetch('/api/users/me/e2ee-sync', {
+          credentials: 'include',
+          headers: buildAuthHeaders(authTokenRef.current),
+        });
+        const syncData = syncRes.ok ? await syncRes.json().catch(() => ({})) : {};
+        if (cancelled || currentUserIdRef.current !== uid) return null;
+
+        const mode: E2eeSyncMode =
+          syncData.syncMode === 'current_device'
+            ? 'current_device'
+            : currentUser.e2eeSyncMode === 'current_device'
+              ? 'current_device'
+              : 'all_devices';
+        setE2eeSyncModeState(mode);
+        e2eeSyncModeRef.current = mode;
+        const serverHasSynced = Boolean(syncData.hasSyncedBundle);
+        const serverHasPasskeyVault = Boolean(syncData.hasPasskeyVault);
+        const serverHasPasskey = Boolean(syncData.hasPasskey);
+        const serverHasBackup = Boolean(syncData.hasBackup);
+        setE2eeHasSyncedKey(serverHasSynced);
+        setE2eeHasPasskeyVault(serverHasPasskeyVault);
+        e2eeHasPasskeyVaultRef.current = serverHasPasskeyVault;
+        setE2eeHasPasskey(serverHasPasskey);
+
+        // If All Devices mode is active and server holds a synced bundle, merge & adopt it automatically
+        if (mode === 'all_devices' && syncData.bundle && isValidIdentityBundlePayload(syncData.bundle)) {
+          bundle = await mergeIdentityBundles(uid, bundle, syncData.bundle);
+          matchesServer =
+            !syncData.e2eeKeyFingerprint ||
+            bundle.active.fingerprint === syncData.e2eeKeyFingerprint;
+        }
+
         e2eeBundleRef.current = bundle;
         setE2eeFingerprint(bundle.active.fingerprint);
         setE2eePublicKey(serializePublicJwk(bundle.active.publicKeyJwk));
 
-        if (!currentUser.e2eePublicKey || !currentUser.e2eeKeyFingerprint) {
+        const serverFingerprint =
+          typeof syncData.e2eeKeyFingerprint === 'string'
+            ? syncData.e2eeKeyFingerprint
+            : currentUser.e2eeKeyFingerprint || '';
+
+        if (!serverFingerprint || !currentUser.e2eePublicKey) {
+          // Brand new account without a published server key — publish & optionally sync
           const pubStr = serializePublicJwk(bundle.active.publicKeyJwk);
-          const putRes = await fetch('/api/users/me/e2ee-key', {
-            method: 'PUT',
-            credentials: 'include',
-            headers: buildAuthHeaders(authTokenRef.current, true),
-            body: JSON.stringify({
-              publicKey: pubStr,
-              fingerprint: bundle.active.fingerprint,
-            }),
-          });
-          if (putRes.ok && !cancelled) {
-            const putData = await putRes.json().catch(() => ({}));
-            if (putData.user) {
-              currentUserRef.current = putData.user;
-              setCurrentUser(putData.user);
+          if (mode === 'all_devices') {
+            const upRes = await fetch('/api/users/me/e2ee-synced-bundle', {
+              method: 'PUT',
+              credentials: 'include',
+              headers: buildAuthHeaders(authTokenRef.current, true),
+              body: JSON.stringify({
+                bundle: { active: bundle.active, history: bundle.history },
+                publishAsActive: true,
+              }),
+            });
+            if (upRes.ok && !cancelled) {
+              const upData = await upRes.json().catch(() => ({}));
+              if (upData.user) {
+                currentUserRef.current = upData.user;
+                setCurrentUser(upData.user);
+              }
+              setE2eeHasSyncedKey(true);
+              setE2eeKeyMismatch(false);
+              setE2eeHasBackupToRestore(false);
+              setE2eeNeedsUnlock(false);
             }
-            setE2eeKeyMismatch(false);
-            setE2eeHasBackupToRestore(false);
-          }
-        } else if (!matchesServer) {
-          const backupRes = await fetch('/api/users/me/e2ee-backup', {
-            credentials: 'include',
-            headers: buildAuthHeaders(authTokenRef.current),
-          });
-          const backupData = await backupRes.json().catch(() => ({}));
-          if (cancelled) return bundle;
-          if (backupRes.ok && backupData.e2eeKeyBackup) {
-            setE2eeHasBackupToRestore(true);
-            setE2eeKeyMismatch(true);
           } else {
-            // No server backup exists — seamlessly publish this device's key
-            const pubStr = serializePublicJwk(bundle.active.publicKeyJwk);
             const putRes = await fetch('/api/users/me/e2ee-key', {
               method: 'PUT',
               credentials: 'include',
@@ -2700,11 +2780,36 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
               }
               setE2eeKeyMismatch(false);
               setE2eeHasBackupToRestore(false);
+              setE2eeNeedsUnlock(false);
             }
           }
+        } else if (!matchesServer || bundle.active.fingerprint !== serverFingerprint) {
+          // Local key differs from server active key — NEVER silently overwrite the server key!
+          setE2eeKeyMismatch(true);
+          setE2eeHasBackupToRestore(serverHasBackup);
+          setE2eeNeedsUnlock(true);
         } else {
+          // Local key matches server active key!
           setE2eeKeyMismatch(false);
           setE2eeHasBackupToRestore(false);
+          setE2eeNeedsUnlock(false);
+          // Upgrade path: if All Devices mode is on and server doesn't have a synced bundle yet, upload it seamlessly
+          if (mode === 'all_devices' && !serverHasSynced) {
+            fetch('/api/users/me/e2ee-synced-bundle', {
+              method: 'PUT',
+              credentials: 'include',
+              headers: buildAuthHeaders(authTokenRef.current, true),
+              body: JSON.stringify({
+                bundle: { active: bundle.active, history: bundle.history },
+              }),
+            })
+              .then((r) => {
+                if (r.ok && !cancelled) {
+                  setE2eeHasSyncedKey(true);
+                }
+              })
+              .catch(() => {});
+          }
         }
 
         await reDecryptActiveState();
@@ -6243,6 +6348,188 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     setRequestedHomeTab(tab);
   }, []);
 
+  const pushBundleSyncAndVaultIfEnabled = useCallback(
+    async (bundle: StoredIdentityBundle, publishAsActive = false) => {
+      if (e2eeSyncModeRef.current === 'all_devices') {
+        try {
+          const res = await fetch('/api/users/me/e2ee-synced-bundle', {
+            method: 'PUT',
+            credentials: 'include',
+            headers: buildAuthHeaders(authTokenRef.current, true),
+            body: JSON.stringify({
+              bundle: { active: bundle.active, history: bundle.history },
+              publishAsActive,
+            }),
+          });
+          if (res.ok) {
+            const data = await res.json().catch(() => ({}));
+            if (data.user) {
+              currentUserRef.current = data.user;
+              setCurrentUser(data.user);
+            }
+            setE2eeHasSyncedKey(true);
+          }
+        } catch {
+          // non-fatal background sync
+        }
+      }
+      if (e2eeHasPasskeyVaultRef.current) {
+        try {
+          await fetch('/api/users/me/e2ee-passkey-vault', {
+            method: 'PUT',
+            credentials: 'include',
+            headers: buildAuthHeaders(authTokenRef.current, true),
+            body: JSON.stringify({
+              bundle: { active: bundle.active, history: bundle.history },
+            }),
+          });
+        } catch {
+          // non-fatal background vault update
+        }
+      }
+    },
+    []
+  );
+
+  const setE2eeSyncMode = async (mode: E2eeSyncMode) => {
+    if (!currentUser) throw new Error('Sign in required');
+    let payload: Record<string, unknown> = { syncMode: mode };
+    if (mode === 'all_devices') {
+      const bundle = e2eeBundleRef.current || (await getOrCreateIdentityBundle(currentUser.id)).bundle;
+      payload = {
+        syncMode: mode,
+        bundle: { active: bundle.active, history: bundle.history },
+      };
+    }
+    const res = await fetch('/api/users/me/e2ee-sync-mode', {
+      method: 'PUT',
+      credentials: 'include',
+      headers: buildAuthHeaders(authTokenRef.current, true),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Could not update encryption sync setting');
+    }
+    setE2eeSyncModeState(mode);
+    e2eeSyncModeRef.current = mode;
+    setE2eeHasSyncedKey(mode === 'all_devices');
+    if (data.user) {
+      currentUserRef.current = data.user;
+      setCurrentUser(data.user);
+    }
+    notify({
+      kind: 'success',
+      title: mode === 'all_devices' ? 'Encrypted multi-device sync enabled' : 'Single-device lock enabled',
+      body:
+        mode === 'all_devices'
+          ? 'Your encrypted chats now sync securely across all your signed-in devices.'
+          : 'Only this device holds your key automatically. Other devices must unlock to read chats.',
+      skipInbox: true,
+    });
+  };
+
+  const saveE2eePasskeyVault = async () => {
+    if (!currentUser) throw new Error('Sign in required');
+    const bundle = e2eeBundleRef.current || (await getOrCreateIdentityBundle(currentUser.id)).bundle;
+    const res = await fetch('/api/users/me/e2ee-passkey-vault', {
+      method: 'PUT',
+      credentials: 'include',
+      headers: buildAuthHeaders(authTokenRef.current, true),
+      body: JSON.stringify({
+        bundle: { active: bundle.active, history: bundle.history },
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Could not enable passkey chat unlock.');
+    }
+    setE2eeHasPasskeyVault(true);
+    e2eeHasPasskeyVaultRef.current = true;
+    setE2eeHasPasskey(true);
+    if (data.user) {
+      currentUserRef.current = data.user;
+      setCurrentUser(data.user);
+    }
+    notify({
+      kind: 'success',
+      title: 'Passkey chat unlock enabled',
+      body: 'You can now unlock encrypted chats on any device with your passkey.',
+      skipInbox: true,
+    });
+  };
+
+  const removeE2eePasskeyVault = async () => {
+    if (!currentUser) throw new Error('Sign in required');
+    const res = await fetch('/api/users/me/e2ee-passkey-vault', {
+      method: 'DELETE',
+      credentials: 'include',
+      headers: buildAuthHeaders(authTokenRef.current),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Could not remove passkey unlock key.');
+    }
+    setE2eeHasPasskeyVault(false);
+    e2eeHasPasskeyVaultRef.current = false;
+    if (data.user) {
+      currentUserRef.current = data.user;
+      setCurrentUser(data.user);
+    }
+  };
+
+  const unlockE2eeWithPasskey = async () => {
+    if (!currentUser) throw new Error('Sign in required');
+    const optRes = await fetch('/api/users/me/e2ee-passkey/unlock/options', {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildAuthHeaders(authTokenRef.current, true),
+      body: JSON.stringify({}),
+    });
+    const optData = await optRes.json().catch(() => ({}));
+    if (!optRes.ok || !optData.options || !optData.challengeId) {
+      throw new Error(optData.error || 'Could not start passkey unlock.');
+    }
+    const { startAuthentication } = await import('@simplewebauthn/browser');
+    const assertion = await startAuthentication({ optionsJSON: optData.options });
+
+    const verifyRes = await fetch('/api/users/me/e2ee-passkey/unlock/verify', {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildAuthHeaders(authTokenRef.current, true),
+      body: JSON.stringify({
+        challengeId: optData.challengeId,
+        response: assertion,
+      }),
+    });
+    const verifyData = await verifyRes.json().catch(() => ({}));
+    if (!verifyRes.ok || !verifyData.bundle || !isValidIdentityBundlePayload(verifyData.bundle)) {
+      throw new Error(verifyData.error || 'Could not unlock encrypted chats with your passkey.');
+    }
+
+    const merged = await mergeIdentityBundles(
+      currentUser.id,
+      e2eeBundleRef.current,
+      verifyData.bundle
+    );
+    e2eeBundleRef.current = merged;
+    setE2eeFingerprint(merged.active.fingerprint);
+    setE2eePublicKey(serializePublicJwk(merged.active.publicKeyJwk));
+    setE2eeHasBackupToRestore(false);
+    setE2eeNeedsUnlock(false);
+    setE2eeKeyMismatch(
+      Boolean(currentUser.e2eeKeyFingerprint && merged.active.fingerprint !== currentUser.e2eeKeyFingerprint)
+    );
+    await reDecryptActiveState();
+    await refreshStarredMessages();
+    notify({
+      kind: 'success',
+      title: 'Encrypted chats unlocked',
+      body: 'Your encryption key synced cleanly with your passkey.',
+      skipInbox: true,
+    });
+  };
+
   const backupE2eeKey = async (passphrase: string) => {
     if (!currentUser) throw new Error('Sign in required');
     const bundle = e2eeBundleRef.current || (await getOrCreateIdentityBundle(currentUser.id)).bundle;
@@ -6265,6 +6552,8 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     if (data.user) setCurrentUser(data.user);
     setE2eeKeyMismatch(false);
     setE2eeHasBackupToRestore(false);
+    setE2eeNeedsUnlock(false);
+    await pushBundleSyncAndVaultIfEnabled(bundle);
     notify({
       kind: 'success',
       title: 'Encryption backup saved',
@@ -6292,6 +6581,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     setE2eeFingerprint(restored.active.fingerprint);
     setE2eePublicKey(serializePublicJwk(restored.active.publicKeyJwk));
     setE2eeHasBackupToRestore(false);
+    setE2eeNeedsUnlock(false);
     setE2eeKeyMismatch(
       Boolean(currentUser.e2eeKeyFingerprint && restored.active.fingerprint !== currentUser.e2eeKeyFingerprint)
     );
@@ -6340,6 +6630,8 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     if (data.user) setCurrentUser(data.user);
     setE2eeKeyMismatch(false);
     setE2eeHasBackupToRestore(false);
+    setE2eeNeedsUnlock(false);
+    await pushBundleSyncAndVaultIfEnabled(nextBundle);
     await reDecryptActiveState();
     notify({
       kind: 'success',
@@ -6460,40 +6752,40 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             setE2eeHasBackupToRestore(false);
           }
         } else if (activeUser.e2eeKeyFingerprint !== bundle.active.fingerprint) {
-          const backupRes = await fetch('/api/users/me/e2ee-backup', {
+          const syncRes = await fetch('/api/users/me/e2ee-sync', {
             credentials: 'include',
             headers: buildAuthHeaders(authTokenRef.current),
           });
-          const backupData = await backupRes.json().catch(() => ({}));
-          if (backupRes.ok && backupData.e2eeKeyBackup) {
-            needsBackupRestore = true;
-            setE2eeHasBackupToRestore(true);
-            setE2eeKeyMismatch(true);
+          const syncData = syncRes.ok ? await syncRes.json().catch(() => ({})) : {};
+          const mode: E2eeSyncMode =
+            syncData.syncMode === 'current_device' ? 'current_device' : 'all_devices';
+          setE2eeSyncModeState(mode);
+          e2eeSyncModeRef.current = mode;
+          setE2eeHasSyncedKey(Boolean(syncData.hasSyncedBundle));
+          setE2eeHasPasskeyVault(Boolean(syncData.hasPasskeyVault));
+          e2eeHasPasskeyVaultRef.current = Boolean(syncData.hasPasskeyVault);
+          setE2eeHasPasskey(Boolean(syncData.hasPasskey));
+
+          if (mode === 'all_devices' && syncData.bundle && isValidIdentityBundlePayload(syncData.bundle)) {
+            const merged = await mergeIdentityBundles(activeUser.id, bundle, syncData.bundle);
+            e2eeBundleRef.current = merged;
+            setE2eeFingerprint(merged.active.fingerprint);
+            setE2eePublicKey(serializePublicJwk(merged.active.publicKeyJwk));
+            needsBackupRestore = false;
+            setE2eeHasBackupToRestore(false);
+            setE2eeKeyMismatch(false);
+            setE2eeNeedsUnlock(false);
           } else {
-            const pubStr = serializePublicJwk(bundle.active.publicKeyJwk);
-            const putRes = await fetch('/api/users/me/e2ee-key', {
-              method: 'PUT',
-              credentials: 'include',
-              headers: buildAuthHeaders(authTokenRef.current, true),
-              body: JSON.stringify({
-                publicKey: pubStr,
-                fingerprint: bundle.active.fingerprint,
-              }),
-            });
-            if (putRes.ok) {
-              const putData = await putRes.json().catch(() => ({}));
-              if (putData.user) {
-                activeUser = putData.user as User;
-                currentUserRef.current = activeUser;
-                setCurrentUser(activeUser);
-              }
-              setE2eeKeyMismatch(false);
-              setE2eeHasBackupToRestore(false);
-            }
+            // Never silently overwrite the user's server key from a different device
+            needsBackupRestore = true;
+            setE2eeHasBackupToRestore(Boolean(syncData.hasBackup));
+            setE2eeKeyMismatch(true);
+            setE2eeNeedsUnlock(true);
           }
         } else {
           setE2eeKeyMismatch(false);
           setE2eeHasBackupToRestore(false);
+          setE2eeNeedsUnlock(false);
         }
 
         let freshRoom: Room | undefined;
@@ -6823,6 +7115,15 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         e2eePublicKey,
         e2eeHasBackupToRestore,
         e2eeKeyMismatch,
+        e2eeSyncMode,
+        e2eeHasSyncedKey,
+        e2eeHasPasskeyVault,
+        e2eeHasPasskey,
+        e2eeNeedsUnlock,
+        setE2eeSyncMode,
+        saveE2eePasskeyVault,
+        removeE2eePasskeyVault,
+        unlockE2eeWithPasskey,
         backupE2eeKey,
         restoreE2eeKey,
         rotateE2eeKey,

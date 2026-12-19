@@ -235,6 +235,9 @@ export async function initDb(): Promise<void> {
           e2ee_key_fingerprint TEXT NOT NULL DEFAULT '',
           e2ee_key_backup TEXT NOT NULL DEFAULT '',
           e2ee_key_updated_at BIGINT NOT NULL DEFAULT 0,
+          e2ee_sync_mode TEXT NOT NULL DEFAULT 'all_devices',
+          e2ee_synced_bundle TEXT NOT NULL DEFAULT '',
+          e2ee_passkey_vault TEXT NOT NULL DEFAULT '',
           seen_changelog_id TEXT NOT NULL DEFAULT '',
           totp_enabled INTEGER NOT NULL DEFAULT 0,
           totp_secret TEXT NOT NULL DEFAULT '',
@@ -727,6 +730,9 @@ export async function initDb(): Promise<void> {
         ALTER TABLE users ADD COLUMN IF NOT EXISTS e2ee_key_fingerprint TEXT NOT NULL DEFAULT '';
         ALTER TABLE users ADD COLUMN IF NOT EXISTS e2ee_key_backup TEXT NOT NULL DEFAULT '';
         ALTER TABLE users ADD COLUMN IF NOT EXISTS e2ee_key_updated_at BIGINT NOT NULL DEFAULT 0;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS e2ee_sync_mode TEXT NOT NULL DEFAULT 'all_devices';
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS e2ee_synced_bundle TEXT NOT NULL DEFAULT '';
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS e2ee_passkey_vault TEXT NOT NULL DEFAULT '';
         ALTER TABLE users ADD COLUMN IF NOT EXISTS seen_changelog_id TEXT NOT NULL DEFAULT '';
         ALTER TABLE users ADD COLUMN IF NOT EXISTS premium_expires_at BIGINT NOT NULL DEFAULT 0;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS bubble_style TEXT NOT NULL DEFAULT '';
@@ -886,6 +892,9 @@ export async function initDb(): Promise<void> {
         e2ee_key_fingerprint TEXT NOT NULL DEFAULT '',
         e2ee_key_backup TEXT NOT NULL DEFAULT '',
         e2ee_key_updated_at BIGINT NOT NULL DEFAULT 0,
+        e2ee_sync_mode TEXT NOT NULL DEFAULT 'all_devices',
+        e2ee_synced_bundle TEXT NOT NULL DEFAULT '',
+        e2ee_passkey_vault TEXT NOT NULL DEFAULT '',
         seen_changelog_id TEXT NOT NULL DEFAULT '',
         totp_enabled INTEGER NOT NULL DEFAULT 0,
         totp_secret TEXT NOT NULL DEFAULT '',
@@ -1441,6 +1450,15 @@ export async function initDb(): Promise<void> {
     if (!userCols.some((c) => c.name === 'e2ee_key_updated_at')) {
       sqliteDb.exec('ALTER TABLE users ADD COLUMN e2ee_key_updated_at BIGINT NOT NULL DEFAULT 0');
     }
+    if (!userCols.some((c) => c.name === 'e2ee_sync_mode')) {
+      sqliteDb.exec("ALTER TABLE users ADD COLUMN e2ee_sync_mode TEXT NOT NULL DEFAULT 'all_devices'");
+    }
+    if (!userCols.some((c) => c.name === 'e2ee_synced_bundle')) {
+      sqliteDb.exec("ALTER TABLE users ADD COLUMN e2ee_synced_bundle TEXT NOT NULL DEFAULT ''");
+    }
+    if (!userCols.some((c) => c.name === 'e2ee_passkey_vault')) {
+      sqliteDb.exec("ALTER TABLE users ADD COLUMN e2ee_passkey_vault TEXT NOT NULL DEFAULT ''");
+    }
     if (!userCols.some((c) => c.name === 'seen_changelog_id')) {
       sqliteDb.exec("ALTER TABLE users ADD COLUMN seen_changelog_id TEXT NOT NULL DEFAULT ''");
     }
@@ -1771,6 +1789,10 @@ function mapUserRow(row: any): UserRecord {
       e2eePublicKey: row.e2ee_public_key || undefined,
       e2eeKeyFingerprint: row.e2ee_key_fingerprint || undefined,
       e2eeKeyUpdatedAt: row.e2ee_key_updated_at ? Number(row.e2ee_key_updated_at) : undefined,
+      e2eeSyncMode: row.e2ee_sync_mode === 'current_device' ? 'current_device' : 'all_devices',
+      hasE2eeSyncedKey: Boolean(row.e2ee_synced_bundle),
+      hasE2eePasskeyVault: Boolean(row.e2ee_passkey_vault),
+      hasE2eeBackup: Boolean(row.e2ee_key_backup),
       seenChangelogId: row.seen_changelog_id || undefined,
       isVerified,
       premiumExpiresAt: premiumExpiresAt > 0 ? premiumExpiresAt : undefined,
@@ -2284,6 +2306,9 @@ export async function getUserE2eeBackup(userId: string): Promise<{
   e2eeKeyFingerprint: string;
   e2eeKeyBackup: string;
   e2eeKeyUpdatedAt: number;
+  e2eeSyncMode: 'all_devices' | 'current_device';
+  hasSyncedBundle: boolean;
+  hasPasskeyVault: boolean;
 } | null> {
   await initDb();
   const exec = getDefaultExecutor();
@@ -2292,8 +2317,13 @@ export async function getUserE2eeBackup(userId: string): Promise<{
     e2ee_key_fingerprint: string;
     e2ee_key_backup: string;
     e2ee_key_updated_at: number | string;
+    e2ee_sync_mode: string;
+    e2ee_synced_bundle: string;
+    e2ee_passkey_vault: string;
   }>(
-    'SELECT e2ee_public_key, e2ee_key_fingerprint, e2ee_key_backup, e2ee_key_updated_at FROM users WHERE id = ?',
+    `SELECT e2ee_public_key, e2ee_key_fingerprint, e2ee_key_backup, e2ee_key_updated_at,
+            e2ee_sync_mode, e2ee_synced_bundle, e2ee_passkey_vault
+     FROM users WHERE id = ?`,
     [userId]
   );
   if (!row) return null;
@@ -2302,7 +2332,113 @@ export async function getUserE2eeBackup(userId: string): Promise<{
     e2eeKeyFingerprint: row.e2ee_key_fingerprint || '',
     e2eeKeyBackup: row.e2ee_key_backup || '',
     e2eeKeyUpdatedAt: Number(row.e2ee_key_updated_at || 0),
+    e2eeSyncMode: row.e2ee_sync_mode === 'current_device' ? 'current_device' : 'all_devices',
+    hasSyncedBundle: Boolean(row.e2ee_synced_bundle),
+    hasPasskeyVault: Boolean(row.e2ee_passkey_vault),
   };
+}
+
+export async function getUserE2eeSyncState(userId: string): Promise<{
+  e2eePublicKey: string;
+  e2eeKeyFingerprint: string;
+  e2eeKeyBackup: string;
+  e2eeKeyUpdatedAt: number;
+  e2eeSyncMode: 'all_devices' | 'current_device';
+  e2eeSyncedBundle: string;
+  e2eePasskeyVault: string;
+} | null> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const row = await exec.get<{
+    e2ee_public_key: string;
+    e2ee_key_fingerprint: string;
+    e2ee_key_backup: string;
+    e2ee_key_updated_at: number | string;
+    e2ee_sync_mode: string;
+    e2ee_synced_bundle: string;
+    e2ee_passkey_vault: string;
+  }>(
+    `SELECT e2ee_public_key, e2ee_key_fingerprint, e2ee_key_backup, e2ee_key_updated_at,
+            e2ee_sync_mode, e2ee_synced_bundle, e2ee_passkey_vault
+     FROM users WHERE id = ?`,
+    [userId]
+  );
+  if (!row) return null;
+  return {
+    e2eePublicKey: row.e2ee_public_key || '',
+    e2eeKeyFingerprint: row.e2ee_key_fingerprint || '',
+    e2eeKeyBackup: row.e2ee_key_backup || '',
+    e2eeKeyUpdatedAt: Number(row.e2ee_key_updated_at || 0),
+    e2eeSyncMode: row.e2ee_sync_mode === 'current_device' ? 'current_device' : 'all_devices',
+    e2eeSyncedBundle: row.e2ee_synced_bundle || '',
+    e2eePasskeyVault: row.e2ee_passkey_vault || '',
+  };
+}
+
+export async function updateUserE2eeSyncMode(
+  userId: string,
+  syncMode: 'all_devices' | 'current_device',
+  options?: {
+    encryptedSyncedBundle?: string;
+    publicKey?: string;
+    fingerprint?: string;
+  }
+): Promise<UserRecord | null> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const now = Date.now();
+  const sets = ['e2ee_sync_mode = ?', 'updated_at = ?'];
+  const params: unknown[] = [syncMode, now];
+
+  if (syncMode === 'current_device') {
+    sets.push("e2ee_synced_bundle = ''");
+  } else if (typeof options?.encryptedSyncedBundle === 'string') {
+    sets.push('e2ee_synced_bundle = ?');
+    params.push(options.encryptedSyncedBundle);
+  }
+  if (typeof options?.publicKey === 'string' && typeof options?.fingerprint === 'string') {
+    sets.push('e2ee_public_key = ?', 'e2ee_key_fingerprint = ?', 'e2ee_key_updated_at = ?');
+    params.push(options.publicKey, options.fingerprint, now);
+  }
+  params.push(userId);
+  await exec.run(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`, params);
+  const updated = await exec.get('SELECT * FROM users WHERE id = ?', [userId]);
+  return updated ? mapUserRow(updated) : null;
+}
+
+export async function saveUserE2eeSyncedBundle(
+  userId: string,
+  encryptedBundle: string,
+  keyMeta?: { publicKey: string; fingerprint: string }
+): Promise<UserRecord | null> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const now = Date.now();
+  const sets = ['e2ee_synced_bundle = ?', 'updated_at = ?'];
+  const params: unknown[] = [encryptedBundle, now];
+  if (keyMeta) {
+    sets.push('e2ee_public_key = ?', 'e2ee_key_fingerprint = ?', 'e2ee_key_updated_at = ?');
+    params.push(keyMeta.publicKey, keyMeta.fingerprint, now);
+  }
+  params.push(userId);
+  await exec.run(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`, params);
+  const updated = await exec.get('SELECT * FROM users WHERE id = ?', [userId]);
+  return updated ? mapUserRow(updated) : null;
+}
+
+export async function saveUserE2eePasskeyVault(
+  userId: string,
+  encryptedVault: string
+): Promise<UserRecord | null> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const now = Date.now();
+  await exec.run(
+    'UPDATE users SET e2ee_passkey_vault = ?, updated_at = ? WHERE id = ?',
+    [encryptedVault, now, userId]
+  );
+  const updated = await exec.get('SELECT * FROM users WHERE id = ?', [userId]);
+  return updated ? mapUserRow(updated) : null;
 }
 
 export async function updateUserProfile(
