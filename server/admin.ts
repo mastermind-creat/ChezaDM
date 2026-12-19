@@ -363,21 +363,32 @@ export function applyAdminSecurityHeaders(res: express.Response, req?: express.R
   );
 }
 
-export function parseCookieValueByName(cookieHeader: string | undefined, name: string): string | null {
-  if (!cookieHeader) return null;
+export function parseAllCookieValuesByName(cookieHeader: string | undefined, name: string): string[] {
+  if (!cookieHeader) return [];
+  const seen = new Set<string>();
+  const values: string[] = [];
   for (const part of cookieHeader.split(';')) {
     const eqIdx = part.indexOf('=');
     if (eqIdx === -1) continue;
     if (part.slice(0, eqIdx).trim() !== name) continue;
     const raw = part.slice(eqIdx + 1).trim();
-    if (!raw) return null;
+    if (!raw) continue;
+    let decoded = raw;
     try {
-      return decodeURIComponent(raw);
+      decoded = decodeURIComponent(raw);
     } catch {
-      return raw;
+      decoded = raw;
+    }
+    if (decoded && !seen.has(decoded)) {
+      seen.add(decoded);
+      values.push(decoded);
     }
   }
-  return null;
+  return values;
+}
+
+export function parseCookieValueByName(cookieHeader: string | undefined, name: string): string | null {
+  return parseAllCookieValuesByName(cookieHeader, name)[0] ?? null;
 }
 
 function isSecureRequest(req: express.Request): boolean {
@@ -394,21 +405,46 @@ function buildAdminCookieFlags(req: express.Request): string {
   return `; SameSite=Strict${secure ? '; Secure' : ''}`;
 }
 
+function buildOppositeCookieFlags(req: express.Request): string | null {
+  if (!isSecureRequest(req)) return null;
+  if (isEmbeddedPreviewHost(req)) {
+    return '; SameSite=Strict; Secure';
+  }
+  return '; Secure; SameSite=None; Partitioned';
+}
+
 export function setAdminSessionCookies(req: express.Request, res: express.Response, token: string): string {
   const flags = buildAdminCookieFlags(req);
+  const oppositeFlags = buildOppositeCookieFlags(req);
   const csrfToken = crypto.randomBytes(24).toString('base64url');
-  res.setHeader('Set-Cookie', [
+  const headers = [
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=28800; HttpOnly${flags}`,
     `${ADMIN_CSRF_COOKIE_NAME}=${encodeURIComponent(csrfToken)}; Path=/; Max-Age=28800${flags}`,
-  ]);
+  ];
+  if (oppositeFlags) {
+    headers.push(
+      `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly${oppositeFlags}`,
+      `${ADMIN_CSRF_COOKIE_NAME}=; Path=/; Max-Age=0${oppositeFlags}`
+    );
+  }
+  res.setHeader('Set-Cookie', headers);
   return csrfToken;
 }
 
 export function ensureCsrfCookie(req: express.Request, res: express.Response): string {
-  const existing = parseCookieValueByName(req.headers.cookie, ADMIN_CSRF_COOKIE_NAME);
-  if (existing && existing.length >= 16) return existing;
+  const existingValues = parseAllCookieValuesByName(req.headers.cookie, ADMIN_CSRF_COOKIE_NAME).filter(
+    (v) => v.length >= 16
+  );
+  if (existingValues.length === 1) return existingValues[0];
   const csrfToken = crypto.randomBytes(24).toString('base64url');
   const flags = buildAdminCookieFlags(req);
+  const oppositeFlags = buildOppositeCookieFlags(req);
+  if (existingValues.length > 1 && oppositeFlags) {
+    res.append(
+      'Set-Cookie',
+      `${ADMIN_CSRF_COOKIE_NAME}=; Path=/; Max-Age=0${oppositeFlags}`
+    );
+  }
   res.append(
     'Set-Cookie',
     `${ADMIN_CSRF_COOKIE_NAME}=${encodeURIComponent(csrfToken)}; Path=/; Max-Age=28800${flags}`
@@ -418,10 +454,18 @@ export function ensureCsrfCookie(req: express.Request, res: express.Response): s
 
 export function clearAdminCookies(req: express.Request, res: express.Response): void {
   const flags = buildAdminCookieFlags(req);
-  res.setHeader('Set-Cookie', [
+  const oppositeFlags = buildOppositeCookieFlags(req);
+  const headers = [
     `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly${flags}`,
     `${ADMIN_CSRF_COOKIE_NAME}=; Path=/; Max-Age=0${flags}`,
-  ]);
+  ];
+  if (oppositeFlags) {
+    headers.push(
+      `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly${oppositeFlags}`,
+      `${ADMIN_CSRF_COOKIE_NAME}=; Path=/; Max-Age=0${oppositeFlags}`
+    );
+  }
+  res.setHeader('Set-Cookie', headers);
 }
 
 function safeEqualStrings(a: string, b: string): boolean {
@@ -432,11 +476,11 @@ function safeEqualStrings(a: string, b: string): boolean {
 }
 
 export function verifyAdminCsrf(req: express.Request): boolean {
-  const cookieCsrf = parseCookieValueByName(req.headers.cookie, ADMIN_CSRF_COOKIE_NAME);
+  const cookieValues = parseAllCookieValuesByName(req.headers.cookie, ADMIN_CSRF_COOKIE_NAME);
   const headerCsrf =
     typeof req.headers['x-csrf-token'] === 'string' ? req.headers['x-csrf-token'].trim() : '';
-  if (!cookieCsrf || !headerCsrf || cookieCsrf.length < 16) return false;
-  return safeEqualStrings(cookieCsrf, headerCsrf);
+  if (!headerCsrf || cookieValues.length === 0) return false;
+  return cookieValues.some((val) => val.length >= 16 && safeEqualStrings(val, headerCsrf));
 }
 
 // =========================================================================
@@ -706,44 +750,91 @@ export async function resolveAdminContextFromRequest(
     return { ok: false, status: 401, error: 'Web session required for admin access.' };
   }
 
-  const cookieToken = parseCookieValueByName(req.headers.cookie, SESSION_COOKIE_NAME);
-  if (!cookieToken) {
+  const cookieTokens = parseAllCookieValuesByName(req.headers.cookie, SESSION_COOKIE_NAME);
+  if (cookieTokens.length === 0) {
     return { ok: false, status: 401, error: 'Authentication required' };
   }
 
   const exec = getDefaultExecutor();
-  const tokenHash = hashToken(cookieToken);
+  const tokenHashes = Array.from(new Set(cookieTokens.map((t) => hashToken(t))));
   const now = Date.now();
-  const row = await exec.get<any>(
-    `SELECT u.*, s.created_at AS session_created_at, s.expires_at AS session_expires_at,
-            s.client_type AS session_client_type, s.last_active_at AS session_last_active_at,
-            s.revoked_at AS session_revoked_at
+  const placeholders = tokenHashes.map(() => '?').join(', ');
+  const rows = await exec.all<any>(
+    `SELECT u.*, s.token_hash AS session_token_hash, s.created_at AS session_created_at,
+            s.expires_at AS session_expires_at, s.client_type AS session_client_type,
+            s.last_active_at AS session_last_active_at, s.revoked_at AS session_revoked_at
      FROM user_sessions s
      INNER JOIN users u ON u.id = s.user_id
-     WHERE s.token_hash = ?`,
-    [tokenHash]
+     WHERE s.token_hash IN (${placeholders})`,
+    tokenHashes
   );
 
-  if (!row || row.session_revoked_at) {
-    return { ok: false, status: 401, error: 'Invalid or expired session' };
+  const rowByHash = new Map<string, any>();
+  for (const r of rows) {
+    rowByHash.set(String(r.session_token_hash), r);
   }
 
-  const sessionExpiresAt = Number(row.session_expires_at || 0);
-  const sessionCreatedAt = Number(row.session_created_at || 0);
-  const sessionLastActiveAt = Number(row.session_last_active_at || sessionCreatedAt || 0);
-  const clientType = String(row.session_client_type || 'web');
+  const expiredHashes: string[] = [];
+  let selected: { row: any; tokenHash: string; sessionCreatedAt: number; clientType: string } | null = null;
+  let fallbackError: { ok: false; status: number; error: string; code?: string } = {
+    ok: false,
+    status: 401,
+    error: 'Invalid or expired session',
+  };
+  let sawSpecificExpiryError = false;
 
-  if (clientType !== 'web') {
-    return { ok: false, status: 401, error: 'Admin API accepts only web sessions.' };
+  for (const tokenHash of tokenHashes) {
+    const row = rowByHash.get(tokenHash);
+    if (!row || row.session_revoked_at) {
+      continue;
+    }
+
+    const sessionExpiresAt = Number(row.session_expires_at || 0);
+    const sessionCreatedAt = Number(row.session_created_at || 0);
+    const sessionLastActiveAt = Number(row.session_last_active_at || sessionCreatedAt || 0);
+    const clientType = String(row.session_client_type || 'web');
+
+    if (clientType !== 'web') {
+      if (!sawSpecificExpiryError) {
+        fallbackError = { ok: false, status: 401, error: 'Admin API accepts only web sessions.' };
+      }
+      continue;
+    }
+    if (sessionExpiresAt <= now || (sessionCreatedAt > 0 && now - sessionCreatedAt > ADMIN_SESSION_ABSOLUTE_MS)) {
+      expiredHashes.push(tokenHash);
+      fallbackError = {
+        ok: false,
+        status: 401,
+        error: 'Admin session expired (8-hour limit). Sign in again.',
+      };
+      sawSpecificExpiryError = true;
+      continue;
+    }
+    if (sessionLastActiveAt > 0 && now - sessionLastActiveAt > ADMIN_SESSION_IDLE_MS) {
+      expiredHashes.push(tokenHash);
+      fallbackError = {
+        ok: false,
+        status: 401,
+        error: 'Admin session expired due to inactivity. Sign in again.',
+      };
+      sawSpecificExpiryError = true;
+      continue;
+    }
+
+    if (!selected) {
+      selected = { row, tokenHash, sessionCreatedAt, clientType };
+    }
   }
-  if (sessionExpiresAt <= now || (sessionCreatedAt > 0 && now - sessionCreatedAt > ADMIN_SESSION_ABSOLUTE_MS)) {
-    await exec.run('DELETE FROM user_sessions WHERE token_hash = ?', [tokenHash]).catch(() => {});
-    return { ok: false, status: 401, error: 'Admin session expired (8-hour limit). Sign in again.' };
+
+  for (const expiredHash of expiredHashes) {
+    await exec.run('DELETE FROM user_sessions WHERE token_hash = ?', [expiredHash]).catch(() => {});
   }
-  if (sessionLastActiveAt > 0 && now - sessionLastActiveAt > ADMIN_SESSION_IDLE_MS) {
-    await exec.run('DELETE FROM user_sessions WHERE token_hash = ?', [tokenHash]).catch(() => {});
-    return { ok: false, status: 401, error: 'Admin session expired due to inactivity. Sign in again.' };
+
+  if (!selected) {
+    return fallbackError;
   }
+
+  const { row, tokenHash, sessionCreatedAt, clientType } = selected;
 
   const role = String(row.role || 'user');
   if (!isAdminRole(role)) {

@@ -422,38 +422,47 @@ function extractBearerToken(req: express.Request): string | null {
   return token || null;
 }
 
-function parseCookieToken(cookieHeader?: string): string | null {
-  if (!cookieHeader) return null;
-  const parts = cookieHeader.split(';');
-  for (const part of parts) {
+function parseAllCookieTokens(cookieHeader?: string): string[] {
+  if (!cookieHeader) return [];
+  const seen = new Set<string>();
+  const tokens: string[] = [];
+  for (const part of cookieHeader.split(';')) {
     const eqIdx = part.indexOf('=');
     if (eqIdx === -1) continue;
     const key = part.slice(0, eqIdx).trim();
-    if (key === SESSION_COOKIE_NAME) {
-      const val = part.slice(eqIdx + 1).trim();
-      if (!val) return null;
-      try {
-        return decodeURIComponent(val);
-      } catch {
-        return val;
-      }
+    if (key !== SESSION_COOKIE_NAME) continue;
+    const val = part.slice(eqIdx + 1).trim();
+    if (!val) continue;
+    let decoded = val;
+    try {
+      decoded = decodeURIComponent(val);
+    } catch {
+      decoded = val;
+    }
+    if (decoded && !seen.has(decoded)) {
+      seen.add(decoded);
+      tokens.push(decoded);
     }
   }
-  return null;
+  return tokens;
+}
+
+function parseCookieToken(cookieHeader?: string): string | null {
+  return parseAllCookieTokens(cookieHeader)[0] ?? null;
 }
 
 function setSessionCookie(res: express.Response, token: string): void {
-  res.setHeader(
-    'Set-Cookie',
-    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=2592000; HttpOnly; Secure; SameSite=None; Partitioned`
-  );
+  res.setHeader('Set-Cookie', [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=2592000; HttpOnly; Secure; SameSite=None; Partitioned`,
+    `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict; Secure`,
+  ]);
 }
 
 function clearSessionCookie(res: express.Response): void {
-  res.setHeader(
-    'Set-Cookie',
-    `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`
-  );
+  res.setHeader('Set-Cookie', [
+    `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`,
+    `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict; Secure`,
+  ]);
 }
 
 function isSameOriginOrCustomHeader(req: http.IncomingMessage | express.Request): boolean {
@@ -478,29 +487,31 @@ async function requireAuth(
   next: express.NextFunction
 ): Promise<void> {
   const bearerToken = extractBearerToken(req);
-  const cookieToken = parseCookieToken(req.headers.cookie);
-  const token = bearerToken || cookieToken;
-  if (!token) {
+  const cookieTokens = parseAllCookieTokens(req.headers.cookie);
+  const candidates = bearerToken ? [bearerToken] : cookieTokens;
+  if (candidates.length === 0) {
     res.status(401).json({ error: 'Authentication required' });
     return;
   }
 
   const isMutating =
     req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' || req.method === 'DELETE';
-  if (!bearerToken && cookieToken && isMutating && !isSameOriginOrCustomHeader(req)) {
+  if (!bearerToken && cookieTokens.length > 0 && isMutating && !isSameOriginOrCustomHeader(req)) {
     res.status(403).json({ error: 'CSRF validation failed' });
     return;
   }
 
   try {
-    const record = await getUserByToken(token);
-    if (!record) {
-      res.status(401).json({ error: 'Invalid or expired session' });
-      return;
+    for (const token of candidates) {
+      const record = await getUserByToken(token);
+      if (record) {
+        req.auth = record;
+        req.authToken = token;
+        next();
+        return;
+      }
     }
-    req.auth = record;
-    req.authToken = token;
-    next();
+    res.status(401).json({ error: 'Invalid or expired session' });
   } catch (err) {
     next(err);
   }
@@ -2679,13 +2690,13 @@ app.post('/api/auth/upgrade', requireAuth, authRateLimit, async (req: Authentica
 app.post('/api/auth/logout', async (req, res, next) => {
   try {
     const bearerToken = extractBearerToken(req);
-    const cookieToken = parseCookieToken(req.headers.cookie);
-    if (!bearerToken && cookieToken && !isSameOriginOrCustomHeader(req)) {
+    const cookieTokens = parseAllCookieTokens(req.headers.cookie);
+    if (!bearerToken && cookieTokens.length > 0 && !isSameOriginOrCustomHeader(req)) {
       res.status(403).json({ error: 'CSRF validation failed' });
       return;
     }
-    const token = bearerToken || cookieToken;
-    if (token) {
+    const tokensToDelete = Array.from(new Set([...(bearerToken ? [bearerToken] : []), ...cookieTokens]));
+    for (const token of tokensToDelete) {
       await deleteSessionByToken(token);
     }
     clearSessionCookie(res);

@@ -21,6 +21,7 @@ import {
   isNativeClientRequest,
   isReservedUsername,
   maskEmailForAudit,
+  parseAllCookieValuesByName,
   parseCookieValueByName,
   recordAuditLog,
   requireAdminSession,
@@ -3336,12 +3337,12 @@ export function mountAdminSecurityAndRoutes(app: express.Express): void {
   // Prevent admins from disabling mandatory 2FA or signing in via passkey/OAuth without TOTP/web session
   app.post('/api/auth/2fa/disable', async (req, res, next) => {
     try {
-      const token =
-        parseCookieValueByName(req.headers.cookie, SESSION_COOKIE_NAME) ||
-        (req.headers.authorization?.startsWith('Bearer ')
-          ? req.headers.authorization.slice('Bearer '.length).trim()
-          : '');
-      if (token) {
+      const bearer = req.headers.authorization?.startsWith('Bearer ')
+        ? req.headers.authorization.slice('Bearer '.length).trim()
+        : '';
+      const cookieTokens = parseAllCookieValuesByName(req.headers.cookie, SESSION_COOKIE_NAME);
+      const candidates = bearer ? [bearer] : cookieTokens;
+      for (const token of candidates) {
         const record = await getUserByToken(token);
         if (record && isAdminRole(record.user.role) && isAdmin2faRequired()) {
           res.status(403).json({ error: 'Two-factor authentication is mandatory for admin accounts.' });
@@ -3452,13 +3453,20 @@ export function mountAdminSecurityAndRoutes(app: express.Express): void {
       const bearer = req.headers.authorization?.startsWith('Bearer ')
         ? req.headers.authorization.slice('Bearer '.length).trim()
         : '';
-      const cookieToken = parseCookieValueByName(req.headers.cookie, SESSION_COOKIE_NAME);
-      const token = bearer || cookieToken;
-      if (!token) {
+      const cookieTokens = parseAllCookieValuesByName(req.headers.cookie, SESSION_COOKIE_NAME);
+      const candidates = bearer ? [bearer] : cookieTokens;
+      if (candidates.length === 0) {
         next();
         return;
       }
-      const existing = await getUserByToken(token);
+      let existing = null;
+      for (const token of candidates) {
+        const candidateRecord = await getUserByToken(token);
+        if (candidateRecord) {
+          existing = candidateRecord;
+          break;
+        }
+      }
       if (!existing) {
         next();
         return;

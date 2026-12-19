@@ -19,6 +19,8 @@ const AdminApp: React.FC<{ onExitAdmin: () => void }> = ({ onExitAdmin }) => {
   const [me, setMe] = useState<AdminMeResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadErrorStatus, setLoadErrorStatus] = useState<number | null>(null);
+  const [signingOut, setSigningOut] = useState(false);
   const [activeSection, setActiveSection] = useState<AdminSectionId>('dashboard');
   const [toasts, setToasts] = useState<AdminToastItem[]>([]);
 
@@ -40,6 +42,7 @@ const AdminApp: React.FC<{ onExitAdmin: () => void }> = ({ onExitAdmin }) => {
   const loadMe = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
+    setLoadErrorStatus(null);
     try {
       const data = await adminFetch<AdminMeResponse>('/api/admin/me');
       setMe(data);
@@ -54,6 +57,7 @@ const AdminApp: React.FC<{ onExitAdmin: () => void }> = ({ onExitAdmin }) => {
         setActiveSection('audit');
       }
     } catch (err: any) {
+      setLoadErrorStatus(err instanceof AdminApiError ? err.status : null);
       setLoadError(err?.message || 'Unable to verify admin session.');
     } finally {
       setLoading(false);
@@ -115,11 +119,30 @@ const AdminApp: React.FC<{ onExitAdmin: () => void }> = ({ onExitAdmin }) => {
   }
 
   if (loadError || !me) {
+    const isAuthError = loadErrorStatus === 401;
+    const handleSignInAgain = () => {
+      if (signingOut) return;
+      setSigningOut(true);
+      void logout().finally(() => {
+        setSigningOut(false);
+        onExitAdmin();
+      });
+    };
     return (
       <div className="h-screen w-screen flex items-center justify-center bg-[#080D18] p-6">
         <div className="max-w-md w-full space-y-4">
           <ErrorState title="Admin Access Unavailable" message={loadError || 'Session expired.'} onRetry={loadMe} />
-          <div className="flex justify-center">
+          <div className="flex flex-col items-center gap-3">
+            {isAuthError && (
+              <button
+                type="button"
+                onClick={handleSignInAgain}
+                disabled={signingOut}
+                className="px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 text-xs font-semibold transition-colors"
+              >
+                {signingOut ? 'Clearing session…' : 'Sign in again'}
+              </button>
+            )}
             <button
               type="button"
               onClick={onExitAdmin}
