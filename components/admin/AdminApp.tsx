@@ -9,6 +9,7 @@ import { AdminPaymentsPage } from './AdminPaymentsPage';
 import { AdminReportsPage } from './AdminReportsPage';
 import { AdminRoomsPage } from './AdminRoomsPage';
 import { AdminShell, type AdminSectionId } from './AdminShell';
+import { AdminSystemPage } from './AdminSystemPage';
 import { AdminTeamPage } from './AdminTeamPage';
 import { AdminThemesPage } from './AdminThemesPage';
 import { AdminUsersPage } from './AdminUsersPage';
@@ -209,6 +210,9 @@ const AdminApp: React.FC<{ onExitAdmin: () => void }> = ({ onExitAdmin }) => {
           onToast={pushToast}
         />
       );
+    }
+    if (activeSection === 'system' && perms.has('flags:write')) {
+      return <AdminSystemPage />;
     }
     if (activeSection === 'team' && perms.has('admins:manage')) {
       return (

@@ -9,6 +9,7 @@ import {
   Menu,
   MessagesSquare,
   Palette,
+  Server,
   ShieldCheck,
   Sliders,
   UserCog,
@@ -25,6 +26,7 @@ export type AdminSectionId =
   | 'themes'
   | 'payments'
   | 'operations'
+  | 'system'
   | 'team'
   | 'audit';
 
@@ -87,6 +89,12 @@ export const AdminShell: React.FC<{
       icon: <Sliders className="w-4 h-4" />,
       visible:
         perms.has('announcements:send') || perms.has('flags:write') || perms.has('rooms:manage'),
+    },
+    {
+      id: 'system',
+      label: 'System Health',
+      icon: <Server className="w-4 h-4" />,
+      visible: perms.has('flags:write'),
     },
     {
       id: 'team',
