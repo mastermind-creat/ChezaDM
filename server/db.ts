@@ -9345,6 +9345,7 @@ export async function verifyUserCredentials(
   const normalized = !isEmailLogin ? normalizeUsername(trimmed) : null;
   if (!isEmailLogin && !normalized) return null;
 
+  await initDb();
   const exec = getDefaultExecutor();
   let matchedRow: any = null;
   if (isEmailLogin) {
@@ -9389,6 +9390,7 @@ export async function createSessionForUserId(
 }
 
 export async function getUserSecurityRow(userId: string): Promise<UserSecurityRow | null> {
+  await initDb();
   const exec = getDefaultExecutor();
   const row = await exec.get(
     `SELECT id, name, username, email, password_hash,
@@ -9412,6 +9414,7 @@ export async function getUserSecurityRow(userId: string): Promise<UserSecurityRo
 }
 
 export async function getUserWithLinkedProviders(userId: string): Promise<UserRecord | null> {
+  await initDb();
   const exec = getDefaultExecutor();
   const row = await exec.get('SELECT * FROM users WHERE id = ?', [userId]);
   if (!row) return null;
@@ -9427,6 +9430,7 @@ export async function getUserWithLinkedProviders(userId: string): Promise<UserRe
 }
 
 export async function listUserOAuthAccounts(userId: string): Promise<LinkedOAuthAccount[]> {
+  await initDb();
   const exec = getDefaultExecutor();
   const rows = await exec.all(
     'SELECT provider, email, created_at FROM user_oauth_accounts WHERE user_id = ? ORDER BY created_at ASC',
@@ -9643,6 +9647,7 @@ export async function unlinkOAuthProvider(
 }
 
 export async function setPendingTotpSecret(userId: string, encryptedSecret: string): Promise<void> {
+  await initDb();
   const exec = getDefaultExecutor();
   await exec.run('UPDATE users SET totp_pending_secret = ?, updated_at = ? WHERE id = ?', [
     encryptedSecret,
@@ -9657,6 +9662,7 @@ export async function enableUserTotp(input: {
   hashedBackupCodesJson: string;
   lastStep: number;
 }): Promise<void> {
+  await initDb();
   const exec = getDefaultExecutor();
   await exec.run(
     `UPDATE users
@@ -9678,6 +9684,7 @@ export async function enableUserTotp(input: {
 }
 
 export async function disableUserTotp(userId: string): Promise<void> {
+  await initDb();
   const exec = getDefaultExecutor();
   await exec.run(
     `UPDATE users
@@ -9693,6 +9700,7 @@ export async function disableUserTotp(userId: string): Promise<void> {
 }
 
 export async function updateUserTotpLastStep(userId: string, step: number): Promise<void> {
+  await initDb();
   const exec = getDefaultExecutor();
   await exec.run('UPDATE users SET totp_last_step = ?, updated_at = ? WHERE id = ?', [
     step,
@@ -9705,6 +9713,7 @@ export async function replaceUserTotpBackupCodes(
   userId: string,
   hashedBackupCodesJson: string
 ): Promise<void> {
+  await initDb();
   const exec = getDefaultExecutor();
   await exec.run('UPDATE users SET totp_backup_codes = ?, updated_at = ? WHERE id = ?', [
     hashedBackupCodesJson,
@@ -9738,6 +9747,7 @@ function mapPasskeyRow(row: any): StoredPasskey {
 }
 
 export async function listUserPasskeys(userId: string): Promise<StoredPasskey[]> {
+  await initDb();
   const exec = getDefaultExecutor();
   const rows = await exec.all(
     'SELECT * FROM user_passkeys WHERE user_id = ? ORDER BY created_at DESC',
@@ -9747,6 +9757,7 @@ export async function listUserPasskeys(userId: string): Promise<StoredPasskey[]>
 }
 
 export async function getPasskeyById(id: string): Promise<StoredPasskey | null> {
+  await initDb();
   const exec = getDefaultExecutor();
   const row = await exec.get('SELECT * FROM user_passkeys WHERE id = ?', [id]);
   return row ? mapPasskeyRow(row) : null;
@@ -9762,6 +9773,7 @@ export async function saveUserPasskey(input: {
   transports: string[];
   label: string;
 }): Promise<StoredPasskey> {
+  await initDb();
   const now = Date.now();
   const cleanLabel = (input.label || 'Passkey').trim().slice(0, 60) || 'Passkey';
   const exec = getDefaultExecutor();
@@ -9797,6 +9809,7 @@ export async function saveUserPasskey(input: {
 }
 
 export async function updatePasskeyCounter(id: string, counter: number): Promise<void> {
+  await initDb();
   const exec = getDefaultExecutor();
   await exec.run('UPDATE user_passkeys SET counter = ?, last_used_at = ? WHERE id = ?', [
     counter,

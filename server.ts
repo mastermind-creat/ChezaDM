@@ -192,6 +192,7 @@ import {
   clearOAuthStateCookie,
   consumeBackupCode,
   consumeOAuthHandoffTicket,
+  consumeOAuthPollResult,
   consumePendingOAuthState,
   consumeTwoFactorChallenge,
   consumeWebAuthnChallenge,
@@ -213,6 +214,7 @@ import {
   isOAuthProviderConfigured,
   parseCookieValue,
   peekTwoFactorChallenge,
+  recordOAuthPollResult,
   renderOAuthCallbackHtml,
   resolveWebAuthnRpConfig,
   verifyTotpCode,
@@ -520,6 +522,11 @@ app.use('/api', (req, res, next) => {
 });
 
 const authRateLimit = createRateLimiter({ windowMs: 5 * 60 * 1000, max: 20, keyPrefix: 'auth' });
+const oauthPollRateLimit = createRateLimiter({
+  windowMs: 5 * 60 * 1000,
+  max: 300,
+  keyPrefix: 'oauth_poll',
+});
 const otpRateLimit = createRateLimiter({ windowMs: 10 * 60 * 1000, max: 10, keyPrefix: 'otp' });
 const socialRateLimit = createRateLimiter({ windowMs: 60 * 1000, max: 30, keyPrefix: 'social' });
 const tipRateLimit = createRateLimiter({ windowMs: 5 * 60 * 1000, max: 12, keyPrefix: 'tip' });
@@ -1046,7 +1053,7 @@ app.get('/api/auth/oauth/:provider/url', authRateLimit, async (req, res, next) =
     }
 
     const redirectUri = getOAuthRedirectUri();
-    const { state, nonce, codeChallenge } = createPendingOAuthState({
+    const { state, nonce, pollId, codeChallenge } = createPendingOAuthState({
       provider,
       mode,
       linkUserId,
@@ -1059,7 +1066,7 @@ app.get('/api/auth/oauth/:provider/url', authRateLimit, async (req, res, next) =
         ? buildGoogleAuthUrl({ state, codeChallenge: codeChallenge!, redirectUri })
         : buildGitHubAuthUrl({ state, redirectUri });
 
-    res.json({ provider, url });
+    res.json({ provider, url, pollId });
   } catch (err) {
     next(err);
   }
@@ -1096,6 +1103,11 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
 
   const pending = consumePendingOAuthState(state, cookieNonce);
   if (!pending || !code) {
+    console.warn('[oauth] callback verification failed', {
+      hasState: Boolean(state),
+      hasCookieNonce: Boolean(cookieNonce),
+      hasCode: Boolean(code),
+    });
     res.status(200).send(
       renderOAuthCallbackHtml(
         {
@@ -1104,7 +1116,10 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
         },
         {
           title: 'Verification failed',
-          message: 'Your sign-in session expired. Please close this window and try again.',
+          message:
+            !cookieNonce
+              ? 'Your browser blocked the verification cookie. Allow cookies for this site or sign in directly on https://chezadm.onrender.com.'
+              : 'Your sign-in session expired. Please close this window and try again.',
           isError: true,
         }
       )
@@ -1131,6 +1146,10 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
         email: profile.email,
       });
       if ('error' in linkResult) {
+        recordOAuthPollResult(pending.pollId, {
+          type: 'OAUTH_AUTH_ERROR',
+          error: linkResult.error,
+        });
         res.status(200).send(
           renderOAuthCallbackHtml(
             {
@@ -1147,6 +1166,10 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
         return;
       }
 
+      recordOAuthPollResult(pending.pollId, {
+        type: 'OAUTH_LINK_SUCCESS',
+        provider: profile.provider,
+      });
       res.status(200).send(
         renderOAuthCallbackHtml(
           {
@@ -1169,6 +1192,11 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
         userId: resolved.userId,
         provider: profile.provider,
         isNewUser: resolved.isNewUser,
+      });
+      recordOAuthPollResult(pending.pollId, {
+        type: 'OAUTH_2FA_REQUIRED',
+        provider: profile.provider,
+        challengeToken,
       });
       res.status(200).send(
         renderOAuthCallbackHtml(
@@ -1193,6 +1221,12 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
       mode: 'login',
     });
 
+    recordOAuthPollResult(pending.pollId, {
+      type: 'OAUTH_AUTH_SUCCESS',
+      provider: profile.provider,
+      ticket,
+    });
+
     res.status(200).send(
       renderOAuthCallbackHtml(
         {
@@ -1209,6 +1243,14 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
   } catch (err) {
     const message =
       err instanceof Error && err.message ? err.message : 'Unable to complete sign-in.';
+    console.warn('[oauth] callback exchange failed:', {
+      provider: pending.provider,
+      reason: message.slice(0, 140),
+    });
+    recordOAuthPollResult(pending.pollId, {
+      type: 'OAUTH_AUTH_ERROR',
+      error: 'Unable to complete sign-in with the provider. Please try again.',
+    });
     res.status(200).send(
       renderOAuthCallbackHtml(
         {
@@ -1223,6 +1265,21 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
       )
     );
   }
+});
+
+app.post('/api/auth/oauth/poll', oauthPollRateLimit, (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const pollId = typeof req.body?.pollId === 'string' ? req.body.pollId : '';
+  if (!pollId || pollId.length < 16) {
+    res.json({ status: 'pending' });
+    return;
+  }
+  const result = consumeOAuthPollResult(pollId);
+  if (!result) {
+    res.json({ status: 'pending' });
+    return;
+  }
+  res.json({ status: 'ready', ...result });
 });
 
 app.post('/api/auth/oauth/exchange', authRateLimit, async (req, res, next) => {

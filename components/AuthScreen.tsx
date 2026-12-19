@@ -103,54 +103,72 @@ export const AuthScreen: React.FC = () => {
   const [resendCooldownSec, setResendCooldownSec] = useState(0);
 
   // OAuth / Passkey / 2FA state
+  const [signInBusy, setSignInBusy] = useState(false);
   const [oauthBusy, setOauthBusy] = useState<'google' | 'github' | 'passkey' | null>(null);
   const popupRef = useRef<Window | null>(null);
   const pollRef = useRef<number | null>(null);
+  const oauthPollIdRef = useRef<string | null>(null);
+  const oauthHandledRef = useRef(false);
+  const completeOAuthRef = useRef(completeOAuthTicket);
   const [twoFactorToken, setTwoFactorToken] = useState('');
   const [twoFactorPreviewName, setTwoFactorPreviewName] = useState('');
   const [twoFactorCode, setTwoFactorCode] = useState('');
   const [twoFactorBusy, setTwoFactorBusy] = useState(false);
 
   useEffect(() => {
+    completeOAuthRef.current = completeOAuthTicket;
+  }, [completeOAuthTicket]);
+
+  const stopOAuthPolling = () => {
+    if (pollRef.current) {
+      window.clearInterval(pollRef.current);
+      pollRef.current = null;
+    }
+    oauthPollIdRef.current = null;
+  };
+
+  const applyOAuthResult = (data: any) => {
+    if (!data || typeof data !== 'object' || oauthHandledRef.current) return;
+
+    if (data.type === 'OAUTH_AUTH_SUCCESS' && typeof data.ticket === 'string') {
+      oauthHandledRef.current = true;
+      stopOAuthPolling();
+      setOauthBusy(null);
+      setFormError(null);
+      void completeOAuthRef.current(data.ticket).catch((err: any) => {
+        setFormError(err?.message || 'Unable to finish sign-in.');
+      });
+    } else if (data.type === 'OAUTH_2FA_REQUIRED' && typeof data.challengeToken === 'string') {
+      oauthHandledRef.current = true;
+      stopOAuthPolling();
+      setOauthBusy(null);
+      setFormError(null);
+      setTwoFactorToken(data.challengeToken);
+      setTwoFactorPreviewName(data.provider === 'github' ? 'GitHub account' : 'Google account');
+      setTwoFactorCode('');
+      setAuthMode('2fa');
+    } else if (data.type === 'OAUTH_AUTH_ERROR') {
+      oauthHandledRef.current = true;
+      stopOAuthPolling();
+      setOauthBusy(null);
+      setFormError(typeof data.error === 'string' ? data.error : 'Sign-in could not be completed.');
+    }
+  };
+
+  useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
       if (event.origin !== window.location.origin) return;
       if (popupRef.current && event.source !== popupRef.current) return;
-      const data = event.data;
-      if (!data || typeof data !== 'object') return;
-
-      const clearPoll = () => {
-        if (pollRef.current) {
-          window.clearInterval(pollRef.current);
-          pollRef.current = null;
-        }
-        setOauthBusy(null);
-      };
-
-      if (data.type === 'OAUTH_AUTH_SUCCESS' && typeof data.ticket === 'string') {
-        clearPoll();
-        setFormError(null);
-        void completeOAuthTicket(data.ticket).catch((err: any) => {
-          setFormError(err?.message || 'Unable to finish sign-in.');
-        });
-      } else if (data.type === 'OAUTH_2FA_REQUIRED' && typeof data.challengeToken === 'string') {
-        clearPoll();
-        setFormError(null);
-        setTwoFactorToken(data.challengeToken);
-        setTwoFactorPreviewName(data.provider === 'github' ? 'GitHub account' : 'Google account');
-        setTwoFactorCode('');
-        setAuthMode('2fa');
-      } else if (data.type === 'OAUTH_AUTH_ERROR') {
-        clearPoll();
-        setFormError(typeof data.error === 'string' ? data.error : 'Sign-in could not be completed.');
-      }
+      applyOAuthResult(event.data);
     };
 
     window.addEventListener('message', handleMessage);
     return () => {
       window.removeEventListener('message', handleMessage);
-      if (pollRef.current) window.clearInterval(pollRef.current);
+      stopOAuthPolling();
     };
-  }, [completeOAuthTicket]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     if (resendCooldownSec <= 0) return;
@@ -187,17 +205,47 @@ export const AuthScreen: React.FC = () => {
       return;
     }
     triggerHaptic('light');
-    const result = await signIn(cleanId, signInPassword);
-    if (result?.requiresTwoFactor) {
-      setTwoFactorToken(result.challengeToken);
-      setTwoFactorPreviewName(
-        result.userPreview?.username
-          ? `@${result.userPreview.username}`
-          : result.userPreview?.name || cleanId
-      );
-      setTwoFactorCode('');
-      setAuthMode('2fa');
+    setSignInBusy(true);
+    try {
+      const result = await signIn(cleanId, signInPassword);
+      if (result?.requiresTwoFactor) {
+        setTwoFactorToken(result.challengeToken);
+        setTwoFactorPreviewName(
+          result.userPreview?.username
+            ? `@${result.userPreview.username}`
+            : result.userPreview?.name || cleanId
+        );
+        setTwoFactorCode('');
+        setAuthMode('2fa');
+      }
+    } finally {
+      setSignInBusy(false);
     }
+  };
+
+  const pollOAuthStatus = async (pollId: string): Promise<boolean> => {
+    if (!pollId || oauthHandledRef.current) return true;
+    try {
+      const res = await fetch('/api/auth/oauth/poll', {
+        method: 'POST',
+        credentials: 'include',
+        cache: 'no-store',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: JSON.stringify({ pollId }),
+      });
+      if (!res.ok) return false;
+      const data = await res.json().catch(() => null);
+      if (data?.status === 'ready') {
+        applyOAuthResult(data);
+        return true;
+      }
+    } catch {
+      // ignore transient polling error
+    }
+    return false;
   };
 
   const handleOAuthLogin = async (provider: 'google' | 'github') => {
@@ -205,6 +253,8 @@ export const AuthScreen: React.FC = () => {
     setInfoMessage(null);
     clearConnectionError();
     triggerHaptic('light');
+    oauthHandledRef.current = false;
+    stopOAuthPolling();
     setOauthBusy(provider);
     const width = 560;
     const height = 680;
@@ -233,18 +283,34 @@ export const AuthScreen: React.FC = () => {
         popup.close();
         throw new Error(data.error || `Unable to start ${provider} sign-in.`);
       }
+      const pollId = typeof data.pollId === 'string' ? data.pollId : '';
+      oauthPollIdRef.current = pollId || null;
       popup.location.href = data.url;
-      if (pollRef.current) window.clearInterval(pollRef.current);
+      let closedGraceTicks = 0;
+      let inFlight = false;
       pollRef.current = window.setInterval(() => {
-        if (!popup || popup.closed) {
-          if (pollRef.current) {
-            window.clearInterval(pollRef.current);
-            pollRef.current = null;
-          }
-          setOauthBusy(null);
+        if (oauthHandledRef.current) {
+          stopOAuthPolling();
+          return;
         }
-      }, 500);
+        if (pollId && !inFlight) {
+          inFlight = true;
+          void pollOAuthStatus(pollId).finally(() => {
+            inFlight = false;
+          });
+        }
+        if (!popup || popup.closed) {
+          closedGraceTicks += 1;
+          if (!pollId || closedGraceTicks >= 4) {
+            stopOAuthPolling();
+            if (!oauthHandledRef.current) {
+              setOauthBusy(null);
+            }
+          }
+        }
+      }, 1200);
     } catch (err: any) {
+      stopOAuthPolling();
       setOauthBusy(null);
       setFormError(err?.message || 'Unable to start sign-in.');
     }
@@ -637,11 +703,21 @@ export const AuthScreen: React.FC = () => {
 
                 <button
                   type="submit"
-                  className="w-full min-h-[48px] py-3 px-5 rounded-2xl text-white font-semibold text-sm shadow-lg transition-all active:scale-[0.99] flex items-center justify-center gap-2 hover:brightness-110"
+                  disabled={signInBusy}
+                  className="w-full min-h-[48px] py-3 px-5 rounded-2xl text-white font-semibold text-sm shadow-lg transition-all active:scale-[0.99] disabled:opacity-70 flex items-center justify-center gap-2 hover:brightness-110"
                   style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
                 >
-                  <span>Sign In</span>
-                  <ArrowRight className="w-4 h-4" />
+                  {signInBusy ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Signing In...</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>Sign In</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </>
+                  )}
                 </button>
               </form>
             )}

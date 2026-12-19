@@ -19,6 +19,16 @@ export interface PendingOAuthState {
   codeVerifier?: string;
   mode: 'login' | 'link';
   linkUserId?: string;
+  pollId?: string;
+  createdAt: number;
+}
+
+export interface PendingOAuthPollResult {
+  type: 'OAUTH_AUTH_SUCCESS' | 'OAUTH_2FA_REQUIRED' | 'OAUTH_LINK_SUCCESS' | 'OAUTH_AUTH_ERROR';
+  provider?: OAuthProvider;
+  ticket?: string;
+  challengeToken?: string;
+  error?: string;
   createdAt: number;
 }
 
@@ -46,6 +56,7 @@ export interface PendingWebAuthnChallenge {
 
 interface SecurityAuthStores {
   oauthStates: Map<string, PendingOAuthState>;
+  oauthPolls: Map<string, PendingOAuthPollResult>;
   oauthTickets: Map<string, PendingOAuthTicket>;
   twoFactorChallenges: Map<string, PendingTwoFactorChallenge>;
   webAuthnChallenges: Map<string, PendingWebAuthnChallenge>;
@@ -59,10 +70,14 @@ function getStores(): SecurityAuthStores {
   if (!globalRef.__chezaSecurityAuthStores) {
     globalRef.__chezaSecurityAuthStores = {
       oauthStates: new Map(),
+      oauthPolls: new Map(),
       oauthTickets: new Map(),
       twoFactorChallenges: new Map(),
       webAuthnChallenges: new Map(),
     };
+  }
+  if (!globalRef.__chezaSecurityAuthStores.oauthPolls) {
+    globalRef.__chezaSecurityAuthStores.oauthPolls = new Map();
   }
   return globalRef.__chezaSecurityAuthStores;
 }
@@ -199,12 +214,13 @@ export function createPendingOAuthState(input: {
   provider: OAuthProvider;
   mode: 'login' | 'link';
   linkUserId?: string;
-}): { state: string; nonce: string; codeVerifier?: string; codeChallenge?: string } {
+}): { state: string; nonce: string; pollId: string; codeVerifier?: string; codeChallenge?: string } {
   const stores = getStores();
   pruneMap(stores.oauthStates, OAUTH_STATE_TTL_MS);
 
   const state = crypto.randomBytes(24).toString('base64url');
   const nonce = crypto.randomBytes(24).toString('base64url');
+  const pollId = crypto.randomBytes(32).toString('base64url');
   const nonceHash = sha256Hex(nonce);
 
   const entry: PendingOAuthState = {
@@ -212,6 +228,7 @@ export function createPendingOAuthState(input: {
     nonceHash,
     mode: input.mode,
     linkUserId: input.linkUserId,
+    pollId,
     createdAt: Date.now(),
   };
 
@@ -224,7 +241,7 @@ export function createPendingOAuthState(input: {
   }
 
   stores.oauthStates.set(state, entry);
-  return { state, nonce, codeVerifier, codeChallenge };
+  return { state, nonce, pollId, codeVerifier, codeChallenge };
 }
 
 export function consumePendingOAuthState(
@@ -234,13 +251,34 @@ export function consumePendingOAuthState(
   const stores = getStores();
   pruneMap(stores.oauthStates, OAUTH_STATE_TTL_MS);
 
-  if (!state || !cookieNonce) return null;
+  if (!state) return null;
   const entry = stores.oauthStates.get(state);
   if (!entry) return null;
   stores.oauthStates.delete(state);
 
   if (Date.now() - entry.createdAt > OAUTH_STATE_TTL_MS) return null;
-  if (!safeEqualStrings(sha256Hex(cookieNonce), entry.nonceHash)) return null;
+  if (!cookieNonce || !safeEqualStrings(sha256Hex(cookieNonce), entry.nonceHash)) return null;
+  return entry;
+}
+
+export function recordOAuthPollResult(
+  pollId: string | undefined,
+  result: Omit<PendingOAuthPollResult, 'createdAt'>
+): void {
+  if (!pollId) return;
+  const stores = getStores();
+  pruneMap(stores.oauthPolls, OAUTH_TICKET_TTL_MS);
+  stores.oauthPolls.set(pollId, { ...result, createdAt: Date.now() });
+}
+
+export function consumeOAuthPollResult(pollId: string): PendingOAuthPollResult | null {
+  if (!pollId) return null;
+  const stores = getStores();
+  pruneMap(stores.oauthPolls, OAUTH_TICKET_TTL_MS);
+  const entry = stores.oauthPolls.get(pollId);
+  if (!entry) return null;
+  stores.oauthPolls.delete(pollId);
+  if (Date.now() - entry.createdAt > OAUTH_TICKET_TTL_MS) return null;
   return entry;
 }
 
@@ -944,6 +982,17 @@ export function renderOAuthCallbackHtml(
     }
     h1 { font-size: 18px; margin: 0 0 8px; }
     p { font-size: 14px; color: #94a3b8; margin: 0; line-height: 1.5; }
+    button {
+      margin-top: 18px;
+      background: #1e293b;
+      color: #f8fafc;
+      border: 1px solid #334155;
+      border-radius: 10px;
+      padding: 10px 18px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
   </style>
 </head>
 <body>
@@ -951,19 +1000,26 @@ export function renderOAuthCallbackHtml(
     <div class="dot"></div>
     <h1>${safeTitle}</h1>
     <p>${safeMessage}</p>
+    <button type="button" onclick="window.close()">Close window</button>
   </div>
   <script>
     (function () {
       var payload = ${serializedPayload};
       var origin = ${serializedOrigin};
+      var posted = false;
       try {
         if (window.opener && !window.opener.closed) {
           window.opener.postMessage(payload, origin === '*' ? window.location.origin : origin);
+          posted = true;
         }
       } catch (e) {}
-      setTimeout(function () {
+      ${
+        options.isError
+          ? '// Keep error popup open so the user can read the message.'
+          : `setTimeout(function () {
         try { window.close(); } catch (e) {}
-      }, ${options.isError ? 1800 : 400});
+      }, posted ? 350 : 900);`
+      }
     })();
   </script>
 </body>

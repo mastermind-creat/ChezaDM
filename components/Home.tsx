@@ -364,10 +364,6 @@ export const Home: React.FC = () => {
     return <LoadingScreen tone="dark" message="Restoring your profile..." />;
   }
 
-  if (isConnecting && !currentUser) {
-    return <LoadingScreen tone="auto" message="Signing you in..." />;
-  }
-
   if (isConnecting && currentUser && !currentRoom) {
     return <LoadingScreen message="Creating room..." />;
   }
