@@ -227,6 +227,7 @@ import {
 } from './server/email.ts';
 import { mountAdminSecurityAndRoutes } from './server/admin-routes.ts';
 import { seedInitialSuperAdmin } from './server/admin-seed.ts';
+import { recordPaystackWebhookEvent, registerAdminRuntimeHooks } from './server/admin-phase2.ts';
 import type { UserRecord } from './server/db.ts';
 import type {
   MessageMeta,
@@ -4447,6 +4448,7 @@ app.post(
     const rawBuffer = Buffer.isBuffer(req.body) ? req.body : Buffer.from('');
 
     if (!verifyPaystackWebhookSignature(rawBuffer, signature)) {
+      recordPaystackWebhookEvent({ eventType: 'signature_invalid', status: 'failed', errorMessage: 'Invalid Paystack webhook signature' }).catch(() => {});
       res.status(401).json({ error: 'Invalid Paystack webhook signature' });
       return;
     }
@@ -4455,6 +4457,7 @@ app.post(
     try {
       event = JSON.parse(rawBuffer.toString('utf8'));
     } catch {
+      recordPaystackWebhookEvent({ eventType: 'malformed_json', status: 'failed', errorMessage: 'Malformed webhook JSON' }).catch(() => {});
       res.status(400).json({ error: 'Malformed webhook JSON' });
       return;
     }
@@ -4545,9 +4548,22 @@ app.post(
         }
       }
     } catch (err) {
+      recordPaystackWebhookEvent({
+        eventType,
+        reference: typeof data?.reference === 'string' ? data.reference : '',
+        status: 'failed',
+        errorMessage: err instanceof Error ? err.message : 'Paystack webhook processing error',
+        payloadJson: JSON.stringify(event || {}),
+      }).catch(() => {});
       console.error('Paystack webhook processing error:', err);
     }
 
+    recordPaystackWebhookEvent({
+      eventType,
+      reference: typeof data?.reference === 'string' ? data.reference : '',
+      status: 'processed',
+      payloadJson: JSON.stringify(event || {}),
+    }).catch(() => {});
     res.status(200).json({ received: true });
   }
 );
@@ -7984,6 +8000,39 @@ async function startServer() {
     );
   });
 }
+
+registerAdminRuntimeHooks({
+  getRoomOnlineCount,
+  getOnlineRoomIds: () => Array.from(roomSockets.keys()).filter((id) => getRoomOnlineCount(id) > 0),
+  disconnectUserSockets: (userId: string) => {
+    const sockets = userSockets.get(userId);
+    if (!sockets) return;
+    for (const ws of Array.from(sockets)) {
+      try {
+        ws.close(4001, 'Session ended by administrator');
+      } catch {
+        // ignore socket close failure
+      }
+    }
+  },
+  evictUserFromRoom: (roomId: string, userId: string) => {
+    const sockets = userSockets.get(userId);
+    if (!sockets) return;
+    for (const ws of Array.from(sockets)) {
+      const session = socketSessions.get(ws);
+      if (session?.roomId === roomId) {
+        detachSocketFromRoom(ws);
+      }
+    }
+  },
+  closeRoomSockets: (roomId: string) => {
+    const sockets = roomSockets.get(roomId);
+    if (!sockets) return;
+    for (const ws of Array.from(sockets)) {
+      detachSocketFromRoom(ws);
+    }
+  },
+});
 
 startServer().catch((err) => {
   console.error('Failed to start server:', err);

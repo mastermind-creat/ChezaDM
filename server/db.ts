@@ -762,6 +762,29 @@ export async function initDb(): Promise<void> {
         CREATE INDEX IF NOT EXISTS idx_admin_audit_at ON admin_audit_log(at DESC);
         CREATE INDEX IF NOT EXISTS idx_admin_audit_actor ON admin_audit_log(actor_id, at DESC);
         CREATE INDEX IF NOT EXISTS idx_admin_audit_action ON admin_audit_log(action, at DESC);
+        ALTER TABLE rooms ADD COLUMN IF NOT EXISTS is_archived INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE rooms ADD COLUMN IF NOT EXISTS archived_at BIGINT;
+        ALTER TABLE rooms ADD COLUMN IF NOT EXISTS join_code TEXT NOT NULL DEFAULT '';
+        CREATE INDEX IF NOT EXISTS idx_rooms_join_code ON rooms(join_code);
+        ALTER TABLE user_reports ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'open';
+        ALTER TABLE user_reports ADD COLUMN IF NOT EXISTS message_id TEXT;
+        ALTER TABLE user_reports ADD COLUMN IF NOT EXISTS message_excerpt TEXT NOT NULL DEFAULT '';
+        ALTER TABLE user_reports ADD COLUMN IF NOT EXISTS reviewed_by TEXT;
+        ALTER TABLE user_reports ADD COLUMN IF NOT EXISTS reviewed_at BIGINT;
+        ALTER TABLE user_reports ADD COLUMN IF NOT EXISTS resolution_note TEXT NOT NULL DEFAULT '';
+        CREATE INDEX IF NOT EXISTS idx_user_reports_status ON user_reports(status, created_at DESC);
+        CREATE TABLE IF NOT EXISTS paystack_webhook_events (
+          id TEXT PRIMARY KEY,
+          event_type TEXT NOT NULL DEFAULT '',
+          reference TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'processed',
+          error_message TEXT NOT NULL DEFAULT '',
+          payload_json TEXT NOT NULL DEFAULT '{}',
+          received_at BIGINT NOT NULL,
+          processed_at BIGINT
+        );
+        CREATE INDEX IF NOT EXISTS idx_paystack_webhooks_status ON paystack_webhook_events(status, received_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_paystack_webhooks_ref ON paystack_webhook_events(reference);
         ALTER TABLE tip_transactions ADD COLUMN IF NOT EXISTS item_type TEXT NOT NULL DEFAULT '';
         ALTER TABLE tip_transactions ADD COLUMN IF NOT EXISTS item_id TEXT NOT NULL DEFAULT '';
         ALTER TABLE users ALTER COLUMN token_hash DROP NOT NULL;
@@ -836,6 +859,7 @@ export async function initDb(): Promise<void> {
         CREATE INDEX IF NOT EXISTS idx_wallet_payouts_user_time ON wallet_payouts(user_id, created_at);
       `);
           await enablePostgresRls(client, ['admin_audit_log']);
+          await enablePostgresRls(client, ['paystack_webhook_events']);
           console.info(
             `PostgreSQL startup schema initialized in ${Date.now() - schemaStartedAt}ms (attempt ${attempt + 1}).`
           );
@@ -1539,6 +1563,52 @@ export async function initDb(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_admin_audit_at ON admin_audit_log(at DESC);
       CREATE INDEX IF NOT EXISTS idx_admin_audit_actor ON admin_audit_log(actor_id, at DESC);
       CREATE INDEX IF NOT EXISTS idx_admin_audit_action ON admin_audit_log(action, at DESC);
+    `);
+    const p2RoomCols = sqliteDb.prepare("PRAGMA table_info('rooms')").all() as Array<{ name: string }>;
+    if (!p2RoomCols.some((c) => c.name === 'is_archived')) {
+      sqliteDb.exec('ALTER TABLE rooms ADD COLUMN is_archived INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!p2RoomCols.some((c) => c.name === 'archived_at')) {
+      sqliteDb.exec('ALTER TABLE rooms ADD COLUMN archived_at BIGINT');
+    }
+    if (!p2RoomCols.some((c) => c.name === 'join_code')) {
+      sqliteDb.exec("ALTER TABLE rooms ADD COLUMN join_code TEXT NOT NULL DEFAULT ''");
+    }
+    sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_rooms_join_code ON rooms(join_code)');
+
+    const p2ReportCols = sqliteDb.prepare("PRAGMA table_info('user_reports')").all() as Array<{ name: string }>;
+    if (!p2ReportCols.some((c) => c.name === 'status')) {
+      sqliteDb.exec("ALTER TABLE user_reports ADD COLUMN status TEXT NOT NULL DEFAULT 'open'");
+    }
+    if (!p2ReportCols.some((c) => c.name === 'message_id')) {
+      sqliteDb.exec('ALTER TABLE user_reports ADD COLUMN message_id TEXT');
+    }
+    if (!p2ReportCols.some((c) => c.name === 'message_excerpt')) {
+      sqliteDb.exec("ALTER TABLE user_reports ADD COLUMN message_excerpt TEXT NOT NULL DEFAULT ''");
+    }
+    if (!p2ReportCols.some((c) => c.name === 'reviewed_by')) {
+      sqliteDb.exec('ALTER TABLE user_reports ADD COLUMN reviewed_by TEXT');
+    }
+    if (!p2ReportCols.some((c) => c.name === 'reviewed_at')) {
+      sqliteDb.exec('ALTER TABLE user_reports ADD COLUMN reviewed_at BIGINT');
+    }
+    if (!p2ReportCols.some((c) => c.name === 'resolution_note')) {
+      sqliteDb.exec("ALTER TABLE user_reports ADD COLUMN resolution_note TEXT NOT NULL DEFAULT ''");
+    }
+    sqliteDb.exec(`
+      CREATE INDEX IF NOT EXISTS idx_user_reports_status ON user_reports(status, created_at DESC);
+      CREATE TABLE IF NOT EXISTS paystack_webhook_events (
+        id TEXT PRIMARY KEY,
+        event_type TEXT NOT NULL DEFAULT '',
+        reference TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'processed',
+        error_message TEXT NOT NULL DEFAULT '',
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        received_at BIGINT NOT NULL,
+        processed_at BIGINT
+      );
+      CREATE INDEX IF NOT EXISTS idx_paystack_webhooks_status ON paystack_webhook_events(status, received_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_paystack_webhooks_ref ON paystack_webhook_events(reference);
     `);
     sqliteDb.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users(username_lower)');
     sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users(LOWER(email))');
@@ -10095,6 +10165,92 @@ export async function markSessionClientType(
       [clientType, now, tokenHash]
     );
   }
+}
+
+export { generateShortId };
+
+export async function createAdminTriggeredPasswordResetOtp(userId: string): Promise<
+  | { ok: false; code: 'NOT_FOUND' | 'NO_EMAIL' | 'STAFF_FORBIDDEN'; error: string }
+  | {
+      ok: true;
+      otpId: string;
+      otp: string;
+      recipientName: string;
+      username: string;
+      email: string;
+      expiresInMinutes: number;
+    }
+> {
+  return withTransaction(async (exec) => {
+    const userRow = await exec.get<{
+      id: string;
+      name: string;
+      username: string | null;
+      email: string | null;
+      role: string | null;
+      is_anonymous: number;
+    }>(
+      'SELECT id, name, username, email, role, is_anonymous FROM users WHERE id = ?',
+      [userId]
+    );
+    if (!userRow) {
+      return { ok: false, code: 'NOT_FOUND', error: 'User not found.' };
+    }
+    if (userRow.role && userRow.role !== 'user') {
+      return {
+        ok: false,
+        code: 'STAFF_FORBIDDEN',
+        error: 'Staff accounts cannot use password reset OTP links; manage staff credentials in Admin Team.',
+      };
+    }
+    const normalized = normalizeEmailInput(String(userRow.email || ''));
+    if (!normalized || userRow.is_anonymous) {
+      return {
+        ok: false,
+        code: 'NO_EMAIL',
+        error: 'This user has no verified email address on file.',
+      };
+    }
+
+    const now = Date.now();
+    await exec.run(
+      'UPDATE password_reset_otps SET used_at = ? WHERE user_id = ? AND used_at IS NULL',
+      [now, userRow.id]
+    );
+
+    const otp = crypto.randomInt(100000, 1000000).toString();
+    const otpId = crypto.randomUUID();
+    const otpHash = hashPasswordResetOtp(normalized.lower, otp);
+    const expiresAt = now + PASSWORD_RESET_OTP_TTL_MS;
+
+    await exec.run(
+      `INSERT INTO password_reset_otps (
+         id, user_id, email_lower, otp_hash, attempts, max_attempts, expires_at, used_at, created_at
+       ) VALUES (?, ?, ?, ?, 0, ?, ?, NULL, ?)`,
+      [
+        otpId,
+        userRow.id,
+        normalized.lower,
+        otpHash,
+        PASSWORD_RESET_OTP_MAX_ATTEMPTS,
+        expiresAt,
+        now,
+      ]
+    );
+
+    const cleanUsername = String(userRow.username || '').trim();
+    const cleanName = String(userRow.name || cleanUsername || 'there').trim();
+
+    return {
+      ok: true,
+      otpId,
+      otp,
+      recipientName: cleanName || 'there',
+      username: cleanUsername || cleanName || 'there',
+      email: normalized.display,
+      expiresInMinutes: Math.round(PASSWORD_RESET_OTP_TTL_MS / 60000),
+    };
+  });
 }
 
 

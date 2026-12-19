@@ -1,16 +1,19 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
+  BarChart3,
   FileText,
   LogOut,
   Menu,
+  MessagesSquare,
   ShieldCheck,
+  UserCog,
   Users,
   X,
 } from 'lucide-react';
 import type { AdminMeResponse } from './adminApi';
 
-export type AdminSectionId = 'team' | 'audit';
+export type AdminSectionId = 'dashboard' | 'users' | 'rooms' | 'team' | 'audit';
 
 export const AdminShell: React.FC<{
   me: AdminMeResponse;
@@ -30,9 +33,27 @@ export const AdminShell: React.FC<{
     visible: boolean;
   }> = [
     {
+      id: 'dashboard',
+      label: 'Dashboard',
+      icon: <BarChart3 className="w-4 h-4" />,
+      visible: perms.has('users:read'),
+    },
+    {
+      id: 'users',
+      label: 'Users',
+      icon: <Users className="w-4 h-4" />,
+      visible: perms.has('users:read'),
+    },
+    {
+      id: 'rooms',
+      label: 'Rooms',
+      icon: <MessagesSquare className="w-4 h-4" />,
+      visible: perms.has('rooms:manage'),
+    },
+    {
       id: 'team',
       label: 'Admin Team',
-      icon: <Users className="w-4 h-4" />,
+      icon: <UserCog className="w-4 h-4" />,
       visible: perms.has('admins:manage'),
     },
     {

@@ -71,6 +71,31 @@ export async function adminFetch<T = unknown>(
   return data as T;
 }
 
+export async function adminDownloadCsv(path: string, fallbackFilename: string): Promise<void> {
+  const res = await fetch(path, {
+    method: 'GET',
+    credentials: 'include',
+    cache: 'no-store',
+    headers: { 'X-Requested-With': 'ChezaDM' },
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    throw new AdminApiError(
+      typeof data.error === 'string' ? data.error : `Export failed (${res.status})`,
+      res.status
+    );
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fallbackFilename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export interface AdminMeResponse {
   user: User;
   role: Exclude<UserRole, 'user'>;
@@ -108,4 +133,235 @@ export interface AuditEntry {
   ip: string;
   userAgent: string;
   requestId: string;
+}
+
+export interface DashboardDailyPoint {
+  date: string;
+  signups: number;
+  messages: number;
+  calls: number;
+  tipsKobo: number;
+  platformRevenueKobo: number;
+}
+
+export interface AdminDashboardData {
+  range: {
+    days: number;
+    from: number;
+    to: number;
+    fromDate: string;
+    toDate: string;
+  };
+  kpis: {
+    totalUsers: number;
+    anonymousUsers: number;
+    suspendedUsers: number;
+    bannedUsers: number;
+    newSignups7d: number;
+    newSignups30d: number;
+    dau: number;
+    wau: number;
+    mau: number;
+    activeRooms: number;
+    archivedRooms: number;
+    liveBroadcastRooms: number;
+    onlineRoomsNow: number;
+    pushSubscriptions: number;
+    failedWebhooks: number;
+    totalWebhooks: number;
+    openReports: number;
+    messagesInRange: number;
+    callsInRange: number;
+  };
+  revenue: {
+    tipsKobo: number;
+    platformFeeKobo: number;
+    themeSalesKobo: number;
+    totalKobo: number;
+    rangeTipsKobo: number;
+    rangePlatformFeeKobo: number;
+    rangeThemeSalesKobo: number;
+  } | null;
+  series: DashboardDailyPoint[];
+  cachedAt: number;
+  cacheTtlSec: number;
+}
+
+export interface AdminUserListItem {
+  id: string;
+  name: string;
+  username: string;
+  maskedEmail: string;
+  maskedPhone: string;
+  hasEmail: boolean;
+  hasPhone: boolean;
+  role: UserRole;
+  status: UserStatus;
+  isAnonymous: boolean;
+  isVerified: boolean;
+  totpEnabled: boolean;
+  lastSeen: number;
+  createdAt: number;
+}
+
+export interface AdminUserDetail {
+  profile: {
+    id: string;
+    name: string;
+    username: string;
+    maskedEmail: string;
+    maskedPhone: string;
+    hasEmail: boolean;
+    hasPhone: boolean;
+    location: string;
+    bio: string;
+    vibe: string;
+    avatarUrl: string;
+    isAnonymous: boolean;
+    role: UserRole;
+    status: UserStatus;
+    mustChangePassword: boolean;
+    totpEnabled: boolean;
+    isVerified: boolean;
+    premiumExpiresAt: number;
+    failedLogins: number;
+    lockedUntil: number;
+    lastSeen: number;
+    lastAuthAt: number;
+    createdAt: number;
+    updatedAt: number;
+  };
+  counts: {
+    friends: number;
+    rooms: number;
+    messages: number;
+    pushSubscriptions: number;
+    passkeys: number;
+    activeSessions: number;
+  };
+  linkedProviders: Array<{ provider: string; createdAt: number }>;
+  sessions: Array<{
+    sessionIdPrefix: string;
+    clientType: string;
+    createdAt: number;
+    lastActiveAt: number;
+    expiresAt: number;
+    revokedAt: number | null;
+    isActive: boolean;
+  }>;
+  wallet: {
+    currency: string;
+    balanceKobo: number;
+    totalReceivedKobo: number;
+    totalSentKobo: number;
+    totalWithdrawnKobo: number;
+    payoutMethod: string;
+    maskedPayoutAccount: string;
+  } | null;
+  purchases: Array<{
+    id: string;
+    reference: string;
+    kind: string;
+    provider: string;
+    itemType: string;
+    itemId: string;
+    amountKobo: number;
+    currency: string;
+    status: string;
+    channel: string;
+    createdAt: number;
+  }>;
+  reportsAgainst: Array<{
+    id: string;
+    reporterId: string;
+    reporterUsername: string;
+    roomId: string | null;
+    reason: string;
+    details: string;
+    status: string;
+    hasAttachedMessage: boolean;
+    createdAt: number;
+  }>;
+}
+
+export interface RevealedUserPii {
+  id: string;
+  email: string;
+  phone: string;
+}
+
+export interface ReportMessagePreview {
+  reportId: string;
+  reportedId: string;
+  roomId: string | null;
+  messageId: string | null;
+  content: string;
+  senderName: string;
+  senderUsername: string;
+  timestamp: number;
+  type: string;
+}
+
+export interface AdminRoomListItem {
+  id: string;
+  joinCode: string;
+  name: string;
+  type: 'PRIVATE' | 'GROUP';
+  isDirect: boolean;
+  isBroadcast: boolean;
+  requiresApproval: boolean;
+  isArchived: boolean;
+  archivedAt: number | null;
+  ownerId: string;
+  ownerName: string;
+  ownerUsername: string;
+  memberCount: number;
+  onlineCount: number;
+  openReportCount: number;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface AdminRoomDetail {
+  room: {
+    id: string;
+    joinCode: string;
+    name: string;
+    type: 'PRIVATE' | 'GROUP';
+    isDirect: boolean;
+    isBroadcast: boolean;
+    requiresApproval: boolean;
+    allowMemberApproval: boolean;
+    isArchived: boolean;
+    archivedAt: number | null;
+    ownerId: string;
+    ownerName: string;
+    ownerUsername: string;
+    onlineCount: number;
+    createdAt: number;
+    expiresAt: number;
+  };
+  members: Array<{
+    userId: string;
+    name: string;
+    username: string;
+    avatarUrl: string;
+    role: UserRole;
+    status: UserStatus;
+    isOwner: boolean;
+    isRoomAdmin: boolean;
+    joinedAt: number;
+  }>;
+  reports: Array<{
+    id: string;
+    reporterId: string;
+    reporterUsername: string;
+    reportedId: string;
+    reportedUsername: string;
+    reason: string;
+    details: string;
+    status: string;
+    hasAttachedMessage: boolean;
+    createdAt: number;
+  }>;
 }
