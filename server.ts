@@ -972,13 +972,18 @@ app.post('/api/auth/login', authRateLimit, async (req, res, next) => {
       return;
     }
 
-    if (verified.totpEnabled) {
+    const userPasskeys = await listUserPasskeys(verified.record.user.id);
+    const hasPasskey = userPasskeys.length > 0;
+    if (verified.totpEnabled || hasPasskey) {
+      const methods = { totp: verified.totpEnabled, passkey: hasPasskey };
       const challengeToken = createTwoFactorChallenge({
         userId: verified.record.user.id,
+        methods,
       });
       res.json({
         requiresTwoFactor: true,
         challengeToken,
+        methods,
         userPreview: {
           name: verified.record.user.name,
           username: verified.record.user.username,
@@ -1187,16 +1192,21 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
 
     const resolved = await findOrCreateOAuthUser(profile);
 
-    if (resolved.totpEnabled) {
+    const resolvedPasskeys = await listUserPasskeys(resolved.userId);
+    const resolvedHasPasskey = resolvedPasskeys.length > 0;
+    if (resolved.totpEnabled || resolvedHasPasskey) {
+      const methods = { totp: resolved.totpEnabled, passkey: resolvedHasPasskey };
       const challengeToken = createTwoFactorChallenge({
         userId: resolved.userId,
         provider: profile.provider,
         isNewUser: resolved.isNewUser,
+        methods,
       });
       recordOAuthPollResult(pending.pollId, {
         type: 'OAUTH_2FA_REQUIRED',
         provider: profile.provider,
         challengeToken,
+        methods,
       });
       res.status(200).send(
         renderOAuthCallbackHtml(
@@ -1204,10 +1214,13 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
             type: 'OAUTH_2FA_REQUIRED',
             provider: profile.provider,
             challengeToken,
+            methods,
           },
           {
-            title: 'Two-factor code required',
-            message: 'Enter your Google Authenticator code in ChezaDM to finish signing in.',
+            title: 'Verification required',
+            message: resolvedHasPasskey
+              ? 'Complete passkey or 2FA verification in ChezaDM.'
+              : 'Enter your authenticator code in ChezaDM.',
           }
         )
       );
@@ -1568,6 +1581,117 @@ app.post('/api/auth/2fa/verify-login', authRateLimit, async (req, res, next) => 
       chatBg: session.record.chatBg,
       token: session.token,
       usedBackupCode,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/auth/step-up/passkey/options', authRateLimit, async (req, res, next) => {
+  try {
+    const challengeToken =
+      typeof req.body?.challengeToken === 'string' ? req.body.challengeToken : '';
+    const pending = peekTwoFactorChallenge(challengeToken);
+    if (!pending) {
+      res.status(401).json({ error: 'Verification expired. Please sign in again.' });
+      return;
+    }
+
+    const userPasskeys = await listUserPasskeys(pending.userId);
+    if (userPasskeys.length === 0) {
+      res.status(400).json({ error: 'No passkey configured for this account.' });
+      return;
+    }
+
+    const { rpID } = resolveWebAuthnRpConfig(req);
+    const options = await generateAuthenticationOptions({
+      rpID,
+      allowCredentials: userPasskeys.map((pk) => ({
+        id: pk.id,
+        transports: pk.transports as AuthenticatorTransport[],
+      })),
+      userVerification: 'preferred',
+    });
+
+    const challengeId = createWebAuthnChallenge({
+      challenge: options.challenge,
+      userId: pending.userId,
+      mode: 'login',
+    });
+
+    res.json({ options, challengeId });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/auth/step-up/passkey/verify', authRateLimit, async (req, res, next) => {
+  try {
+    const challengeToken =
+      typeof req.body?.challengeToken === 'string' ? req.body.challengeToken : '';
+    const challengeId = typeof req.body?.challengeId === 'string' ? req.body.challengeId : '';
+    const response = req.body?.response as AuthenticationResponseJSON | undefined;
+
+    const pending = peekTwoFactorChallenge(challengeToken);
+    if (!pending) {
+      res.status(401).json({ error: 'Verification expired. Please sign in again.' });
+      return;
+    }
+
+    if (!response?.id || !challengeId) {
+      res.status(400).json({ error: 'Missing passkey response.' });
+      return;
+    }
+
+    const webAuthnPending = consumeWebAuthnChallenge(challengeId, 'login', pending.userId);
+    if (!webAuthnPending) {
+      res.status(401).json({ error: 'Passkey challenge expired. Try again.' });
+      return;
+    }
+
+    const stored = await getPasskeyById(response.id);
+    if (!stored || stored.userId !== pending.userId) {
+      res.status(401).json({ error: 'Passkey does not match this account.' });
+      return;
+    }
+
+    const { rpID, expectedOrigins } = resolveWebAuthnRpConfig(req);
+    const verification = await verifyAuthenticationResponse({
+      response,
+      expectedChallenge: webAuthnPending.challenge,
+      expectedOrigin: expectedOrigins,
+      expectedRPID: rpID,
+      credential: {
+        id: stored.id,
+        publicKey: new Uint8Array(Buffer.from(stored.publicKey, 'base64url')),
+        counter: stored.counter,
+        transports: stored.transports as AuthenticatorTransport[],
+      },
+    });
+
+    if (!verification.verified) {
+      res.status(401).json({ error: 'Passkey verification failed.' });
+      return;
+    }
+
+    await updatePasskeyCounter(stored.id, verification.authenticationInfo.newCounter);
+    consumeTwoFactorChallenge(challengeToken);
+
+    const session = await createSessionForUserId(pending.userId);
+    if (!session) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+
+    setSessionCookie(res, session.token);
+    if (pending.isNewUser) {
+      broadcastToAllAuthenticated({ type: 'COMMUNITY_UPDATED' });
+    }
+    res.json({
+      user: session.record.user,
+      theme: session.record.theme,
+      chatBg: session.record.chatBg,
+      token: session.token,
     });
   } catch (err) {
     next(err);

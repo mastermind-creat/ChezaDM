@@ -210,11 +210,13 @@ interface AppContextType {
     | {
         requiresTwoFactor: true;
         challengeToken: string;
+        methods?: { totp: boolean; passkey: boolean };
         userPreview?: { name?: string; username?: string; avatarUrl?: string };
       }
     | { requiresTwoFactor: false }
   >;
   completeTwoFactorLogin: (challengeToken: string, code: string) => Promise<void>;
+  completeStepUpPasskey: (challengeToken: string) => Promise<void>;
   completeOAuthTicket: (ticket: string) => Promise<void>;
   signInWithPasskey: () => Promise<void>;
   refreshCurrentUser: () => Promise<void>;
@@ -3346,6 +3348,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         return {
           requiresTwoFactor: true as const,
           challengeToken: String(data.challengeToken),
+          methods: data.methods
+            ? { totp: Boolean(data.methods.totp), passkey: Boolean(data.methods.passkey) }
+            : { totp: true, passkey: false },
           userPreview: data.userPreview,
         };
       }
@@ -3382,6 +3387,48 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       });
     } catch (err: any) {
       const msg = err?.message || 'Verification failed.';
+      setConnectionError(msg);
+      throw err;
+    } finally {
+      setIsConnecting(false);
+    }
+  };
+
+  const completeStepUpPasskey = async (challengeToken: string) => {
+    setIsConnecting(true);
+    setConnectionError(null);
+    try {
+      const { startAuthentication } = await import('@simplewebauthn/browser');
+      const optRes = await fetch('/api/auth/step-up/passkey/options', {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildAuthHeaders(null, true),
+        body: JSON.stringify({ challengeToken }),
+      });
+      const optData = await optRes.json().catch(() => ({}));
+      if (!optRes.ok || !optData.options || !optData.challengeId) {
+        throw new Error(optData.error || 'Passkey verification is unavailable.');
+      }
+      const assertion = await startAuthentication({ optionsJSON: optData.options });
+      const verifyRes = await fetch('/api/auth/step-up/passkey/verify', {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildAuthHeaders(null, true),
+        body: JSON.stringify({
+          challengeToken,
+          challengeId: optData.challengeId,
+          response: assertion,
+        }),
+      });
+      const verifyData = await verifyRes.json().catch(() => ({}));
+      if (!verifyRes.ok) {
+        throw new Error(verifyData.error || 'Passkey verification failed.');
+      }
+      await finalizeAuthenticatedSession(verifyData, {
+        body: 'Identity verified with your passkey.',
+      });
+    } catch (err: any) {
+      const msg = err?.message || 'Passkey verification failed.';
       setConnectionError(msg);
       throw err;
     } finally {
@@ -6661,6 +6708,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         registerAccount,
         signIn,
         completeTwoFactorLogin,
+        completeStepUpPasskey,
         completeOAuthTicket,
         signInWithPasskey,
         refreshCurrentUser,

@@ -28,6 +28,7 @@ export interface PendingOAuthPollResult {
   provider?: OAuthProvider;
   ticket?: string;
   challengeToken?: string;
+  methods?: { totp: boolean; passkey: boolean };
   error?: string;
   createdAt: number;
 }
@@ -44,6 +45,7 @@ export interface PendingTwoFactorChallenge {
   userId: string;
   provider?: OAuthProvider;
   isNewUser?: boolean;
+  methods?: { totp: boolean; passkey: boolean };
   createdAt: number;
 }
 
@@ -319,6 +321,7 @@ export function createTwoFactorChallenge(input: {
   userId: string;
   provider?: OAuthProvider;
   isNewUser?: boolean;
+  methods?: { totp: boolean; passkey: boolean };
 }): string {
   const stores = getStores();
   pruneMap(stores.twoFactorChallenges, TWO_FACTOR_CHALLENGE_TTL_MS);
@@ -328,6 +331,7 @@ export function createTwoFactorChallenge(input: {
     userId: input.userId,
     provider: input.provider,
     isNewUser: input.isNewUser,
+    methods: input.methods,
     createdAt: Date.now(),
   });
   return token;
