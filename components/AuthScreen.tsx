@@ -1,5 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AnimatePresence,
+  motion,
+  MotionConfig,
+  useMotionValue,
+  useSpring,
+} from 'framer-motion';
+import {
   ArrowLeft,
   ArrowRight,
   AtSign,
@@ -18,7 +25,13 @@ import { useApp } from '../context/AppContext';
 import { THEMES } from '../constants';
 import { PWAInstallButton } from './PWAInstallButton';
 import { triggerHaptic } from '../utils/haptics';
-import authCartoonImg from '../src/assets/images/auth_cartoon_phone_1797666227291.jpg';
+import {
+  AUTH_ATMOSPHERE,
+  AUTH_THEME_ORDER,
+  AuthBackdrop,
+  AuthHeroCanvas,
+  AuthThemeSwitch,
+} from './AuthVisualStage';
 
 type AuthMode = 'signin' | 'register' | 'forgot' | 'guest' | '2fa';
 type ResetStep = 'email' | 'otp' | 'password';
@@ -54,6 +67,13 @@ const GitHubMark: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' })
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const USERNAME_REGEX = /^[a-zA-Z0-9._-]{3,24}$/;
 
+const PANEL_TRANSITION = {
+  initial: { opacity: 0, y: 12 },
+  animate: { opacity: 1, y: 0 },
+  exit: { opacity: 0, y: -10 },
+  transition: { duration: 0.24, ease: [0.16, 1, 0.3, 1] as const },
+};
+
 export const AuthScreen: React.FC = () => {
   const {
     registerAccount,
@@ -69,14 +89,43 @@ export const AuthScreen: React.FC = () => {
     clearConnectionError,
     connectionError,
     theme,
+    setAppTheme,
   } = useApp();
 
   const t = THEMES[theme];
+  const atm = AUTH_ATMOSPHERE[theme] || AUTH_ATMOSPHERE.dark;
+
+  // Smooth spring-driven pointer coordinates for GPU parallax (zero React re-renders!)
+  const rawPointerX = useMotionValue(0);
+  const rawPointerY = useMotionValue(0);
+  const pointerX = useSpring(rawPointerX, { stiffness: 120, damping: 24, mass: 0.6 });
+  const pointerY = useSpring(rawPointerY, { stiffness: 120, damping: 24, mass: 0.6 });
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType !== 'mouse') return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    const ny = ((e.clientY - rect.top) / rect.height) * 2 - 1;
+    rawPointerX.set(Math.max(-1, Math.min(1, nx)));
+    rawPointerY.set(Math.max(-1, Math.min(1, ny)));
+  };
+
+  const handlePointerLeave = () => {
+    rawPointerX.set(0);
+    rawPointerY.set(0);
+  };
+
+  const handleCycleTheme = () => {
+    triggerHaptic('selection');
+    const idx = AUTH_THEME_ORDER.indexOf(theme);
+    const next = AUTH_THEME_ORDER[(idx + 1) % AUTH_THEME_ORDER.length];
+    setAppTheme(next);
+  };
 
   const [authMode, setAuthMode] = useState<AuthMode>('signin');
   const [formError, setFormError] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
-  const [heroImgFailed, setHeroImgFailed] = useState(false);
 
   // Sign In state
   const [signInIdentifier, setSignInIdentifier] = useState('');
@@ -518,758 +567,898 @@ export const AuthScreen: React.FC = () => {
   };
 
   const activeError = formError || connectionError;
-
-  const inputBase = `w-full min-h-[48px] rounded-2xl border text-[15px] font-medium outline-none transition-colors ${
-    t.isDark
-      ? 'bg-slate-900/75 border-slate-800 text-white placeholder:text-slate-500 focus:bg-slate-900 focus:border-[var(--cheza-accent,#007BFF)]'
-      : 'bg-slate-100/80 border-slate-200/90 text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-[var(--cheza-accent,#007BFF)]'
-  }`;
-
-  const errorBannerClass = t.isDark
-    ? 'rounded-2xl border border-rose-500/35 bg-rose-500/12 px-3.5 py-2.5 text-xs font-medium text-rose-300'
-    : 'rounded-2xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700';
-
-  const infoBannerClass = t.isDark
-    ? 'rounded-2xl border border-emerald-500/35 bg-emerald-500/12 px-3.5 py-2.5 text-xs font-medium text-emerald-300'
-    : 'rounded-2xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-700';
-
-  const primaryBtnClass =
-    'w-full min-h-[48px] py-3 px-5 rounded-2xl text-white font-semibold text-sm transition-all active:scale-[0.985] disabled:opacity-60 flex items-center justify-center gap-2 hover:brightness-110 shadow-lg shadow-blue-500/20';
-
   const bothVerifyMethods = verifyMethods.passkey && verifyMethods.totp;
 
+  const inputBase = `w-full min-h-[48px] rounded-2xl border text-[15px] font-medium outline-none transition-all duration-200 backdrop-blur-md ${
+    atm.isDark
+      ? 'bg-slate-950/45 border-white/10 text-white placeholder:text-slate-400/75 focus:bg-slate-950/70 focus:border-white/30'
+      : 'bg-white/65 border-slate-900/10 text-slate-900 placeholder:text-slate-500/75 focus:bg-white/95 focus:border-slate-900/25'
+  }`;
+
+  const socialBtnBase = `min-h-[48px] px-3 rounded-2xl border backdrop-blur-md text-xs font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-55 whitespace-nowrap ${
+    atm.isDark
+      ? 'bg-white/[0.05] hover:bg-white/[0.1] border-white/10 text-slate-100'
+      : 'bg-white/75 hover:bg-white border-slate-900/10 text-slate-800 shadow-sm'
+  }`;
+
+  const errorBannerClass = atm.isDark
+    ? 'rounded-2xl border border-rose-500/35 bg-rose-500/15 backdrop-blur-md px-3.5 py-2.5 text-xs font-medium text-rose-200'
+    : 'rounded-2xl border border-rose-200 bg-rose-50/90 backdrop-blur-md px-3.5 py-2.5 text-xs font-medium text-rose-700';
+
+  const infoBannerClass = atm.isDark
+    ? 'rounded-2xl border border-emerald-500/35 bg-emerald-500/15 backdrop-blur-md px-3.5 py-2.5 text-xs font-medium text-emerald-200'
+    : 'rounded-2xl border border-emerald-200 bg-emerald-50/90 backdrop-blur-md px-3.5 py-2.5 text-xs font-medium text-emerald-700';
+
+  const primaryBtnClass =
+    'w-full min-h-[50px] py-3 px-5 rounded-2xl text-white font-semibold text-sm transition-all disabled:opacity-60 flex items-center justify-center gap-2 hover:brightness-110 shadow-xl';
+
   return (
-    <div
-      className={`relative min-h-full w-full overflow-y-auto ${t.bg} ${t.text} grid grid-cols-1 lg:grid-cols-12`}
-    >
-      {/* Desktop Left Illustration Canvas */}
-      <aside className="hidden lg:flex lg:col-span-6 p-5 xl:p-7 items-stretch">
-        <div className="relative w-full h-full min-h-[640px] rounded-[28px] overflow-hidden bg-gradient-to-br from-[#081226] via-[#0d1f42] to-[#08101f] shadow-2xl">
-          {!heroImgFailed ? (
-            <img
-              src={authCartoonImg}
-              alt="Smiling character chatting on a smartphone"
-              referrerPolicy="no-referrer"
-              onError={() => setHeroImgFailed(true)}
-              className="absolute inset-0 w-full h-full object-cover object-center"
-            />
-          ) : (
-            <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-[#0b1933] via-[#0f2c59] to-[#091426]">
-              <MessageSquare className="w-24 h-24 text-white/20" />
-            </div>
-          )}
+    <MotionConfig reducedMotion="user">
+      <div
+        onPointerMove={handlePointerMove}
+        onPointerLeave={handlePointerLeave}
+        className={`relative min-h-full w-full overflow-y-auto overflow-x-hidden ${t.text} grid grid-cols-1 lg:grid-cols-12`}
+      >
+        {/* Dynamic Theme-Reactive Animated Parallax Backdrop */}
+        <AuthBackdrop theme={theme} pointerX={pointerX} pointerY={pointerY} />
 
-          {/* Measured scrims for crisp brand legibility */}
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-black/55 to-transparent"
-          />
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 bottom-0 h-36 bg-gradient-to-t from-black/70 via-black/25 to-transparent"
-          />
+        {/* Sleek Top-Right Theme Switcher */}
+        <AuthThemeSwitch theme={theme} onCycleTheme={handleCycleTheme} />
 
-          <div className="relative z-10 h-full flex flex-col justify-between p-8">
-            <div className="flex items-center gap-3">
-              <div
-                className="w-10 h-10 rounded-xl flex items-center justify-center text-white shadow-lg"
-                style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
-              >
-                <MessageSquare className="w-5 h-5" />
-              </div>
-              <span className="text-xl font-bold tracking-tight text-white">ChezaDM</span>
-            </div>
+        {/* Desktop Left Photorealistic Parallax Showcase Canvas */}
+        <AuthHeroCanvas theme={theme} pointerX={pointerX} pointerY={pointerY} />
 
-            <p className="text-2xl xl:text-[28px] font-bold tracking-tight text-white leading-tight max-w-xs [text-wrap:balance]">
-              Private chat. Your circle.
-            </p>
-          </div>
-        </div>
-      </aside>
-
-      {/* Right Interactive App Auth Panel (Desktop) / Full-Screen App Auth (Mobile) */}
-      <main className="lg:col-span-6 flex flex-col justify-center items-center px-5 py-8 sm:px-8 lg:px-12 min-h-full">
-        <div className="w-full max-w-[380px] space-y-6 my-auto">
-          {/* Compact App Mark (Mobile Only — Desktop already shows it on the canvas) */}
-          <div className="flex flex-col items-center gap-2.5 lg:hidden">
-            <div
-              className="w-14 h-14 rounded-2xl flex items-center justify-center text-white shadow-lg shadow-blue-500/20"
-              style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
+        {/* Right Interactive Frosted-Glass App Auth Panel */}
+        <main className="relative z-10 lg:col-span-6 flex flex-col justify-center items-center px-5 py-10 sm:px-8 lg:px-12 min-h-full">
+          <motion.div
+            initial={{ opacity: 0, y: 18 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
+            className="w-full max-w-[400px] my-auto"
+          >
+            {/* Compact App Mark (Mobile Only — Desktop displays it on the canvas) */}
+            <motion.div
+              initial={{ opacity: 0, scale: 0.9 }}
+              animate={{ opacity: 1, scale: 1 }}
+              transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+              className="flex flex-col items-center gap-2.5 mb-7 lg:hidden"
             >
-              <MessageSquare className="w-7 h-7" />
-            </div>
-            <span className={`text-xl font-bold tracking-tight ${t.text}`}>ChezaDM</span>
-          </div>
+              <div
+                className="w-14 h-14 rounded-2xl flex items-center justify-center text-white shadow-xl ring-1 ring-white/25 transition-colors duration-500"
+                style={{
+                  backgroundColor: atm.accentHex,
+                  boxShadow: `0 14px 36px -10px ${atm.accentHex}`,
+                }}
+              >
+                <MessageSquare className="w-7 h-7" />
+              </div>
+              <span className={`text-xl font-bold tracking-tight ${t.text}`}>ChezaDM</span>
+            </motion.div>
 
-          {/* Primary Segmented Switch: Sign In / Sign Up */}
-          {(authMode === 'signin' || authMode === 'register') && (
+            {/* Single-Elevation Frosted Glass Form Surface */}
             <div
-              role="tablist"
-              aria-label="Auth mode"
-              className={`grid grid-cols-2 gap-1 p-1 rounded-2xl ${
-                t.isDark ? 'bg-slate-900/90' : 'bg-slate-100'
+              className={`rounded-[28px] p-5 sm:p-7 backdrop-blur-2xl border space-y-5 transition-colors duration-500 ${
+                atm.isDark
+                  ? 'bg-slate-900/42 border-white/[0.11] shadow-[0_24px_70px_-24px_rgba(0,0,0,0.65)]'
+                  : 'bg-white/62 border-white/80 shadow-[0_24px_60px_-24px_rgba(15,23,42,0.16)]'
               }`}
             >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={authMode === 'signin'}
-                onClick={() => switchMode('signin')}
-                className={`min-h-[44px] rounded-xl text-sm font-semibold transition-all whitespace-nowrap ${
-                  authMode === 'signin'
-                    ? t.isDark
-                      ? 'bg-slate-800 text-white shadow-sm'
-                      : 'bg-white text-slate-900 shadow-sm'
-                    : `${t.muted} hover:opacity-90`
-                }`}
-              >
-                Sign In
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={authMode === 'register'}
-                onClick={() => switchMode('register')}
-                className={`min-h-[44px] rounded-xl text-sm font-semibold transition-all whitespace-nowrap ${
-                  authMode === 'register'
-                    ? t.isDark
-                      ? 'bg-slate-800 text-white shadow-sm'
-                      : 'bg-white text-slate-900 shadow-sm'
-                    : `${t.muted} hover:opacity-90`
-                }`}
-              >
-                Sign Up
-              </button>
-            </div>
-          )}
-
-          {/* SIGN IN */}
-          {authMode === 'signin' && (
-            <form onSubmit={handleSignInSubmit} className="space-y-3.5">
-              <div className="relative">
-                <AtSign
-                  className={`w-4 h-4 ${t.muted} absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none`}
-                />
-                <input
-                  id="signin-identifier"
-                  type="text"
-                  required
-                  autoComplete="username"
-                  aria-label="Username or email"
-                  placeholder="Username or email"
-                  value={signInIdentifier}
-                  onChange={(e) => setSignInIdentifier(e.target.value)}
-                  className={`${inputBase} pl-11 pr-4`}
-                />
-              </div>
-
-              <div className="relative">
-                <Lock
-                  className={`w-4 h-4 ${t.muted} absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none`}
-                />
-                <input
-                  id="signin-password"
-                  type={showSignInPassword ? 'text' : 'password'}
-                  required
-                  autoComplete="current-password"
-                  aria-label="Password"
-                  placeholder="Password"
-                  value={signInPassword}
-                  onChange={(e) => setSignInPassword(e.target.value)}
-                  className={`${inputBase} pl-11 pr-12`}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowSignInPassword((prev) => !prev)}
-                  aria-label={showSignInPassword ? 'Hide password' : 'Show password'}
-                  className={`absolute right-1 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl ${t.muted}`}
-                >
-                  {showSignInPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-
-              <div className="flex justify-end -mt-1">
-                <button
-                  type="button"
-                  onClick={() => switchMode('forgot')}
-                  className="min-h-[36px] px-1 text-xs font-semibold text-[var(--cheza-accent,#007BFF)] hover:underline"
-                >
-                  Forgot?
-                </button>
-              </div>
-
-              {activeError && (
-                <div role="alert" className={errorBannerClass}>
-                  {activeError}
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={signInBusy}
-                className={primaryBtnClass}
-                style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
-              >
-                {signInBusy ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <>
-                    <span>Sign In</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </>
-                )}
-              </button>
-            </form>
-          )}
-
-          {/* SIGN UP */}
-          {authMode === 'register' && (
-            <form onSubmit={handleRegisterSubmit} className="space-y-3">
-              <div className="relative">
-                <User
-                  className={`w-4 h-4 ${t.muted} absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none`}
-                />
-                <input
-                  id="reg-name"
-                  type="text"
-                  required
-                  maxLength={40}
-                  autoComplete="name"
-                  aria-label="Full name"
-                  placeholder="Name"
-                  value={regName}
-                  onChange={(e) => setRegName(e.target.value)}
-                  className={`${inputBase} pl-11 pr-4`}
-                />
-              </div>
-
-              <div className="relative">
-                <AtSign
-                  className={`w-4 h-4 ${t.muted} absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none`}
-                />
-                <input
-                  id="reg-username"
-                  type="text"
-                  required
-                  maxLength={24}
-                  autoComplete="username"
-                  aria-label="Username"
-                  placeholder="Username"
-                  value={regUsername}
-                  onChange={(e) => setRegUsername(e.target.value)}
-                  className={`${inputBase} pl-11 pr-4`}
-                />
-              </div>
-
-              <div className="relative">
-                <Mail
-                  className={`w-4 h-4 ${t.muted} absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none`}
-                />
-                <input
-                  id="reg-email"
-                  type="email"
-                  required
-                  maxLength={120}
-                  autoComplete="email"
-                  aria-label="Email"
-                  placeholder="Email"
-                  value={regEmail}
-                  onChange={(e) => setRegEmail(e.target.value)}
-                  className={`${inputBase} pl-11 pr-4`}
-                />
-              </div>
-
-              <div className="relative">
-                <Lock
-                  className={`w-4 h-4 ${t.muted} absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none`}
-                />
-                <input
-                  id="reg-password"
-                  type={showRegPassword ? 'text' : 'password'}
-                  required
-                  minLength={6}
-                  maxLength={128}
-                  autoComplete="new-password"
-                  aria-label="Password"
-                  placeholder="Password"
-                  value={regPassword}
-                  onChange={(e) => setRegPassword(e.target.value)}
-                  className={`${inputBase} pl-11 pr-12`}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowRegPassword((prev) => !prev)}
-                  aria-label={showRegPassword ? 'Hide password' : 'Show password'}
-                  className={`absolute right-1 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl ${t.muted}`}
-                >
-                  {showRegPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-
-              {activeError && (
-                <div role="alert" className={errorBannerClass}>
-                  {activeError}
-                </div>
-              )}
-
-              <button
-                type="submit"
-                className={primaryBtnClass}
-                style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
-              >
-                <span>Create Account</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-            </form>
-          )}
-
-          {/* FORGOT PASSWORD */}
-          {authMode === 'forgot' && (
-            <div className="space-y-5">
-              <div className="flex items-center justify-between">
-                <button
-                  type="button"
-                  onClick={() => switchMode('signin')}
-                  className={`min-h-[44px] -ml-2 px-2 rounded-xl inline-flex items-center gap-1.5 text-sm font-semibold ${t.text} ${
-                    t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
-                  }`}
-                >
-                  <ArrowLeft className="w-4 h-4" />
-                  <span>Back</span>
-                </button>
-                <span className={`text-xs font-medium tabular-nums ${t.muted}`}>
-                  {resetStep === 'email' ? '1 / 3' : resetStep === 'otp' ? '2 / 3' : '3 / 3'}
-                </span>
-              </div>
-
-              {resetStep === 'email' && (
-                <form onSubmit={handleSendResetOtp} className="space-y-4">
-                  <h2 className={`text-xl font-bold tracking-tight ${t.text}`}>Reset password</h2>
-                  <div className="relative">
-                    <Mail
-                      className={`w-4 h-4 ${t.muted} absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none`}
-                    />
-                    <input
-                      id="reset-email"
-                      type="email"
-                      required
-                      autoComplete="email"
-                      aria-label="Account email"
-                      placeholder="Email"
-                      value={resetEmail}
-                      onChange={(e) => setResetEmail(e.target.value)}
-                      className={`${inputBase} pl-11 pr-4`}
-                    />
-                  </div>
-                  {activeError && (
-                    <div role="alert" className={errorBannerClass}>
-                      {activeError}
-                    </div>
-                  )}
-                  <button
-                    type="submit"
-                    disabled={resetBusy}
-                    className={primaryBtnClass}
-                    style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
-                  >
-                    {resetBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <span>Send Code</span>}
-                  </button>
-                </form>
-              )}
-
-              {resetStep === 'otp' && (
-                <form onSubmit={handleVerifyResetOtp} className="space-y-4">
-                  <div className="space-y-1">
-                    <h2 className={`text-xl font-bold tracking-tight ${t.text}`}>Enter code</h2>
-                    <p className={`text-xs truncate ${t.muted}`}>{resetEmail.trim()}</p>
-                  </div>
-                  <input
-                    id="reset-otp"
-                    type="text"
-                    inputMode="numeric"
-                    pattern="[0-9]*"
-                    autoComplete="one-time-code"
-                    maxLength={6}
-                    required
-                    aria-label="6-digit code"
-                    placeholder="000000"
-                    value={resetOtp}
-                    onChange={(e) => setResetOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                    className={`${inputBase} px-4 text-center font-mono text-2xl font-bold tracking-[0.35em] tabular-nums`}
-                  />
-                  {infoMessage && <div className={infoBannerClass}>{infoMessage}</div>}
-                  {activeError && (
-                    <div role="alert" className={errorBannerClass}>
-                      {activeError}
-                    </div>
-                  )}
-                  <button
-                    type="submit"
-                    disabled={resetBusy || resetOtp.length !== 6}
-                    className={primaryBtnClass}
-                    style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
-                  >
-                    {resetBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <span>Verify</span>}
-                  </button>
-                  <div className="flex items-center justify-center">
-                    <button
-                      type="button"
-                      disabled={resetBusy || resendCooldownSec > 0}
-                      onClick={() => void handleSendResetOtp()}
-                      className="min-h-[44px] px-3 text-xs font-semibold text-[var(--cheza-accent,#007BFF)] disabled:opacity-50 hover:underline tabular-nums"
-                    >
-                      {resendCooldownSec > 0 ? `Resend in ${resendCooldownSec}s` : 'Resend'}
-                    </button>
-                  </div>
-                </form>
-              )}
-
-              {resetStep === 'password' && (
-                <form onSubmit={handleResetPasswordSubmit} className="space-y-4">
-                  <h2 className={`text-xl font-bold tracking-tight ${t.text}`}>New password</h2>
-                  <div className="relative">
-                    <Lock
-                      className={`w-4 h-4 ${t.muted} absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none`}
-                    />
-                    <input
-                      id="reset-new-pw"
-                      type={showResetPassword ? 'text' : 'password'}
-                      required
-                      minLength={6}
-                      maxLength={128}
-                      autoComplete="new-password"
-                      aria-label="New password"
-                      placeholder="New password"
-                      value={resetNewPassword}
-                      onChange={(e) => setResetNewPassword(e.target.value)}
-                      className={`${inputBase} pl-11 pr-12`}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowResetPassword((prev) => !prev)}
-                      aria-label={showResetPassword ? 'Hide password' : 'Show password'}
-                      className={`absolute right-1 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl ${t.muted}`}
-                    >
-                      {showResetPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                  <div className="relative">
-                    <Lock
-                      className={`w-4 h-4 ${t.muted} absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none`}
-                    />
-                    <input
-                      id="reset-confirm-pw"
-                      type={showResetPassword ? 'text' : 'password'}
-                      required
-                      minLength={6}
-                      maxLength={128}
-                      autoComplete="new-password"
-                      aria-label="Confirm password"
-                      placeholder="Confirm password"
-                      value={resetConfirmPassword}
-                      onChange={(e) => setResetConfirmPassword(e.target.value)}
-                      className={`${inputBase} pl-11 pr-4`}
-                    />
-                  </div>
-                  {activeError && (
-                    <div role="alert" className={errorBannerClass}>
-                      {activeError}
-                    </div>
-                  )}
-                  <button
-                    type="submit"
-                    disabled={resetBusy}
-                    className={primaryBtnClass}
-                    style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
-                  >
-                    {resetBusy ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <>
-                        <KeyRound className="w-4 h-4" />
-                        <span>Update Password</span>
-                      </>
-                    )}
-                  </button>
-                </form>
-              )}
-            </div>
-          )}
-
-          {/* GUEST */}
-          {authMode === 'guest' && (
-            <form onSubmit={handleGuestSubmit} className="space-y-4">
-              <button
-                type="button"
-                onClick={() => switchMode('signin')}
-                className={`min-h-[44px] -ml-2 px-2 rounded-xl inline-flex items-center gap-1.5 text-sm font-semibold ${t.text} ${
-                  t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
-                }`}
-              >
-                <ArrowLeft className="w-4 h-4" />
-                <span>Back</span>
-              </button>
-
-              <h2 className={`text-xl font-bold tracking-tight ${t.text}`}>Continue as guest</h2>
-
-              <input
-                id="guest-nickname"
-                type="text"
-                required
-                maxLength={40}
-                aria-label="Nickname"
-                placeholder="Nickname"
-                value={guestName}
-                onChange={(e) => setGuestName(e.target.value)}
-                className={`${inputBase} px-4`}
-              />
-
-              {activeError && (
-                <div role="alert" className={errorBannerClass}>
-                  {activeError}
-                </div>
-              )}
-
-              <button
-                type="submit"
-                className={primaryBtnClass}
-                style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
-              >
-                <span>Enter</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-            </form>
-          )}
-
-          {/* POST-SIGN-IN STEP-UP: PASSKEY OR 2FA CODE */}
-          {authMode === '2fa' && (
-            <div className="space-y-5">
-              <button
-                type="button"
-                onClick={() => {
-                  setChallengeToken('');
-                  setTwoFactorCode('');
-                  switchMode('signin');
-                }}
-                className={`min-h-[44px] -ml-2 px-2 rounded-xl inline-flex items-center gap-1.5 text-sm font-semibold ${t.text} ${
-                  t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
-                }`}
-              >
-                <ArrowLeft className="w-4 h-4" />
-                <span>Back</span>
-              </button>
-
-              <div className="space-y-1">
-                <h2 className={`text-xl font-bold tracking-tight ${t.text}`}>Verify it&apos;s you</h2>
-                {challengePreview && (
-                  <p className={`text-xs truncate ${t.muted}`}>{challengePreview}</p>
-                )}
-              </div>
-
-              {bothVerifyMethods && (
+              {/* Primary Segmented Switch with Sliding Spring Pill */}
+              {(authMode === 'signin' || authMode === 'register') && (
                 <div
                   role="tablist"
-                  aria-label="Verification method"
-                  className={`grid grid-cols-2 gap-1 p-1 rounded-2xl ${
-                    t.isDark ? 'bg-slate-900/90' : 'bg-slate-100'
+                  aria-label="Auth mode"
+                  className={`relative grid grid-cols-2 gap-1 p-1 rounded-2xl ${
+                    atm.isDark ? 'bg-black/30' : 'bg-slate-900/[0.06]'
                   }`}
                 >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeVerifyMethod === 'passkey'}
-                    onClick={() => {
-                      setFormError(null);
-                      setActiveVerifyMethod('passkey');
-                    }}
-                    className={`min-h-[44px] rounded-xl text-sm font-semibold transition-all whitespace-nowrap ${
-                      activeVerifyMethod === 'passkey'
-                        ? t.isDark
-                          ? 'bg-slate-800 text-white shadow-sm'
-                          : 'bg-white text-slate-900 shadow-sm'
-                        : `${t.muted} hover:opacity-90`
-                    }`}
-                  >
-                    Passkey
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeVerifyMethod === 'totp'}
-                    onClick={() => {
-                      setFormError(null);
-                      setActiveVerifyMethod('totp');
-                    }}
-                    className={`min-h-[44px] rounded-xl text-sm font-semibold transition-all whitespace-nowrap ${
-                      activeVerifyMethod === 'totp'
-                        ? t.isDark
-                          ? 'bg-slate-800 text-white shadow-sm'
-                          : 'bg-white text-slate-900 shadow-sm'
-                        : `${t.muted} hover:opacity-90`
-                    }`}
-                  >
-                    2FA Code
-                  </button>
+                  {(['signin', 'register'] as const).map((mode) => {
+                    const selected = authMode === mode;
+                    return (
+                      <button
+                        key={mode}
+                        type="button"
+                        role="tab"
+                        aria-selected={selected}
+                        onClick={() => switchMode(mode)}
+                        className={`relative min-h-[44px] rounded-xl text-sm font-semibold transition-colors whitespace-nowrap z-10 ${
+                          selected
+                            ? atm.isDark
+                              ? 'text-white'
+                              : 'text-slate-900'
+                            : `${t.muted} hover:opacity-90`
+                        }`}
+                      >
+                        {selected && (
+                          <motion.span
+                            layoutId="auth-mode-thumb"
+                            transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                            className={`absolute inset-0 -z-10 rounded-xl shadow-sm ${
+                              atm.isDark ? 'bg-white/14' : 'bg-white'
+                            }`}
+                          />
+                        )}
+                        {mode === 'signin' ? 'Sign In' : 'Sign Up'}
+                      </button>
+                    );
+                  })}
                 </div>
               )}
 
-              {activeVerifyMethod === 'passkey' && verifyMethods.passkey ? (
-                <div className="space-y-4 pt-1">
-                  <div className="flex justify-center py-4">
-                    <div
-                      className={`w-20 h-20 rounded-3xl flex items-center justify-center ${
-                        t.isDark ? 'bg-blue-500/12' : 'bg-blue-50'
+              {/* Smooth Animated Form View Transitions */}
+              <AnimatePresence mode="wait">
+                {authMode === 'signin' && (
+                  <motion.form
+                    key="signin"
+                    {...PANEL_TRANSITION}
+                    onSubmit={handleSignInSubmit}
+                    className="space-y-3.5"
+                  >
+                    <div className="relative">
+                      <AtSign
+                        className={`w-4 h-4 ${t.muted} absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none`}
+                      />
+                      <input
+                        id="signin-identifier"
+                        type="text"
+                        required
+                        autoComplete="username"
+                        aria-label="Username or email"
+                        placeholder="Username or email"
+                        value={signInIdentifier}
+                        onChange={(e) => setSignInIdentifier(e.target.value)}
+                        className={`${inputBase} pl-11 pr-4`}
+                      />
+                    </div>
+
+                    <div className="relative">
+                      <Lock
+                        className={`w-4 h-4 ${t.muted} absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none`}
+                      />
+                      <input
+                        id="signin-password"
+                        type={showSignInPassword ? 'text' : 'password'}
+                        required
+                        autoComplete="current-password"
+                        aria-label="Password"
+                        placeholder="Password"
+                        value={signInPassword}
+                        onChange={(e) => setSignInPassword(e.target.value)}
+                        className={`${inputBase} pl-11 pr-12`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowSignInPassword((prev) => !prev)}
+                        aria-label={showSignInPassword ? 'Hide password' : 'Show password'}
+                        className={`absolute right-1 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl ${t.muted}`}
+                      >
+                        {showSignInPassword ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+
+                    <div className="flex justify-end -mt-1">
+                      <button
+                        type="button"
+                        onClick={() => switchMode('forgot')}
+                        className="min-h-[34px] px-1 text-xs font-semibold hover:underline"
+                        style={{ color: atm.accentHex }}
+                      >
+                        Forgot?
+                      </button>
+                    </div>
+
+                    <AnimatePresence>
+                      {activeError && (
+                        <motion.div
+                          key="err-signin"
+                          initial={{ opacity: 0, y: -4 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: -4 }}
+                          role="alert"
+                          className={errorBannerClass}
+                        >
+                          {activeError}
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+
+                    <motion.button
+                      type="submit"
+                      disabled={signInBusy}
+                      whileHover={{ scale: 1.01 }}
+                      whileTap={{ scale: 0.985 }}
+                      className={primaryBtnClass}
+                      style={{
+                        backgroundColor: atm.accentHex,
+                        boxShadow: `0 12px 30px -10px ${atm.accentHex}`,
+                      }}
+                    >
+                      {signInBusy ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <>
+                          <span>Sign In</span>
+                          <ArrowRight className="w-4 h-4" />
+                        </>
+                      )}
+                    </motion.button>
+                  </motion.form>
+                )}
+
+                {authMode === 'register' && (
+                  <motion.form
+                    key="register"
+                    {...PANEL_TRANSITION}
+                    onSubmit={handleRegisterSubmit}
+                    className="space-y-3"
+                  >
+                    <div className="relative">
+                      <User
+                        className={`w-4 h-4 ${t.muted} absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none`}
+                      />
+                      <input
+                        id="reg-name"
+                        type="text"
+                        required
+                        maxLength={40}
+                        autoComplete="name"
+                        aria-label="Full name"
+                        placeholder="Name"
+                        value={regName}
+                        onChange={(e) => setRegName(e.target.value)}
+                        className={`${inputBase} pl-11 pr-4`}
+                      />
+                    </div>
+
+                    <div className="relative">
+                      <AtSign
+                        className={`w-4 h-4 ${t.muted} absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none`}
+                      />
+                      <input
+                        id="reg-username"
+                        type="text"
+                        required
+                        maxLength={24}
+                        autoComplete="username"
+                        aria-label="Username"
+                        placeholder="Username"
+                        value={regUsername}
+                        onChange={(e) => setRegUsername(e.target.value)}
+                        className={`${inputBase} pl-11 pr-4`}
+                      />
+                    </div>
+
+                    <div className="relative">
+                      <Mail
+                        className={`w-4 h-4 ${t.muted} absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none`}
+                      />
+                      <input
+                        id="reg-email"
+                        type="email"
+                        required
+                        maxLength={120}
+                        autoComplete="email"
+                        aria-label="Email"
+                        placeholder="Email"
+                        value={regEmail}
+                        onChange={(e) => setRegEmail(e.target.value)}
+                        className={`${inputBase} pl-11 pr-4`}
+                      />
+                    </div>
+
+                    <div className="relative">
+                      <Lock
+                        className={`w-4 h-4 ${t.muted} absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none`}
+                      />
+                      <input
+                        id="reg-password"
+                        type={showRegPassword ? 'text' : 'password'}
+                        required
+                        minLength={6}
+                        maxLength={128}
+                        autoComplete="new-password"
+                        aria-label="Password"
+                        placeholder="Password"
+                        value={regPassword}
+                        onChange={(e) => setRegPassword(e.target.value)}
+                        className={`${inputBase} pl-11 pr-12`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowRegPassword((prev) => !prev)}
+                        aria-label={showRegPassword ? 'Hide password' : 'Show password'}
+                        className={`absolute right-1 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl ${t.muted}`}
+                      >
+                        {showRegPassword ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+
+                    <AnimatePresence>
+                      {activeError && (
+                        <motion.div
+                          key="err-reg"
+                          initial={{ opacity: 0, y: -4 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: -4 }}
+                          role="alert"
+                          className={errorBannerClass}
+                        >
+                          {activeError}
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+
+                    <motion.button
+                      type="submit"
+                      whileHover={{ scale: 1.01 }}
+                      whileTap={{ scale: 0.985 }}
+                      className={primaryBtnClass}
+                      style={{
+                        backgroundColor: atm.accentHex,
+                        boxShadow: `0 12px 30px -10px ${atm.accentHex}`,
+                      }}
+                    >
+                      <span>Create Account</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </motion.button>
+                  </motion.form>
+                )}
+
+                {authMode === 'forgot' && (
+                  <motion.div key="forgot" {...PANEL_TRANSITION} className="space-y-5">
+                    <div className="flex items-center justify-between">
+                      <button
+                        type="button"
+                        onClick={() => switchMode('signin')}
+                        className={`min-h-[44px] -ml-2 px-2 rounded-xl inline-flex items-center gap-1.5 text-sm font-semibold ${t.text} ${
+                          atm.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+                        }`}
+                      >
+                        <ArrowLeft className="w-4 h-4" />
+                        <span>Back</span>
+                      </button>
+                      <span className={`text-xs font-medium tabular-nums ${t.muted}`}>
+                        {resetStep === 'email' ? '1 / 3' : resetStep === 'otp' ? '2 / 3' : '3 / 3'}
+                      </span>
+                    </div>
+
+                    <AnimatePresence mode="wait">
+                      {resetStep === 'email' && (
+                        <motion.form
+                          key="reset-email"
+                          {...PANEL_TRANSITION}
+                          onSubmit={handleSendResetOtp}
+                          className="space-y-4"
+                        >
+                          <h2 className={`text-xl font-bold tracking-tight ${t.text}`}>
+                            Reset password
+                          </h2>
+                          <div className="relative">
+                            <Mail
+                              className={`w-4 h-4 ${t.muted} absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none`}
+                            />
+                            <input
+                              id="reset-email"
+                              type="email"
+                              required
+                              autoComplete="email"
+                              aria-label="Account email"
+                              placeholder="Email"
+                              value={resetEmail}
+                              onChange={(e) => setResetEmail(e.target.value)}
+                              className={`${inputBase} pl-11 pr-4`}
+                            />
+                          </div>
+                          {activeError && (
+                            <div role="alert" className={errorBannerClass}>
+                              {activeError}
+                            </div>
+                          )}
+                          <motion.button
+                            type="submit"
+                            disabled={resetBusy}
+                            whileTap={{ scale: 0.985 }}
+                            className={primaryBtnClass}
+                            style={{
+                              backgroundColor: atm.accentHex,
+                              boxShadow: `0 12px 30px -10px ${atm.accentHex}`,
+                            }}
+                          >
+                            {resetBusy ? (
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                            ) : (
+                              <span>Send Code</span>
+                            )}
+                          </motion.button>
+                        </motion.form>
+                      )}
+
+                      {resetStep === 'otp' && (
+                        <motion.form
+                          key="reset-otp"
+                          {...PANEL_TRANSITION}
+                          onSubmit={handleVerifyResetOtp}
+                          className="space-y-4"
+                        >
+                          <div className="space-y-1">
+                            <h2 className={`text-xl font-bold tracking-tight ${t.text}`}>
+                              Enter code
+                            </h2>
+                            <p className={`text-xs truncate ${t.muted}`}>{resetEmail.trim()}</p>
+                          </div>
+                          <input
+                            id="reset-otp"
+                            type="text"
+                            inputMode="numeric"
+                            pattern="[0-9]*"
+                            autoComplete="one-time-code"
+                            maxLength={6}
+                            required
+                            aria-label="6-digit code"
+                            placeholder="000000"
+                            value={resetOtp}
+                            onChange={(e) =>
+                              setResetOtp(e.target.value.replace(/\D/g, '').slice(0, 6))
+                            }
+                            className={`${inputBase} px-4 text-center font-mono text-2xl font-bold tracking-[0.35em] tabular-nums`}
+                          />
+                          {infoMessage && <div className={infoBannerClass}>{infoMessage}</div>}
+                          {activeError && (
+                            <div role="alert" className={errorBannerClass}>
+                              {activeError}
+                            </div>
+                          )}
+                          <motion.button
+                            type="submit"
+                            disabled={resetBusy || resetOtp.length !== 6}
+                            whileTap={{ scale: 0.985 }}
+                            className={primaryBtnClass}
+                            style={{
+                              backgroundColor: atm.accentHex,
+                              boxShadow: `0 12px 30px -10px ${atm.accentHex}`,
+                            }}
+                          >
+                            {resetBusy ? (
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                            ) : (
+                              <span>Verify</span>
+                            )}
+                          </motion.button>
+                          <div className="flex items-center justify-center">
+                            <button
+                              type="button"
+                              disabled={resetBusy || resendCooldownSec > 0}
+                              onClick={() => void handleSendResetOtp()}
+                              className="min-h-[44px] px-3 text-xs font-semibold disabled:opacity-50 hover:underline tabular-nums"
+                              style={{ color: atm.accentHex }}
+                            >
+                              {resendCooldownSec > 0 ? `Resend in ${resendCooldownSec}s` : 'Resend'}
+                            </button>
+                          </div>
+                        </motion.form>
+                      )}
+
+                      {resetStep === 'password' && (
+                        <motion.form
+                          key="reset-pw"
+                          {...PANEL_TRANSITION}
+                          onSubmit={handleResetPasswordSubmit}
+                          className="space-y-4"
+                        >
+                          <h2 className={`text-xl font-bold tracking-tight ${t.text}`}>
+                            New password
+                          </h2>
+                          <div className="relative">
+                            <Lock
+                              className={`w-4 h-4 ${t.muted} absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none`}
+                            />
+                            <input
+                              id="reset-new-pw"
+                              type={showResetPassword ? 'text' : 'password'}
+                              required
+                              minLength={6}
+                              maxLength={128}
+                              autoComplete="new-password"
+                              aria-label="New password"
+                              placeholder="New password"
+                              value={resetNewPassword}
+                              onChange={(e) => setResetNewPassword(e.target.value)}
+                              className={`${inputBase} pl-11 pr-12`}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowResetPassword((prev) => !prev)}
+                              aria-label={showResetPassword ? 'Hide password' : 'Show password'}
+                              className={`absolute right-1 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl ${t.muted}`}
+                            >
+                              {showResetPassword ? (
+                                <EyeOff className="w-4 h-4" />
+                              ) : (
+                                <Eye className="w-4 h-4" />
+                              )}
+                            </button>
+                          </div>
+                          <div className="relative">
+                            <Lock
+                              className={`w-4 h-4 ${t.muted} absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none`}
+                            />
+                            <input
+                              id="reset-confirm-pw"
+                              type={showResetPassword ? 'text' : 'password'}
+                              required
+                              minLength={6}
+                              maxLength={128}
+                              autoComplete="new-password"
+                              aria-label="Confirm password"
+                              placeholder="Confirm password"
+                              value={resetConfirmPassword}
+                              onChange={(e) => setResetConfirmPassword(e.target.value)}
+                              className={`${inputBase} pl-11 pr-4`}
+                            />
+                          </div>
+                          {activeError && (
+                            <div role="alert" className={errorBannerClass}>
+                              {activeError}
+                            </div>
+                          )}
+                          <motion.button
+                            type="submit"
+                            disabled={resetBusy}
+                            whileTap={{ scale: 0.985 }}
+                            className={primaryBtnClass}
+                            style={{
+                              backgroundColor: atm.accentHex,
+                              boxShadow: `0 12px 30px -10px ${atm.accentHex}`,
+                            }}
+                          >
+                            {resetBusy ? (
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                            ) : (
+                              <>
+                                <KeyRound className="w-4 h-4" />
+                                <span>Update Password</span>
+                              </>
+                            )}
+                          </motion.button>
+                        </motion.form>
+                      )}
+                    </AnimatePresence>
+                  </motion.div>
+                )}
+
+                {authMode === 'guest' && (
+                  <motion.form
+                    key="guest"
+                    {...PANEL_TRANSITION}
+                    onSubmit={handleGuestSubmit}
+                    className="space-y-4"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => switchMode('signin')}
+                      className={`min-h-[44px] -ml-2 px-2 rounded-xl inline-flex items-center gap-1.5 text-sm font-semibold ${t.text} ${
+                        atm.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
                       }`}
                     >
-                      <Fingerprint className="w-10 h-10 text-[var(--cheza-accent,#007BFF)]" />
+                      <ArrowLeft className="w-4 h-4" />
+                      <span>Back</span>
+                    </button>
+
+                    <h2 className={`text-xl font-bold tracking-tight ${t.text}`}>
+                      Continue as guest
+                    </h2>
+
+                    <input
+                      id="guest-nickname"
+                      type="text"
+                      required
+                      maxLength={40}
+                      aria-label="Nickname"
+                      placeholder="Nickname"
+                      value={guestName}
+                      onChange={(e) => setGuestName(e.target.value)}
+                      className={`${inputBase} px-4`}
+                    />
+
+                    {activeError && (
+                      <div role="alert" className={errorBannerClass}>
+                        {activeError}
+                      </div>
+                    )}
+
+                    <motion.button
+                      type="submit"
+                      whileHover={{ scale: 1.01 }}
+                      whileTap={{ scale: 0.985 }}
+                      className={primaryBtnClass}
+                      style={{
+                        backgroundColor: atm.accentHex,
+                        boxShadow: `0 12px 30px -10px ${atm.accentHex}`,
+                      }}
+                    >
+                      <span>Enter</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </motion.button>
+                  </motion.form>
+                )}
+
+                {authMode === '2fa' && (
+                  <motion.div key="2fa" {...PANEL_TRANSITION} className="space-y-5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setChallengeToken('');
+                        setTwoFactorCode('');
+                        switchMode('signin');
+                      }}
+                      className={`min-h-[44px] -ml-2 px-2 rounded-xl inline-flex items-center gap-1.5 text-sm font-semibold ${t.text} ${
+                        atm.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+                      }`}
+                    >
+                      <ArrowLeft className="w-4 h-4" />
+                      <span>Back</span>
+                    </button>
+
+                    <div className="space-y-1">
+                      <h2 className={`text-xl font-bold tracking-tight ${t.text}`}>
+                        Verify it&apos;s you
+                      </h2>
+                      {challengePreview && (
+                        <p className={`text-xs truncate ${t.muted}`}>{challengePreview}</p>
+                      )}
                     </div>
+
+                    {bothVerifyMethods && (
+                      <div
+                        role="tablist"
+                        aria-label="Verification method"
+                        className={`relative grid grid-cols-2 gap-1 p-1 rounded-2xl ${
+                          atm.isDark ? 'bg-black/30' : 'bg-slate-900/[0.06]'
+                        }`}
+                      >
+                        {(['passkey', 'totp'] as const).map((method) => {
+                          const selected = activeVerifyMethod === method;
+                          return (
+                            <button
+                              key={method}
+                              type="button"
+                              role="tab"
+                              aria-selected={selected}
+                              onClick={() => {
+                                setFormError(null);
+                                setActiveVerifyMethod(method);
+                              }}
+                              className={`relative min-h-[44px] rounded-xl text-sm font-semibold transition-colors whitespace-nowrap z-10 ${
+                                selected
+                                  ? atm.isDark
+                                    ? 'text-white'
+                                    : 'text-slate-900'
+                                  : `${t.muted} hover:opacity-90`
+                              }`}
+                            >
+                              {selected && (
+                                <motion.span
+                                  layoutId="verify-method-thumb"
+                                  transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                                  className={`absolute inset-0 -z-10 rounded-xl shadow-sm ${
+                                    atm.isDark ? 'bg-white/14' : 'bg-white'
+                                  }`}
+                                />
+                              )}
+                              {method === 'passkey' ? 'Passkey' : '2FA Code'}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    <AnimatePresence mode="wait">
+                      {activeVerifyMethod === 'passkey' && verifyMethods.passkey ? (
+                        <motion.div
+                          key="verify-passkey"
+                          {...PANEL_TRANSITION}
+                          className="space-y-4 pt-1"
+                        >
+                          <div className="flex justify-center py-4">
+                            <motion.div
+                              animate={{ scale: [1, 1.04, 1] }}
+                              transition={{ duration: 3, repeat: Infinity, ease: 'easeInOut' }}
+                              className={`w-20 h-20 rounded-3xl flex items-center justify-center ring-1 ${
+                                atm.isDark
+                                  ? 'bg-white/[0.06] ring-white/15'
+                                  : 'bg-slate-900/[0.04] ring-slate-900/10'
+                              }`}
+                            >
+                              <Fingerprint
+                                className="w-10 h-10"
+                                style={{ color: atm.accentHex }}
+                              />
+                            </motion.div>
+                          </div>
+
+                          {activeError && (
+                            <div role="alert" className={errorBannerClass}>
+                              {activeError}
+                            </div>
+                          )}
+
+                          <motion.button
+                            type="button"
+                            disabled={verifyBusy}
+                            whileHover={{ scale: 1.01 }}
+                            whileTap={{ scale: 0.985 }}
+                            onClick={() => void handleStepUpPasskey()}
+                            className={primaryBtnClass}
+                            style={{
+                              backgroundColor: atm.accentHex,
+                              boxShadow: `0 12px 30px -10px ${atm.accentHex}`,
+                            }}
+                          >
+                            {verifyBusy ? (
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                            ) : (
+                              <>
+                                <Fingerprint className="w-4 h-4" />
+                                <span>Verify with Passkey</span>
+                              </>
+                            )}
+                          </motion.button>
+                        </motion.div>
+                      ) : (
+                        <motion.form
+                          key="verify-totp"
+                          {...PANEL_TRANSITION}
+                          onSubmit={handleTwoFactorSubmit}
+                          className="space-y-4"
+                        >
+                          <input
+                            id="two-factor-code"
+                            type="text"
+                            autoComplete="one-time-code"
+                            required
+                            maxLength={12}
+                            aria-label="Authenticator or backup code"
+                            placeholder="123456"
+                            value={twoFactorCode}
+                            onChange={(e) => setTwoFactorCode(e.target.value)}
+                            className={`${inputBase} px-4 text-center font-mono text-xl font-bold tracking-[0.25em] tabular-nums`}
+                          />
+
+                          {activeError && (
+                            <div role="alert" className={errorBannerClass}>
+                              {activeError}
+                            </div>
+                          )}
+
+                          <motion.button
+                            type="submit"
+                            disabled={verifyBusy || !twoFactorCode.trim()}
+                            whileHover={{ scale: 1.01 }}
+                            whileTap={{ scale: 0.985 }}
+                            className={primaryBtnClass}
+                            style={{
+                              backgroundColor: atm.accentHex,
+                              boxShadow: `0 12px 30px -10px ${atm.accentHex}`,
+                            }}
+                          >
+                            {verifyBusy ? (
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                            ) : (
+                              <>
+                                <ShieldCheck className="w-4 h-4" />
+                                <span>Verify</span>
+                              </>
+                            )}
+                          </motion.button>
+                        </motion.form>
+                      )}
+                    </AnimatePresence>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
+              {/* Social / Passkey / Guest Actions */}
+              {(authMode === 'signin' || authMode === 'register') && (
+                <div className="space-y-3.5 pt-1">
+                  <div className="flex items-center gap-3">
+                    <div
+                      className={`flex-1 border-t ${
+                        atm.isDark ? 'border-white/10' : 'border-slate-900/10'
+                      }`}
+                    />
+                    <span className={`text-xs ${t.muted}`}>or</span>
+                    <div
+                      className={`flex-1 border-t ${
+                        atm.isDark ? 'border-white/10' : 'border-slate-900/10'
+                      }`}
+                    />
                   </div>
 
-                  {activeError && (
-                    <div role="alert" className={errorBannerClass}>
-                      {activeError}
-                    </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <motion.button
+                      type="button"
+                      disabled={oauthBusy !== null}
+                      whileHover={{ y: -1 }}
+                      whileTap={{ scale: 0.98 }}
+                      onClick={() => void handleOAuthLogin('google')}
+                      aria-label="Continue with Google"
+                      className={socialBtnBase}
+                    >
+                      {oauthBusy === 'google' ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <GoogleMark className="w-4 h-4 shrink-0" />
+                      )}
+                      <span>Google</span>
+                    </motion.button>
+
+                    <motion.button
+                      type="button"
+                      disabled={oauthBusy !== null}
+                      whileHover={{ y: -1 }}
+                      whileTap={{ scale: 0.98 }}
+                      onClick={() => void handleOAuthLogin('github')}
+                      aria-label="Continue with GitHub"
+                      className={socialBtnBase}
+                    >
+                      {oauthBusy === 'github' ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <GitHubMark className="w-4 h-4 shrink-0" />
+                      )}
+                      <span>GitHub</span>
+                    </motion.button>
+                  </div>
+
+                  {authMode === 'signin' && (
+                    <motion.button
+                      type="button"
+                      disabled={oauthBusy !== null}
+                      whileHover={{ y: -1 }}
+                      whileTap={{ scale: 0.98 }}
+                      onClick={() => void handlePasskeyLogin()}
+                      aria-label="Sign in with Passkey"
+                      className={`w-full ${socialBtnBase}`}
+                    >
+                      {oauthBusy === 'passkey' ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Fingerprint
+                          className="w-4 h-4 shrink-0"
+                          style={{ color: atm.accentHex }}
+                        />
+                      )}
+                      <span>Sign in with Passkey</span>
+                    </motion.button>
                   )}
 
-                  <button
-                    type="button"
-                    disabled={verifyBusy}
-                    onClick={() => void handleStepUpPasskey()}
-                    className={primaryBtnClass}
-                    style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
-                  >
-                    {verifyBusy ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <>
-                        <Fingerprint className="w-4 h-4" />
-                        <span>Verify with Passkey</span>
-                      </>
-                    )}
-                  </button>
+                  <div className="flex items-center justify-center pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => switchMode('guest')}
+                      className={`min-h-[38px] px-3 rounded-xl text-xs font-medium ${t.muted} hover:underline transition-colors`}
+                    >
+                      Guest
+                    </button>
+                  </div>
                 </div>
-              ) : (
-                <form onSubmit={handleTwoFactorSubmit} className="space-y-4">
-                  <input
-                    id="two-factor-code"
-                    type="text"
-                    autoComplete="one-time-code"
-                    required
-                    maxLength={12}
-                    aria-label="Authenticator or backup code"
-                    placeholder="123456"
-                    value={twoFactorCode}
-                    onChange={(e) => setTwoFactorCode(e.target.value)}
-                    className={`${inputBase} px-4 text-center font-mono text-xl font-bold tracking-[0.25em] tabular-nums`}
-                  />
-
-                  {activeError && (
-                    <div role="alert" className={errorBannerClass}>
-                      {activeError}
-                    </div>
-                  )}
-
-                  <button
-                    type="submit"
-                    disabled={verifyBusy || !twoFactorCode.trim()}
-                    className={primaryBtnClass}
-                    style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
-                  >
-                    {verifyBusy ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <>
-                        <ShieldCheck className="w-4 h-4" />
-                        <span>Verify</span>
-                      </>
-                    )}
-                  </button>
-                </form>
               )}
             </div>
-          )}
 
-          {/* Social / Passkey / Guest Actions */}
-          {(authMode === 'signin' || authMode === 'register') && (
-            <div className="space-y-4 pt-1">
-              <div className="flex items-center gap-3">
-                <div className={`flex-1 border-t ${t.border}`} />
-                <span className={`text-xs ${t.muted}`}>or</span>
-                <div className={`flex-1 border-t ${t.border}`} />
-              </div>
-
-              <div className="grid grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  disabled={oauthBusy !== null}
-                  onClick={() => void handleOAuthLogin('google')}
-                  aria-label="Continue with Google"
-                  className={`min-h-[48px] px-3 rounded-2xl border ${t.border} ${
-                    t.isDark ? 'bg-slate-900/75 hover:bg-slate-900' : 'bg-white hover:bg-slate-50'
-                  } text-xs font-semibold ${t.text} flex items-center justify-center gap-2 transition-colors disabled:opacity-55 whitespace-nowrap`}
-                >
-                  {oauthBusy === 'google' ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <GoogleMark className="w-4 h-4 shrink-0" />
-                  )}
-                  <span>Google</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={oauthBusy !== null}
-                  onClick={() => void handleOAuthLogin('github')}
-                  aria-label="Continue with GitHub"
-                  className={`min-h-[48px] px-3 rounded-2xl border ${t.border} ${
-                    t.isDark ? 'bg-slate-900/75 hover:bg-slate-900' : 'bg-white hover:bg-slate-50'
-                  } text-xs font-semibold ${t.text} flex items-center justify-center gap-2 transition-colors disabled:opacity-55 whitespace-nowrap`}
-                >
-                  {oauthBusy === 'github' ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <GitHubMark className="w-4 h-4 shrink-0" />
-                  )}
-                  <span>GitHub</span>
-                </button>
-              </div>
-
-              {authMode === 'signin' && (
-                <button
-                  type="button"
-                  disabled={oauthBusy !== null}
-                  onClick={() => void handlePasskeyLogin()}
-                  aria-label="Sign in with Passkey"
-                  className={`w-full min-h-[48px] px-4 rounded-2xl border ${t.border} ${
-                    t.isDark ? 'bg-slate-900/75 hover:bg-slate-900' : 'bg-white hover:bg-slate-50'
-                  } text-xs font-semibold ${t.text} flex items-center justify-center gap-2 transition-colors disabled:opacity-55 whitespace-nowrap`}
-                >
-                  {oauthBusy === 'passkey' ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <Fingerprint className="w-4 h-4 shrink-0 text-[var(--cheza-accent,#007BFF)]" />
-                  )}
-                  <span>Sign in with Passkey</span>
-                </button>
-              )}
-
-              <div className="flex items-center justify-center gap-4 pt-1">
-                <button
-                  type="button"
-                  onClick={() => switchMode('guest')}
-                  className={`min-h-[40px] px-3 rounded-xl text-xs font-medium ${t.muted} hover:underline transition-colors`}
-                >
-                  Guest
-                </button>
-              </div>
+            <div className="flex justify-center pt-4">
+              <PWAInstallButton variant="compact" />
             </div>
-          )}
-
-          <div className="flex justify-center pt-1">
-            <PWAInstallButton variant="compact" />
-          </div>
-        </div>
-      </main>
-    </div>
+          </motion.div>
+        </main>
+      </div>
+    </MotionConfig>
   );
 };
