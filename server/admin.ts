@@ -324,8 +324,34 @@ export function isNativeClientRequest(req: express.Request): boolean {
   return false;
 }
 
-export function applyAdminSecurityHeaders(res: express.Response): void {
-  res.setHeader('X-Frame-Options', 'DENY');
+function isEmbeddedPreviewHost(req?: express.Request): boolean {
+  if (process.env.RENDER === 'true') return false;
+  if (req) {
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const hostname = host.replace(/:\d+$/, '');
+    if (
+      hostname.endsWith('.run.app') &&
+      (hostname.startsWith('ais-dev-') || hostname.startsWith('ais-pre-'))
+    ) {
+      return true;
+    }
+  }
+  return process.env.NODE_ENV !== 'production';
+}
+
+export function applyAdminSecurityHeaders(res: express.Response, req?: express.Request): void {
+  const allowPreviewFrame = isEmbeddedPreviewHost(req);
+  if (!allowPreviewFrame) {
+    res.setHeader('X-Frame-Options', 'DENY');
+  } else {
+    res.removeHeader('X-Frame-Options');
+  }
+  const frameAncestors = allowPreviewFrame
+    ? "'self' https://aistudio.google.com https://*.google.com"
+    : "'none'";
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
@@ -333,7 +359,7 @@ export function applyAdminSecurityHeaders(res: express.Response): void {
   res.setHeader('Expires', '0');
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; connect-src 'self' ws: wss: https:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none';"
+    `default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; connect-src 'self' ws: wss: https:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors ${frameAncestors};`
   );
 }
 
@@ -360,12 +386,20 @@ function isSecureRequest(req: express.Request): boolean {
   return proto === 'https';
 }
 
+function buildAdminCookieFlags(req: express.Request): string {
+  const secure = isSecureRequest(req);
+  if (isEmbeddedPreviewHost(req) && secure) {
+    return '; Secure; SameSite=None; Partitioned';
+  }
+  return `; SameSite=Strict${secure ? '; Secure' : ''}`;
+}
+
 export function setAdminSessionCookies(req: express.Request, res: express.Response, token: string): string {
-  const secureFlag = isSecureRequest(req) ? '; Secure' : '';
+  const flags = buildAdminCookieFlags(req);
   const csrfToken = crypto.randomBytes(24).toString('base64url');
   res.setHeader('Set-Cookie', [
-    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=28800; HttpOnly; SameSite=Strict${secureFlag}`,
-    `${ADMIN_CSRF_COOKIE_NAME}=${encodeURIComponent(csrfToken)}; Path=/; Max-Age=28800; SameSite=Strict${secureFlag}`,
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=28800; HttpOnly${flags}`,
+    `${ADMIN_CSRF_COOKIE_NAME}=${encodeURIComponent(csrfToken)}; Path=/; Max-Age=28800${flags}`,
   ]);
   return csrfToken;
 }
@@ -374,19 +408,19 @@ export function ensureCsrfCookie(req: express.Request, res: express.Response): s
   const existing = parseCookieValueByName(req.headers.cookie, ADMIN_CSRF_COOKIE_NAME);
   if (existing && existing.length >= 16) return existing;
   const csrfToken = crypto.randomBytes(24).toString('base64url');
-  const secureFlag = isSecureRequest(req) ? '; Secure' : '';
+  const flags = buildAdminCookieFlags(req);
   res.append(
     'Set-Cookie',
-    `${ADMIN_CSRF_COOKIE_NAME}=${encodeURIComponent(csrfToken)}; Path=/; Max-Age=28800; SameSite=Strict${secureFlag}`
+    `${ADMIN_CSRF_COOKIE_NAME}=${encodeURIComponent(csrfToken)}; Path=/; Max-Age=28800${flags}`
   );
   return csrfToken;
 }
 
 export function clearAdminCookies(req: express.Request, res: express.Response): void {
-  const secureFlag = isSecureRequest(req) ? '; Secure' : '';
+  const flags = buildAdminCookieFlags(req);
   res.setHeader('Set-Cookie', [
-    `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict${secureFlag}`,
-    `${ADMIN_CSRF_COOKIE_NAME}=; Path=/; Max-Age=0; SameSite=Strict${secureFlag}`,
+    `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly${flags}`,
+    `${ADMIN_CSRF_COOKIE_NAME}=; Path=/; Max-Age=0${flags}`,
   ]);
 }
 
@@ -759,7 +793,7 @@ export function requirePermission(permission: AdminPermission) {
     res: express.Response,
     next: express.NextFunction
   ): Promise<void> => {
-    applyAdminSecurityHeaders(res);
+    applyAdminSecurityHeaders(res, req);
     try {
       let ctx = req.adminAuth;
       if (!ctx) {
@@ -790,7 +824,7 @@ export function requireAdminSession() {
     res: express.Response,
     next: express.NextFunction
   ): Promise<void> => {
-    applyAdminSecurityHeaders(res);
+    applyAdminSecurityHeaders(res, req);
     try {
       const resolved = await resolveAdminContextFromRequest(req);
       if ('error' in resolved) {
