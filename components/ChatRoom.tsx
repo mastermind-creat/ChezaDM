@@ -20,6 +20,7 @@ import {
   EyeOff,
   FileText,
   Film,
+  Flag,
   Flame,
   FolderOpen,
   Forward,
@@ -284,7 +285,7 @@ const HEADER_IDENTITY_GAP = 10; // gap-2.5 between avatar, name and the Live pil
 const HEADER_IDENTITY_PADDING_X = 16; // px-2 inside the identity button
 const HEADER_NAME_MIN_WIDTH = 96; // a name never shrinks below this; the rest truncates
 
-type HeaderActionId = 'video' | 'call' | 'search' | 'files' | 'members' | 'assistant' | 'mute';
+type HeaderActionId = 'video' | 'call' | 'search' | 'files' | 'members' | 'assistant' | 'mute' | 'report_room';
 
 interface HeaderAction {
   id: HeaderActionId;
@@ -696,6 +697,17 @@ export const ChatRoom: React.FC = () => {
   const [headerContentWidth, setHeaderContentWidth] = useState(0);
   const [headerIdentityWidth, setHeaderIdentityWidth] = useState(0);
   const [isHeaderMenuOpen, setHeaderMenuOpen] = useState(false);
+  const [reportTarget, setReportTarget] = useState<{
+    targetType: 'message' | 'room';
+    title: string;
+    reportedUserId?: string;
+    roomId?: string;
+    messageId?: string;
+  } | null>(null);
+  const [reportReason, setReportReason] = useState('Harassment or abuse');
+  const [reportDetails, setReportDetails] = useState('');
+  const [reportSubmitting, setReportSubmitting] = useState(false);
+  const [reportFeedback, setReportFeedback] = useState<string | null>(null);
 
   // Voice Note Recording State (supports hold-to-record + tap-to-record, slide cancel, live waveform, 2-min max)
   const [isRecording, setIsRecording] = useState(false);
@@ -968,6 +980,22 @@ export const ChatRoom: React.FC = () => {
         ),
         onClick: () => {
           if (currentRoom) void toggleMuteRoom(currentRoom.id);
+        },
+      },
+      {
+        id: 'report_room',
+        label: 'Report room',
+        icon: <Flag className="w-4 h-4 text-amber-500" />,
+        onClick: () => {
+          if (!currentRoom) return;
+          setReportFeedback(null);
+          setReportDetails('');
+          setReportReason('Harassment or abuse');
+          setReportTarget({
+            targetType: 'room',
+            title: `Report "${currentRoom.name}"`,
+            roomId: currentRoom.id,
+          });
         },
       },
     ];
@@ -5102,6 +5130,28 @@ export const ChatRoom: React.FC = () => {
                         <span className={`text-[10px] font-semibold ${t.muted}`}>KES</span>
                       </button>
                     )}
+                    {!isOwnMsg && !cmMsg.isBot && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReportFeedback(null);
+                          setReportDetails('');
+                          setReportReason('Harassment or abuse');
+                          setReportTarget({
+                            targetType: 'message',
+                            title: `Report message from ${cmMsg.senderName}`,
+                            reportedUserId: cmMsg.senderId,
+                            roomId: currentRoom?.id,
+                            messageId: cmMsg.id,
+                          });
+                          setContextMenu(null);
+                        }}
+                        className="w-full min-h-[42px] text-left px-3 py-2 text-xs font-medium text-amber-500 hover:bg-amber-500/10 rounded-xl transition-colors flex items-center gap-3"
+                      >
+                        <Flag className="w-4 h-4 shrink-0" />
+                        <span className="flex-1">Report message</span>
+                      </button>
+                    )}
                   </div>
                 )}
 
@@ -6122,6 +6172,107 @@ export const ChatRoom: React.FC = () => {
           />
         )}
       </AnimatePresence>
+      {reportTarget && (
+        <div
+          className="fixed inset-0 z-[240] bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
+          onClick={() => !reportSubmitting && setReportTarget(null)}
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (reportSubmitting) return;
+              setReportSubmitting(true);
+              setReportFeedback(null);
+              try {
+                const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+                if (authToken) headers.Authorization = `Bearer ${authToken}`;
+                const res = await fetch('/api/reports', {
+                  method: 'POST',
+                  credentials: 'include',
+                  headers,
+                  body: JSON.stringify({
+                    targetType: reportTarget.targetType,
+                    reportedUserId: reportTarget.reportedUserId,
+                    roomId: reportTarget.roomId,
+                    messageId: reportTarget.messageId,
+                    reason: reportReason,
+                    details: reportDetails.trim(),
+                  }),
+                });
+                const body = (await res.json().catch(() => ({}))) as { error?: string };
+                if (!res.ok) throw new Error(body.error || 'Could not submit report.');
+                setReportTarget(null);
+              } catch (err: any) {
+                setReportFeedback(err?.message || 'Could not submit report.');
+              } finally {
+                setReportSubmitting(false);
+              }
+            }}
+            className={`w-full sm:max-w-md ${t.card} rounded-t-3xl sm:rounded-3xl p-5 border ${t.border} shadow-2xl space-y-4`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Flag className="w-4 h-4 text-amber-500" />
+                <h3 className={`text-sm font-bold ${t.text}`}>{reportTarget.title}</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReportTarget(null)}
+                aria-label="Close report dialog"
+                className={`p-1.5 rounded-lg ${t.muted} hover:bg-black/5`}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className={`block font-semibold mb-1 ${t.muted}`}>Reason</label>
+                <select
+                  value={reportReason}
+                  onChange={(e) => setReportReason(e.target.value)}
+                  className={`w-full rounded-xl border ${t.border} ${t.surface} ${t.text} px-3 py-2`}
+                >
+                  <option value="Harassment or abuse">Harassment or abuse</option>
+                  <option value="Spam or scam">Spam or scam</option>
+                  <option value="Hate speech or threats">Hate speech or threats</option>
+                  <option value="Explicit or non-consensual content">Explicit or non-consensual content</option>
+                  <option value="Impersonation">Impersonation</option>
+                  <option value="Other">Other</option>
+                </select>
+              </div>
+              <div>
+                <label className={`block font-semibold mb-1 ${t.muted}`}>Details (optional)</label>
+                <textarea
+                  rows={3}
+                  value={reportDetails}
+                  onChange={(e) => setReportDetails(e.target.value)}
+                  placeholder="Share context for moderators…"
+                  className={`w-full rounded-xl border ${t.border} ${t.surface} ${t.text} px-3 py-2`}
+                />
+              </div>
+              {reportFeedback && <p className="text-rose-500 font-medium">{reportFeedback}</p>}
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={reportSubmitting}
+                onClick={() => setReportTarget(null)}
+                className={`px-4 py-2 rounded-xl border ${t.border} text-xs font-semibold ${t.text}`}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={reportSubmitting}
+                className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-xs font-semibold text-white disabled:opacity-50"
+              >
+                {reportSubmitting ? 'Submitting…' : 'Submit Report'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

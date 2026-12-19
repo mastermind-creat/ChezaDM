@@ -49,6 +49,16 @@ services:
         sync: false
       - key: TOTP_ENC_KEY
         sync: false
+      - key: APP_LATEST_VERSION
+        sync: false
+      - key: APP_MIN_VERSION
+        sync: false
+      - key: APP_APK_URL
+        sync: false
+      - key: APP_UPDATE_NOTES
+        sync: false
+      - key: FCM_SERVER_KEY
+        sync: false
       # Android TWA: served at /.well-known/assetlinks.json.
       # Paste the SHA-256 cert fingerprint(s) in the Render dashboard
       # (comma-separated: local upload key + Play App Signing key).

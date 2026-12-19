@@ -4,7 +4,9 @@ import { useApp } from '../../context/AppContext';
 import { AdminApiError, adminFetch, type AdminMeResponse } from './adminApi';
 import { AdminAuditPage } from './AdminAuditPage';
 import { AdminDashboardPage } from './AdminDashboardPage';
+import { AdminOperationsPage } from './AdminOperationsPage';
 import { AdminPaymentsPage } from './AdminPaymentsPage';
+import { AdminReportsPage } from './AdminReportsPage';
 import { AdminRoomsPage } from './AdminRoomsPage';
 import { AdminShell, type AdminSectionId } from './AdminShell';
 import { AdminTeamPage } from './AdminTeamPage';
@@ -158,12 +160,27 @@ const AdminApp: React.FC<{ onExitAdmin: () => void }> = ({ onExitAdmin }) => {
     if (activeSection === 'rooms' && perms.has('rooms:manage')) {
       return <AdminRoomsPage permissions={me.permissions} onToast={pushToast} />;
     }
+    if (activeSection === 'reports' && perms.has('reports:review')) {
+      return <AdminReportsPage currentUserId={me.user.id} onToast={pushToast} />;
+    }
     if (activeSection === 'themes' && perms.has('themes:read')) {
       return <AdminThemesPage permissions={me.permissions} onToast={pushToast} />;
     }
     if (activeSection === 'payments' && perms.has('payments:read')) {
       return (
         <AdminPaymentsPage
+          permissions={me.permissions}
+          withReauth={withReauth}
+          onToast={pushToast}
+        />
+      );
+    }
+    if (
+      activeSection === 'operations' &&
+      (perms.has('announcements:send') || perms.has('flags:write') || perms.has('rooms:manage'))
+    ) {
+      return (
+        <AdminOperationsPage
           permissions={me.permissions}
           withReauth={withReauth}
           onToast={pushToast}
