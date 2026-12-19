@@ -122,7 +122,7 @@ export default defineConfig(() => {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,webmanifest}'],
           // Offline fallback for navigations is the precached app shell.
           navigateFallback: 'index.html',
-          navigateFallbackDenylist: [/^\/api\//, /^\/auth\//, /^\/ws/, /^\/\.well-known\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/auth\//, /^\/admin(\/|$)/, /^\/ws/, /^\/\.well-known\//],
           runtimeCaching: [
             {
               urlPattern: /^\/api\/avatars\/.*/i,

@@ -229,6 +229,8 @@ import {
   isEmailDeliveryConfigured,
   sendPasswordResetOtpEmail,
 } from './server/email.ts';
+import { mountAdminSecurityAndRoutes } from './server/admin-routes.ts';
+import { seedInitialSuperAdmin } from './server/admin-seed.ts';
 import type { UserRecord } from './server/db.ts';
 import type {
   MessageMeta,
@@ -924,6 +926,8 @@ app.get('/api/android-release', async (_req, res) => {
   }
   res.json(info);
 });
+
+mountAdminSecurityAndRoutes(app);
 
 // Auth & User Profile
 app.post('/api/auth/register', authRateLimit, async (req, res, next) => {
@@ -8231,6 +8235,9 @@ wss.on('connection', (ws, req) => {
 
 async function startServer() {
   await initDb();
+  await seedInitialSuperAdmin().catch((err) => {
+    console.error('Admin seed check failed:', err);
+  });
   await purgeExpiredSessions().catch(() => {});
   await purgeExpiredPasswordResetOtps().catch(() => {});
 

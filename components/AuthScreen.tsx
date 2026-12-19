@@ -10,6 +10,8 @@ import {
   ArrowLeft,
   ArrowRight,
   AtSign,
+  Check,
+  Copy,
   Eye,
   EyeOff,
   Fingerprint,
@@ -35,7 +37,7 @@ import {
   useAuthStoryCarousel,
 } from './AuthVisualStage';
 
-type AuthMode = 'signin' | 'register' | 'forgot' | 'guest' | '2fa';
+type AuthMode = 'signin' | 'register' | 'forgot' | 'guest' | '2fa' | 'admin_pw' | 'admin_2fa' | 'admin_recovery';
 type ResetStep = 'email' | 'otp' | 'password';
 type VerifyMethod = 'passkey' | 'totp';
 
@@ -81,6 +83,9 @@ export const AuthScreen: React.FC = () => {
     registerAccount,
     signIn,
     completeTwoFactorLogin,
+    completeAdminPasswordChange,
+    completeAdminTwoFactorSetup,
+    finalizePendingAdminSession,
     completeStepUpPasskey,
     completeOAuthTicket,
     signInWithPasskey,
@@ -180,6 +185,19 @@ export const AuthScreen: React.FC = () => {
   const [activeVerifyMethod, setActiveVerifyMethod] = useState<VerifyMethod>('totp');
   const [twoFactorCode, setTwoFactorCode] = useState('');
   const [verifyBusy, setVerifyBusy] = useState(false);
+
+  // Admin first-login onboarding state (forced password change -> mandatory 2FA -> 10 recovery codes)
+  const [adminNewPw, setAdminNewPw] = useState('');
+  const [adminConfirmPw, setAdminConfirmPw] = useState('');
+  const [adminShowPw, setAdminShowPw] = useState(false);
+  const [adminTotpSecret, setAdminTotpSecret] = useState('');
+  const [adminQrDataUrl, setAdminQrDataUrl] = useState('');
+  const [adminEnrollCode, setAdminEnrollCode] = useState('');
+  const [adminRecoveryCodes, setAdminRecoveryCodes] = useState<string[]>([]);
+  const [adminPendingSession, setAdminPendingSession] = useState<Record<string, unknown> | null>(null);
+  const [adminCopiedKey, setAdminCopiedKey] = useState(false);
+  const [adminCopiedCodes, setAdminCopiedCodes] = useState(false);
+  const [adminOnboardingBusy, setAdminOnboardingBusy] = useState(false);
 
   useEffect(() => {
     completeOAuthRef.current = completeOAuthTicket;
@@ -296,7 +314,27 @@ export const AuthScreen: React.FC = () => {
     setSignInBusy(true);
     try {
       const result = await signIn(cleanId, signInPassword);
-      if (result?.requiresTwoFactor) {
+      if ('requiresAdminOnboarding' in result && result.requiresAdminOnboarding) {
+        const preview = result.userPreview?.username
+          ? `@${result.userPreview.username}`
+          : result.userPreview?.name || cleanId;
+        setChallengeToken(result.challengeToken);
+        setChallengePreview(preview);
+        setFormError(null);
+        setInfoMessage(null);
+        if (result.step === 'SETUP_2FA') {
+          setAdminTotpSecret(result.secret || '');
+          setAdminQrDataUrl(result.qrDataUrl || '');
+          setAdminEnrollCode('');
+          setAuthMode('admin_2fa');
+        } else {
+          setAdminNewPw('');
+          setAdminConfirmPw('');
+          setAuthMode('admin_pw');
+        }
+        return;
+      }
+      if ('requiresTwoFactor' in result && result.requiresTwoFactor) {
         const preview = result.userPreview?.username
           ? `@${result.userPreview.username}`
           : result.userPreview?.name || cleanId;
@@ -304,6 +342,67 @@ export const AuthScreen: React.FC = () => {
       }
     } finally {
       setSignInBusy(false);
+    }
+  };
+
+  const handleAdminPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+    if (adminNewPw.length < 12) {
+      setFormError('Admin password must be at least 12 characters.');
+      return;
+    }
+    if (adminNewPw !== adminConfirmPw) {
+      setFormError('Passwords do not match.');
+      return;
+    }
+    setAdminOnboardingBusy(true);
+    try {
+      const next = await completeAdminPasswordChange(challengeToken, adminNewPw, adminConfirmPw);
+      if (next.nextStep === 'SETUP_2FA') {
+        setChallengeToken(next.challengeToken);
+        setAdminTotpSecret(next.secret);
+        setAdminQrDataUrl(next.qrDataUrl);
+        setAdminEnrollCode('');
+        setAuthMode('admin_2fa');
+      } else if (next.nextStep === 'VERIFY_2FA') {
+        enterStepUp(next.challengeToken, challengePreview, next.methods);
+      }
+    } catch (err: any) {
+      setFormError(err?.message || 'Unable to update password.');
+    } finally {
+      setAdminOnboardingBusy(false);
+    }
+  };
+
+  const handleAdminEnroll2faSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+    if (!adminEnrollCode.trim()) {
+      setFormError('Enter the 6-digit code from your authenticator app.');
+      return;
+    }
+    setAdminOnboardingBusy(true);
+    try {
+      const res = await completeAdminTwoFactorSetup(challengeToken, adminEnrollCode);
+      setAdminRecoveryCodes(res.backupCodes);
+      setAdminPendingSession(res.sessionPayload);
+      setAdminCopiedCodes(false);
+      setAuthMode('admin_recovery');
+    } catch (err: any) {
+      setFormError(err?.message || 'Invalid authenticator code.');
+    } finally {
+      setAdminOnboardingBusy(false);
+    }
+  };
+
+  const handleFinishAdminOnboarding = async () => {
+    if (!adminPendingSession) return;
+    setAdminOnboardingBusy(true);
+    try {
+      await finalizePendingAdminSession(adminPendingSession);
+    } finally {
+      setAdminOnboardingBusy(false);
     }
   };
 
@@ -1476,6 +1575,255 @@ export const AuthScreen: React.FC = () => {
                         </motion.form>
                       )}
                     </AnimatePresence>
+                  </motion.div>
+                )}
+
+                {authMode === 'admin_pw' && (
+                  <motion.form
+                    key="admin_pw"
+                    {...PANEL_TRANSITION}
+                    onSubmit={handleAdminPasswordSubmit}
+                    className="space-y-4"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setChallengeToken('');
+                        switchMode('signin');
+                      }}
+                      className={`min-h-[44px] -ml-2 px-2 rounded-xl inline-flex items-center gap-1.5 text-sm font-semibold ${t.text} ${
+                        atm.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+                      }`}
+                    >
+                      <ArrowLeft className="w-4 h-4" />
+                      <span>Back</span>
+                    </button>
+
+                    <div className="space-y-1">
+                      <h2 className={`text-xl font-bold tracking-tight ${t.text}`}>
+                        Change Admin Password
+                      </h2>
+                      <p className={`text-xs ${t.muted}`}>
+                        {challengePreview ? `${challengePreview} · ` : ''}Minimum 12 characters. Avoid common words or your username.
+                      </p>
+                    </div>
+
+                    <div className="relative">
+                      <Lock className={`w-4 h-4 ${t.muted} absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none`} />
+                      <input
+                        id="admin-new-password"
+                        type={adminShowPw ? 'text' : 'password'}
+                        required
+                        minLength={12}
+                        maxLength={128}
+                        autoComplete="new-password"
+                        aria-label="New password"
+                        placeholder="New password (12+ chars)"
+                        value={adminNewPw}
+                        onChange={(e) => setAdminNewPw(e.target.value)}
+                        className={`${inputBase} pl-11 pr-12`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setAdminShowPw((p) => !p)}
+                        aria-label={adminShowPw ? 'Hide password' : 'Show password'}
+                        className={`absolute right-1 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl ${t.muted}`}
+                      >
+                        {adminShowPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+
+                    <div className="relative">
+                      <Lock className={`w-4 h-4 ${t.muted} absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none`} />
+                      <input
+                        id="admin-confirm-password"
+                        type={adminShowPw ? 'text' : 'password'}
+                        required
+                        minLength={12}
+                        maxLength={128}
+                        autoComplete="new-password"
+                        aria-label="Confirm new password"
+                        placeholder="Confirm new password"
+                        value={adminConfirmPw}
+                        onChange={(e) => setAdminConfirmPw(e.target.value)}
+                        className={`${inputBase} pl-11 pr-4`}
+                      />
+                    </div>
+
+                    {activeError && (
+                      <div role="alert" className={errorBannerClass}>
+                        {activeError}
+                      </div>
+                    )}
+
+                    <motion.button
+                      type="submit"
+                      disabled={adminOnboardingBusy}
+                      whileHover={{ scale: 1.01 }}
+                      whileTap={{ scale: 0.985 }}
+                      className={primaryBtnClass}
+                      style={{
+                        backgroundColor: atm.accentHex,
+                        boxShadow: `0 12px 30px -10px ${atm.accentHex}`,
+                      }}
+                    >
+                      {adminOnboardingBusy ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <>
+                          <KeyRound className="w-4 h-4" />
+                          <span>Save Password & Continue</span>
+                        </>
+                      )}
+                    </motion.button>
+                  </motion.form>
+                )}
+
+                {authMode === 'admin_2fa' && (
+                  <motion.form
+                    key="admin_2fa"
+                    {...PANEL_TRANSITION}
+                    onSubmit={handleAdminEnroll2faSubmit}
+                    className="space-y-4"
+                  >
+                    <div className="space-y-1">
+                      <h2 className={`text-xl font-bold tracking-tight ${t.text}`}>
+                        Set Up 2FA Authenticator
+                      </h2>
+                      <p className={`text-xs ${t.muted}`}>
+                        Scan the QR code or enter the setup key manually, then confirm with a 6-digit code.
+                      </p>
+                    </div>
+
+                    {adminQrDataUrl && (
+                      <div className="flex justify-center">
+                        <div className="p-2.5 rounded-2xl bg-white shadow-sm">
+                          <img src={adminQrDataUrl} alt="Authenticator QR code" className="w-40 h-40" />
+                        </div>
+                      </div>
+                    )}
+
+                    {adminTotpSecret && (
+                      <div
+                        className={`rounded-xl border px-3 py-2 flex items-center justify-between gap-2 ${
+                          atm.isDark ? 'bg-black/30 border-white/10' : 'bg-slate-900/[0.04] border-slate-900/10'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <p className={`text-[10px] uppercase tracking-wider ${t.muted}`}>Manual key</p>
+                          <p className={`text-xs font-mono font-semibold truncate select-all ${t.text}`}>
+                            {adminTotpSecret}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(adminTotpSecret).catch(() => {});
+                            setAdminCopiedKey(true);
+                          }}
+                          className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold ${
+                            atm.isDark ? 'bg-white/10 text-white' : 'bg-white text-slate-800 border border-slate-200'
+                          }`}
+                        >
+                          {adminCopiedKey ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                          <span>{adminCopiedKey ? 'Copied' : 'Copy'}</span>
+                        </button>
+                      </div>
+                    )}
+
+                    <input
+                      id="admin-totp-enroll"
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      required
+                      maxLength={6}
+                      aria-label="6-digit authenticator code"
+                      placeholder="123456"
+                      value={adminEnrollCode}
+                      onChange={(e) => setAdminEnrollCode(e.target.value)}
+                      className={`${inputBase} px-4 text-center font-mono text-xl font-bold tracking-[0.25em] tabular-nums`}
+                    />
+
+                    {activeError && (
+                      <div role="alert" className={errorBannerClass}>
+                        {activeError}
+                      </div>
+                    )}
+
+                    <motion.button
+                      type="submit"
+                      disabled={adminOnboardingBusy || !adminEnrollCode.trim()}
+                      whileHover={{ scale: 1.01 }}
+                      whileTap={{ scale: 0.985 }}
+                      className={primaryBtnClass}
+                      style={{
+                        backgroundColor: atm.accentHex,
+                        boxShadow: `0 12px 30px -10px ${atm.accentHex}`,
+                      }}
+                    >
+                      {adminOnboardingBusy ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <>
+                          <ShieldCheck className="w-4 h-4" />
+                          <span>Verify & Generate Recovery Codes</span>
+                        </>
+                      )}
+                    </motion.button>
+                  </motion.form>
+                )}
+
+                {authMode === 'admin_recovery' && (
+                  <motion.div key="admin_recovery" {...PANEL_TRANSITION} className="space-y-4">
+                    <div className="space-y-1">
+                      <h2 className={`text-xl font-bold tracking-tight ${t.text}`}>
+                        Save Recovery Codes
+                      </h2>
+                      <p className={`text-xs ${t.muted}`}>
+                        Store these 10 single-use backup codes safely. They will not be shown again.
+                      </p>
+                    </div>
+
+                    <div
+                      className={`grid grid-cols-2 gap-1.5 rounded-2xl border p-3 ${
+                        atm.isDark ? 'bg-black/35 border-white/10' : 'bg-slate-900/[0.04] border-slate-900/10'
+                      }`}
+                    >
+                      {adminRecoveryCodes.map((rc) => (
+                        <code key={rc} className={`text-xs font-mono text-center py-1 rounded ${t.text}`}>
+                          {rc}
+                        </code>
+                      ))}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(adminRecoveryCodes.join('\n')).catch(() => {});
+                        setAdminCopiedCodes(true);
+                      }}
+                      className={`w-full ${socialBtnBase}`}
+                    >
+                      {adminCopiedCodes ? <Check className="w-4 h-4 text-emerald-500" /> : <Copy className="w-4 h-4" />}
+                      <span>{adminCopiedCodes ? 'Copied All 10 Codes' : 'Copy Recovery Codes'}</span>
+                    </button>
+
+                    <motion.button
+                      type="button"
+                      disabled={adminOnboardingBusy}
+                      whileHover={{ scale: 1.01 }}
+                      whileTap={{ scale: 0.985 }}
+                      onClick={() => void handleFinishAdminOnboarding()}
+                      className={primaryBtnClass}
+                      style={{
+                        backgroundColor: atm.accentHex,
+                        boxShadow: `0 12px 30px -10px ${atm.accentHex}`,
+                      }}
+                    >
+                      <span>Continue to Admin Dashboard</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </motion.button>
                   </motion.div>
                 )}
               </AnimatePresence>

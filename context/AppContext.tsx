@@ -42,6 +42,40 @@ import {
   E2eeSyncMode,
 } from '../types';
 import { generateUUID } from '../utils';
+
+export type SignInResult =
+  | {
+      requiresTwoFactor: true;
+      challengeToken: string;
+      methods?: { totp: boolean; passkey: boolean };
+      userPreview?: { name?: string; username?: string; avatarUrl?: string };
+    }
+  | {
+      requiresAdminOnboarding: true;
+      step: 'CHANGE_PASSWORD' | 'SETUP_2FA';
+      challengeToken: string;
+      role?: string;
+      secret?: string;
+      otpauthUri?: string;
+      qrDataUrl?: string;
+      userPreview?: { name?: string; username?: string; avatarUrl?: string };
+    }
+  | { requiresTwoFactor: false };
+
+export type AdminPasswordChangeResult =
+  | {
+      nextStep: 'SETUP_2FA';
+      challengeToken: string;
+      secret: string;
+      otpauthUri: string;
+      qrDataUrl: string;
+    }
+  | {
+      nextStep: 'VERIFY_2FA';
+      challengeToken: string;
+      methods: { totp: boolean; passkey: boolean };
+    }
+  | { nextStep: 'COMPLETE' };
 import { resolveAccentHex, THEMES, THEME_BACKDROP, withAlpha } from '../constants';
 import { editChatImage, generateBotResponse, polishDraft } from '../services/geminiService';
 import { useNotifications } from './NotificationContext';
@@ -206,19 +240,18 @@ interface AppContextType {
   messages: Message[];
   resources: RoomResource[];
   registerAccount: (input: RegisterAccountInput) => Promise<void>;
-  signIn: (
-    username: string,
-    password: string
-  ) => Promise<
-    | {
-        requiresTwoFactor: true;
-        challengeToken: string;
-        methods?: { totp: boolean; passkey: boolean };
-        userPreview?: { name?: string; username?: string; avatarUrl?: string };
-      }
-    | { requiresTwoFactor: false }
-  >;
+  signIn: (username: string, password: string) => Promise<SignInResult>;
   completeTwoFactorLogin: (challengeToken: string, code: string) => Promise<void>;
+  completeAdminPasswordChange: (
+    challengeToken: string,
+    newPassword: string,
+    confirmPassword: string
+  ) => Promise<AdminPasswordChangeResult>;
+  completeAdminTwoFactorSetup: (
+    challengeToken: string,
+    code: string
+  ) => Promise<{ backupCodes: string[]; sessionPayload: Record<string, unknown> }>;
+  finalizePendingAdminSession: (sessionPayload: Record<string, unknown>) => Promise<void>;
   completeStepUpPasskey: (challengeToken: string) => Promise<void>;
   completeOAuthTicket: (ticket: string) => Promise<void>;
   signInWithPasskey: () => Promise<void>;
@@ -3427,6 +3460,16 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       });
     }
     await fetchRecentRooms(data.token || null);
+    const userRole = data?.user?.role;
+    if (
+      typeof window !== 'undefined' &&
+      userRole &&
+      userRole !== 'user' &&
+      !window.location.pathname.startsWith('/admin')
+    ) {
+      window.history.pushState({}, '', '/admin');
+      window.dispatchEvent(new Event('cheza-navigate'));
+    }
     notify({
       kind: 'success',
       title: options?.title || `Welcome back, ${data.user.name}`,
@@ -3435,7 +3478,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     });
   };
 
-  const signIn = async (username: string, password: string) => {
+  const signIn = async (username: string, password: string): Promise<SignInResult> => {
     setIsConnecting(true);
     setConnectionError(null);
     try {
@@ -3448,6 +3491,18 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.error || 'Invalid username/email or password');
+      }
+      if (data.requiresAdminOnboarding && data.challengeToken) {
+        return {
+          requiresAdminOnboarding: true as const,
+          step: data.step === 'SETUP_2FA' ? 'SETUP_2FA' : 'CHANGE_PASSWORD',
+          challengeToken: String(data.challengeToken),
+          role: typeof data.role === 'string' ? data.role : undefined,
+          secret: typeof data.secret === 'string' ? data.secret : undefined,
+          otpauthUri: typeof data.otpauthUri === 'string' ? data.otpauthUri : undefined,
+          qrDataUrl: typeof data.qrDataUrl === 'string' ? data.qrDataUrl : undefined,
+          userPreview: data.userPreview,
+        };
       }
       if (data.requiresTwoFactor && data.challengeToken) {
         return {
@@ -3469,6 +3524,66 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     } finally {
       setIsConnecting(false);
     }
+  };
+
+  const completeAdminPasswordChange = async (
+    challengeToken: string,
+    newPassword: string,
+    confirmPassword: string
+  ): Promise<AdminPasswordChangeResult> => {
+    const res = await fetch('/api/auth/admin-onboarding/change-password', {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildAuthHeaders(null, true),
+      body: JSON.stringify({ challengeToken, newPassword, confirmPassword }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Could not update password.');
+    }
+    if (data.step === 'SETUP_2FA') {
+      return {
+        nextStep: 'SETUP_2FA',
+        challengeToken: String(data.challengeToken),
+        secret: String(data.secret || ''),
+        otpauthUri: String(data.otpauthUri || ''),
+        qrDataUrl: String(data.qrDataUrl || ''),
+      };
+    }
+    if (data.step === 'VERIFY_2FA') {
+      return {
+        nextStep: 'VERIFY_2FA',
+        challengeToken: String(data.challengeToken),
+        methods: data.methods
+          ? { totp: Boolean(data.methods.totp), passkey: Boolean(data.methods.passkey) }
+          : { totp: true, passkey: false },
+      };
+    }
+    await finalizeAuthenticatedSession(data, { body: 'Password updated. Welcome to ChezaDM Admin.' });
+    return { nextStep: 'COMPLETE' };
+  };
+
+  const completeAdminTwoFactorSetup = async (challengeToken: string, code: string) => {
+    const res = await fetch('/api/auth/admin-onboarding/verify-2fa', {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildAuthHeaders(null, true),
+      body: JSON.stringify({ challengeToken, code: code.trim() }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Invalid 6-digit code.');
+    }
+    return {
+      backupCodes: Array.isArray(data.backupCodes) ? (data.backupCodes as string[]) : [],
+      sessionPayload: data as Record<string, unknown>,
+    };
+  };
+
+  const finalizePendingAdminSession = async (sessionPayload: Record<string, unknown>) => {
+    await finalizeAuthenticatedSession(sessionPayload, {
+      body: '2FA enabled. Redirecting to ChezaDM Admin.',
+    });
   };
 
   const completeTwoFactorLogin = async (challengeToken: string, code: string) => {
@@ -7000,6 +7115,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         registerAccount,
         signIn,
         completeTwoFactorLogin,
+        completeAdminPasswordChange,
+        completeAdminTwoFactorSetup,
+        finalizePendingAdminSession,
         completeStepUpPasskey,
         completeOAuthTicket,
         signInWithPasskey,

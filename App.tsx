@@ -1,5 +1,5 @@
-import React, { ReactNode, useEffect, useState } from 'react';
-import { AlertTriangle, MessageSquare, Phone, PhoneOff, RotateCcw, Video, Volume2, VolumeX } from 'lucide-react';
+import React, { ReactNode, Suspense, useEffect, useState } from 'react';
+import { AlertTriangle, Loader2, MessageSquare, Phone, PhoneOff, RotateCcw, Video, Volume2, VolumeX } from 'lucide-react';
 import { LayoutGroup, MotionConfig } from 'framer-motion';
 import { Layout } from './components/Layout';
 import { Home } from './components/Home';
@@ -73,6 +73,8 @@ class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundarySta
   }
 }
 
+const LazyAdminApp = React.lazy(() => import('./components/admin/AdminApp'));
+
 const DesktopEmptyWorkspace: React.FC = () => {
   const { theme } = useApp();
   const t = THEMES[theme];
@@ -96,9 +98,31 @@ const DesktopEmptyWorkspace: React.FC = () => {
 
 const AppContent = () => {
   const { currentUser, currentRoom } = useApp();
+  const [pathname, setPathname] = useState(() =>
+    typeof window !== 'undefined' ? window.location.pathname : '/'
+  );
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : false
   );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncPath = () => setPathname(window.location.pathname || '/');
+    window.addEventListener('popstate', syncPath);
+    window.addEventListener('cheza-navigate', syncPath);
+    return () => {
+      window.removeEventListener('popstate', syncPath);
+      window.removeEventListener('cheza-navigate', syncPath);
+    };
+  }, []);
+
+  const navigateTo = (target: string) => {
+    if (typeof window === 'undefined') return;
+    if (window.location.pathname !== target) {
+      window.history.pushState({}, '', target);
+    }
+    setPathname(target);
+  };
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -109,11 +133,35 @@ const AppContent = () => {
     return () => mq.removeEventListener('change', sync);
   }, []);
 
+  const isAdminPath = pathname === '/admin' || pathname.startsWith('/admin/');
+  const hasAdminRole = Boolean(currentUser?.role && currentUser.role !== 'user');
+
+  useEffect(() => {
+    if (currentUser && !hasAdminRole && isAdminPath) {
+      navigateTo('/');
+    }
+  }, [currentUser, hasAdminRole, isAdminPath]);
+
   if (!currentUser) {
     return (
       <Layout>
         <Home />
       </Layout>
+    );
+  }
+
+  if (isAdminPath && hasAdminRole) {
+    return (
+      <Suspense
+        fallback={
+          <div className="h-screen w-screen flex items-center justify-center bg-[#080D18] text-slate-300 gap-2.5 text-sm">
+            <Loader2 className="w-4 h-4 animate-spin text-sky-400" />
+            <span>Loading admin console…</span>
+          </div>
+        }
+      >
+        <LazyAdminApp onExitAdmin={() => navigateTo('/')} />
+      </Suspense>
     );
   }
 

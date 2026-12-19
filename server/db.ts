@@ -4,6 +4,7 @@ import path from 'node:path';
 import { Pool } from 'pg';
 import type { PoolClient } from 'pg';
 import { validatePublicHttpUrl } from './mediaAndPush.ts';
+import { isReservedUsername } from './admin.ts';
 import { LATEST_CHANGELOG_ID } from '../changelog.ts';
 import {
   CURATED_VIDEO_THEMES,
@@ -741,6 +742,32 @@ export async function initDb(): Promise<void> {
         ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_pending_secret TEXT NOT NULL DEFAULT '';
         ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_backup_codes TEXT NOT NULL DEFAULT '[]';
         ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_last_step BIGINT NOT NULL DEFAULT 0;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'user';
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active';
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS last_auth_at BIGINT NOT NULL DEFAULT 0;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS failed_logins INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS locked_until BIGINT NOT NULL DEFAULT 0;
+        ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS client_type TEXT NOT NULL DEFAULT 'web';
+        ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS last_active_at BIGINT NOT NULL DEFAULT 0;
+        ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS revoked_at BIGINT;
+        CREATE TABLE IF NOT EXISTS admin_audit_log (
+          id TEXT PRIMARY KEY,
+          at BIGINT NOT NULL,
+          actor_id TEXT NOT NULL,
+          actor_username TEXT NOT NULL DEFAULT '',
+          action TEXT NOT NULL,
+          target_type TEXT NOT NULL,
+          target_id TEXT NOT NULL DEFAULT '',
+          before_json TEXT,
+          after_json TEXT,
+          ip TEXT NOT NULL DEFAULT '',
+          user_agent TEXT NOT NULL DEFAULT '',
+          request_id TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS idx_admin_audit_at ON admin_audit_log(at DESC);
+        CREATE INDEX IF NOT EXISTS idx_admin_audit_actor ON admin_audit_log(actor_id, at DESC);
+        CREATE INDEX IF NOT EXISTS idx_admin_audit_action ON admin_audit_log(action, at DESC);
         ALTER TABLE tip_transactions ADD COLUMN IF NOT EXISTS item_type TEXT NOT NULL DEFAULT '';
         ALTER TABLE tip_transactions ADD COLUMN IF NOT EXISTS item_id TEXT NOT NULL DEFAULT '';
         ALTER TABLE users ALTER COLUMN token_hash DROP NOT NULL;
@@ -814,6 +841,7 @@ export async function initDb(): Promise<void> {
         CREATE INDEX IF NOT EXISTS idx_wallet_ledger_user_time ON wallet_ledger(user_id, created_at);
         CREATE INDEX IF NOT EXISTS idx_wallet_payouts_user_time ON wallet_payouts(user_id, created_at);
       `);
+          await enablePostgresRls(client, ['admin_audit_log']);
           console.info(
             `PostgreSQL startup schema initialized in ${Date.now() - schemaStartedAt}ms (attempt ${attempt + 1}).`
           );
@@ -1483,6 +1511,53 @@ export async function initDb(): Promise<void> {
     if (!userCols.some((c) => c.name === 'totp_last_step')) {
       sqliteDb.exec('ALTER TABLE users ADD COLUMN totp_last_step BIGINT NOT NULL DEFAULT 0');
     }
+    if (!userCols.some((c) => c.name === 'role')) {
+      sqliteDb.exec("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'");
+    }
+    if (!userCols.some((c) => c.name === 'status')) {
+      sqliteDb.exec("ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'active'");
+    }
+    if (!userCols.some((c) => c.name === 'must_change_password')) {
+      sqliteDb.exec('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!userCols.some((c) => c.name === 'last_auth_at')) {
+      sqliteDb.exec('ALTER TABLE users ADD COLUMN last_auth_at BIGINT NOT NULL DEFAULT 0');
+    }
+    if (!userCols.some((c) => c.name === 'failed_logins')) {
+      sqliteDb.exec('ALTER TABLE users ADD COLUMN failed_logins INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!userCols.some((c) => c.name === 'locked_until')) {
+      sqliteDb.exec('ALTER TABLE users ADD COLUMN locked_until BIGINT NOT NULL DEFAULT 0');
+    }
+    const sessionCols = sqliteDb.prepare("PRAGMA table_info('user_sessions')").all() as Array<{ name: string }>;
+    if (!sessionCols.some((c) => c.name === 'client_type')) {
+      sqliteDb.exec("ALTER TABLE user_sessions ADD COLUMN client_type TEXT NOT NULL DEFAULT 'web'");
+    }
+    if (!sessionCols.some((c) => c.name === 'last_active_at')) {
+      sqliteDb.exec('ALTER TABLE user_sessions ADD COLUMN last_active_at BIGINT NOT NULL DEFAULT 0');
+    }
+    if (!sessionCols.some((c) => c.name === 'revoked_at')) {
+      sqliteDb.exec('ALTER TABLE user_sessions ADD COLUMN revoked_at BIGINT');
+    }
+    sqliteDb.exec(`
+      CREATE TABLE IF NOT EXISTS admin_audit_log (
+        id TEXT PRIMARY KEY,
+        at BIGINT NOT NULL,
+        actor_id TEXT NOT NULL,
+        actor_username TEXT NOT NULL DEFAULT '',
+        action TEXT NOT NULL,
+        target_type TEXT NOT NULL,
+        target_id TEXT NOT NULL DEFAULT '',
+        before_json TEXT,
+        after_json TEXT,
+        ip TEXT NOT NULL DEFAULT '',
+        user_agent TEXT NOT NULL DEFAULT '',
+        request_id TEXT NOT NULL DEFAULT ''
+      );
+      CREATE INDEX IF NOT EXISTS idx_admin_audit_at ON admin_audit_log(at DESC);
+      CREATE INDEX IF NOT EXISTS idx_admin_audit_actor ON admin_audit_log(actor_id, at DESC);
+      CREATE INDEX IF NOT EXISTS idx_admin_audit_action ON admin_audit_log(action, at DESC);
+    `);
     sqliteDb.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users(username_lower)');
     sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users(LOWER(email))');
     sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_user_oauth_accounts_user ON user_oauth_accounts(user_id)');
@@ -1799,6 +1874,10 @@ function mapUserRow(row: any): UserRecord {
       bubbleStyle: row.bubble_style || undefined,
       totpEnabled: Boolean(row.totp_enabled),
       hasPassword: Boolean(row.password_hash),
+      role: (row.role || 'user') as User['role'],
+      status: (row.status || 'active') as User['status'],
+      mustChangePassword: Boolean(row.must_change_password),
+      lastAuthAt: Number(row.last_auth_at || 0) || undefined,
       whatsappBot: {
         enabled: Boolean(row.wa_bot_enabled),
         webhookUrl: row.wa_bot_webhook || '',
@@ -2019,6 +2098,13 @@ export async function registerUserAccount(
       error: 'Username must be 3â€“24 characters using letters, numbers, dots, underscores, or hyphens.',
     };
   }
+  if (isReservedUsername(normalized.display)) {
+    return {
+      ok: false,
+      code: 'INVALID_USERNAME',
+      error: 'That username is reserved and cannot be registered.',
+    };
+  }
   const password = typeof input.password === 'string' ? input.password : '';
   if (password.length < 6 || password.length > 128) {
     return {
@@ -2154,6 +2240,13 @@ export async function upgradeGuestAccount(
       ok: false,
       code: 'INVALID_USERNAME',
       error: 'Username must be 3â€“24 characters using letters, numbers, dots, underscores, or hyphens.',
+    };
+  }
+  if (isReservedUsername(normalized.display)) {
+    return {
+      ok: false,
+      code: 'INVALID_USERNAME',
+      error: 'That username is reserved and cannot be registered.',
     };
   }
   const password = typeof input.password === 'string' ? input.password : '';
@@ -2477,6 +2570,12 @@ export async function updateUserProfile(
       return {
         conflict: true,
         error: 'Username must be 3–24 characters using letters, numbers, dots, underscores, or hyphens.',
+      };
+    }
+    if (isReservedUsername(normalized.display)) {
+      return {
+        conflict: true,
+        error: 'That username is reserved and cannot be used.',
       };
     }
     const taken = await exec.get(
@@ -9989,6 +10088,149 @@ export async function deleteUserPasskey(
     await exec.run('DELETE FROM user_passkeys WHERE id = ? AND user_id = ?', [passkeyId, userId]);
     return { ok: true };
   });
+}
+
+// =========================================================================
+// Phase 1 Admin Security Helpers (Additive)
+// =========================================================================
+
+export async function enablePostgresRls(client: PoolClient, tableNames: string[]): Promise<void> {
+  for (const table of tableNames) {
+    if (!/^[a-z0-9_]+$/i.test(table)) {
+      throw new Error(`Invalid table name for RLS: ${table}`);
+    }
+    await client.query(`ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY`);
+  }
+}
+
+export { getDefaultExecutor, withTransaction, hashPassword, verifyPassword, hashToken, mapUserRow, generateUniqueUserId };
+
+export async function closeDbForTesting(): Promise<void> {
+  if (sqliteDb) {
+    try {
+      sqliteDb.close();
+    } catch {
+      // ignore
+    }
+    sqliteDb = null;
+  }
+  if (pgPool) {
+    await pgPool.end().catch(() => {});
+    pgPool = null;
+  }
+  initPromise = null;
+}
+
+export async function resolveLoginUserRow(identifier: string): Promise<any | null> {
+  if (typeof identifier !== 'string') return null;
+  const trimmed = identifier.trim();
+  if (!trimmed) return null;
+  await initDb();
+  const exec = getDefaultExecutor();
+  const isEmailLogin = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed);
+  if (isEmailLogin) {
+    const rows = await exec.all(
+      'SELECT * FROM users WHERE LOWER(TRIM(email)) = ? AND is_anonymous = 0 ORDER BY updated_at DESC LIMIT 5',
+      [trimmed.toLowerCase()]
+    );
+    return rows[0] || null;
+  }
+  const normalized = normalizeUsername(trimmed);
+  if (!normalized) return null;
+  return (await exec.get('SELECT * FROM users WHERE username_lower = ?', [normalized.lower])) || null;
+}
+
+export async function recordFailedLoginForUser(userId: string, failedLogins: number, lockedUntil: number): Promise<void> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  await exec.run(
+    'UPDATE users SET failed_logins = ?, locked_until = ?, updated_at = ? WHERE id = ?',
+    [failedLogins, lockedUntil, Date.now(), userId]
+  );
+}
+
+export async function clearFailedLoginsAndStampAuth(userId: string, at = Date.now()): Promise<void> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  await exec.run(
+    'UPDATE users SET failed_logins = 0, locked_until = 0, last_auth_at = ?, updated_at = ? WHERE id = ?',
+    [at, at, userId]
+  );
+}
+
+export async function updateUserLastAuthAt(userId: string, at = Date.now()): Promise<void> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  await exec.run('UPDATE users SET last_auth_at = ?, updated_at = ? WHERE id = ?', [at, at, userId]);
+}
+
+export async function completeAdminPasswordChange(userId: string, newPassword: string): Promise<void> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const now = Date.now();
+  await exec.run(
+    'UPDATE users SET password_hash = ?, must_change_password = 0, last_auth_at = ?, updated_at = ? WHERE id = ?',
+    [hashPassword(newPassword), now, now, userId]
+  );
+}
+
+export async function revokeAllSessionsForUser(userId: string): Promise<void> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  await exec.run('DELETE FROM user_sessions WHERE user_id = ?', [userId]);
+  await exec.run('UPDATE users SET token_hash = NULL WHERE id = ?', [userId]);
+}
+
+export async function createTypedSessionForUserId(
+  userId: string,
+  clientType: 'web' | 'native',
+  ttlMs = SESSION_TTL_MS
+): Promise<{ record: UserRecord; token: string } | null> {
+  await initDb();
+  return withTransaction(async (exec) => {
+    const row = await exec.get('SELECT * FROM users WHERE id = ?', [userId]);
+    if (!row) return null;
+    const token = crypto.randomBytes(32).toString('hex');
+    const tokenHash = hashToken(token);
+    const now = Date.now();
+    await exec.run(
+      `INSERT INTO user_sessions (token_hash, user_id, created_at, expires_at, client_type, last_active_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [tokenHash, userId, now, now + ttlMs, clientType, now]
+    );
+    const linked = await exec.all(
+      'SELECT provider FROM user_oauth_accounts WHERE user_id = ?',
+      [userId]
+    );
+    const record = mapUserRow(row);
+    record.user.linkedProviders = linked
+      .map((item) => item.provider)
+      .filter((p): p is 'google' | 'github' => p === 'google' || p === 'github');
+    return { record, token };
+  });
+}
+
+export async function markSessionClientType(
+  token: string,
+  clientType: 'web' | 'native',
+  ttlMs?: number
+): Promise<void> {
+  if (!token) return;
+  await initDb();
+  const exec = getDefaultExecutor();
+  const now = Date.now();
+  const tokenHash = hashToken(token);
+  if (typeof ttlMs === 'number' && ttlMs > 0) {
+    await exec.run(
+      'UPDATE user_sessions SET client_type = ?, last_active_at = ?, expires_at = ? WHERE token_hash = ?',
+      [clientType, now, now + ttlMs, tokenHash]
+    );
+  } else {
+    await exec.run(
+      'UPDATE user_sessions SET client_type = ?, last_active_at = ? WHERE token_hash = ?',
+      [clientType, now, tokenHash]
+    );
+  }
 }
 
 
