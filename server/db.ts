@@ -791,6 +791,62 @@ export async function initDb(): Promise<void> {
         );
         CREATE INDEX IF NOT EXISTS idx_paystack_webhooks_status ON paystack_webhook_events(status, received_at DESC);
         CREATE INDEX IF NOT EXISTS idx_paystack_webhooks_ref ON paystack_webhook_events(reference);
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS selected_theme_id TEXT NOT NULL DEFAULT '';
+        CREATE TABLE IF NOT EXISTS themes (
+          id TEXT PRIMARY KEY,
+          slug TEXT NOT NULL UNIQUE,
+          name TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'draft',
+          tier TEXT NOT NULL DEFAULT 'standard',
+          price_kes_subunits INTEGER NOT NULL DEFAULT 0,
+          is_free INTEGER NOT NULL DEFAULT 0,
+          is_founder_edition INTEGER NOT NULL DEFAULT 0,
+          tokens_json TEXT NOT NULL,
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          featured INTEGER NOT NULL DEFAULT 0,
+          starts_at BIGINT,
+          ends_at BIGINT,
+          max_supply INTEGER,
+          sold_count INTEGER NOT NULL DEFAULT 0,
+          created_by TEXT NOT NULL DEFAULT 'system',
+          created_at BIGINT NOT NULL,
+          updated_at BIGINT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_themes_status_sort ON themes(status, sort_order ASC, created_at ASC);
+        CREATE TABLE IF NOT EXISTS theme_versions (
+          id TEXT PRIMARY KEY,
+          theme_id TEXT NOT NULL,
+          version_number INTEGER NOT NULL,
+          name TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL,
+          tier TEXT NOT NULL,
+          price_kes_subunits INTEGER NOT NULL,
+          is_free INTEGER NOT NULL DEFAULT 0,
+          is_founder_edition INTEGER NOT NULL DEFAULT 0,
+          tokens_json TEXT NOT NULL,
+          change_note TEXT NOT NULL DEFAULT '',
+          created_by TEXT NOT NULL,
+          created_at BIGINT NOT NULL,
+          FOREIGN KEY (theme_id) REFERENCES themes(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_theme_versions_theme ON theme_versions(theme_id, version_number DESC);
+        CREATE TABLE IF NOT EXISTS user_themes (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          theme_id TEXT NOT NULL,
+          source TEXT NOT NULL DEFAULT 'grant',
+          granted_by TEXT,
+          reason TEXT NOT NULL DEFAULT '',
+          reference TEXT UNIQUE,
+          created_at BIGINT NOT NULL,
+          UNIQUE(user_id, theme_id),
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+          FOREIGN KEY (theme_id) REFERENCES themes(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_user_themes_user ON user_themes(user_id);
+        CREATE INDEX IF NOT EXISTS idx_user_themes_theme ON user_themes(theme_id);
         ALTER TABLE tip_transactions ADD COLUMN IF NOT EXISTS item_type TEXT NOT NULL DEFAULT '';
         ALTER TABLE tip_transactions ADD COLUMN IF NOT EXISTS item_id TEXT NOT NULL DEFAULT '';
         ALTER TABLE users ALTER COLUMN token_hash DROP NOT NULL;
@@ -866,6 +922,7 @@ export async function initDb(): Promise<void> {
       `);
           await enablePostgresRls(client, ['admin_audit_log']);
           await enablePostgresRls(client, ['paystack_webhook_events']);
+          await enablePostgresRls(client, ['themes', 'theme_versions', 'user_themes']);
           console.info(
             `PostgreSQL startup schema initialized in ${Date.now() - schemaStartedAt}ms (attempt ${attempt + 1}).`
           );
@@ -1628,6 +1685,67 @@ export async function initDb(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_paystack_webhooks_status ON paystack_webhook_events(status, received_at DESC);
       CREATE INDEX IF NOT EXISTS idx_paystack_webhooks_ref ON paystack_webhook_events(reference);
     `);
+    const p3UserCols = sqliteDb.prepare("PRAGMA table_info('users')").all() as Array<{ name: string }>;
+    if (!p3UserCols.some((c) => c.name === 'selected_theme_id')) {
+      sqliteDb.exec("ALTER TABLE users ADD COLUMN selected_theme_id TEXT NOT NULL DEFAULT ''");
+    }
+    sqliteDb.exec(`
+      CREATE TABLE IF NOT EXISTS themes (
+        id TEXT PRIMARY KEY,
+        slug TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'draft',
+        tier TEXT NOT NULL DEFAULT 'standard',
+        price_kes_subunits INTEGER NOT NULL DEFAULT 0,
+        is_free INTEGER NOT NULL DEFAULT 0,
+        is_founder_edition INTEGER NOT NULL DEFAULT 0,
+        tokens_json TEXT NOT NULL,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        featured INTEGER NOT NULL DEFAULT 0,
+        starts_at BIGINT,
+        ends_at BIGINT,
+        max_supply INTEGER,
+        sold_count INTEGER NOT NULL DEFAULT 0,
+        created_by TEXT NOT NULL DEFAULT 'system',
+        created_at BIGINT NOT NULL,
+        updated_at BIGINT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_themes_status_sort ON themes(status, sort_order ASC, created_at ASC);
+      CREATE TABLE IF NOT EXISTS theme_versions (
+        id TEXT PRIMARY KEY,
+        theme_id TEXT NOT NULL,
+        version_number INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL,
+        tier TEXT NOT NULL,
+        price_kes_subunits INTEGER NOT NULL,
+        is_free INTEGER NOT NULL DEFAULT 0,
+        is_founder_edition INTEGER NOT NULL DEFAULT 0,
+        tokens_json TEXT NOT NULL,
+        change_note TEXT NOT NULL DEFAULT '',
+        created_by TEXT NOT NULL,
+        created_at BIGINT NOT NULL,
+        FOREIGN KEY (theme_id) REFERENCES themes(id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS idx_theme_versions_theme ON theme_versions(theme_id, version_number DESC);
+      CREATE TABLE IF NOT EXISTS user_themes (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        theme_id TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'grant',
+        granted_by TEXT,
+        reason TEXT NOT NULL DEFAULT '',
+        reference TEXT UNIQUE,
+        created_at BIGINT NOT NULL,
+        UNIQUE(user_id, theme_id),
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+        FOREIGN KEY (theme_id) REFERENCES themes(id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS idx_user_themes_user ON user_themes(user_id);
+      CREATE INDEX IF NOT EXISTS idx_user_themes_theme ON user_themes(theme_id);
+    `);
     sqliteDb.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users(username_lower)');
     sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users(LOWER(email))');
     sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_user_oauth_accounts_user ON user_oauth_accounts(user_id)');
@@ -1942,6 +2060,7 @@ function mapUserRow(row: any): UserRecord {
       isVerified,
       premiumExpiresAt: premiumExpiresAt > 0 ? premiumExpiresAt : undefined,
       bubbleStyle: row.bubble_style || undefined,
+      selectedThemeId: row.selected_theme_id || undefined,
       totpEnabled: Boolean(row.totp_enabled),
       hasPassword: Boolean(row.password_hash),
       role: (row.role || 'user') as User['role'],

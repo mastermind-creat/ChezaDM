@@ -236,6 +236,7 @@ import {
 import { mountAdminSecurityAndRoutes } from './server/admin-routes.ts';
 import { seedInitialSuperAdmin } from './server/admin-seed.ts';
 import { recordPaystackWebhookEvent, registerAdminRuntimeHooks } from './server/admin-phase2.ts';
+import { grantThemeAfterVerifiedPaystackPurchase, seedInitialThemes } from './server/admin-themes.ts';
 import type { UserRecord } from './server/db.ts';
 import type {
   MessageMeta,
@@ -5413,6 +5414,14 @@ app.post(
         });
         if (settled.ok && !settled.alreadyCredited) {
           if (settled.transaction.kind === 'PURCHASE') {
+            if (settled.transaction.itemType === ('THEME' as unknown as MonetizationItemType) && settled.transaction.itemId) {
+              await grantThemeAfterVerifiedPaystackPurchase({
+                userId: settled.transaction.senderId,
+                themeIdOrSlug: settled.transaction.itemId,
+                reference: settled.transaction.reference,
+                verifiedAmountKesSubunits: settled.transaction.amountKobo,
+              }).catch(() => {});
+            }
             await notifyAndBroadcastPurchaseSettled({
               userId: settled.transaction.senderId,
               itemType: settled.transaction.itemType,
@@ -8763,6 +8772,9 @@ async function startServer() {
   await initDb();
   await seedInitialSuperAdmin().catch((err) => {
     console.error('Admin seed check failed:', err);
+  });
+  await seedInitialThemes().catch((err) => {
+    console.error('Curated themes seed check failed:', err);
   });
   await purgeExpiredSessions().catch(() => {});
   await purgeExpiredPasswordResetOtps().catch(() => {});

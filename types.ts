@@ -33,6 +33,7 @@ export interface User {
   isVerified?: boolean;
   premiumExpiresAt?: number;
   bubbleStyle?: string;
+  selectedThemeId?: string;
   totpEnabled?: boolean;
   hasPassword?: boolean;
   linkedProviders?: ('google' | 'github')[];
@@ -206,6 +207,7 @@ export interface RoomMemberSummary {
   isVerified?: boolean;
   premiumExpiresAt?: number;
   bubbleStyle?: string;
+  selectedThemeId?: string;
 }
 
 export enum MessageType {

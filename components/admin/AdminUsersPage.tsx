@@ -6,6 +6,7 @@ import {
   KeyRound,
   LogOut,
   MessageSquareText,
+  Palette,
   PauseCircle,
   PlayCircle,
   Shield,
@@ -15,6 +16,7 @@ import {
   adminFetch,
   type AdminUserDetail,
   type AdminUserListItem,
+  type AdminUserThemesSummary,
   type ReportMessagePreview,
   type RevealedUserPii,
 } from './adminApi';
@@ -71,6 +73,8 @@ export const AdminUsersPage: React.FC<{
   const canDelete = perms.has('users:delete');
   const canManageAdmins = perms.has('admins:manage');
   const canReviewReports = perms.has('reports:review');
+  const canReadThemes = perms.has('themes:read');
+  const canGrantThemes = perms.has('themes:grant');
 
   const [items, setItems] = useState<AdminUserListItem[]>([]);
   const [total, setTotal] = useState(0);
@@ -105,6 +109,9 @@ export const AdminUsersPage: React.FC<{
   const [roleModalOpen, setRoleModalOpen] = useState(false);
   const [nextRole, setNextRole] = useState<UserRole>('user');
   const [reportMsgPreview, setReportMsgPreview] = useState<ReportMessagePreview | null>(null);
+  const [userThemes, setUserThemes] = useState<AdminUserThemesSummary | null>(null);
+  const [grantThemeId, setGrantThemeId] = useState('');
+  const [grantThemeReason, setGrantThemeReason] = useState('');
 
   const loadUsers = useCallback(async () => {
     setLoading(true);
@@ -145,6 +152,15 @@ export const AdminUsersPage: React.FC<{
       const res = await adminFetch<AdminUserDetail>(`/api/admin/users/${encodeURIComponent(userId)}`);
       setDetail(res);
       setNextRole(res.profile.role);
+      if (canReadThemes) {
+        const tData = await adminFetch<AdminUserThemesSummary>(
+          `/api/admin/users/${encodeURIComponent(userId)}/themes`
+        ).catch(() => null);
+        setUserThemes(tData);
+        if (tData && tData.catalogThemes.length > 0 && !grantThemeId) {
+          setGrantThemeId(tData.catalogThemes[0].id);
+        }
+      }
     } catch (err: any) {
       setDetailError(err?.message || 'Failed to load user details.');
     } finally {
@@ -776,6 +792,131 @@ export const AdminUsersPage: React.FC<{
                 </div>
               )}
             </div>
+
+            {/* Theme Entitlements (Phase 3) */}
+            {canReadThemes && userThemes && (
+              <div className="space-y-2.5">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                  <Palette className="w-3.5 h-3.5 text-sky-400" />
+                  Chat Bubble Themes ({userThemes.entitlements.length})
+                </h3>
+
+                {canGrantThemes && userThemes.catalogThemes.length > 0 && (
+                  <div className="rounded-xl border border-slate-800 bg-[#0B111E] p-3 flex flex-wrap items-end gap-2 text-xs">
+                    <div className="flex-1 min-w-[140px]">
+                      <label className="block text-[10px] text-slate-400 mb-1">Theme</label>
+                      <select
+                        aria-label="Select theme to grant"
+                        value={grantThemeId}
+                        onChange={(e) => setGrantThemeId(e.target.value)}
+                        className="w-full rounded-lg bg-[#11192B] border border-slate-700 px-2.5 py-1.5 text-xs text-slate-100"
+                      >
+                        {userThemes.catalogThemes.map((ct) => (
+                          <option key={ct.id} value={ct.id}>
+                            {ct.name} ({ct.isFree ? 'Free' : `KES ${ct.priceKesSubunits / 100}`})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="flex-1 min-w-[160px]">
+                      <label className="block text-[10px] text-slate-400 mb-1">
+                        Reason (Required)
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="e.g., VIP promo grant"
+                        value={grantThemeReason}
+                        onChange={(e) => setGrantThemeReason(e.target.value)}
+                        className="w-full rounded-lg bg-[#11192B] border border-slate-700 px-2.5 py-1.5 text-xs text-slate-100"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      disabled={actionBusy || !grantThemeId || !grantThemeReason.trim()}
+                      onClick={async () => {
+                        if (!detail) return;
+                        setActionBusy(true);
+                        try {
+                          await adminFetch(
+                            `/api/admin/themes/${encodeURIComponent(grantThemeId)}/grant`,
+                            {
+                              method: 'POST',
+                              body: JSON.stringify({
+                                userId: detail.profile.id,
+                                source: 'grant',
+                                reason: grantThemeReason.trim(),
+                              }),
+                            }
+                          );
+                          onToast({ kind: 'success', title: 'Theme granted to user' });
+                          setGrantThemeReason('');
+                          await loadDetail(detail.profile.id);
+                        } catch (err: any) {
+                          onToast({ kind: 'error', title: 'Grant failed', body: err?.message });
+                        } finally {
+                          setActionBusy(false);
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-45 text-xs font-semibold text-white"
+                    >
+                      Grant Theme
+                    </button>
+                  </div>
+                )}
+
+                {userThemes.entitlements.length === 0 ? (
+                  <p className="text-xs text-slate-500">No granted or purchased themes yet.</p>
+                ) : (
+                  <div className="rounded-xl border border-slate-800 bg-[#0B111E] divide-y divide-slate-800/80 text-xs">
+                    {userThemes.entitlements.map((ut) => (
+                      <div key={ut.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+                        <div>
+                          <span className="font-semibold text-slate-100">{ut.name}</span>{' '}
+                          <span className="text-[11px] text-slate-400">
+                            ({ut.source} · {ut.reason || '—'})
+                          </span>
+                          {userThemes.selectedThemeId === ut.themeId && (
+                            <span className="ml-2 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-semibold">
+                              Active
+                            </span>
+                          )}
+                        </div>
+                        {canGrantThemes && (
+                          <button
+                            type="button"
+                            disabled={actionBusy}
+                            onClick={async () => {
+                              if (!detail) return;
+                              const reason = window.prompt(`Reason for revoking "${ut.name}":`)?.trim();
+                              if (!reason) return;
+                              setActionBusy(true);
+                              try {
+                                await adminFetch(
+                                  `/api/admin/themes/${encodeURIComponent(ut.themeId)}/revoke`,
+                                  {
+                                    method: 'POST',
+                                    body: JSON.stringify({ userId: detail.profile.id, reason }),
+                                  }
+                                );
+                                onToast({ kind: 'success', title: `Revoked ${ut.name}` });
+                                await loadDetail(detail.profile.id);
+                              } catch (err: any) {
+                                onToast({ kind: 'error', title: 'Revoke failed', body: err?.message });
+                              } finally {
+                                setActionBusy(false);
+                              }
+                            }}
+                            className="px-2 py-1 rounded border border-rose-500/30 text-[11px] font-semibold text-rose-300 hover:bg-rose-500/10"
+                          >
+                            Revoke
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         ) : null}
       </Modal>

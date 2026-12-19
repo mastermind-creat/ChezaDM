@@ -365,3 +365,88 @@ export interface AdminRoomDetail {
     createdAt: number;
   }>;
 }
+
+import type { ThemeCatalogStatus, ThemeCatalogTier, ThemeTokens } from '../../shared/themes';
+
+export interface AdminThemeItem {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  status: ThemeCatalogStatus;
+  tier: ThemeCatalogTier;
+  priceKesSubunits: number;
+  isFree: boolean;
+  isFounderEdition: boolean;
+  featured: boolean;
+  sortOrder: number;
+  startsAt: number | null;
+  endsAt: number | null;
+  maxSupply: number | null;
+  soldCount: number;
+  createdBy: string;
+  createdAt: number;
+  updatedAt: number;
+  tokens: ThemeTokens;
+  ownerCount?: number;
+  purchaseCount?: number;
+}
+
+export interface AdminThemeVersionItem {
+  id: string;
+  themeId: string;
+  versionNumber: number;
+  name: string;
+  description: string;
+  status: ThemeCatalogStatus;
+  tier: ThemeCatalogTier;
+  priceKesSubunits: number;
+  isFree: boolean;
+  isFounderEdition: boolean;
+  tokens: ThemeTokens;
+  changeNote: string;
+  createdBy: string;
+  createdAt: number;
+}
+
+export interface ThemeEntitlementRow {
+  id: string;
+  userId: string;
+  userName: string;
+  userUsername: string;
+  maskedEmail: string;
+  source: string;
+  grantedBy: string | null;
+  grantedByUsername: string | null;
+  reason: string;
+  reference: string | null;
+  createdAt: number;
+}
+
+export interface AdminUserThemesSummary {
+  selectedThemeId: string;
+  entitlements: Array<{
+    id: string;
+    themeId: string;
+    slug: string;
+    name: string;
+    tier: string;
+    priceKesSubunits: number;
+    status: string;
+    source: string;
+    grantedBy: string | null;
+    grantedByUsername: string | null;
+    reason: string;
+    reference: string | null;
+    createdAt: number;
+  }>;
+  catalogThemes: Array<{
+    id: string;
+    slug: string;
+    name: string;
+    tier: string;
+    status: string;
+    isFree: boolean;
+    priceKesSubunits: number;
+  }>;
+}

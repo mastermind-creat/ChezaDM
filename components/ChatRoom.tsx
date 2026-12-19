@@ -124,6 +124,9 @@ import {
 import { downloadMaybeEncryptedFile, useDecryptedMediaUrl } from '../hooks/useDecryptedMediaUrl';
 import { MatrixBackground } from './MatrixBackground';
 import { StarfieldBackground } from './StarfieldBackground';
+import { PatternOverlay } from './ThemeBubbleRenderer';
+import { useCatalogThemes } from '../hooks/useCatalogThemes';
+import { themeTokensToBubblePresentation } from '../shared/themes';
 import { AvatarWithRings } from './AvatarWithRings';
 import { BotControl } from './BotControl';
 import { NotificationCenter } from './NotificationCenter';
@@ -513,6 +516,8 @@ export const ChatRoom: React.FC = () => {
     initializeTip,
   } = useApp();
   const { unreadCount, prefs, notify } = useNotifications();
+  const { findThemeById: findCatalogThemeById, selectedThemeId: catalogSelectedThemeId } =
+    useCatalogThemes(currentUser?.id);
   const prefersReducedMotion = useReducedMotion();
   const keyboardInset = useKeyboardInset();
   const [isMobileViewport, setIsMobileViewport] = useState(() =>
@@ -3976,26 +3981,53 @@ export const ChatRoom: React.FC = () => {
           const rawSenderBubbleId = isMe
             ? currentUser?.bubbleStyle || msg.senderBubbleStyle
             : msg.senderBubbleStyle;
-          const activeBubbleStyle =
-            !msg.isDeleted && !isMediaType ? findBubbleStyleById(rawSenderBubbleId) : undefined;
-          const isAnimatedBubble = Boolean(
-            activeBubbleStyle && activeBubbleStyle.animationKind !== 'glass'
-          );
-          const defaultMeBgAlpha = effectiveWallpaper ? 0.76 : 0.86;
-          const bubbleStyleObj: React.CSSProperties | undefined = isAnimatedBubble && activeBubbleStyle
-            ? ({
-                background: `linear-gradient(135deg, ${activeBubbleStyle.bgRgba}, ${activeBubbleStyle.secondaryBgRgba})`,
-                border: `1px solid ${activeBubbleStyle.borderRgba}`,
-                color: activeBubbleStyle.textColor,
-                '--cheza-sheen-color': activeBubbleStyle.shimmerHex,
-              } as React.CSSProperties)
-            : isMe && effectiveAccentHex && (currentRoom?.accentColor || effectiveTheme === 'light' || effectiveTheme === 'dark' || effectiveTheme === 'amoled')
-              ? {
-                  backgroundColor: withAlpha(effectiveAccentHex, defaultMeBgAlpha),
-                  color: '#ffffff',
-                  border: '1px solid rgba(255,255,255,0.20)',
-                }
+          const activeCatalogTheme =
+            !msg.isDeleted && !isMediaType && isMe
+              ? findCatalogThemeById(catalogSelectedThemeId || currentUser?.selectedThemeId)
               : undefined;
+          const tokenPres = activeCatalogTheme
+            ? themeTokensToBubblePresentation(activeCatalogTheme.tokens, 'sent')
+            : undefined;
+          const activeBubbleStyle =
+            !tokenPres && !msg.isDeleted && !isMediaType
+              ? findBubbleStyleById(rawSenderBubbleId)
+              : undefined;
+          const isAnimatedBubble = Boolean(
+            (activeBubbleStyle && activeBubbleStyle.animationKind !== 'glass') ||
+              (tokenPres && tokenPres.motion === 'shimmer_sweep')
+          );
+          const tokenMotionClass =
+            tokenPres?.motion === 'glow_pulse'
+              ? 'cheza-theme-motion-glow_pulse'
+              : tokenPres?.motion === 'gradient_drift'
+                ? 'cheza-theme-motion-gradient_drift'
+                : '';
+          const defaultMeBgAlpha = effectiveWallpaper ? 0.76 : 0.86;
+          const bubbleStyleObj: React.CSSProperties | undefined = tokenPres
+            ? ({
+                ...tokenPres.style,
+                ...(tokenPres.foilBorderGradient && tokenPres.borderWidth > 0
+                  ? {
+                      border: `${tokenPres.borderWidth}px solid ${
+                        tokenPres.foilBorderGradient[1] || tokenPres.foilBorderGradient[0]
+                      }`,
+                    }
+                  : {}),
+              } as React.CSSProperties)
+            : isAnimatedBubble && activeBubbleStyle
+              ? ({
+                  background: `linear-gradient(135deg, ${activeBubbleStyle.bgRgba}, ${activeBubbleStyle.secondaryBgRgba})`,
+                  border: `1px solid ${activeBubbleStyle.borderRgba}`,
+                  color: activeBubbleStyle.textColor,
+                  '--cheza-sheen-color': activeBubbleStyle.shimmerHex,
+                } as React.CSSProperties)
+              : isMe && effectiveAccentHex && (currentRoom?.accentColor || effectiveTheme === 'light' || effectiveTheme === 'dark' || effectiveTheme === 'amoled')
+                ? {
+                    backgroundColor: withAlpha(effectiveAccentHex, defaultMeBgAlpha),
+                    color: '#ffffff',
+                    border: '1px solid rgba(255,255,255,0.20)',
+                  }
+                : undefined;
 
           return (
             <React.Fragment key={itemKey}>
@@ -4155,11 +4187,13 @@ export const ChatRoom: React.FC = () => {
               >
                 <div
                   className={`relative max-w-full min-w-0 ${isMediaType ? 'p-[3px]' : 'px-4 py-3'} rounded-2xl transition-shadow duration-300 ${
-                    isAnimatedBubble && activeBubbleStyle
-                      ? `cheza-bubble-animated cheza-bubble-anim-${activeBubbleStyle.id}`
-                      : isMe
-                        ? t.bubbleMe
-                        : t.bubbleThem
+                    tokenPres
+                      ? `overflow-hidden ${tokenMotionClass}`
+                      : isAnimatedBubble && activeBubbleStyle
+                        ? `cheza-bubble-animated cheza-bubble-anim-${activeBubbleStyle.id}`
+                        : isMe
+                          ? t.bubbleMe
+                          : t.bubbleThem
                   } ${bubbleCornerClass} ${
                     highlightedMsgId === msg.id || activeSearchMatchId === msg.id
                       ? 'ring-2 ring-amber-400 shadow-lg'
@@ -4169,6 +4203,12 @@ export const ChatRoom: React.FC = () => {
                   }`}
                   style={bubbleStyleObj}
                 >
+                  {tokenPres && (
+                    <PatternOverlay
+                      pattern={tokenPres.pattern}
+                      accentColor={tokenPres.patternAccent}
+                    />
+                  )}
                   {isAnimatedBubble && <span aria-hidden="true" className="cheza-bubble-sheen" />}
                   <div className="relative z-[1] min-w-0">
                   {!isMe && !isSamePrev && (

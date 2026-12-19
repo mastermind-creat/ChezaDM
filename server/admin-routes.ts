@@ -81,6 +81,23 @@ import {
 } from './db.ts';
 import { isEmailDeliveryConfigured, sendPasswordResetOtpEmail } from './email.ts';
 import {
+  createAdminTheme,
+  duplicateAdminTheme,
+  getAdminThemeDetail,
+  getClientThemesState,
+  grantThemeToUser,
+  listAdminThemes,
+  listPublicActiveThemes,
+  listThemeEntitlements,
+  listUserThemeEntitlements,
+  reorderAdminThemes,
+  revokeThemeFromUser,
+  rollbackAdminThemeVersion,
+  selectClientTheme,
+  updateAdminTheme,
+  updateAdminThemeStatus,
+} from './admin-themes.ts';
+import {
   buildOtpAuthUri,
   consumeBackupCode,
   consumeOAuthHandoffTicket,
@@ -1043,6 +1060,390 @@ router.get('/audit', requirePermission('audit:read'), async (req: AdminAuthentic
   }
 });
 
+// =========================================================================
+// Phase 3: Themes (Premium Chat Bubbles & Entitlements)
+// =========================================================================
+
+router.get('/themes', requirePermission('themes:read'), async (req: AdminAuthenticatedRequest, res, next) => {
+  try {
+    const items = await listAdminThemes({
+      status: typeof req.query.status === 'string' ? req.query.status : undefined,
+      tier: typeof req.query.tier === 'string' ? req.query.tier : undefined,
+      q: typeof req.query.q === 'string' ? req.query.q : undefined,
+    });
+    res.json({ items });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get(
+  '/users/:userId/themes',
+  requirePermission('themes:read'),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const userId = String(req.params.userId || '').trim();
+      const result = await listUserThemeEntitlements(userId);
+      if (!result) {
+        res.status(404).json({ error: 'User not found.' });
+        return;
+      }
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post('/themes', requirePermission('themes:write'), async (req: AdminAuthenticatedRequest, res, next) => {
+  try {
+    const ctx = req.adminAuth!;
+    const result = await createAdminTheme(req.body, ctx.record.user.id);
+    if ('error' in result) {
+      res.status(result.status).json({ error: result.error, details: result.details });
+      return;
+    }
+
+    await recordAuditLog({
+      actorId: ctx.record.user.id,
+      actorUsername: ctx.record.user.username || ctx.record.user.id,
+      action: 'theme.create',
+      targetType: 'theme',
+      targetId: result.theme.id,
+      after: {
+        slug: result.theme.slug,
+        status: result.theme.status,
+        priceKesSubunits: result.theme.priceKesSubunits,
+        isFree: result.theme.isFree,
+      },
+      ip: getClientIp(req),
+      userAgent: String(req.headers['user-agent'] || ''),
+      requestId: getRequestId(req),
+    });
+
+    res.status(201).json({ theme: result.theme });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post(
+  '/themes/reorder',
+  requirePermission('themes:write'),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const orderedIds = Array.isArray(req.body?.orderedIds)
+        ? req.body.orderedIds.map((id: unknown) => String(id))
+        : [];
+      if (orderedIds.length === 0) {
+        res.status(400).json({ error: 'orderedIds array is required.' });
+        return;
+      }
+      await reorderAdminThemes(orderedIds);
+
+      await recordAuditLog({
+        actorId: ctx.record.user.id,
+        actorUsername: ctx.record.user.username || ctx.record.user.id,
+        action: 'theme.reorder',
+        targetType: 'theme',
+        targetId: 'catalog',
+        after: { orderedIds },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.get(
+  '/themes/:themeId',
+  requirePermission('themes:read'),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const themeId = String(req.params.themeId || '').trim();
+      const detail = await getAdminThemeDetail(themeId);
+      if (!detail) {
+        res.status(404).json({ error: 'Theme not found.' });
+        return;
+      }
+      res.json(detail);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.put(
+  '/themes/:themeId',
+  requirePermission('themes:write'),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const themeId = String(req.params.themeId || '').trim();
+      const changeNote =
+        typeof req.body?.changeNote === 'string' && req.body.changeNote.trim()
+          ? req.body.changeNote.trim()
+          : 'Updated theme configuration';
+      const result = await updateAdminTheme(themeId, req.body, ctx.record.user.id, changeNote);
+      if ('error' in result) {
+        res.status(result.status).json({ error: result.error, details: result.details });
+        return;
+      }
+
+      await recordAuditLog({
+        actorId: ctx.record.user.id,
+        actorUsername: ctx.record.user.username || ctx.record.user.id,
+        action: 'theme.update',
+        targetType: 'theme',
+        targetId: result.theme.id,
+        before: {
+          slug: result.before.slug,
+          status: result.before.status,
+          priceKesSubunits: result.before.priceKesSubunits,
+        },
+        after: {
+          slug: result.theme.slug,
+          status: result.theme.status,
+          priceKesSubunits: result.theme.priceKesSubunits,
+          changeNote,
+        },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      res.json({ theme: result.theme });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.patch(
+  '/themes/:themeId/status',
+  requirePermission('themes:write'),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const themeId = String(req.params.themeId || '').trim();
+      const nextStatus = typeof req.body?.status === 'string' ? req.body.status.trim() : '';
+      if (nextStatus !== 'draft' && nextStatus !== 'active' && nextStatus !== 'archived') {
+        res.status(400).json({ error: 'Invalid theme status.' });
+        return;
+      }
+
+      const result = await updateAdminThemeStatus(themeId, nextStatus, ctx.record.user.id);
+      if ('error' in result) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+
+      await recordAuditLog({
+        actorId: ctx.record.user.id,
+        actorUsername: ctx.record.user.username || ctx.record.user.id,
+        action: 'theme.status_update',
+        targetType: 'theme',
+        targetId: result.theme.id,
+        before: { status: result.previousStatus },
+        after: { status: result.theme.status },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      res.json({ theme: result.theme });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/themes/:themeId/duplicate',
+  requirePermission('themes:write'),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const themeId = String(req.params.themeId || '').trim();
+      const result = await duplicateAdminTheme(themeId, ctx.record.user.id);
+      if ('error' in result) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+
+      await recordAuditLog({
+        actorId: ctx.record.user.id,
+        actorUsername: ctx.record.user.username || ctx.record.user.id,
+        action: 'theme.duplicate',
+        targetType: 'theme',
+        targetId: result.theme.id,
+        after: { sourceThemeId: themeId, slug: result.theme.slug },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      res.status(201).json({ theme: result.theme });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/themes/:themeId/rollback/:versionId',
+  requirePermission('themes:write'),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const themeId = String(req.params.themeId || '').trim();
+      const versionId = String(req.params.versionId || '').trim();
+      const result = await rollbackAdminThemeVersion(themeId, versionId, ctx.record.user.id);
+      if ('error' in result) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+
+      await recordAuditLog({
+        actorId: ctx.record.user.id,
+        actorUsername: ctx.record.user.username || ctx.record.user.id,
+        action: 'theme.rollback',
+        targetType: 'theme',
+        targetId: result.theme.id,
+        after: { restoredVersionNumber: result.restoredVersionNumber, status: result.theme.status },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      res.json({ theme: result.theme, restoredVersionNumber: result.restoredVersionNumber });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.get(
+  '/themes/:themeId/entitlements',
+  requirePermission('themes:read'),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const themeId = String(req.params.themeId || '').trim();
+      const data = await listThemeEntitlements(themeId);
+      if (!data) {
+        res.status(404).json({ error: 'Theme not found.' });
+        return;
+      }
+      res.json(data);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/themes/:themeId/grant',
+  requirePermission('themes:grant'),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const themeId = String(req.params.themeId || '').trim();
+      const userIdentifier =
+        typeof req.body?.userId === 'string' && req.body.userId.trim()
+          ? req.body.userId
+          : typeof req.body?.username === 'string'
+            ? req.body.username
+            : '';
+      const reason = typeof req.body?.reason === 'string' ? req.body.reason : '';
+      const source = req.body?.source === 'promo' ? 'promo' : 'grant';
+
+      if (!userIdentifier.trim()) {
+        res.status(400).json({ error: 'User ID or username is required.' });
+        return;
+      }
+
+      const result = await grantThemeToUser({
+        themeId,
+        userIdentifier,
+        source,
+        grantedBy: ctx.record.user.id,
+        reason,
+      });
+      if ('error' in result) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+
+      await recordAuditLog({
+        actorId: ctx.record.user.id,
+        actorUsername: ctx.record.user.username || ctx.record.user.id,
+        action: 'theme.grant',
+        targetType: 'theme',
+        targetId: result.themeId,
+        after: {
+          themeSlug: result.themeSlug,
+          userId: result.userId,
+          userUsername: result.userUsername,
+          source,
+          reason,
+        },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      res.status(201).json({ ok: true, ...result });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/themes/:themeId/revoke',
+  requirePermission('themes:grant'),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const themeId = String(req.params.themeId || '').trim();
+      const userId = typeof req.body?.userId === 'string' ? req.body.userId.trim() : '';
+      const reason = typeof req.body?.reason === 'string' ? req.body.reason : '';
+      if (!userId) {
+        res.status(400).json({ error: 'userId is required.' });
+        return;
+      }
+
+      const result = await revokeThemeFromUser({ themeId, userId, reason });
+      if ('error' in result) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+
+      await recordAuditLog({
+        actorId: ctx.record.user.id,
+        actorUsername: ctx.record.user.username || ctx.record.user.id,
+        action: 'theme.revoke',
+        targetType: 'theme',
+        targetId: result.themeId,
+        after: { userId: result.userId, reason },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 router.use((_req, res) => {
   res.status(404).json({ error: 'Admin endpoint not found' });
 });
@@ -1077,6 +1478,73 @@ export function mountAdminSecurityAndRoutes(app: express.Express): void {
   });
 
   app.use('/api/admin', adminRouter);
+
+  // Public & authenticated client read-only + selection endpoints for Phase 3 themes
+  app.get('/api/themes', async (_req, res, next) => {
+    try {
+      const themes = await listPublicActiveThemes();
+      res.setHeader('Cache-Control', 'public, max-age=30');
+      res.json({ themes });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/me/themes', async (req, res, next) => {
+    try {
+      const bearer = req.headers.authorization?.startsWith('Bearer ')
+        ? req.headers.authorization.slice('Bearer '.length).trim()
+        : '';
+      const cookieToken = parseCookieValueByName(req.headers.cookie, SESSION_COOKIE_NAME);
+      const token = bearer || cookieToken;
+      if (!token) {
+        res.status(401).json({ error: 'Authentication required' });
+        return;
+      }
+      const existing = await getUserByToken(token);
+      if (!existing || (existing.user.status && existing.user.status !== 'active')) {
+        res.status(401).json({ error: 'Invalid or expired session' });
+        return;
+      }
+      const state = await getClientThemesState(existing.user.id);
+      res.json(state);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.put('/api/me/themes/select', async (req, res, next) => {
+    try {
+      const bearer = req.headers.authorization?.startsWith('Bearer ')
+        ? req.headers.authorization.slice('Bearer '.length).trim()
+        : '';
+      const cookieToken = parseCookieValueByName(req.headers.cookie, SESSION_COOKIE_NAME);
+      const token = bearer || cookieToken;
+      if (!token) {
+        res.status(401).json({ error: 'Authentication required' });
+        return;
+      }
+      const existing = await getUserByToken(token);
+      if (!existing || (existing.user.status && existing.user.status !== 'active')) {
+        res.status(401).json({ error: 'Invalid or expired session' });
+        return;
+      }
+      const themeId =
+        req.body?.themeId === null || req.body?.themeId === ''
+          ? null
+          : typeof req.body?.themeId === 'string'
+            ? req.body.themeId
+            : '';
+      const result = await selectClientTheme(existing.user.id, themeId);
+      if ('error' in result) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
 
   // Enforce archived-room close and rotated join_code resolution on room join endpoints
   app.post(['/api/rooms/:roomId/join', '/api/rooms/:roomId/request-join'], async (req, res, next) => {

@@ -31,6 +31,7 @@ export interface User {
   seenChangelogId?: string;
   isVerified?: boolean;
   premiumExpiresAt?: number;
+  selectedThemeId?: string;
   totpEnabled?: boolean;
   hasPassword?: boolean;
   linkedProviders?: ('google' | 'github')[];
@@ -50,6 +51,7 @@ export interface FriendSummary {
   e2eeKeyFingerprint?: string;
   isVerified?: boolean;
   premiumExpiresAt?: number;
+  selectedThemeId?: string;
 }
 
 export interface FriendRequestSummary extends FriendSummary {
@@ -86,6 +88,7 @@ export interface ChatUserProfile {
   createdAt?: number;
   isVerified?: boolean;
   premiumExpiresAt?: number;
+  selectedThemeId?: string;
   email?: string;
   phone?: string;
   e2eePublicKey?: string;
@@ -129,6 +132,7 @@ export interface RoomMemberSummary {
   lastSeen?: number;
   isVerified?: boolean;
   premiumExpiresAt?: number;
+  selectedThemeId?: string;
 }
 
 export enum MessageType {
