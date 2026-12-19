@@ -102,7 +102,10 @@ export interface AdminDashboardMetrics {
     dau: number;
     wau: number;
     mau: number;
+    activeSessions: number;
+    totalRooms: number;
     activeRooms: number;
+    expiredRooms: number;
     archivedRooms: number;
     liveBroadcastRooms: number;
     onlineRoomsNow: number;
@@ -112,16 +115,47 @@ export interface AdminDashboardMetrics {
     openReports: number;
     messagesInRange: number;
     callsInRange: number;
+    messagesAllTime: number;
+    callsAllTime: number;
+    totalThemes: number;
   };
   revenue: {
     tipsKobo: number;
+    topupsKobo: number;
     platformFeeKobo: number;
     themeSalesKobo: number;
     totalKobo: number;
     rangeTipsKobo: number;
     rangePlatformFeeKobo: number;
     rangeThemeSalesKobo: number;
+    walletsCount: number;
+    walletBalanceKobo: number;
   } | null;
+  recentUsers: Array<{
+    id: string;
+    name: string;
+    username: string;
+    role: UserRole;
+    isAnonymous: boolean;
+    createdAt: number;
+  }>;
+  recentRooms: Array<{
+    id: string;
+    name: string;
+    type: 'PRIVATE' | 'GROUP';
+    isDirect: boolean;
+    isArchived: boolean;
+    memberCount: number;
+    createdAt: number;
+  }>;
+  recentAudit: Array<{
+    id: string;
+    at: number;
+    actorUsername: string;
+    action: string;
+    targetType: string;
+    targetId: string;
+  }> | null;
   series: DashboardDailyPoint[];
   cachedAt: number;
   cacheTtlSec: number;
@@ -188,14 +222,19 @@ export async function getAdminDashboardMetrics(input: {
   from?: string;
   to?: string;
   includeRevenue: boolean;
+  includeAudit?: boolean;
+  forceRefresh?: boolean;
 }): Promise<AdminDashboardMetrics> {
   await initDb();
   const range = resolveDashboardRange(input);
-  const cacheKey = `${range.fromDate}:${range.toDate}:${input.includeRevenue ? '1' : '0'}`;
+  const includeAudit = Boolean(input.includeAudit);
+  const cacheKey = `${range.fromDate}:${range.toDate}:${input.includeRevenue ? '1' : '0'}:${includeAudit ? '1' : '0'}`;
   const now = Date.now();
-  const cached = dashboardCache.get(cacheKey);
-  if (cached && cached.expiresAt > now) {
-    return cached.data;
+  if (!input.forceRefresh) {
+    const cached = dashboardCache.get(cacheKey);
+    if (cached && cached.expiresAt > now) {
+      return cached.data;
+    }
   }
 
   const exec = getDefaultExecutor();
@@ -210,9 +249,13 @@ export async function getAdminDashboardMetrics(input: {
     pushAgg,
     reportAgg,
     webhookAgg,
+    allTimeAgg,
     signupSeries,
     messageSeries,
     callSeries,
+    recentUserRows,
+    recentRoomRows,
+    recentAuditRows,
   ] = await Promise.all([
     exec.get<any>(
       `SELECT
@@ -230,11 +273,13 @@ export async function getAdminDashboardMetrics(input: {
     ),
     exec.get<any>(
       `SELECT
+         COUNT(*) AS total_rooms,
          SUM(CASE WHEN COALESCE(is_archived, 0) = 0 AND (expires_at IS NULL OR expires_at > ?) THEN 1 ELSE 0 END) AS active_rooms,
+         SUM(CASE WHEN COALESCE(is_archived, 0) = 0 AND expires_at IS NOT NULL AND expires_at <= ? THEN 1 ELSE 0 END) AS expired_rooms,
          SUM(CASE WHEN COALESCE(is_archived, 0) = 1 THEN 1 ELSE 0 END) AS archived_rooms,
          SUM(CASE WHEN COALESCE(is_archived, 0) = 0 AND is_broadcast = 1 THEN 1 ELSE 0 END) AS live_broadcasts
        FROM rooms`,
-      [now]
+      [now, now]
     ),
     exec.get<{ cnt: number | string }>('SELECT COUNT(*) AS cnt FROM push_subscriptions'),
     exec.get<{ cnt: number | string }>(
@@ -245,6 +290,14 @@ export async function getAdminDashboardMetrics(input: {
          COUNT(*) AS total_webhooks,
          SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed_webhooks
        FROM paystack_webhook_events`
+    ),
+    exec.get<any>(
+      `SELECT
+         (SELECT COUNT(*) FROM messages WHERE is_deleted = 0) AS messages_all,
+         (SELECT COUNT(*) FROM call_logs) AS calls_all,
+         (SELECT COUNT(*) FROM user_sessions WHERE revoked_at IS NULL AND expires_at > ?) AS active_sessions,
+         (SELECT COUNT(*) FROM themes) AS total_themes`,
+      [now]
     ),
     exec.all<{ day: string; cnt: number | string }>(
       `SELECT ${dayBucketExpr('created_at')} AS day, COUNT(*) AS cnt
@@ -267,6 +320,27 @@ export async function getAdminDashboardMetrics(input: {
        GROUP BY day`,
       [range.fromMs, range.toMs]
     ),
+    exec.all<any>(
+      `SELECT id, name, username, role, is_anonymous, created_at
+       FROM users
+       ORDER BY created_at DESC
+       LIMIT 6`
+    ),
+    exec.all<any>(
+      `SELECT r.id, r.name, r.type, r.is_direct, COALESCE(r.is_archived, 0) AS is_archived, r.created_at,
+              (SELECT COUNT(*) FROM room_members rm WHERE rm.room_id = r.id) AS member_count
+       FROM rooms r
+       ORDER BY r.created_at DESC
+       LIMIT 6`
+    ),
+    includeAudit
+      ? exec.all<any>(
+          `SELECT id, at, actor_username, action, target_type, target_id
+           FROM admin_audit_log
+           ORDER BY at DESC
+           LIMIT 6`
+        )
+      : Promise.resolve(null),
   ]);
 
   let revenueData: AdminDashboardMetrics['revenue'] = null;
@@ -274,9 +348,15 @@ export async function getAdminDashboardMetrics(input: {
   const platformRevByDay = new Map<string, number>();
 
   if (input.includeRevenue) {
-    const [tipTotals, revTotals, tipRange, revRange, tipSeries, revSeries] = await Promise.all([
+    const [tipTotals, topupTotals, walletTotals, revTotals, tipRange, revRange, tipSeries, revSeries] = await Promise.all([
       exec.get<{ total: number | string }>(
         "SELECT COALESCE(SUM(amount_kobo), 0) AS total FROM tip_transactions WHERE kind = 'TIP' AND status = 'SUCCESS'"
+      ),
+      exec.get<{ total: number | string }>(
+        "SELECT COALESCE(SUM(amount_kobo), 0) AS total FROM tip_transactions WHERE kind = 'TOPUP' AND status = 'SUCCESS'"
+      ),
+      exec.get<{ cnt: number | string; balance: number | string }>(
+        'SELECT COUNT(*) AS cnt, COALESCE(SUM(balance_kobo), 0) AS balance FROM user_wallets'
       ),
       exec.get<{ fee_total: number | string; theme_total: number | string }>(
         `SELECT
@@ -313,16 +393,20 @@ export async function getAdminDashboardMetrics(input: {
     ]);
 
     const tipsKobo = Number(tipTotals?.total || 0);
+    const topupsKobo = Number(topupTotals?.total || 0);
     const platformFeeKobo = Number(revTotals?.fee_total || 0);
     const themeSalesKobo = Number(revTotals?.theme_total || 0);
     revenueData = {
       tipsKobo,
+      topupsKobo,
       platformFeeKobo,
       themeSalesKobo,
       totalKobo: tipsKobo + platformFeeKobo + themeSalesKobo,
       rangeTipsKobo: Number(tipRange?.total || 0),
       rangePlatformFeeKobo: Number(revRange?.fee_total || 0),
       rangeThemeSalesKobo: Number(revRange?.theme_total || 0),
+      walletsCount: Number(walletTotals?.cnt || 0),
+      walletBalanceKobo: Number(walletTotals?.balance || 0),
     };
 
     for (const row of tipSeries) {
@@ -395,7 +479,10 @@ export async function getAdminDashboardMetrics(input: {
       dau: Number(userAgg?.dau || 0),
       wau: Number(userAgg?.wau || 0),
       mau: Number(userAgg?.mau || 0),
+      activeSessions: Number(allTimeAgg?.active_sessions || 0),
+      totalRooms: Number(roomAgg?.total_rooms || 0),
       activeRooms: Number(roomAgg?.active_rooms || 0),
+      expiredRooms: Number(roomAgg?.expired_rooms || 0),
       archivedRooms: Number(roomAgg?.archived_rooms || 0),
       liveBroadcastRooms: Number(roomAgg?.live_broadcasts || 0),
       onlineRoomsNow,
@@ -405,8 +492,38 @@ export async function getAdminDashboardMetrics(input: {
       openReports: Number(reportAgg?.cnt || 0),
       messagesInRange,
       callsInRange,
+      messagesAllTime: Number(allTimeAgg?.messages_all || 0),
+      callsAllTime: Number(allTimeAgg?.calls_all || 0),
+      totalThemes: Number(allTimeAgg?.total_themes || 0),
     },
     revenue: revenueData,
+    recentUsers: (recentUserRows || []).map((row) => ({
+      id: String(row.id),
+      name: String(row.name || ''),
+      username: row.username ? String(row.username) : '',
+      role: String(row.role || 'user') as UserRole,
+      isAnonymous: Boolean(row.is_anonymous),
+      createdAt: Number(row.created_at || 0),
+    })),
+    recentRooms: (recentRoomRows || []).map((row) => ({
+      id: String(row.id),
+      name: String(row.name || ''),
+      type: (String(row.type || 'PRIVATE').toUpperCase() === 'GROUP' ? 'GROUP' : 'PRIVATE') as 'PRIVATE' | 'GROUP',
+      isDirect: Boolean(row.is_direct),
+      isArchived: Boolean(row.is_archived),
+      memberCount: Number(row.member_count || 0),
+      createdAt: Number(row.created_at || 0),
+    })),
+    recentAudit: recentAuditRows
+      ? recentAuditRows.map((row) => ({
+          id: String(row.id),
+          at: Number(row.at || 0),
+          actorUsername: String(row.actor_username || ''),
+          action: String(row.action || ''),
+          targetType: String(row.target_type || ''),
+          targetId: String(row.target_id || ''),
+        }))
+      : null,
     series,
     cachedAt: now,
     cacheTtlSec: Math.round(ADMIN_DASHBOARD_CACHE_TTL_MS / 1000),

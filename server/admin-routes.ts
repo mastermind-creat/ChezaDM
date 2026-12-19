@@ -551,12 +551,16 @@ router.get('/dashboard', requirePermission('users:read'), async (req: AdminAuthe
     const from = typeof req.query.from === 'string' ? req.query.from.trim() : undefined;
     const to = typeof req.query.to === 'string' ? req.query.to.trim() : undefined;
     const includeRevenue = hasPermission(ctx.role, 'payments:read');
+    const includeAudit = hasPermission(ctx.role, 'audit:read');
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
 
     const metrics = await getAdminDashboardMetrics({
       days,
       from,
       to,
       includeRevenue,
+      includeAudit,
+      forceRefresh,
     });
     res.json(metrics);
   } catch (err) {

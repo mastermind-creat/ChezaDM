@@ -142,31 +142,35 @@ const MiniBarChart: React.FC<{
 export const AdminDashboardPage: React.FC<{
   onNavigate?: (section: 'users' | 'rooms' | 'audit') => void;
 }> = ({ onNavigate }) => {
-  const [days, setDays] = useState<number>(14);
+  const [days, setDays] = useState<number>(30);
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [data, setData] = useState<AdminDashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const loadMetrics = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const qs = new URLSearchParams({ days: String(days) });
-      if (fromDate) qs.set('from', fromDate);
-      if (toDate) qs.set('to', toDate);
-      const res = await adminFetch<AdminDashboardData>(`/api/admin/dashboard?${qs.toString()}`);
-      setData(res);
-    } catch (err: any) {
-      setError(err?.message || 'Failed to load dashboard metrics.');
-    } finally {
-      setLoading(false);
-    }
-  }, [days, fromDate, toDate]);
+  const loadMetrics = useCallback(
+    async (forceRefresh = false) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const qs = new URLSearchParams({ days: String(days) });
+        if (fromDate) qs.set('from', fromDate);
+        if (toDate) qs.set('to', toDate);
+        if (forceRefresh) qs.set('refresh', '1');
+        const res = await adminFetch<AdminDashboardData>(`/api/admin/dashboard?${qs.toString()}`);
+        setData(res);
+      } catch (err: any) {
+        setError(err?.message || 'Failed to load dashboard metrics.');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [days, fromDate, toDate]
+  );
 
   useEffect(() => {
-    void loadMetrics();
+    void loadMetrics(false);
   }, [loadMetrics]);
 
   return (
@@ -218,7 +222,7 @@ export const AdminDashboardPage: React.FC<{
           />
           <button
             type="button"
-            onClick={() => void loadMetrics()}
+            onClick={() => void loadMetrics(true)}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-800 bg-[#11192B] hover:bg-white/5 text-xs font-semibold text-slate-200"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -228,7 +232,7 @@ export const AdminDashboardPage: React.FC<{
       </div>
 
       {error ? (
-        <ErrorState message={error} onRetry={loadMetrics} />
+        <ErrorState message={error} onRetry={() => void loadMetrics(true)} />
       ) : loading && !data ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 animate-pulse">
           {Array.from({ length: 8 }).map((_, i) => (
@@ -251,22 +255,23 @@ export const AdminDashboardPage: React.FC<{
                 {data.kpis.totalUsers.toLocaleString()}
               </p>
               <p className="text-[11px] text-slate-400 mt-1">
-                +{data.kpis.newSignups7d} (7d) · +{data.kpis.newSignups30d} (30d) ·{' '}
-                {data.kpis.suspendedUsers} susp / {data.kpis.bannedUsers} banned
+                +{data.kpis.newSignups7d} (7d) · {data.kpis.anonymousUsers} guest ·{' '}
+                {(data.kpis.totalUsers + data.kpis.anonymousUsers).toLocaleString()} total
               </p>
             </button>
 
             <div className="rounded-2xl border border-slate-800 bg-[#11192B] p-4">
               <div className="flex items-center justify-between text-slate-400">
-                <span className="text-xs font-semibold uppercase tracking-wider">DAU / WAU / MAU</span>
+                <span className="text-xs font-semibold uppercase tracking-wider">Activity & Sessions</span>
                 <Activity className="w-4 h-4 text-emerald-400" />
               </div>
               <p className="text-2xl font-bold text-slate-100 mt-2">
-                {data.kpis.dau.toLocaleString()}{' '}
-                <span className="text-sm font-normal text-slate-400">DAU</span>
+                {data.kpis.activeSessions.toLocaleString()}{' '}
+                <span className="text-sm font-normal text-slate-400">sessions</span>
               </p>
               <p className="text-[11px] text-slate-400 mt-1">
-                WAU: <strong className="text-slate-200">{data.kpis.wau.toLocaleString()}</strong> · MAU:{' '}
+                DAU: <strong className="text-slate-200">{data.kpis.dau.toLocaleString()}</strong> · WAU:{' '}
+                <strong className="text-slate-200">{data.kpis.wau.toLocaleString()}</strong> · MAU:{' '}
                 <strong className="text-slate-200">{data.kpis.mau.toLocaleString()}</strong>
               </p>
             </div>
@@ -284,8 +289,8 @@ export const AdminDashboardPage: React.FC<{
                 {data.kpis.activeRooms.toLocaleString()}
               </p>
               <p className="text-[11px] text-slate-400 mt-1">
-                {data.kpis.onlineRoomsNow} online now · {data.kpis.liveBroadcastRooms} live ·{' '}
-                {data.kpis.archivedRooms} archived
+                {data.kpis.totalRooms.toLocaleString()} total · {data.kpis.expiredRooms} expired ·{' '}
+                {data.kpis.onlineRoomsNow} online now
               </p>
             </button>
 
@@ -295,11 +300,13 @@ export const AdminDashboardPage: React.FC<{
                 <PhoneCall className="w-4 h-4 text-cyan-400" />
               </div>
               <p className="text-2xl font-bold text-slate-100 mt-2">
-                {data.kpis.messagesInRange.toLocaleString()}
+                {data.kpis.messagesAllTime.toLocaleString()}{' '}
+                <span className="text-sm font-normal text-slate-400">msgs</span>
               </p>
               <p className="text-[11px] text-slate-400 mt-1">
-                Messages ({data.range.days}d) · {data.kpis.callsInRange.toLocaleString()} calls ·{' '}
-                <Bell className="w-3 h-3 inline text-amber-400" /> {data.kpis.pushSubscriptions} push subs
+                {data.kpis.messagesInRange} in {data.range.days}d ·{' '}
+                {data.kpis.callsAllTime.toLocaleString()} calls ·{' '}
+                <Bell className="w-3 h-3 inline text-amber-400" /> {data.kpis.pushSubscriptions} push
               </p>
             </div>
 
@@ -357,11 +364,13 @@ export const AdminDashboardPage: React.FC<{
                     <p className="text-[10px] text-slate-500">{formatKes(data.revenue.platformFeeKobo)} all-time</p>
                   </div>
                   <div>
-                    <p className="text-[11px] text-slate-400">Theme Sales</p>
+                    <p className="text-[11px] text-slate-400">Wallets / Top-ups</p>
                     <p className="text-sm font-semibold text-slate-200">
-                      {formatKes(data.revenue.rangeThemeSalesKobo)}
+                      {formatKes(data.revenue.walletBalanceKobo)}
                     </p>
-                    <p className="text-[10px] text-slate-500">{formatKes(data.revenue.themeSalesKobo)} all-time</p>
+                    <p className="text-[10px] text-slate-500">
+                      {data.revenue.walletsCount} wallets · {formatKes(data.revenue.topupsKobo)} topped up
+                    </p>
                   </div>
                 </div>
               </div>
@@ -414,8 +423,115 @@ export const AdminDashboardPage: React.FC<{
             )}
           </div>
 
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <div className="rounded-2xl border border-slate-800 bg-[#11192B] p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-slate-100">Recent Users</h3>
+                <button
+                  type="button"
+                  onClick={() => onNavigate?.('users')}
+                  className="text-[11px] font-semibold text-sky-400 hover:underline"
+                >
+                  View all
+                </button>
+              </div>
+              <div className="divide-y divide-slate-800/80">
+                {(data.recentUsers || []).map((u) => (
+                  <div key={u.id} className="py-2 flex items-center justify-between gap-2 text-xs">
+                    <div className="min-w-0">
+                      <p className="font-semibold text-slate-200 truncate">
+                        {u.name || u.username || u.id}
+                      </p>
+                      <p className="text-[11px] text-slate-400 truncate">
+                        {u.username ? `@${u.username}` : 'Guest account'} · {u.role}
+                      </p>
+                    </div>
+                    <span className="text-[10px] text-slate-500 shrink-0">
+                      {new Date(u.createdAt).toLocaleDateString()}
+                    </span>
+                  </div>
+                ))}
+                {(!data.recentUsers || data.recentUsers.length === 0) && (
+                  <p className="py-4 text-xs text-slate-500">No users recorded yet.</p>
+                )}
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-slate-800 bg-[#11192B] p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-slate-100">Recent Rooms</h3>
+                <button
+                  type="button"
+                  onClick={() => onNavigate?.('rooms')}
+                  className="text-[11px] font-semibold text-sky-400 hover:underline"
+                >
+                  View all
+                </button>
+              </div>
+              <div className="divide-y divide-slate-800/80">
+                {(data.recentRooms || []).map((r) => (
+                  <div key={r.id} className="py-2 flex items-center justify-between gap-2 text-xs">
+                    <div className="min-w-0">
+                      <p className="font-semibold text-slate-200 truncate">
+                        {r.name || r.id}
+                      </p>
+                      <p className="text-[11px] text-slate-400 truncate">
+                        {r.isDirect ? 'Direct' : r.type} · {r.memberCount} member{r.memberCount === 1 ? '' : 's'}
+                      </p>
+                    </div>
+                    <span className="text-[10px] text-slate-500 shrink-0">
+                      {new Date(r.createdAt).toLocaleDateString()}
+                    </span>
+                  </div>
+                ))}
+                {(!data.recentRooms || data.recentRooms.length === 0) && (
+                  <p className="py-4 text-xs text-slate-500">No rooms created yet.</p>
+                )}
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-slate-800 bg-[#11192B] p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-slate-100">Recent Admin Activity</h3>
+                {data.recentAudit && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate?.('audit')}
+                    className="text-[11px] font-semibold text-sky-400 hover:underline"
+                  >
+                    Audit log
+                  </button>
+                )}
+              </div>
+              {data.recentAudit ? (
+                <div className="divide-y divide-slate-800/80">
+                  {data.recentAudit.map((entry) => (
+                    <div key={entry.id} className="py-2 flex items-center justify-between gap-2 text-xs">
+                      <div className="min-w-0">
+                        <p className="font-semibold text-slate-200 truncate">{entry.action}</p>
+                        <p className="text-[11px] text-slate-400 truncate">
+                          {entry.actorUsername || 'system'} → {entry.targetType}:{entry.targetId}
+                        </p>
+                      </div>
+                      <span className="text-[10px] text-slate-500 shrink-0">
+                        {new Date(entry.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                      </span>
+                    </div>
+                  ))}
+                  {data.recentAudit.length === 0 && (
+                    <p className="py-4 text-xs text-slate-500">No audit events recorded yet.</p>
+                  )}
+                </div>
+              ) : (
+                <p className="py-4 text-xs text-slate-500">
+                  Requires audit:read permission to view recent staff activity.
+                </p>
+              )}
+            </div>
+          </div>
+
           <p className="text-[11px] text-slate-500 text-right">
-            Snapshot cached at {new Date(data.cachedAt).toLocaleTimeString()} ({data.cacheTtlSec}s TTL)
+            Snapshot fetched at {new Date(data.cachedAt).toLocaleTimeString()} ({data.cacheTtlSec}s cache · {data.kpis.totalThemes} catalog themes)
           </p>
         </>
       ) : null}

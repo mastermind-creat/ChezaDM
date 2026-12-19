@@ -729,6 +729,52 @@ export const Home: React.FC = () => {
             </button>
           );
         })}
+        {Boolean(
+          currentUser?.role &&
+            ['super_admin', 'admin', 'moderator', 'support', 'finance'].includes(currentUser.role)
+        ) && (
+          <div className={`pt-2 mt-2 border-t ${t.border}`}>
+            {!collapsed && (
+              <p className={`px-2.5 pb-1.5 text-[11px] font-semibold uppercase tracking-wider ${t.muted}`}>
+                Operations
+              </p>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('selection');
+                setShowMobileDrawer(false);
+                if (typeof window !== 'undefined') {
+                  if (window.location.pathname !== '/admin') {
+                    window.history.pushState({}, '', '/admin');
+                  }
+                  window.dispatchEvent(new Event('cheza-navigate'));
+                }
+              }}
+              title="Admin Dashboard"
+              aria-label="Admin Dashboard"
+              className={`w-full min-h-[44px] flex items-center ${
+                collapsed ? 'justify-center px-0' : 'gap-3 px-2.5'
+              } py-2 rounded-xl transition-colors text-left bg-sky-500/10 hover:bg-sky-500/20 ${
+                t.isDark ? 'text-sky-300' : 'text-sky-700'
+              }`}
+            >
+              <span className="relative w-9 h-9 rounded-xl flex items-center justify-center shrink-0 bg-sky-500/20 text-sky-400">
+                <ShieldCheck className="w-4 h-4" />
+              </span>
+              {!collapsed && (
+                <span className="flex-1 min-w-0 flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold truncate whitespace-nowrap">
+                    Admin Dashboard
+                  </span>
+                  <span className="text-[10px] font-semibold uppercase tracking-wider opacity-80 shrink-0">
+                    {currentUser.role === 'super_admin' ? 'Super' : currentUser.role}
+                  </span>
+                </span>
+              )}
+            </button>
+          </div>
+        )}
       </nav>
 
       {/* Bottom: Install, Quiet Hours, Update Check & Preferences */}
