@@ -37,6 +37,16 @@ services:
         sync: false
       - key: PAYSTACK_SECRET_KEY
         sync: false
+      - key: ADMIN_SEED_USERNAME
+        sync: false
+      - key: ADMIN_SEED_PASSWORD
+        sync: false
+      - key: ADMIN_SEED_PROMOTE_EXISTING
+        sync: false
+      - key: ADMIN_REQUIRE_2FA
+        sync: false
+      - key: TOTP_ENC_KEY
+        sync: false
       # Android TWA: served at /.well-known/assetlinks.json.
       # Paste the SHA-256 cert fingerprint(s) in the Render dashboard
       # (comma-separated: local upload key + Play App Signing key).

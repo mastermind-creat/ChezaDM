@@ -1,3 +1,6 @@
+export type UserRole = 'user' | 'super_admin' | 'admin' | 'moderator' | 'support' | 'finance';
+export type UserStatus = 'active' | 'suspended' | 'banned';
+
 export interface User {
   id: string;
   name: string;
@@ -9,6 +12,10 @@ export interface User {
   isAnonymous: boolean;
   avatarUrl?: string;
   vibe?: string;
+  role?: UserRole;
+  status?: UserStatus;
+  mustChangePassword?: boolean;
+  lastAuthAt?: number;
   whatsappBot?: {
     apiKey: string;
     webhookUrl: string;

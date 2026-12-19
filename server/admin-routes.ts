@@ -1,0 +1,1305 @@
+import crypto from 'node:crypto';
+import express from 'express';
+import {
+  ADMIN_ROLES,
+  ROLE_PERMISSIONS,
+  applyAdminSecurityHeaders,
+  checkLoginBucketLimit,
+  clearAdminCookies,
+  computeProgressiveLockoutMs,
+  consumeAdminOnboardingChallenge,
+  createAdminOnboardingChallenge,
+  decryptAdminTotpSecret,
+  encryptAdminTotpSecret,
+  ensureCsrfCookie,
+  getAdminOnboardingChallenge,
+  getClientIp,
+  getRequestId,
+  isAdmin2faRequired,
+  isAdminRole,
+  isNativeClientRequest,
+  isReservedUsername,
+  parseCookieValueByName,
+  recordAuditLog,
+  requireAdminSession,
+  requirePermission,
+  requireRecentPasswordAuth,
+  setAdminSessionCookies,
+  updateAdminOnboardingStep,
+  validateAdminPasswordPolicy,
+  SESSION_COOKIE_NAME,
+  type AdminAuthenticatedRequest,
+  type AdminRole,
+} from './admin.ts';
+import {
+  clearFailedLoginsAndStampAuth,
+  completeAdminPasswordChange,
+  createTypedSessionForUserId,
+  enableUserTotp,
+  generateUniqueUserId,
+  getDefaultExecutor,
+  getPasskeyById,
+  getUserByToken,
+  getUserSecurityRow,
+  getUserWithLinkedProviders,
+  hashPassword,
+  listUserPasskeys,
+  mapUserRow,
+  markSessionClientType,
+  normalizeUsername,
+  recordFailedLoginForUser,
+  replaceUserTotpBackupCodes,
+  resolveLoginUserRow,
+  revokeAllSessionsForUser,
+  setPendingTotpSecret,
+  updateUserLastAuthAt,
+  updateUserTotpLastStep,
+  verifyPassword,
+  withTransaction,
+} from './db.ts';
+import {
+  buildOtpAuthUri,
+  consumeBackupCode,
+  consumeOAuthHandoffTicket,
+  consumeTwoFactorChallenge,
+  createTwoFactorChallenge,
+  generateBackupCodes,
+  generateQrDataUrl,
+  generateTotpSecret,
+  peekTwoFactorChallenge,
+  verifyTotpCode,
+} from './securityAuth.ts';
+import { LATEST_CHANGELOG_ID } from '../changelog.ts';
+import type { UserStatus } from '../types.ts';
+
+const VALID_TEAM_ROLES: ReadonlySet<string> = new Set([...ADMIN_ROLES, 'user']);
+const VALID_STATUSES: ReadonlySet<string> = new Set(['active', 'suspended', 'banned']);
+
+const SORTABLE_TEAM_COLUMNS: Record<string, string> = {
+  createdAt: 'created_at',
+  username: 'username_lower',
+  name: 'name',
+  role: 'role',
+  status: 'status',
+  lastSeen: 'last_seen',
+};
+
+function generateTemporaryPassword(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%';
+  const bytes = crypto.randomBytes(16);
+  let out = '';
+  for (let i = 0; i < 16; i += 1) {
+    out += alphabet[bytes[i] % alphabet.length];
+  }
+  return out;
+}
+
+function setStandardSessionCookie(res: express.Response, token: string): void {
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=2592000; HttpOnly; Secure; SameSite=None; Partitioned`
+  );
+}
+
+// =========================================================================
+// /api/admin/* Router
+// =========================================================================
+
+const router = express.Router();
+
+router.use((_req, res, next) => {
+  applyAdminSecurityHeaders(res);
+  next();
+});
+
+router.get('/me', requireAdminSession(), (req: AdminAuthenticatedRequest, res) => {
+  const ctx = req.adminAuth!;
+  const csrfToken = ensureCsrfCookie(req, res);
+  res.json({
+    user: ctx.record.user,
+    role: ctx.role,
+    status: ctx.status,
+    permissions: ROLE_PERMISSIONS[ctx.role] || [],
+    lastAuthAt: ctx.lastAuthAt,
+    csrfToken,
+  });
+});
+
+router.post('/reauth', requireAdminSession(), async (req: AdminAuthenticatedRequest, res, next) => {
+  try {
+    const ctx = req.adminAuth!;
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (!password) {
+      res.status(400).json({ error: 'Password is required.' });
+      return;
+    }
+
+    const exec = getDefaultExecutor();
+    const row = await exec.get<{ password_hash: string }>(
+      'SELECT password_hash FROM users WHERE id = ?',
+      [ctx.record.user.id]
+    );
+    if (!row || !verifyPassword(password, row.password_hash)) {
+      res.status(401).json({ error: 'Incorrect password.' });
+      return;
+    }
+
+    const now = Date.now();
+    await updateUserLastAuthAt(ctx.record.user.id, now);
+    await recordAuditLog({
+      actorId: ctx.record.user.id,
+      actorUsername: ctx.record.user.username || ctx.record.user.id,
+      action: 'admin.reauth',
+      targetType: 'user',
+      targetId: ctx.record.user.id,
+      ip: getClientIp(req),
+      userAgent: String(req.headers['user-agent'] || ''),
+      requestId: getRequestId(req),
+    });
+
+    res.json({ ok: true, lastAuthAt: now });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/team', requirePermission('admins:manage'), async (req: AdminAuthenticatedRequest, res, next) => {
+  try {
+    const exec = getDefaultExecutor();
+    const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+    const roleFilter = typeof req.query.role === 'string' ? req.query.role.trim() : '';
+    const statusFilter = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+    const sortByKey = typeof req.query.sortBy === 'string' ? req.query.sortBy : 'createdAt';
+    const sortCol = SORTABLE_TEAM_COLUMNS[sortByKey] || 'created_at';
+    const sortDir = String(req.query.sortDir || 'desc').toLowerCase() === 'asc' ? 'ASC' : 'DESC';
+
+    const page = Math.max(1, Number.parseInt(String(req.query.page || '1'), 10) || 1);
+    const pageSize = Math.min(100, Math.max(5, Number.parseInt(String(req.query.pageSize || '20'), 10) || 20));
+    const offset = (page - 1) * pageSize;
+
+    const whereParts: string[] = ["role != 'user'"];
+    const params: unknown[] = [];
+
+    if (roleFilter && ADMIN_ROLES.includes(roleFilter as AdminRole)) {
+      whereParts.push('role = ?');
+      params.push(roleFilter);
+    }
+    if (statusFilter && VALID_STATUSES.has(statusFilter)) {
+      whereParts.push('status = ?');
+      params.push(statusFilter);
+    }
+    if (q) {
+      whereParts.push('(LOWER(name) LIKE ? OR LOWER(COALESCE(username, \'\')) LIKE ? OR LOWER(email) LIKE ? OR LOWER(id) LIKE ?)');
+      const like = `%${q}%`;
+      params.push(like, like, like, like);
+    }
+
+    const whereSql = whereParts.join(' AND ');
+    const countRow = await exec.get<{ cnt: number | string }>(
+      `SELECT COUNT(*) AS cnt FROM users WHERE ${whereSql}`,
+      params
+    );
+    const total = Number(countRow?.cnt || 0);
+
+    const rows = await exec.all<any>(
+      `SELECT id, name, username, email, role, status, must_change_password,
+              totp_enabled, last_seen, last_auth_at, created_at, updated_at
+       FROM users
+       WHERE ${whereSql}
+       ORDER BY ${sortCol} ${sortDir}, id ASC
+       LIMIT ? OFFSET ?`,
+      [...params, pageSize, offset]
+    );
+
+    const items = rows.map((row) => ({
+      id: String(row.id),
+      name: String(row.name || ''),
+      username: row.username ? String(row.username) : '',
+      email: row.email ? String(row.email) : '',
+      role: String(row.role || 'user') as AdminRole,
+      status: String(row.status || 'active') as UserStatus,
+      mustChangePassword: Boolean(row.must_change_password),
+      totpEnabled: Boolean(row.totp_enabled),
+      lastSeen: Number(row.last_seen || 0),
+      lastAuthAt: Number(row.last_auth_at || 0),
+      createdAt: Number(row.created_at || 0),
+      updatedAt: Number(row.updated_at || 0),
+    }));
+
+    res.json({ items, total, page, pageSize });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post(
+  '/team',
+  requirePermission('admins:manage'),
+  requireRecentPasswordAuth(),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const rawUsername = typeof req.body?.username === 'string' ? req.body.username : '';
+      const rawName = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 40) : '';
+      const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim().slice(0, 120) : '';
+      const role = typeof req.body?.role === 'string' ? req.body.role.trim() : '';
+      const customPassword = typeof req.body?.tempPassword === 'string' ? req.body.tempPassword : '';
+
+      if (!ADMIN_ROLES.includes(role as AdminRole)) {
+        res.status(400).json({ error: 'Select a valid staff role.' });
+        return;
+      }
+
+      const normalized = normalizeUsername(rawUsername);
+      if (!normalized) {
+        res.status(400).json({ error: 'Username must be 3–24 characters using letters, numbers, ., _, or -.' });
+        return;
+      }
+      if (isReservedUsername(normalized.display)) {
+        res.status(400).json({ error: 'That username is reserved and cannot be assigned.' });
+        return;
+      }
+      if (rawEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+        res.status(400).json({ error: 'Enter a valid email address.' });
+        return;
+      }
+
+      const tempPassword = customPassword || generateTemporaryPassword();
+      const pwCheck = validateAdminPasswordPolicy(tempPassword, normalized.display);
+      if ('error' in pwCheck) {
+        res.status(400).json({ error: pwCheck.error });
+        return;
+      }
+
+      const created = await withTransaction(async (tx) => {
+        const exists = await tx.get('SELECT id FROM users WHERE username_lower = ?', [normalized.lower]);
+        if (exists) {
+          return { conflict: 'Username is already taken.' as const };
+        }
+        if (rawEmail) {
+          const emailExists = await tx.get(
+            'SELECT id FROM users WHERE LOWER(TRIM(email)) = ? AND is_anonymous = 0',
+            [rawEmail.toLowerCase()]
+          );
+          if (emailExists) {
+            return { conflict: 'Email is already linked to an account.' as const };
+          }
+        }
+
+        const id = await generateUniqueUserId(tx);
+        const now = Date.now();
+        const passwordHash = hashPassword(tempPassword);
+        const placeholderTokenHash = `staff_${id}_${crypto.randomBytes(6).toString('hex')}`;
+        const avatarUrl = `/api/avatars/dicebear/${encodeURIComponent(normalized.lower)}.svg`;
+        const displayName = rawName || normalized.display;
+
+        await tx.run(
+          `INSERT INTO users (
+             id, name, username, username_lower, email, phone, location, bio, vibe,
+             password_hash, is_anonymous, avatar_url, theme, chat_bg, seen_changelog_id,
+             token_hash, role, status, must_change_password, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, '', '', '', '', ?, 0, ?, 'dark', '', ?, ?, ?, 'active', 1, ?, ?)`,
+          [
+            id,
+            displayName,
+            normalized.display,
+            normalized.lower,
+            rawEmail,
+            passwordHash,
+            avatarUrl,
+            LATEST_CHANGELOG_ID,
+            placeholderTokenHash,
+            role,
+            now,
+            now,
+          ]
+        );
+
+        const row = await tx.get(
+          'SELECT id, name, username, email, role, status, must_change_password, totp_enabled, last_seen, last_auth_at, created_at, updated_at FROM users WHERE id = ?',
+          [id]
+        );
+        return { row };
+      });
+
+      if ('conflict' in created) {
+        res.status(409).json({ error: created.conflict });
+        return;
+      }
+
+      const item = {
+        id: String(created.row.id),
+        name: String(created.row.name || ''),
+        username: String(created.row.username || ''),
+        email: String(created.row.email || ''),
+        role: String(created.row.role) as AdminRole,
+        status: String(created.row.status) as UserStatus,
+        mustChangePassword: Boolean(created.row.must_change_password),
+        totpEnabled: Boolean(created.row.totp_enabled),
+        lastSeen: Number(created.row.last_seen || 0),
+        lastAuthAt: Number(created.row.last_auth_at || 0),
+        createdAt: Number(created.row.created_at || 0),
+        updatedAt: Number(created.row.updated_at || 0),
+      };
+
+      await recordAuditLog({
+        actorId: ctx.record.user.id,
+        actorUsername: ctx.record.user.username || ctx.record.user.id,
+        action: 'team.create',
+        targetType: 'user',
+        targetId: item.id,
+        after: { id: item.id, username: item.username, role: item.role, status: item.status, mustChangePassword: true },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      res.status(201).json({ item, tempPassword });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.patch(
+  '/team/:userId/role',
+  requirePermission('admins:manage'),
+  requireRecentPasswordAuth(),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const targetId = String(req.params.userId || '').trim();
+      const nextRole = typeof req.body?.role === 'string' ? req.body.role.trim() : '';
+
+      if (!VALID_TEAM_ROLES.has(nextRole)) {
+        res.status(400).json({ error: 'Invalid role.' });
+        return;
+      }
+
+      const exec = getDefaultExecutor();
+      const target = await exec.get<{ id: string; username: string | null; role: string }>(
+        'SELECT id, username, role FROM users WHERE id = ?',
+        [targetId]
+      );
+      if (!target) {
+        res.status(404).json({ error: 'Account not found.' });
+        return;
+      }
+
+      if (target.role === 'super_admin' && nextRole !== 'super_admin') {
+        const superCount = await exec.get<{ cnt: number | string }>(
+          "SELECT COUNT(*) AS cnt FROM users WHERE role = 'super_admin' AND status = 'active'"
+        );
+        if (Number(superCount?.cnt || 0) <= 1) {
+          res.status(400).json({ error: 'Cannot remove the last active super_admin.' });
+          return;
+        }
+        if (target.id === ctx.record.user.id) {
+          res.status(400).json({ error: 'You cannot demote your own super_admin account.' });
+          return;
+        }
+      }
+
+      await exec.run('UPDATE users SET role = ?, updated_at = ? WHERE id = ?', [
+        nextRole,
+        Date.now(),
+        targetId,
+      ]);
+
+      if (nextRole === 'user') {
+        await revokeAllSessionsForUser(targetId);
+      }
+
+      await recordAuditLog({
+        actorId: ctx.record.user.id,
+        actorUsername: ctx.record.user.username || ctx.record.user.id,
+        action: 'team.role_update',
+        targetType: 'user',
+        targetId,
+        before: { role: target.role },
+        after: { role: nextRole },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      res.json({ ok: true, id: targetId, role: nextRole });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.patch(
+  '/team/:userId/status',
+  requirePermission('admins:manage'),
+  requireRecentPasswordAuth(),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const targetId = String(req.params.userId || '').trim();
+      const nextStatus = typeof req.body?.status === 'string' ? req.body.status.trim() : '';
+
+      if (!VALID_STATUSES.has(nextStatus)) {
+        res.status(400).json({ error: 'Invalid status.' });
+        return;
+      }
+      if (targetId === ctx.record.user.id && nextStatus !== 'active') {
+        res.status(400).json({ error: 'You cannot disable your own active account.' });
+        return;
+      }
+
+      const exec = getDefaultExecutor();
+      const target = await exec.get<{ id: string; username: string | null; role: string; status: string }>(
+        'SELECT id, username, role, status FROM users WHERE id = ?',
+        [targetId]
+      );
+      if (!target) {
+        res.status(404).json({ error: 'Account not found.' });
+        return;
+      }
+
+      if (target.role === 'super_admin' && nextStatus !== 'active') {
+        const superCount = await exec.get<{ cnt: number | string }>(
+          "SELECT COUNT(*) AS cnt FROM users WHERE role = 'super_admin' AND status = 'active'"
+        );
+        if (Number(superCount?.cnt || 0) <= 1) {
+          res.status(400).json({ error: 'Cannot disable the last active super_admin.' });
+          return;
+        }
+      }
+
+      await exec.run('UPDATE users SET status = ?, updated_at = ? WHERE id = ?', [
+        nextStatus,
+        Date.now(),
+        targetId,
+      ]);
+
+      if (nextStatus !== 'active') {
+        await revokeAllSessionsForUser(targetId);
+      }
+
+      await recordAuditLog({
+        actorId: ctx.record.user.id,
+        actorUsername: ctx.record.user.username || ctx.record.user.id,
+        action: 'team.status_update',
+        targetType: 'user',
+        targetId,
+        before: { status: target.status },
+        after: { status: nextStatus },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      res.json({ ok: true, id: targetId, status: nextStatus });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.get('/audit', requirePermission('audit:read'), async (req: AdminAuthenticatedRequest, res, next) => {
+  try {
+    const exec = getDefaultExecutor();
+    const actor = typeof req.query.actor === 'string' ? req.query.actor.trim().toLowerCase() : '';
+    const action = typeof req.query.action === 'string' ? req.query.action.trim().toLowerCase() : '';
+    const target = typeof req.query.target === 'string' ? req.query.target.trim().toLowerCase() : '';
+    const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+    const page = Math.max(1, Number.parseInt(String(req.query.page || '1'), 10) || 1);
+    const pageSize = Math.min(100, Math.max(5, Number.parseInt(String(req.query.pageSize || '25'), 10) || 25));
+    const offset = (page - 1) * pageSize;
+
+    const whereParts: string[] = ['1 = 1'];
+    const params: unknown[] = [];
+
+    if (actor) {
+      whereParts.push('(LOWER(actor_username) LIKE ? OR LOWER(actor_id) = ?)');
+      params.push(`%${actor}%`, actor);
+    }
+    if (action) {
+      whereParts.push('LOWER(action) LIKE ?');
+      params.push(`%${action}%`);
+    }
+    if (target) {
+      whereParts.push('(LOWER(target_id) LIKE ? OR LOWER(target_type) LIKE ?)');
+      params.push(`%${target}%`, `%${target}%`);
+    }
+    if (q) {
+      whereParts.push('(LOWER(actor_username) LIKE ? OR LOWER(action) LIKE ? OR LOWER(target_id) LIKE ?)');
+      const like = `%${q}%`;
+      params.push(like, like, like);
+    }
+
+    const whereSql = whereParts.join(' AND ');
+    const countRow = await exec.get<{ cnt: number | string }>(
+      `SELECT COUNT(*) AS cnt FROM admin_audit_log WHERE ${whereSql}`,
+      params
+    );
+    const total = Number(countRow?.cnt || 0);
+
+    const rows = await exec.all<any>(
+      `SELECT id, at, actor_id, actor_username, action, target_type, target_id,
+              before_json, after_json, ip, user_agent, request_id
+       FROM admin_audit_log
+       WHERE ${whereSql}
+       ORDER BY at DESC
+       LIMIT ? OFFSET ?`,
+      [...params, pageSize, offset]
+    );
+
+    const items = rows.map((row) => ({
+      id: String(row.id),
+      at: Number(row.at || 0),
+      actorId: String(row.actor_id || ''),
+      actorUsername: String(row.actor_username || ''),
+      action: String(row.action || ''),
+      targetType: String(row.target_type || ''),
+      targetId: String(row.target_id || ''),
+      beforeJson: row.before_json ? String(row.before_json) : null,
+      afterJson: row.after_json ? String(row.after_json) : null,
+      ip: String(row.ip || ''),
+      userAgent: String(row.user_agent || ''),
+      requestId: String(row.request_id || ''),
+    }));
+
+    res.json({ items, total, page, pageSize });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.use((_req, res) => {
+  res.status(404).json({ error: 'Admin endpoint not found' });
+});
+
+export const adminRouter = router;
+
+// =========================================================================
+// Express Security + Hardened Auth Integration
+// =========================================================================
+
+async function beginAdminTwoFactorEnrollment(userRow: any) {
+  const secret = generateTotpSecret();
+  const accountName = userRow.email || userRow.username || userRow.name || userRow.id;
+  const otpauthUri = buildOtpAuthUri({ secret, accountName, issuer: 'ChezaDM Admin' });
+  const qrDataUrl = await generateQrDataUrl(otpauthUri);
+  await setPendingTotpSecret(userRow.id, encryptAdminTotpSecret(secret));
+  return { secret, otpauthUri, qrDataUrl };
+}
+
+export function mountAdminSecurityAndRoutes(app: express.Express): void {
+  // Security headers on /admin and /api/admin*
+  app.use((req, res, next) => {
+    if (
+      req.path === '/admin' ||
+      req.path.startsWith('/admin/') ||
+      req.path === '/api/admin' ||
+      req.path.startsWith('/api/admin/')
+    ) {
+      applyAdminSecurityHeaders(res);
+    }
+    next();
+  });
+
+  app.use('/api/admin', adminRouter);
+
+  // Guard /api/auth/login: native admin refusal, lockouts, status check, forced pw + 2FA onboarding
+  app.post('/api/auth/login', async (req, res, next) => {
+    try {
+      const ip = getClientIp(req);
+      const identifier =
+        typeof req.body?.identifier === 'string'
+          ? req.body.identifier.trim()
+          : typeof req.body?.username === 'string'
+            ? req.body.username.trim()
+            : '';
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      const isNative = isNativeClientRequest(req);
+
+      if (!checkLoginBucketLimit(ip, identifier.toLowerCase())) {
+        res.status(429).json({ error: 'Too many requests. Please wait a moment and try again.' });
+        return;
+      }
+
+      if (!identifier || !password) {
+        res.status(401).json({ error: 'Invalid username/email or password' });
+        return;
+      }
+
+      const userRow = await resolveLoginUserRow(identifier);
+      if (!userRow) {
+        res.status(401).json({ error: 'Invalid username/email or password' });
+        return;
+      }
+
+      const role = String(userRow.role || 'user');
+      const isAdmin = isAdminRole(role);
+
+      // Native clients must never be able to sign in to admin accounts (identical generic response)
+      if (isAdmin && isNative) {
+        res.status(401).json({ error: 'Invalid username/email or password' });
+        return;
+      }
+
+      const now = Date.now();
+      const lockedUntil = Number(userRow.locked_until || 0);
+      if (lockedUntil > now) {
+        res.status(401).json({ error: 'Invalid username/email or password' });
+        return;
+      }
+
+      if (!userRow.password_hash || !verifyPassword(password, userRow.password_hash)) {
+        const nextFailed = Number(userRow.failed_logins || 0) + 1;
+        const lockDuration = computeProgressiveLockoutMs(nextFailed);
+        const nextLockUntil = lockDuration > 0 ? now + lockDuration : 0;
+        await recordFailedLoginForUser(userRow.id, nextFailed, nextLockUntil);
+        if (isAdmin) {
+          await recordAuditLog({
+            actorId: userRow.id,
+            actorUsername: userRow.username || identifier,
+            action: 'auth.admin_login_failed',
+            targetType: 'user',
+            targetId: userRow.id,
+            after: { failedLogins: nextFailed, locked: nextLockUntil > now },
+            ip,
+            userAgent: String(req.headers['user-agent'] || ''),
+            requestId: getRequestId(req),
+          }).catch(() => {});
+        }
+        res.status(401).json({ error: 'Invalid username/email or password' });
+        return;
+      }
+
+      const status = String(userRow.status || 'active');
+      if (status !== 'active') {
+        if (isAdmin) {
+          res.status(401).json({ error: 'Invalid username/email or password' });
+        } else {
+          res.status(403).json({ error: 'This account has been suspended.' });
+        }
+        return;
+      }
+
+      await clearFailedLoginsAndStampAuth(userRow.id, now);
+      const record = mapUserRow({ ...userRow, last_auth_at: now });
+
+      if (isAdmin) {
+        const adminRole = role as AdminRole;
+        const mustChange = Boolean(userRow.must_change_password);
+        const totpEnabled = Boolean(userRow.totp_enabled);
+        const require2fa = isAdmin2faRequired();
+
+        if (mustChange) {
+          const challengeToken = createAdminOnboardingChallenge({
+            userId: userRow.id,
+            username: userRow.username || identifier,
+            role: adminRole,
+            step: 'CHANGE_PASSWORD',
+            clientType: 'web',
+          });
+          res.json({
+            requiresAdminOnboarding: true,
+            step: 'CHANGE_PASSWORD',
+            challengeToken,
+            role: adminRole,
+            requires2fa: require2fa,
+            userPreview: {
+              name: record.user.name,
+              username: record.user.username,
+              avatarUrl: record.user.avatarUrl,
+            },
+          });
+          return;
+        }
+
+        if (require2fa && !totpEnabled) {
+          const enroll = await beginAdminTwoFactorEnrollment(userRow);
+          const challengeToken = createAdminOnboardingChallenge({
+            userId: userRow.id,
+            username: userRow.username || identifier,
+            role: adminRole,
+            step: 'SETUP_2FA',
+            clientType: 'web',
+          });
+          res.json({
+            requiresAdminOnboarding: true,
+            step: 'SETUP_2FA',
+            challengeToken,
+            role: adminRole,
+            secret: enroll.secret,
+            otpauthUri: enroll.otpauthUri,
+            qrDataUrl: enroll.qrDataUrl,
+            userPreview: {
+              name: record.user.name,
+              username: record.user.username,
+              avatarUrl: record.user.avatarUrl,
+            },
+          });
+          return;
+        }
+
+        if (require2fa || totpEnabled) {
+          const methods = { totp: true, passkey: false };
+          const challengeToken = createTwoFactorChallenge({
+            userId: userRow.id,
+            methods,
+          });
+          res.json({
+            requiresTwoFactor: true,
+            challengeToken,
+            methods,
+            role: adminRole,
+            userPreview: {
+              name: record.user.name,
+              username: record.user.username,
+              avatarUrl: record.user.avatarUrl,
+            },
+          });
+          return;
+        }
+
+        const session = await createTypedSessionForUserId(userRow.id, 'web');
+        if (!session) {
+          res.status(401).json({ error: 'Invalid username/email or password' });
+          return;
+        }
+        const csrfToken = setAdminSessionCookies(req, res, session.token);
+        await recordAuditLog({
+          actorId: userRow.id,
+          actorUsername: userRow.username || userRow.id,
+          action: 'auth.admin_login',
+          targetType: 'session',
+          targetId: userRow.id,
+          ip,
+          userAgent: String(req.headers['user-agent'] || ''),
+          requestId: getRequestId(req),
+        });
+        res.json({
+          user: session.record.user,
+          theme: session.record.theme,
+          chatBg: session.record.chatBg,
+          csrfToken,
+        });
+        return;
+      }
+
+      // Standard non-admin user
+      const userPasskeys = await listUserPasskeys(userRow.id);
+      const hasPasskey = userPasskeys.length > 0;
+      const userTotpEnabled = Boolean(userRow.totp_enabled);
+      if (userTotpEnabled || hasPasskey) {
+        const methods = { totp: userTotpEnabled, passkey: hasPasskey };
+        const challengeToken = createTwoFactorChallenge({
+          userId: userRow.id,
+          methods,
+        });
+        res.json({
+          requiresTwoFactor: true,
+          challengeToken,
+          methods,
+          userPreview: {
+            name: record.user.name,
+            username: record.user.username,
+            avatarUrl: record.user.avatarUrl,
+          },
+        });
+        return;
+      }
+
+      const clientType = isNative ? 'native' : 'web';
+      const session = await createTypedSessionForUserId(userRow.id, clientType);
+      if (!session) {
+        res.status(401).json({ error: 'Invalid username/email or password' });
+        return;
+      }
+      setStandardSessionCookie(res, session.token);
+      res.json({
+        user: session.record.user,
+        theme: session.record.theme,
+        chatBg: session.record.chatBg,
+        token: session.token,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Admin onboarding step 1: forced password change
+  app.post('/api/auth/admin-onboarding/change-password', async (req, res, next) => {
+    try {
+      if (isNativeClientRequest(req)) {
+        res.status(401).json({ error: 'Invalid or expired challenge.' });
+        return;
+      }
+      const challengeToken = typeof req.body?.challengeToken === 'string' ? req.body.challengeToken : '';
+      const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+      const confirmPassword = typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : '';
+
+      const challenge = getAdminOnboardingChallenge(challengeToken);
+      if (!challenge || challenge.step !== 'CHANGE_PASSWORD') {
+        res.status(401).json({ error: 'Password setup session expired. Please sign in again.' });
+        return;
+      }
+      if (newPassword !== confirmPassword) {
+        res.status(400).json({ error: 'Passwords do not match.' });
+        return;
+      }
+      const pwCheck = validateAdminPasswordPolicy(newPassword, challenge.username);
+      if ('error' in pwCheck) {
+        res.status(400).json({ error: pwCheck.error });
+        return;
+      }
+
+      const exec = getDefaultExecutor();
+      const userRow = await exec.get<any>('SELECT * FROM users WHERE id = ?', [challenge.userId]);
+      if (!userRow || !isAdminRole(userRow.role) || String(userRow.status || 'active') !== 'active') {
+        consumeAdminOnboardingChallenge(challengeToken);
+        res.status(401).json({ error: 'Account unavailable.' });
+        return;
+      }
+
+      await completeAdminPasswordChange(userRow.id, newPassword);
+      await recordAuditLog({
+        actorId: userRow.id,
+        actorUsername: userRow.username || userRow.id,
+        action: 'admin.password_changed',
+        targetType: 'user',
+        targetId: userRow.id,
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      const require2fa = isAdmin2faRequired();
+      const totpEnabled = Boolean(userRow.totp_enabled);
+
+      if (require2fa && !totpEnabled) {
+        const enroll = await beginAdminTwoFactorEnrollment(userRow);
+        updateAdminOnboardingStep(challengeToken, 'SETUP_2FA');
+        res.json({
+          step: 'SETUP_2FA',
+          challengeToken,
+          secret: enroll.secret,
+          otpauthUri: enroll.otpauthUri,
+          qrDataUrl: enroll.qrDataUrl,
+        });
+        return;
+      }
+
+      consumeAdminOnboardingChallenge(challengeToken);
+
+      if (require2fa || totpEnabled) {
+        const methods = { totp: true, passkey: false };
+        const tfaToken = createTwoFactorChallenge({ userId: userRow.id, methods });
+        res.json({
+          step: 'VERIFY_2FA',
+          requiresTwoFactor: true,
+          challengeToken: tfaToken,
+          methods,
+        });
+        return;
+      }
+
+      const session = await createTypedSessionForUserId(userRow.id, 'web');
+      if (!session) {
+        res.status(404).json({ error: 'Account not found.' });
+        return;
+      }
+      const csrfToken = setAdminSessionCookies(req, res, session.token);
+      await recordAuditLog({
+        actorId: userRow.id,
+        actorUsername: userRow.username || userRow.id,
+        action: 'auth.admin_login',
+        targetType: 'session',
+        targetId: userRow.id,
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+      res.json({
+        step: 'COMPLETE',
+        user: session.record.user,
+        theme: session.record.theme,
+        chatBg: session.record.chatBg,
+        csrfToken,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Admin onboarding step 2: mandatory TOTP 2FA enrollment (10 recovery codes)
+  app.post('/api/auth/admin-onboarding/verify-2fa', async (req, res, next) => {
+    try {
+      if (isNativeClientRequest(req)) {
+        res.status(401).json({ error: 'Invalid or expired challenge.' });
+        return;
+      }
+      const challengeToken = typeof req.body?.challengeToken === 'string' ? req.body.challengeToken : '';
+      const code = typeof req.body?.code === 'string' ? req.body.code : '';
+
+      const challenge = getAdminOnboardingChallenge(challengeToken);
+      if (!challenge || challenge.step !== 'SETUP_2FA') {
+        res.status(401).json({ error: 'Two-factor setup session expired. Please sign in again.' });
+        return;
+      }
+
+      const security = await getUserSecurityRow(challenge.userId);
+      if (!security || !security.totpPendingSecret) {
+        res.status(400).json({ error: 'Pending 2FA setup not found. Please sign in again.' });
+        return;
+      }
+
+      const secret = decryptAdminTotpSecret(security.totpPendingSecret);
+      if (!secret) {
+        res.status(400).json({ error: 'Pending 2FA setup expired. Please sign in again.' });
+        return;
+      }
+
+      const check = verifyTotpCode(secret, code);
+      if (!check.valid) {
+        res.status(400).json({ error: 'Invalid 6-digit authenticator code. Try again.' });
+        return;
+      }
+
+      const { plainCodes, hashedJson } = generateBackupCodes(10);
+      await enableUserTotp({
+        userId: security.id,
+        encryptedSecret: encryptAdminTotpSecret(secret),
+        hashedBackupCodesJson: hashedJson,
+        lastStep: check.step,
+      });
+      await updateUserLastAuthAt(security.id, Date.now());
+      consumeAdminOnboardingChallenge(challengeToken);
+
+      const session = await createTypedSessionForUserId(security.id, 'web');
+      if (!session) {
+        res.status(404).json({ error: 'Account not found.' });
+        return;
+      }
+      const csrfToken = setAdminSessionCookies(req, res, session.token);
+
+      await recordAuditLog({
+        actorId: security.id,
+        actorUsername: security.username || security.id,
+        action: 'admin.2fa_enrolled',
+        targetType: 'user',
+        targetId: security.id,
+        after: { totpEnabled: true, recoveryCodesCount: plainCodes.length },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      res.json({
+        step: 'RECOVERY_CODES',
+        backupCodes: plainCodes,
+        user: session.record.user,
+        theme: session.record.theme,
+        chatBg: session.record.chatBg,
+        csrfToken,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Intercept 2FA verify-login to enforce TOTP_ENC_KEY decryption + admin web cookie + native block
+  app.post('/api/auth/2fa/verify-login', async (req, res, next) => {
+    try {
+      const challengeToken = typeof req.body?.challengeToken === 'string' ? req.body.challengeToken : '';
+      const code = typeof req.body?.code === 'string' ? req.body.code : '';
+      const pending = peekTwoFactorChallenge(challengeToken);
+      if (!pending) {
+        res.status(401).json({ error: 'Verification session expired. Please sign in again.' });
+        return;
+      }
+
+      const exec = getDefaultExecutor();
+      const userRow = await exec.get<any>('SELECT * FROM users WHERE id = ?', [pending.userId]);
+      if (!userRow) {
+        consumeTwoFactorChallenge(challengeToken);
+        res.status(401).json({ error: 'Verification session expired. Please sign in again.' });
+        return;
+      }
+
+      const isAdmin = isAdminRole(userRow.role);
+      const isNative = isNativeClientRequest(req);
+      if (isAdmin && isNative) {
+        consumeTwoFactorChallenge(challengeToken);
+        res.status(401).json({ error: 'Invalid username/email or password' });
+        return;
+      }
+      if (String(userRow.status || 'active') !== 'active') {
+        consumeTwoFactorChallenge(challengeToken);
+        res.status(401).json({ error: 'Account unavailable.' });
+        return;
+      }
+
+      if (!isAdmin) {
+        const clientType = isNative ? 'native' : 'web';
+        const origJson = res.json.bind(res);
+        res.json = ((body: any) => {
+          if (res.statusCode < 400 && body && typeof body.token === 'string' && body.token) {
+            markSessionClientType(body.token, clientType).catch(() => {});
+          }
+          return origJson(body);
+        }) as typeof res.json;
+        next();
+        return;
+      }
+
+      if (!Boolean(userRow.totp_enabled)) {
+        consumeTwoFactorChallenge(challengeToken);
+        res.status(401).json({ error: 'Two-factor configuration not found.' });
+        return;
+      }
+
+      let verified = false;
+      let usedBackupCode = false;
+      const secret = decryptAdminTotpSecret(userRow.totp_secret || '');
+      if (secret) {
+        const check = verifyTotpCode(secret, code, Number(userRow.totp_last_step || 0));
+        if (check.valid) {
+          verified = true;
+          await updateUserTotpLastStep(userRow.id, check.step);
+        }
+      }
+      if (!verified) {
+        const backupCheck = consumeBackupCode(userRow.totp_backup_codes || '[]', code);
+        if (backupCheck.matched) {
+          verified = true;
+          usedBackupCode = true;
+          await replaceUserTotpBackupCodes(userRow.id, backupCheck.remainingJson);
+        }
+      }
+      if (!verified) {
+        res.status(401).json({ error: 'Invalid authenticator or backup code. Please try again.' });
+        return;
+      }
+
+      consumeTwoFactorChallenge(challengeToken);
+      await clearFailedLoginsAndStampAuth(userRow.id, Date.now());
+      const session = await createTypedSessionForUserId(userRow.id, 'web');
+      if (!session) {
+        res.status(404).json({ error: 'Account not found.' });
+        return;
+      }
+
+      const csrfToken = setAdminSessionCookies(req, res, session.token);
+      await recordAuditLog({
+        actorId: userRow.id,
+        actorUsername: userRow.username || userRow.id,
+        action: 'auth.admin_login',
+        targetType: 'session',
+        targetId: userRow.id,
+        after: { usedBackupCode },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      res.json({
+        user: session.record.user,
+        theme: session.record.theme,
+        chatBg: session.record.chatBg,
+        usedBackupCode,
+        csrfToken,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Prevent admins from disabling mandatory 2FA or signing in via passkey/OAuth without TOTP/web session
+  app.post('/api/auth/2fa/disable', async (req, res, next) => {
+    try {
+      const token =
+        parseCookieValueByName(req.headers.cookie, SESSION_COOKIE_NAME) ||
+        (req.headers.authorization?.startsWith('Bearer ')
+          ? req.headers.authorization.slice('Bearer '.length).trim()
+          : '');
+      if (token) {
+        const record = await getUserByToken(token);
+        if (record && isAdminRole(record.user.role) && isAdmin2faRequired()) {
+          res.status(403).json({ error: 'Two-factor authentication is mandatory for admin accounts.' });
+          return;
+        }
+      }
+      next();
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Block passkey/OAuth from bypassing admin onboarding, 2FA, or native refusal
+  app.post('/api/auth/passkey/login/verify', async (req, res, next) => {
+    try {
+      const credId = typeof req.body?.response?.id === 'string' ? req.body.response.id : '';
+      if (credId) {
+        const stored = await getPasskeyById(credId);
+        if (stored) {
+          const exec = getDefaultExecutor();
+          const userRow = await exec.get<{ role: string }>(
+            'SELECT role FROM users WHERE id = ?',
+            [stored.userId]
+          );
+          if (userRow && isAdminRole(userRow.role)) {
+            res.status(401).json({
+              error: isNativeClientRequest(req)
+                ? 'Invalid username/email or password'
+                : 'Admin accounts must sign in with password and authenticator code.',
+            });
+            return;
+          }
+        }
+      }
+      const clientType = isNativeClientRequest(req) ? 'native' : 'web';
+      const origJson = res.json.bind(res);
+      res.json = ((body: any) => {
+        if (res.statusCode < 400 && body && typeof body.token === 'string' && body.token) {
+          markSessionClientType(body.token, clientType).catch(() => {});
+        }
+        return origJson(body);
+      }) as typeof res.json;
+      next();
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/auth/oauth/exchange', async (req, res, next) => {
+    try {
+      const ticket = typeof req.body?.ticket === 'string' ? req.body.ticket : '';
+      if (!ticket) {
+        next();
+        return;
+      }
+      const entry = consumeOAuthHandoffTicket(ticket);
+      if (!entry) {
+        res.status(401).json({ error: 'Sign-in link expired. Please try again.' });
+        return;
+      }
+      const exec = getDefaultExecutor();
+      const userRow = await exec.get<any>('SELECT * FROM users WHERE id = ?', [entry.userId]);
+      if (!userRow || String(userRow.status || 'active') !== 'active') {
+        res.status(401).json({ error: 'Invalid username/email or password' });
+        return;
+      }
+      if (isAdminRole(userRow.role)) {
+        res.status(401).json({
+          error: isNativeClientRequest(req)
+            ? 'Invalid username/email or password'
+            : 'Admin accounts must sign in with password and authenticator code.',
+        });
+        return;
+      }
+      const clientType = isNativeClientRequest(req) ? 'native' : 'web';
+      const session = await createTypedSessionForUserId(entry.userId, clientType);
+      if (!session) {
+        res.status(404).json({ error: 'Account not found.' });
+        return;
+      }
+      setStandardSessionCookie(res, session.token);
+      res.json({
+        user: session.record.user,
+        theme: session.record.theme,
+        chatBg: session.record.chatBg,
+        token: session.token,
+        provider: entry.provider,
+        isNewUser: entry.isNewUser,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Ensure session logout clears CSRF cookie too
+  app.post('/api/auth/logout', (_req, res, next) => {
+    const origJson = res.json.bind(res);
+    res.json = ((body: unknown) => {
+      clearAdminCookies(_req, res);
+      return origJson(body);
+    }) as typeof res.json;
+    next();
+  });
+
+  // Ensure /api/auth/me includes csrfToken for admin web sessions and rejects suspended users
+  app.get('/api/auth/me', async (req, res, next) => {
+    try {
+      const bearer = req.headers.authorization?.startsWith('Bearer ')
+        ? req.headers.authorization.slice('Bearer '.length).trim()
+        : '';
+      const cookieToken = parseCookieValueByName(req.headers.cookie, SESSION_COOKIE_NAME);
+      const token = bearer || cookieToken;
+      if (!token) {
+        next();
+        return;
+      }
+      const existing = await getUserByToken(token);
+      if (!existing) {
+        next();
+        return;
+      }
+      const record = (await getUserWithLinkedProviders(existing.user.id)) || existing;
+      if (record.user.status && record.user.status !== 'active') {
+        res.status(401).json({ error: 'Invalid or expired session' });
+        return;
+      }
+      if (isAdminRole(record.user.role)) {
+        if (bearer || isNativeClientRequest(req)) {
+          res.status(401).json({ error: 'Invalid or expired session' });
+          return;
+        }
+        const csrfToken = ensureCsrfCookie(req, res);
+        res.json({
+          user: record.user,
+          theme: record.theme,
+          chatBg: record.chatBg,
+          csrfToken,
+        });
+        return;
+      }
+      next();
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Prevent admin accounts from bypassing 2FA/password policy via password-reset OTP
+  app.post('/api/auth/reset-password', async (req, res, next) => {
+    try {
+      const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+      if (email) {
+        const exec = getDefaultExecutor();
+        const rows = await exec.all<{ role: string }>(
+          'SELECT role FROM users WHERE LOWER(TRIM(email)) = ? AND is_anonymous = 0',
+          [email]
+        );
+        if (rows.some((r) => isAdminRole(r.role))) {
+          res.status(403).json({
+            error: 'Staff accounts must reset credentials through an administrator.',
+          });
+          return;
+        }
+      }
+      next();
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Tag normal registration/guest sessions with accurate client_type after response completes
+  app.use(['/api/auth/register', '/api/auth/session'], (req, res, next) => {
+    const clientType = isNativeClientRequest(req) ? 'native' : 'web';
+    const origJson = res.json.bind(res);
+    res.json = ((body: any) => {
+      if (res.statusCode < 400 && body && typeof body.token === 'string' && body.token) {
+        markSessionClientType(body.token, clientType).catch(() => {});
+      }
+      return origJson(body);
+    }) as typeof res.json;
+    next();
+  });
+}
