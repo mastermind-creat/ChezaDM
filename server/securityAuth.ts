@@ -96,8 +96,24 @@ export function safeEqualStrings(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+function cleanEnvValue(value: string | undefined): string {
+  const trimmed = (value || '').trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 export function getAppUrl(): string {
-  const raw = process.env.APP_URL?.trim() || '';
+  const raw =
+    cleanEnvValue(process.env.APP_URL) ||
+    cleanEnvValue(process.env.PUBLIC_URL) ||
+    cleanEnvValue(process.env.CLIENT_URL) ||
+    cleanEnvValue(process.env.RENDER_EXTERNAL_URL) ||
+    '';
   return raw.replace(/\/+$/, '');
 }
 
@@ -113,19 +129,28 @@ export function getProviderCredentials(provider: OAuthProvider): {
 } {
   if (provider === 'google') {
     return {
-      clientId: process.env.GOOGLE_CLIENT_ID?.trim() || '',
-      clientSecret: process.env.GOOGLE_CLIENT_SECRET?.trim() || '',
+      clientId: cleanEnvValue(process.env.GOOGLE_CLIENT_ID),
+      clientSecret: cleanEnvValue(process.env.GOOGLE_CLIENT_SECRET),
     };
   }
   return {
-    clientId: process.env.GITHUB_CLIENT_ID?.trim() || '',
-    clientSecret: process.env.GITHUB_CLIENT_SECRET?.trim() || '',
+    clientId: cleanEnvValue(process.env.GITHUB_CLIENT_ID),
+    clientSecret: cleanEnvValue(process.env.GITHUB_CLIENT_SECRET),
   };
 }
 
-export function isOAuthProviderConfigured(provider: OAuthProvider): boolean {
+export function getMissingOAuthEnvVars(provider: OAuthProvider): string[] {
+  const missing: string[] = [];
   const { clientId, clientSecret } = getProviderCredentials(provider);
-  return Boolean(clientId && clientSecret && getAppUrl());
+  const prefix = provider === 'google' ? 'GOOGLE' : 'GITHUB';
+  if (!clientId) missing.push(`${prefix}_CLIENT_ID`);
+  if (!clientSecret) missing.push(`${prefix}_CLIENT_SECRET`);
+  if (!getAppUrl()) missing.push('APP_URL');
+  return missing;
+}
+
+export function isOAuthProviderConfigured(provider: OAuthProvider): boolean {
+  return getMissingOAuthEnvVars(provider).length === 0;
 }
 
 export function getConfiguredProviders(): { google: boolean; github: boolean } {

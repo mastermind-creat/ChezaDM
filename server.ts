@@ -208,6 +208,7 @@ import {
   generateQrDataUrl,
   generateTotpSecret,
   getConfiguredProviders,
+  getMissingOAuthEnvVars,
   getOAuthRedirectUri,
   isOAuthProviderConfigured,
   parseCookieValue,
@@ -1019,9 +1020,10 @@ app.get('/api/auth/oauth/:provider/url', authRateLimit, async (req, res, next) =
       return;
     }
     const provider: OAuthProvider = rawProvider;
-    if (!isOAuthProviderConfigured(provider)) {
+    const missingEnv = getMissingOAuthEnvVars(provider);
+    if (missingEnv.length > 0) {
       res.status(400).json({
-        error: `${provider === 'google' ? 'Google' : 'GitHub'} sign-in is not configured yet.`,
+        error: `${provider === 'google' ? 'Google' : 'GitHub'} sign-in is not configured yet (missing: ${missingEnv.join(', ')}).`,
       });
       return;
     }
