@@ -132,6 +132,7 @@ import {
   type ReportQueueStatus,
   type ReportTargetType,
 } from './admin-ops.ts';
+import { getAdminSystemStatus } from './admin-system.ts';
 import type { WalletPayoutMethod } from '../types.ts';
 import { isEmailDeliveryConfigured, sendPasswordResetOtpEmail } from './email.ts';
 import {
@@ -2356,6 +2357,15 @@ router.post(
     }
   }
 );
+
+router.get('/system', requirePermission('flags:write'), async (_req, res, next) => {
+  try {
+    const status = await getAdminSystemStatus();
+    res.json(status);
+  } catch (err) {
+    next(err);
+  }
+});
 
 router.use((_req, res) => {
   res.status(404).json({ error: 'Admin endpoint not found' });

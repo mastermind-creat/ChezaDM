@@ -774,3 +774,44 @@ export interface AdminPushStatsData {
     updatedAt: number;
   }>;
 }
+
+export interface AdminSystemStatusData {
+  connectivity: {
+    ok: boolean;
+    engine: 'postgres' | 'sqlite';
+    latencyMs: number;
+    error: string | null;
+  };
+  databaseSize: {
+    usedBytes: number | null;
+    usedMb: number | null;
+    limitMb: number;
+    percentUsed: number | null;
+    warningThresholdPct: number;
+    criticalThresholdPct: number;
+    status: 'ok' | 'warning' | 'critical' | 'unknown';
+    source: string;
+  };
+  tableCounts: Array<{ table: string; count: number }>;
+  backup: {
+    configured: boolean;
+    status: 'ok' | 'warning' | 'error' | 'skipped';
+    workflow: string;
+    repo: string | null;
+    lastRunId: number | null;
+    lastRunStatus: string | null;
+    conclusion: string | null;
+    lastRunAt: number | null;
+    htmlUrl: string | null;
+    message: string;
+  };
+  build: {
+    buildId: string;
+    shortCommit: string;
+    version: string;
+    nodeVersion: string;
+    environment: string;
+    uptimeSec: number;
+    checkedAt: number;
+  };
+}

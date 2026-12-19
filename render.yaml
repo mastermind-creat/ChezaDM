@@ -37,7 +37,13 @@ services:
         sync: false
       - key: PAYSTACK_SECRET_KEY
         sync: false
+      - key: PAYSTACK_WEBHOOK_SECRET
+        sync: false
       - key: PAYSTACK_TRANSFERS_ENABLED
+        sync: false
+      - key: GITHUB_TOKEN
+        sync: false
+      - key: GITHUB_REPO
         sync: false
       - key: ADMIN_SEED_USERNAME
         sync: false

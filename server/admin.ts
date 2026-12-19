@@ -879,7 +879,7 @@ export async function resolveAdminContextFromRequest(
 }
 
 export function requirePermission(permission: AdminPermission) {
-  return async (
+  const middleware = async (
     req: AdminAuthenticatedRequest,
     res: express.Response,
     next: express.NextFunction
@@ -907,10 +907,12 @@ export function requirePermission(permission: AdminPermission) {
       next(err);
     }
   };
+  (middleware as { requiredPermission?: AdminPermission }).requiredPermission = permission;
+  return middleware;
 }
 
 export function requireAdminSession() {
-  return async (
+  const middleware = async (
     req: AdminAuthenticatedRequest,
     res: express.Response,
     next: express.NextFunction
@@ -928,10 +930,12 @@ export function requireAdminSession() {
       next(err);
     }
   };
+  (middleware as { requiresAdminSession?: boolean }).requiresAdminSession = true;
+  return middleware;
 }
 
 export function requireRecentPasswordAuth() {
-  return (
+  const middleware = (
     req: AdminAuthenticatedRequest,
     res: express.Response,
     next: express.NextFunction
@@ -951,6 +955,8 @@ export function requireRecentPasswordAuth() {
     }
     next();
   };
+  (middleware as { requiresRecentAuth?: boolean }).requiresRecentAuth = true;
+  return middleware;
 }
 
 export function getDbModeLabel(): 'postgres' | 'sqlite' {
