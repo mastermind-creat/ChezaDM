@@ -1003,6 +1003,7 @@ app.post('/api/auth/login', authRateLimit, async (req, res, next) => {
 // =========================================================================
 
 app.get('/api/auth/providers', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   res.json({
     ...getConfiguredProviders(),
     passkey: true,
@@ -1010,6 +1011,7 @@ app.get('/api/auth/providers', (_req, res) => {
 });
 
 app.get('/api/auth/oauth/:provider/url', authRateLimit, async (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
   try {
     const rawProvider = String(req.params.provider || '').toLowerCase();
     if (rawProvider !== 'google' && rawProvider !== 'github') {
@@ -1252,6 +1254,7 @@ app.post('/api/auth/oauth/exchange', authRateLimit, async (req, res, next) => {
 });
 
 app.get('/api/auth/linked-accounts', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
   try {
     const accounts = await listUserOAuthAccounts(req.auth!.user.id);
     const security = await getUserSecurityRow(req.auth!.user.id);

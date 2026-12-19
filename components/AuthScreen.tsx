@@ -103,10 +103,6 @@ export const AuthScreen: React.FC = () => {
   const [resendCooldownSec, setResendCooldownSec] = useState(0);
 
   // OAuth / Passkey / 2FA state
-  const [providers, setProviders] = useState<{ google: boolean; github: boolean }>({
-    google: false,
-    github: false,
-  });
   const [oauthBusy, setOauthBusy] = useState<'google' | 'github' | 'passkey' | null>(null);
   const popupRef = useRef<Window | null>(null);
   const pollRef = useRef<number | null>(null);
@@ -114,23 +110,6 @@ export const AuthScreen: React.FC = () => {
   const [twoFactorPreviewName, setTwoFactorPreviewName] = useState('');
   const [twoFactorCode, setTwoFactorCode] = useState('');
   const [twoFactorBusy, setTwoFactorBusy] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    fetch('/api/auth/providers')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (!active || !data) return;
-        setProviders({
-          google: Boolean(data.google),
-          github: Boolean(data.github),
-        });
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, []);
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
@@ -225,12 +204,6 @@ export const AuthScreen: React.FC = () => {
     setFormError(null);
     setInfoMessage(null);
     clearConnectionError();
-    if (!providers[provider]) {
-      setFormError(
-        `${provider === 'google' ? 'Google' : 'GitHub'} sign-in is not configured on this server yet.`
-      );
-      return;
-    }
     triggerHaptic('light');
     setOauthBusy(provider);
     const width = 560;
@@ -253,6 +226,7 @@ export const AuthScreen: React.FC = () => {
     try {
       const res = await fetch(`/api/auth/oauth/${provider}/url?mode=login`, {
         credentials: 'include',
+        cache: 'no-store',
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.url) {

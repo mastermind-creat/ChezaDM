@@ -111,9 +111,9 @@ export const SignInSecuritySection: React.FC = () => {
     setLoading(true);
     try {
       const [linkedRes, passkeyRes, totpRes] = await Promise.all([
-        fetch('/api/auth/linked-accounts', { credentials: 'include', headers: authHeaders() }),
-        fetch('/api/auth/passkeys', { credentials: 'include', headers: authHeaders() }),
-        fetch('/api/auth/2fa/status', { credentials: 'include', headers: authHeaders() }),
+        fetch('/api/auth/linked-accounts', { credentials: 'include', cache: 'no-store', headers: authHeaders() }),
+        fetch('/api/auth/passkeys', { credentials: 'include', cache: 'no-store', headers: authHeaders() }),
+        fetch('/api/auth/2fa/status', { credentials: 'include', cache: 'no-store', headers: authHeaders() }),
       ]);
       if (linkedRes.ok) {
         const d = await linkedRes.json();
@@ -862,7 +862,7 @@ export const SignInSecuritySection: React.FC = () => {
                   ) : (
                     <button
                       type="button"
-                      disabled={oauthBusy !== null || !configured}
+                      disabled={oauthBusy !== null}
                       onClick={() => void handleLinkProvider(provider)}
                       className={`min-h-[34px] px-3 rounded-lg border ${t.border} ${t.card} text-[11px] font-semibold ${t.text} disabled:opacity-50`}
                     >
