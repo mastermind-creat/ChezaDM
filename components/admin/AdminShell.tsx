@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   BarChart3,
+  CreditCard,
   FileText,
   LogOut,
   Menu,
@@ -14,7 +15,14 @@ import {
 } from 'lucide-react';
 import type { AdminMeResponse } from './adminApi';
 
-export type AdminSectionId = 'dashboard' | 'users' | 'rooms' | 'themes' | 'team' | 'audit';
+export type AdminSectionId =
+  | 'dashboard'
+  | 'users'
+  | 'rooms'
+  | 'themes'
+  | 'payments'
+  | 'team'
+  | 'audit';
 
 export const AdminShell: React.FC<{
   me: AdminMeResponse;
@@ -56,6 +64,12 @@ export const AdminShell: React.FC<{
       label: 'Bubble Themes',
       icon: <Palette className="w-4 h-4" />,
       visible: perms.has('themes:read'),
+    },
+    {
+      id: 'payments',
+      label: 'Payments',
+      icon: <CreditCard className="w-4 h-4" />,
+      visible: perms.has('payments:read'),
     },
     {
       id: 'team',

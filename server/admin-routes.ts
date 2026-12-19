@@ -57,15 +57,19 @@ import {
   completeAdminPasswordChange,
   createAdminTriggeredPasswordResetOtp,
   createTypedSessionForUserId,
+  createWalletWithdrawalHold,
   enableUserTotp,
   generateUniqueUserId,
   getDefaultExecutor,
   getPasskeyById,
   getUserByToken,
   getUserSecurityRow,
+  getUserWallet,
   getUserWithLinkedProviders,
+  getWalletPayoutRow,
   hashPassword,
   listUserPasskeys,
+  listWalletTransactions,
   mapUserRow,
   markSessionClientType,
   normalizeUsername,
@@ -76,9 +80,29 @@ import {
   setPendingTotpSecret,
   updateUserLastAuthAt,
   updateUserTotpLastStep,
+  updateWalletPayoutSettings,
   verifyPassword,
   withTransaction,
 } from './db.ts';
+import {
+  approveAdminPayout,
+  exportAdminRevenueCsv,
+  getAdminRevenueReport,
+  getAdminTransactionDetail,
+  getPaymentSettings,
+  isPaystackTransfersEnabled,
+  listAdminPayoutQueue,
+  listAdminTransactions,
+  listAdminWebhookEvents,
+  markPayoutForApprovalQueue,
+  refundAdminTransaction,
+  rejectAdminPayout,
+  reprocessStoredWebhookEvent,
+  runPaystackReconciliation,
+  updatePaymentSettings,
+} from './admin-payments.ts';
+import { createPaystackTransferRecipient, isPaystackConfigured } from './paystack.ts';
+import type { WalletPayoutMethod } from '../types.ts';
 import { isEmailDeliveryConfigured, sendPasswordResetOtpEmail } from './email.ts';
 import {
   createAdminTheme,
@@ -1444,6 +1468,394 @@ router.post(
   }
 );
 
+// =========================================================================
+// Phase 4: Payments, Webhooks, Reconciliation, Refunds, Fees & Payouts
+// =========================================================================
+
+router.get(
+  '/payments/transactions',
+  requirePermission('payments:read'),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const data = await listAdminTransactions({
+        q: typeof req.query.q === 'string' ? req.query.q : undefined,
+        kind: typeof req.query.kind === 'string' ? req.query.kind : undefined,
+        status: typeof req.query.status === 'string' ? req.query.status : undefined,
+        provider: typeof req.query.provider === 'string' ? req.query.provider : undefined,
+        dateFrom: typeof req.query.dateFrom === 'string' ? req.query.dateFrom : undefined,
+        dateTo: typeof req.query.dateTo === 'string' ? req.query.dateTo : undefined,
+        page: Number.parseInt(String(req.query.page || '1'), 10) || 1,
+        pageSize: Number.parseInt(String(req.query.pageSize || '20'), 10) || 20,
+      });
+      res.json(data);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.get(
+  '/payments/transactions/:txId',
+  requirePermission('payments:read'),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const txId = String(req.params.txId || '').trim();
+      const detail = await getAdminTransactionDetail(txId);
+      if (!detail) {
+        res.status(404).json({ error: 'Transaction not found.' });
+        return;
+      }
+      res.json(detail);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/payments/transactions/:txId/refund',
+  requirePermission('payments:refund'),
+  requireRecentPasswordAuth(),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const txId = String(req.params.txId || '').trim();
+      const amountKes = Number(req.body?.amountKes);
+      const confirmAmountKes = Number(req.body?.confirmAmountKes);
+      const reason = typeof req.body?.reason === 'string' ? req.body.reason : '';
+      const idempotencyKey =
+        typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey : undefined;
+
+      const result = await refundAdminTransaction({
+        txId,
+        amountKes,
+        confirmAmountKes,
+        reason,
+        idempotencyKey,
+        actorId: ctx.record.user.id,
+      });
+      if ('error' in result) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+
+      if (!result.idempotentReplay) {
+        await recordAuditLog({
+          actorId: ctx.record.user.id,
+          actorUsername: ctx.record.user.username || ctx.record.user.id,
+          action: 'payment.refund',
+          targetType: 'transaction',
+          targetId: result.refund.reference,
+          after: {
+            refundId: result.refund.id,
+            amountKobo: result.refund.amountKobo,
+            paystackRefundId: result.refund.paystackRefundId,
+            reason: result.refund.reason,
+          },
+          ip: getClientIp(req),
+          userAgent: String(req.headers['user-agent'] || ''),
+          requestId: getRequestId(req),
+        });
+      }
+
+      res.status(result.idempotentReplay ? 200 : 201).json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.get(
+  '/payments/webhooks',
+  requirePermission('payments:read'),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const data = await listAdminWebhookEvents({
+        status: typeof req.query.status === 'string' ? req.query.status : undefined,
+        q: typeof req.query.q === 'string' ? req.query.q : undefined,
+        page: Number.parseInt(String(req.query.page || '1'), 10) || 1,
+        pageSize: Number.parseInt(String(req.query.pageSize || '20'), 10) || 20,
+      });
+      res.json(data);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/payments/webhooks/:eventId/reprocess',
+  requirePermission('payments:refund'),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const eventId = String(req.params.eventId || '').trim();
+      const result = await reprocessStoredWebhookEvent(eventId, ctx.record.user.id);
+      if ('error' in result) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+
+      await recordAuditLog({
+        actorId: ctx.record.user.id,
+        actorUsername: ctx.record.user.username || ctx.record.user.id,
+        action: 'payment.webhook_reprocess',
+        targetType: 'webhook',
+        targetId: eventId,
+        after: { reference: result.reference, outcome: result.outcome },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/payments/reconcile',
+  requirePermission('payments:read'),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const limit = Number.parseInt(String(req.body?.limit || '20'), 10) || 20;
+      const reference =
+        typeof req.body?.reference === 'string' && req.body.reference.trim()
+          ? req.body.reference.trim()
+          : undefined;
+
+      const result = await runPaystackReconciliation({ limit, reference });
+      if ('error' in result) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+
+      await recordAuditLog({
+        actorId: ctx.record.user.id,
+        actorUsername: ctx.record.user.username || ctx.record.user.id,
+        action: 'payment.reconcile',
+        targetType: 'payments',
+        targetId: reference || 'recent',
+        after: {
+          checkedCount: result.checkedCount,
+          matchedCount: result.matchedCount,
+          mismatchCount: result.mismatches.length,
+        },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.get(
+  '/payments/settings',
+  requirePermission('payments:read'),
+  async (_req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const settings = await getPaymentSettings();
+      res.json(settings);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.put(
+  '/payments/settings',
+  requirePermission('settings:write'),
+  requireRecentPasswordAuth(),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const platformFeePercent =
+        req.body?.platformFeePercent !== undefined ? Number(req.body.platformFeePercent) : undefined;
+      const largePayoutThresholdKes =
+        req.body?.largePayoutThresholdKes !== undefined
+          ? Number(req.body.largePayoutThresholdKes)
+          : undefined;
+
+      const result = await updatePaymentSettings(
+        { platformFeePercent, largePayoutThresholdKes },
+        ctx.record.user.id
+      );
+      if ('error' in result) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+
+      await recordAuditLog({
+        actorId: ctx.record.user.id,
+        actorUsername: ctx.record.user.username || ctx.record.user.id,
+        action: 'payment.settings_update',
+        targetType: 'settings',
+        targetId: 'payments',
+        before: {
+          platformFeePercent: result.before.platformFeePercent,
+          largePayoutThresholdKes: result.before.largePayoutThresholdKes,
+        },
+        after: {
+          platformFeePercent: result.settings.platformFeePercent,
+          largePayoutThresholdKes: result.settings.largePayoutThresholdKes,
+        },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      res.json(result.settings);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.get(
+  '/payments/revenue/export',
+  requirePermission('payments:read'),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const filters = {
+        dateFrom: typeof req.query.dateFrom === 'string' ? req.query.dateFrom : undefined,
+        dateTo: typeof req.query.dateTo === 'string' ? req.query.dateTo : undefined,
+      };
+      const csv = await exportAdminRevenueCsv(filters);
+
+      await recordAuditLog({
+        actorId: ctx.record.user.id,
+        actorUsername: ctx.record.user.username || ctx.record.user.id,
+        action: 'payment.revenue_export',
+        targetType: 'revenue',
+        targetId: 'csv',
+        after: { filters },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="chezadm-revenue-report.csv"');
+      res.send(csv);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.get(
+  '/payments/revenue',
+  requirePermission('payments:read'),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const report = await getAdminRevenueReport({
+        dateFrom: typeof req.query.dateFrom === 'string' ? req.query.dateFrom : undefined,
+        dateTo: typeof req.query.dateTo === 'string' ? req.query.dateTo : undefined,
+      });
+      res.json(report);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.get(
+  '/payments/payouts',
+  requirePermission('payments:read'),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const data = await listAdminPayoutQueue({
+        approvalStatus:
+          typeof req.query.approvalStatus === 'string' ? req.query.approvalStatus : undefined,
+        page: Number.parseInt(String(req.query.page || '1'), 10) || 1,
+        pageSize: Number.parseInt(String(req.query.pageSize || '20'), 10) || 20,
+      });
+      res.json(data);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/payments/payouts/:payoutId/approve',
+  requirePermission('payments:refund'),
+  requireRecentPasswordAuth(),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const payoutId = String(req.params.payoutId || '').trim();
+      const result = await approveAdminPayout({ payoutId, actorId: ctx.record.user.id });
+      if ('error' in result) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+
+      await recordAuditLog({
+        actorId: ctx.record.user.id,
+        actorUsername: ctx.record.user.username || ctx.record.user.id,
+        action: 'payment.payout_approve',
+        targetType: 'payout',
+        targetId: payoutId,
+        after: {
+          stage: result.stage,
+          approvalStatus: result.approvalStatus,
+          transferCode: result.transferCode || null,
+        },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/payments/payouts/:payoutId/reject',
+  requirePermission('payments:refund'),
+  requireRecentPasswordAuth(),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const payoutId = String(req.params.payoutId || '').trim();
+      const reason = typeof req.body?.reason === 'string' ? req.body.reason : '';
+      const result = await rejectAdminPayout({ payoutId, actorId: ctx.record.user.id, reason });
+      if ('error' in result) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+
+      await recordAuditLog({
+        actorId: ctx.record.user.id,
+        actorUsername: ctx.record.user.username || ctx.record.user.id,
+        action: 'payment.payout_reject',
+        targetType: 'payout',
+        targetId: payoutId,
+        after: { reference: result.reference, reason },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 router.use((_req, res) => {
   res.status(404).json({ error: 'Admin endpoint not found' });
 });
@@ -1478,6 +1890,110 @@ export function mountAdminSecurityAndRoutes(app: express.Express): void {
   });
 
   app.use('/api/admin', adminRouter);
+
+  // Route wallet withdrawals into admin approval queue when PAYSTACK_TRANSFERS_ENABLED=true
+  app.post('/api/wallet/withdraw', async (req, res, next) => {
+    if (!isPaystackTransfersEnabled()) {
+      next();
+      return;
+    }
+    try {
+      const bearer = req.headers.authorization?.startsWith('Bearer ')
+        ? req.headers.authorization.slice('Bearer '.length).trim()
+        : '';
+      const cookieToken = parseCookieValueByName(req.headers.cookie, SESSION_COOKIE_NAME);
+      const token = bearer || cookieToken;
+      if (!token) {
+        res.status(401).json({ error: 'Authentication required' });
+        return;
+      }
+      const existing = await getUserByToken(token);
+      if (!existing || (existing.user.status && existing.user.status !== 'active')) {
+        res.status(401).json({ error: 'Invalid or expired session' });
+        return;
+      }
+      if (existing.user.isAnonymous) {
+        res.status(403).json({ error: 'Register or sign in to withdraw wallet funds.' });
+        return;
+      }
+      const amountKes = Math.round(Number(req.body?.amountKes));
+      if (!Number.isFinite(amountKes) || amountKes < 50 || amountKes > 100000) {
+        res.status(400).json({ error: 'Withdrawal amount must be between KES 50 and KES 100,000.' });
+        return;
+      }
+      const configured = isPaystackConfigured();
+      if (!configured) {
+        res.status(400).json({
+          error: 'Add PAYSTACK_SECRET_KEY on the server to enable live M-Pesa & Bank withdrawals.',
+        });
+        return;
+      }
+
+      const userId = existing.user.id;
+      const { wallet: rawWallet, recipientCode: savedCode } = await getWalletPayoutRow(userId);
+      const method =
+        rawWallet?.payout_method === 'MPESA' || rawWallet?.payout_method === 'BANK'
+          ? (rawWallet.payout_method as WalletPayoutMethod)
+          : '';
+      const accountName = String(rawWallet?.payout_account_name || '');
+      const accountNumber = String(rawWallet?.payout_account_number || '');
+      const bankCode = String(rawWallet?.payout_bank_code || '');
+      if (!method || !accountName || !accountNumber || !bankCode) {
+        res.status(400).json({ error: 'Save your M-Pesa or Bank payout details first.' });
+        return;
+      }
+
+      let recipientCode = savedCode;
+      if (!recipientCode) {
+        recipientCode = await createPaystackTransferRecipient({
+          method,
+          accountName,
+          accountNumber,
+          bankCode,
+        });
+        await updateWalletPayoutSettings(
+          userId,
+          { method, accountName, accountNumber, bankCode, paystackRecipientCode: recipientCode },
+          configured
+        );
+      }
+
+      const reference = `CHZ_WDL_${crypto.randomUUID().replace(/-/g, '').slice(0, 16).toUpperCase()}`;
+      const hold = await createWalletWithdrawalHold({
+        userId,
+        reference,
+        amountKobo: amountKes * 100,
+        payoutMethod: method,
+        accountName,
+        accountNumber,
+        bankCode,
+        paystackRecipientCode: recipientCode,
+        paystackConfigured: configured,
+      });
+      if ('error' in hold) {
+        res.status(400).json({ error: hold.error });
+        return;
+      }
+
+      const queueMeta = await markPayoutForApprovalQueue({
+        reference,
+        amountKobo: amountKes * 100,
+      });
+      const updatedWallet = await getUserWallet(userId, configured);
+      const transactions = await listWalletTransactions(userId, 40);
+      res.status(202).json({
+        ok: true,
+        queued: true,
+        status: 'PENDING_APPROVAL',
+        requiresSecondApproval: queueMeta.requiresSecondApproval,
+        reference,
+        wallet: updatedWallet,
+        transactions,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
 
   // Public & authenticated client read-only + selection endpoints for Phase 3 themes
   app.get('/api/themes', async (_req, res, next) => {

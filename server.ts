@@ -237,6 +237,7 @@ import { mountAdminSecurityAndRoutes } from './server/admin-routes.ts';
 import { seedInitialSuperAdmin } from './server/admin-seed.ts';
 import { recordPaystackWebhookEvent, registerAdminRuntimeHooks } from './server/admin-phase2.ts';
 import { grantThemeAfterVerifiedPaystackPurchase, seedInitialThemes } from './server/admin-themes.ts';
+import { registerPaystackLiveNotifier } from './server/admin-payments.ts';
 import type { UserRecord } from './server/db.ts';
 import type {
   MessageMeta,
@@ -8947,6 +8948,14 @@ async function startServer() {
     );
   });
 }
+
+registerPaystackLiveNotifier({
+  onPurchaseSettled: notifyAndBroadcastPurchaseSettled,
+  onTipSettled: notifyAndBroadcastTipSettled,
+  onWalletUpdated: (userId, wallet, event) => {
+    sendToUser(userId, { type: 'WALLET_UPDATED', wallet, event });
+  },
+});
 
 registerAdminRuntimeHooks({
   getRoomOnlineCount,

@@ -4,6 +4,7 @@ import { useApp } from '../../context/AppContext';
 import { AdminApiError, adminFetch, type AdminMeResponse } from './adminApi';
 import { AdminAuditPage } from './AdminAuditPage';
 import { AdminDashboardPage } from './AdminDashboardPage';
+import { AdminPaymentsPage } from './AdminPaymentsPage';
 import { AdminRoomsPage } from './AdminRoomsPage';
 import { AdminShell, type AdminSectionId } from './AdminShell';
 import { AdminTeamPage } from './AdminTeamPage';
@@ -159,6 +160,15 @@ const AdminApp: React.FC<{ onExitAdmin: () => void }> = ({ onExitAdmin }) => {
     }
     if (activeSection === 'themes' && perms.has('themes:read')) {
       return <AdminThemesPage permissions={me.permissions} onToast={pushToast} />;
+    }
+    if (activeSection === 'payments' && perms.has('payments:read')) {
+      return (
+        <AdminPaymentsPage
+          permissions={me.permissions}
+          withReauth={withReauth}
+          onToast={pushToast}
+        />
+      );
     }
     if (activeSection === 'team' && perms.has('admins:manage')) {
       return (
