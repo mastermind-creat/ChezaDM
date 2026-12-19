@@ -4,11 +4,13 @@ import {
   BarChart3,
   CreditCard,
   FileText,
+  Flag,
   LogOut,
   Menu,
   MessagesSquare,
   Palette,
   ShieldCheck,
+  Sliders,
   UserCog,
   Users,
   X,
@@ -19,8 +21,10 @@ export type AdminSectionId =
   | 'dashboard'
   | 'users'
   | 'rooms'
+  | 'reports'
   | 'themes'
   | 'payments'
+  | 'operations'
   | 'team'
   | 'audit';
 
@@ -60,6 +64,12 @@ export const AdminShell: React.FC<{
       visible: perms.has('rooms:manage'),
     },
     {
+      id: 'reports',
+      label: 'Reports',
+      icon: <Flag className="w-4 h-4" />,
+      visible: perms.has('reports:review'),
+    },
+    {
       id: 'themes',
       label: 'Bubble Themes',
       icon: <Palette className="w-4 h-4" />,
@@ -70,6 +80,13 @@ export const AdminShell: React.FC<{
       label: 'Payments',
       icon: <CreditCard className="w-4 h-4" />,
       visible: perms.has('payments:read'),
+    },
+    {
+      id: 'operations',
+      label: 'Operations',
+      icon: <Sliders className="w-4 h-4" />,
+      visible:
+        perms.has('announcements:send') || perms.has('flags:write') || perms.has('rooms:manage'),
     },
     {
       id: 'team',

@@ -885,6 +885,60 @@ export async function initDb(): Promise<void> {
           updated_by TEXT NOT NULL DEFAULT 'system',
           updated_at BIGINT NOT NULL
         );
+        ALTER TABLE user_reports ADD COLUMN IF NOT EXISTS target_type TEXT NOT NULL DEFAULT 'user';
+        ALTER TABLE user_reports ADD COLUMN IF NOT EXISTS assignee_id TEXT;
+        ALTER TABLE user_reports ADD COLUMN IF NOT EXISTS outcome TEXT NOT NULL DEFAULT '';
+        CREATE INDEX IF NOT EXISTS idx_user_reports_assignee ON user_reports(assignee_id, status);
+        CREATE TABLE IF NOT EXISTS admin_announcements (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          body TEXT NOT NULL,
+          severity TEXT NOT NULL DEFAULT 'info',
+          link_url TEXT NOT NULL DEFAULT '',
+          segment TEXT NOT NULL DEFAULT 'all',
+          send_push INTEGER NOT NULL DEFAULT 0,
+          push_sent_count INTEGER NOT NULL DEFAULT 0,
+          status TEXT NOT NULL DEFAULT 'active',
+          scheduled_for BIGINT,
+          published_at BIGINT,
+          expires_at BIGINT,
+          created_by TEXT NOT NULL,
+          created_at BIGINT NOT NULL,
+          updated_at BIGINT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_admin_announcements_status ON admin_announcements(status, published_at DESC);
+        CREATE TABLE IF NOT EXISTS bot_configs (
+          bot_type TEXT PRIMARY KEY,
+          enabled INTEGER NOT NULL DEFAULT 1,
+          display_name TEXT NOT NULL,
+          system_prompt TEXT NOT NULL,
+          daily_quota_per_user INTEGER NOT NULL DEFAULT 50,
+          updated_by TEXT NOT NULL DEFAULT 'system',
+          updated_at BIGINT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS bot_prompt_versions (
+          id TEXT PRIMARY KEY,
+          bot_type TEXT NOT NULL,
+          version_number INTEGER NOT NULL,
+          system_prompt TEXT NOT NULL,
+          enabled INTEGER NOT NULL DEFAULT 1,
+          daily_quota_per_user INTEGER NOT NULL DEFAULT 50,
+          change_note TEXT NOT NULL DEFAULT '',
+          created_by TEXT NOT NULL,
+          created_at BIGINT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_bot_prompt_versions_bot ON bot_prompt_versions(bot_type, version_number DESC);
+        CREATE TABLE IF NOT EXISTS bot_usage_events (
+          id TEXT PRIMARY KEY,
+          bot_type TEXT NOT NULL,
+          user_id TEXT NOT NULL,
+          room_id TEXT,
+          day_key TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'success',
+          created_at BIGINT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_bot_usage_day ON bot_usage_events(bot_type, day_key);
+        CREATE INDEX IF NOT EXISTS idx_bot_usage_user_day ON bot_usage_events(user_id, bot_type, day_key);
         ALTER TABLE users ALTER COLUMN token_hash DROP NOT NULL;
         ALTER TABLE rooms ADD COLUMN IF NOT EXISTS is_broadcast INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE rooms ADD COLUMN IF NOT EXISTS requires_approval INTEGER NOT NULL DEFAULT 0;
@@ -960,6 +1014,7 @@ export async function initDb(): Promise<void> {
           await enablePostgresRls(client, ['paystack_webhook_events']);
           await enablePostgresRls(client, ['themes', 'theme_versions', 'user_themes']);
           await enablePostgresRls(client, ['payment_refunds', 'admin_settings']);
+          await enablePostgresRls(client, ['admin_announcements', 'bot_configs', 'bot_prompt_versions', 'bot_usage_events']);
           console.info(
             `PostgreSQL startup schema initialized in ${Date.now() - schemaStartedAt}ms (attempt ${attempt + 1}).`
           );
@@ -1851,6 +1906,69 @@ export async function initDb(): Promise<void> {
         updated_by TEXT NOT NULL DEFAULT 'system',
         updated_at BIGINT NOT NULL
       );
+    `);
+    const p5ReportCols = sqliteDb.prepare("PRAGMA table_info('user_reports')").all() as Array<{ name: string }>;
+    if (!p5ReportCols.some((c) => c.name === 'target_type')) {
+      sqliteDb.exec("ALTER TABLE user_reports ADD COLUMN target_type TEXT NOT NULL DEFAULT 'user'");
+    }
+    if (!p5ReportCols.some((c) => c.name === 'assignee_id')) {
+      sqliteDb.exec('ALTER TABLE user_reports ADD COLUMN assignee_id TEXT');
+    }
+    if (!p5ReportCols.some((c) => c.name === 'outcome')) {
+      sqliteDb.exec("ALTER TABLE user_reports ADD COLUMN outcome TEXT NOT NULL DEFAULT ''");
+    }
+    sqliteDb.exec(`
+      CREATE INDEX IF NOT EXISTS idx_user_reports_assignee ON user_reports(assignee_id, status);
+      CREATE TABLE IF NOT EXISTS admin_announcements (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        severity TEXT NOT NULL DEFAULT 'info',
+        link_url TEXT NOT NULL DEFAULT '',
+        segment TEXT NOT NULL DEFAULT 'all',
+        send_push INTEGER NOT NULL DEFAULT 0,
+        push_sent_count INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'active',
+        scheduled_for BIGINT,
+        published_at BIGINT,
+        expires_at BIGINT,
+        created_by TEXT NOT NULL,
+        created_at BIGINT NOT NULL,
+        updated_at BIGINT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_admin_announcements_status ON admin_announcements(status, published_at DESC);
+      CREATE TABLE IF NOT EXISTS bot_configs (
+        bot_type TEXT PRIMARY KEY,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        display_name TEXT NOT NULL,
+        system_prompt TEXT NOT NULL,
+        daily_quota_per_user INTEGER NOT NULL DEFAULT 50,
+        updated_by TEXT NOT NULL DEFAULT 'system',
+        updated_at BIGINT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS bot_prompt_versions (
+        id TEXT PRIMARY KEY,
+        bot_type TEXT NOT NULL,
+        version_number INTEGER NOT NULL,
+        system_prompt TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        daily_quota_per_user INTEGER NOT NULL DEFAULT 50,
+        change_note TEXT NOT NULL DEFAULT '',
+        created_by TEXT NOT NULL,
+        created_at BIGINT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_bot_prompt_versions_bot ON bot_prompt_versions(bot_type, version_number DESC);
+      CREATE TABLE IF NOT EXISTS bot_usage_events (
+        id TEXT PRIMARY KEY,
+        bot_type TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        room_id TEXT,
+        day_key TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'success',
+        created_at BIGINT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_bot_usage_day ON bot_usage_events(bot_type, day_key);
+      CREATE INDEX IF NOT EXISTS idx_bot_usage_user_day ON bot_usage_events(user_id, bot_type, day_key);
     `);
     sqliteDb.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users(username_lower)');
     sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users(LOWER(email))');

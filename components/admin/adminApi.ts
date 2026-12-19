@@ -595,3 +595,140 @@ export interface AdminPayoutQueueItem {
   rejectionReason: string;
   createdAt: number;
 }
+
+export interface AdminReportQueueItem {
+  id: string;
+  targetType: 'user' | 'message' | 'room';
+  reporterId: string;
+  reporterUsername: string;
+  reportedId: string;
+  reportedUsername: string;
+  reportedUserStatus: string;
+  roomId: string | null;
+  roomName: string | null;
+  messageId: string | null;
+  hasAttachedMessage: boolean;
+  reason: string;
+  details: string;
+  status: 'open' | 'in_review' | 'resolved' | 'dismissed';
+  assigneeId: string | null;
+  assigneeUsername: string | null;
+  outcome: string;
+  resolutionNote: string;
+  reviewedBy: string | null;
+  reviewedByUsername: string | null;
+  reviewedAt: number | null;
+  createdAt: number;
+}
+
+export interface AdminAnnouncementItem {
+  id: string;
+  title: string;
+  body: string;
+  severity: 'info' | 'warning' | 'critical';
+  linkUrl: string;
+  segment: 'all' | 'verified' | 'staff' | 'active_7d';
+  sendPush: boolean;
+  pushSentCount: number;
+  status: string;
+  scheduledFor: number | null;
+  publishedAt: number | null;
+  expiresAt: number | null;
+  createdBy: string;
+  createdAt: number;
+}
+
+export interface PlatformFlagsData {
+  maintenanceMode: boolean;
+  maintenanceReadOnly: boolean;
+  maintenanceMessage: string;
+  tipsEnabled: boolean;
+  minTipKes: number;
+  maxTipKes: number;
+  platformFeePercent: number;
+  themeStoreEnabled: boolean;
+  messageExpiryHours: number;
+  otpMaxPer10Min: number;
+  newSignupsEnabled: boolean;
+  updatedAt: number;
+  updatedBy: string;
+}
+
+export interface MobileAppVersionData {
+  latest: string;
+  minSupported: string;
+  apkUrl: string;
+  notes: string;
+  source: 'database' | 'env_default';
+  updatedAt: number;
+  updatedBy: string;
+}
+
+export interface AdminBotConfigItem {
+  botType: string;
+  displayName: string;
+  enabled: boolean;
+  systemPrompt: string;
+  dailyQuotaPerUser: number;
+  updatedBy: string;
+  updatedAt: number;
+  stats: {
+    totalCalls: number;
+    callsToday: number;
+    calls7d: number;
+    quotaBlocked: number;
+  };
+}
+
+export interface AdminBotPromptVersionItem {
+  id: string;
+  botType: string;
+  versionNumber: number;
+  systemPrompt: string;
+  enabled: boolean;
+  dailyQuotaPerUser: number;
+  changeNote: string;
+  createdBy: string;
+  createdAt: number;
+}
+
+export interface AdminCallLogItem {
+  id: string;
+  roomId: string;
+  roomName: string;
+  callerId: string;
+  callerUsername: string;
+  kind: string;
+  status: string;
+  isDirect: boolean;
+  participantCount: number;
+  durationSec: number;
+  startedAt: number;
+  answeredAt: number | null;
+  endedAt: number | null;
+}
+
+export interface AdminLiveKitRoomItem {
+  sid: string;
+  name: string;
+  numParticipants: number;
+  numPublishers: number;
+  creationTime: number;
+  activeRecording: boolean;
+}
+
+export interface AdminPushStatsData {
+  totalSubscriptions: number;
+  uniqueUsers: number;
+  invalidSyntaxCount: number;
+  vapidConfigured: boolean;
+  fcmConfigured: boolean;
+  recent: Array<{
+    id: string;
+    userId: string;
+    endpointHost: string;
+    userAgent: string;
+    validFormat: boolean;
+    updatedAt: number;
+  }>;
+}

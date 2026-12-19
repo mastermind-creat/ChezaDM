@@ -106,6 +106,22 @@ export function getBotMeta(botType: string) {
   return BOT_INSTRUCTIONS[botType] || null;
 }
 
+export function listDefaultBotDefinitions() {
+  return Object.entries(BOT_INSTRUCTIONS).map(([botType, info]) => ({
+    botType,
+    displayName: info.name,
+    systemPrompt: info.systemInstruction,
+  }));
+}
+
+let runtimePromptResolver: ((botType: string) => Promise<string | null>) | null = null;
+
+export function registerBotPromptResolver(
+  resolver: (botType: string) => Promise<string | null>
+): void {
+  runtimePromptResolver = resolver;
+}
+
 export async function generateBotResponse(
   botType: string,
   userMessage: string,
@@ -115,6 +131,10 @@ export async function generateBotResponse(
   if (!botConfig) {
     throw new Error(`Unsupported bot type: ${botType}`);
   }
+  const overridePrompt = runtimePromptResolver
+    ? await runtimePromptResolver(botType).catch(() => null)
+    : null;
+  const effectiveSystemInstruction = overridePrompt?.trim() || botConfig.systemInstruction;
 
   const recentTextMessages = chatHistory
     .filter((m) => !m.isDeleted && m.type === 'TEXT' && typeof m.content === 'string' && m.content.trim().length > 0);
@@ -145,7 +165,7 @@ export async function generateBotResponse(
     messages.push({ role: 'user', content: prompt });
 
     const reply = await callOpenAIChat({
-      systemInstruction: botConfig.systemInstruction,
+      systemInstruction: effectiveSystemInstruction,
       messages,
       temperature: botType === 'MEME' ? 0.85 : botType === 'TRANSLATOR' ? 0.3 : 0.65,
       maxTokens: 450,
@@ -163,7 +183,7 @@ export async function generateBotResponse(
     model: 'gemini-4-hydrogen',
     contents: prompt,
     config: {
-      systemInstruction: botConfig.systemInstruction,
+      systemInstruction: effectiveSystemInstruction,
       tools,
     },
   });
