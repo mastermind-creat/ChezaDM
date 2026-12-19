@@ -1198,7 +1198,7 @@ export const AuthScreen: React.FC = () => {
                 <div className={`flex-1 border-t ${t.border}`} />
               </div>
 
-              <div className={authMode === 'signin' ? 'grid grid-cols-3 gap-2.5' : 'grid grid-cols-2 gap-2.5'}>
+              <div className="grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
                   disabled={oauthBusy !== null}
@@ -1213,7 +1213,7 @@ export const AuthScreen: React.FC = () => {
                   ) : (
                     <GoogleMark className="w-4 h-4 shrink-0" />
                   )}
-                  <span className={authMode === 'signin' ? 'hidden sm:inline' : ''}>Google</span>
+                  <span>Google</span>
                 </button>
 
                 <button
@@ -1230,28 +1230,28 @@ export const AuthScreen: React.FC = () => {
                   ) : (
                     <GitHubMark className="w-4 h-4 shrink-0" />
                   )}
-                  <span className={authMode === 'signin' ? 'hidden sm:inline' : ''}>GitHub</span>
+                  <span>GitHub</span>
                 </button>
-
-                {authMode === 'signin' && (
-                  <button
-                    type="button"
-                    disabled={oauthBusy !== null}
-                    onClick={() => void handlePasskeyLogin()}
-                    aria-label="Sign in with Passkey"
-                    className={`min-h-[48px] px-3 rounded-2xl border ${t.border} ${
-                      t.isDark ? 'bg-slate-900/75 hover:bg-slate-900' : 'bg-white hover:bg-slate-50'
-                    } text-xs font-semibold ${t.text} flex items-center justify-center gap-2 transition-colors disabled:opacity-55 whitespace-nowrap`}
-                  >
-                    {oauthBusy === 'passkey' ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <Fingerprint className="w-4 h-4 shrink-0 text-[var(--cheza-accent,#007BFF)]" />
-                    )}
-                    <span className="hidden sm:inline">Passkey</span>
-                  </button>
-                )}
               </div>
+
+              {authMode === 'signin' && (
+                <button
+                  type="button"
+                  disabled={oauthBusy !== null}
+                  onClick={() => void handlePasskeyLogin()}
+                  aria-label="Sign in with Passkey"
+                  className={`w-full min-h-[48px] px-4 rounded-2xl border ${t.border} ${
+                    t.isDark ? 'bg-slate-900/75 hover:bg-slate-900' : 'bg-white hover:bg-slate-50'
+                  } text-xs font-semibold ${t.text} flex items-center justify-center gap-2 transition-colors disabled:opacity-55 whitespace-nowrap`}
+                >
+                  {oauthBusy === 'passkey' ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Fingerprint className="w-4 h-4 shrink-0 text-[var(--cheza-accent,#007BFF)]" />
+                  )}
+                  <span>Sign in with Passkey</span>
+                </button>
+              )}
 
               <div className="flex items-center justify-center gap-4 pt-1">
                 <button

@@ -7855,7 +7855,11 @@ async function startServer() {
     );
 
     app.use((req, res, next) => {
-      if (req.path.startsWith('/api/') || req.path.startsWith('/ws')) {
+      if (
+        req.path.startsWith('/api/') ||
+        req.path.startsWith('/auth/') ||
+        req.path.startsWith('/ws')
+      ) {
         next();
         return;
       }

@@ -114,13 +114,15 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          skipWaiting: true,
+          clientsClaim: true,
           cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           importScripts: ['/push-sw.js'],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,webmanifest}'],
           // Offline fallback for navigations is the precached app shell.
           navigateFallback: 'index.html',
-          navigateFallbackDenylist: [/^\/api\//, /^\/ws/, /^\/\.well-known\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/auth\//, /^\/ws/, /^\/\.well-known\//],
           runtimeCaching: [
             {
               urlPattern: /^\/api\/avatars\/.*/i,
@@ -152,6 +154,10 @@ export default defineConfig(() => {
             },
             {
               urlPattern: /^\/api\/.*/i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /^\/auth\//i,
               handler: 'NetworkOnly',
             },
             {
