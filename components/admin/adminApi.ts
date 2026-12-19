@@ -29,6 +29,8 @@ function readCookie(name: string): string {
   return '';
 }
 
+let lastKnownCsrfToken = '';
+
 export async function adminFetch<T = unknown>(
   path: string,
   options: RequestInit = {}
@@ -45,7 +47,7 @@ export async function adminFetch<T = unknown>(
     headers['Content-Type'] = 'application/json';
   }
   if (isMutating) {
-    const csrf = readCookie('chezadm_csrf');
+    const csrf = readCookie('chezadm_csrf') || lastKnownCsrfToken;
     if (csrf) {
       headers['X-CSRF-Token'] = csrf;
     }
@@ -60,7 +62,13 @@ export async function adminFetch<T = unknown>(
   });
 
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (typeof data.csrfToken === 'string' && data.csrfToken) {
+    lastKnownCsrfToken = data.csrfToken;
+  }
   if (!res.ok) {
+    if (res.status === 401) {
+      lastKnownCsrfToken = '';
+    }
     throw new AdminApiError(
       typeof data.error === 'string' ? data.error : `Request failed (${res.status})`,
       res.status,

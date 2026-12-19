@@ -147,8 +147,8 @@ function setStandardSessionCookie(res: express.Response, token: string): void {
 
 const router = express.Router();
 
-router.use((_req, res, next) => {
-  applyAdminSecurityHeaders(res);
+router.use((req, res, next) => {
+  applyAdminSecurityHeaders(res, req);
   next();
 });
 
@@ -1472,7 +1472,7 @@ export function mountAdminSecurityAndRoutes(app: express.Express): void {
       req.path === '/api/admin' ||
       req.path.startsWith('/api/admin/')
     ) {
-      applyAdminSecurityHeaders(res);
+      applyAdminSecurityHeaders(res, req);
     }
     next();
   });
