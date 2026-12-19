@@ -27,10 +27,12 @@ import { PWAInstallButton } from './PWAInstallButton';
 import { triggerHaptic } from '../utils/haptics';
 import {
   AUTH_ATMOSPHERE,
+  AUTH_SLIDES,
   AUTH_THEME_ORDER,
   AuthBackdrop,
   AuthHeroCanvas,
   AuthThemeSwitch,
+  useAuthStoryCarousel,
 } from './AuthVisualStage';
 
 type AuthMode = 'signin' | 'register' | 'forgot' | 'guest' | '2fa';
@@ -94,6 +96,14 @@ export const AuthScreen: React.FC = () => {
 
   const t = THEMES[theme];
   const atm = AUTH_ATMOSPHERE[theme] || AUTH_ATMOSPHERE.dark;
+  const carousel = useAuthStoryCarousel(theme);
+  const [capsLockOn, setCapsLockOn] = useState(false);
+
+  const handlePasswordKeyEvent = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (typeof e.getModifierState === 'function') {
+      setCapsLockOn(e.getModifierState('CapsLock'));
+    }
+  };
 
   // Smooth spring-driven pointer coordinates for GPU parallax (zero React re-renders!)
   const rawPointerX = useMotionValue(0);
@@ -568,6 +578,14 @@ export const AuthScreen: React.FC = () => {
 
   const activeError = formError || connectionError;
   const bothVerifyMethods = verifyMethods.passkey && verifyMethods.totp;
+  const regPasswordScore =
+    regPassword.length === 0
+      ? 0
+      : regPassword.length >= 10 && /[A-Z]/.test(regPassword) && /[\d\W]/.test(regPassword)
+        ? 3
+        : regPassword.length >= 6
+          ? 2
+          : 1;
 
   const inputBase = `w-full min-h-[48px] rounded-2xl border text-[15px] font-medium outline-none transition-all duration-200 backdrop-blur-md ${
     atm.isDark
@@ -600,13 +618,30 @@ export const AuthScreen: React.FC = () => {
         className={`relative min-h-full w-full overflow-y-auto overflow-x-hidden ${t.text} grid grid-cols-1 lg:grid-cols-12`}
       >
         {/* Dynamic Theme-Reactive Animated Parallax Backdrop */}
-        <AuthBackdrop theme={theme} pointerX={pointerX} pointerY={pointerY} />
+        <AuthBackdrop
+          theme={theme}
+          activeSlide={carousel.slide}
+          pointerX={pointerX}
+          pointerY={pointerY}
+        />
 
         {/* Sleek Top-Right Theme Switcher */}
         <AuthThemeSwitch theme={theme} onCycleTheme={handleCycleTheme} />
 
-        {/* Desktop Left Photorealistic Parallax Showcase Canvas */}
-        <AuthHeroCanvas theme={theme} pointerX={pointerX} pointerY={pointerY} />
+        {/* Desktop Left Auto-Transitioning Photorealistic Parallax Showcase Canvas */}
+        <AuthHeroCanvas
+          theme={theme}
+          slideIndex={carousel.slideIndex}
+          slide={carousel.slide}
+          isPaused={carousel.isPaused}
+          onSelectSlide={carousel.goTo}
+          onPrev={carousel.prev}
+          onNext={carousel.next}
+          onTogglePause={carousel.togglePause}
+          onHoverChange={carousel.setIsPaused}
+          pointerX={pointerX}
+          pointerY={pointerY}
+        />
 
         {/* Right Interactive Frosted-Glass App Auth Panel */}
         <main className="relative z-10 lg:col-span-6 flex flex-col justify-center items-center px-5 py-10 sm:px-8 lg:px-12 min-h-full">
@@ -616,23 +651,67 @@ export const AuthScreen: React.FC = () => {
             transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
             className="w-full max-w-[400px] my-auto"
           >
-            {/* Compact App Mark (Mobile Only — Desktop displays it on the canvas) */}
+            {/* Compact App Mark + Styled Mobile Headline + Animated Follow-Up (Mobile Only) */}
             <motion.div
-              initial={{ opacity: 0, scale: 0.9 }}
+              initial={{ opacity: 0, scale: 0.92 }}
               animate={{ opacity: 1, scale: 1 }}
               transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
-              className="flex flex-col items-center gap-2.5 mb-7 lg:hidden"
+              className="flex flex-col items-center text-center gap-2 mb-6 lg:hidden"
             >
               <div
-                className="w-14 h-14 rounded-2xl flex items-center justify-center text-white shadow-xl ring-1 ring-white/25 transition-colors duration-500"
+                className="w-[52px] h-[52px] rounded-2xl flex items-center justify-center text-white shadow-xl ring-1 ring-white/25 transition-colors duration-500"
                 style={{
                   backgroundColor: atm.accentHex,
                   boxShadow: `0 14px 36px -10px ${atm.accentHex}`,
                 }}
               >
-                <MessageSquare className="w-7 h-7" />
+                <MessageSquare className="w-6 h-6" />
               </div>
-              <span className={`text-xl font-bold tracking-tight ${t.text}`}>ChezaDM</span>
+              <span className={`text-lg font-bold tracking-tight ${t.text}`}>ChezaDM</span>
+              <p className="text-[19px] font-extrabold tracking-[-0.025em] leading-tight">
+                <span className={t.text}>Private chat. </span>
+                <span
+                  className="bg-clip-text text-transparent"
+                  style={{
+                    backgroundImage: atm.isDark
+                      ? `linear-gradient(100deg, #FFFFFF 0%, ${atm.accentGlowHex} 70%, #FFFFFF 100%)`
+                      : `linear-gradient(100deg, ${atm.accentHex} 0%, ${atm.accentGlowHex} 100%)`,
+                  }}
+                >
+                  Your Circle.
+                </span>
+              </p>
+              <div className="min-h-[18px] flex items-center justify-center">
+                <AnimatePresence mode="wait">
+                  <motion.span
+                    key={`mobile-follow-${carousel.slide.id}`}
+                    initial={{ opacity: 0, y: 4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -4 }}
+                    transition={{ duration: 0.35 }}
+                    className={`text-xs font-medium ${t.muted}`}
+                  >
+                    {carousel.slide.followUp}
+                  </motion.span>
+                </AnimatePresence>
+              </div>
+              <div className="flex items-center gap-1.5 pt-0.5" aria-hidden="true">
+                {AUTH_SLIDES.map((s, idx) => (
+                  <span
+                    key={s.id}
+                    className="h-1 rounded-full transition-all duration-500"
+                    style={{
+                      width: idx === carousel.slideIndex ? 16 : 5,
+                      backgroundColor:
+                        idx === carousel.slideIndex
+                          ? atm.accentHex
+                          : atm.isDark
+                            ? 'rgba(255,255,255,0.2)'
+                            : 'rgba(15,23,42,0.18)',
+                    }}
+                  />
+                ))}
+              </div>
             </motion.div>
 
             {/* Single-Elevation Frosted Glass Form Surface */}
@@ -724,6 +803,9 @@ export const AuthScreen: React.FC = () => {
                         placeholder="Password"
                         value={signInPassword}
                         onChange={(e) => setSignInPassword(e.target.value)}
+                        onKeyUp={handlePasswordKeyEvent}
+                        onKeyDown={handlePasswordKeyEvent}
+                        onBlur={() => setCapsLockOn(false)}
                         className={`${inputBase} pl-11 pr-12`}
                       />
                       <button
@@ -740,7 +822,10 @@ export const AuthScreen: React.FC = () => {
                       </button>
                     </div>
 
-                    <div className="flex justify-end -mt-1">
+                    <div className="flex items-center justify-between -mt-1">
+                      <span className={`text-[11px] font-medium ${capsLockOn ? 'text-amber-400' : 'opacity-0'}`}>
+                        Caps Lock on
+                      </span>
                       <button
                         type="button"
                         onClick={() => switchMode('forgot')}
@@ -880,6 +965,36 @@ export const AuthScreen: React.FC = () => {
                         )}
                       </button>
                     </div>
+
+                    {regPasswordScore > 0 && (
+                      <div className="flex items-center gap-2 px-1">
+                        <div className="flex-1 grid grid-cols-3 gap-1">
+                          {[1, 2, 3].map((lvl) => (
+                            <span
+                              key={lvl}
+                              className={`h-1 rounded-full transition-colors duration-300 ${
+                                regPasswordScore >= lvl
+                                  ? regPasswordScore === 3
+                                    ? 'bg-emerald-500'
+                                    : regPasswordScore === 2
+                                      ? 'bg-amber-400'
+                                      : 'bg-rose-400'
+                                  : atm.isDark
+                                    ? 'bg-white/10'
+                                    : 'bg-slate-900/10'
+                              }`}
+                            />
+                          ))}
+                        </div>
+                        <span className={`text-[11px] font-medium ${t.muted}`}>
+                          {regPasswordScore === 3
+                            ? 'Strong'
+                            : regPasswordScore === 2
+                              ? 'Fair'
+                              : 'Weak'}
+                        </span>
+                      </div>
+                    )}
 
                     <AnimatePresence>
                       {activeError && (
