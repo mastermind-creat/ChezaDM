@@ -62,6 +62,7 @@ import { VideoThemePickerModal } from './VideoThemePickerModal';
 import { BubbleStyleModal } from './BubbleStyleModal';
 import { VerifiedBadge } from './VerifiedBadge';
 import { MonetizationModal } from './MonetizationModal';
+import { SignInSecuritySection } from './SignInSecuritySection';
 import { getDefaultAvatarUrl } from '../utils/avatar';
 import { setShowBubbleExpiryTimer, useShowBubbleExpiryTimer } from '../utils/chatPreferences';
 import { formatFingerprintShort } from '../utils/e2ee';
@@ -1358,6 +1359,9 @@ export const Settings: React.FC<SettingsProps> = ({ onClose, onOpenWallet }) => 
                   </div>
                 </section>
               )}
+
+              {/* Sign-in & Security: Google Authenticator 2FA, Passkeys, Linked Google & GitHub */}
+              <SignInSecuritySection />
 
               {/* Close Friends (Moments Audience) */}
               {currentUser && !currentUser.isAnonymous && (

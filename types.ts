@@ -22,6 +22,9 @@ export interface User {
   isVerified?: boolean;
   premiumExpiresAt?: number;
   bubbleStyle?: string;
+  totpEnabled?: boolean;
+  hasPassword?: boolean;
+  linkedProviders?: ('google' | 'github')[];
 }
 
 export interface FriendSummary {

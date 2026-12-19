@@ -153,7 +153,70 @@ import {
   verifyPasswordResetOtp,
   voteIcebreaker,
   votePoll,
+  verifyUserCredentials,
+  createSessionForUserId,
+  getUserSecurityRow,
+  getUserWithLinkedProviders,
+  listUserOAuthAccounts,
+  findOrCreateOAuthUser,
+  linkOAuthAccount,
+  unlinkOAuthProvider,
+  setPendingTotpSecret,
+  enableUserTotp,
+  disableUserTotp,
+  updateUserTotpLastStep,
+  replaceUserTotpBackupCodes,
+  listUserPasskeys,
+  getPasskeyById,
+  saveUserPasskey,
+  updatePasskeyCounter,
+  deleteUserPasskey,
 } from './server/db.ts';
+import {
+  generateRegistrationOptions,
+  verifyRegistrationResponse,
+  generateAuthenticationOptions,
+  verifyAuthenticationResponse,
+} from '@simplewebauthn/server';
+import type {
+  AuthenticatorTransport,
+  RegistrationResponseJSON,
+  AuthenticationResponseJSON,
+} from '@simplewebauthn/server';
+import {
+  OAUTH_STATE_COOKIE_NAME,
+  buildGitHubAuthUrl,
+  buildGoogleAuthUrl,
+  buildOAuthStateCookie,
+  buildOtpAuthUri,
+  clearOAuthStateCookie,
+  consumeBackupCode,
+  consumeOAuthHandoffTicket,
+  consumePendingOAuthState,
+  consumeTwoFactorChallenge,
+  consumeWebAuthnChallenge,
+  countBackupCodes,
+  createOAuthHandoffTicket,
+  createPendingOAuthState,
+  createTwoFactorChallenge,
+  createWebAuthnChallenge,
+  decryptSecret,
+  encryptSecret,
+  exchangeGitHubCode,
+  exchangeGoogleCode,
+  generateBackupCodes,
+  generateQrDataUrl,
+  generateTotpSecret,
+  getConfiguredProviders,
+  getOAuthRedirectUri,
+  isOAuthProviderConfigured,
+  parseCookieValue,
+  peekTwoFactorChallenge,
+  renderOAuthCallbackHtml,
+  resolveWebAuthnRpConfig,
+  verifyTotpCode,
+  type OAuthProvider,
+} from './server/securityAuth.ts';
 import {
   EmailNotConfiguredError,
   isEmailDeliveryConfigured,
@@ -895,23 +958,781 @@ app.post('/api/auth/login', authRateLimit, async (req, res, next) => {
           ? req.body.username
           : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
-    const result = await authenticateUser(identifier, password);
-    if (!result) {
+    const verified = await verifyUserCredentials(identifier, password);
+    if (!verified) {
       res.status(401).json({ error: 'Invalid username/email or password' });
       return;
     }
 
-    setSessionCookie(res, result.token);
+    if (verified.totpEnabled) {
+      const challengeToken = createTwoFactorChallenge({
+        userId: verified.record.user.id,
+      });
+      res.json({
+        requiresTwoFactor: true,
+        challengeToken,
+        userPreview: {
+          name: verified.record.user.name,
+          username: verified.record.user.username,
+          avatarUrl: verified.record.user.avatarUrl,
+        },
+      });
+      return;
+    }
+
+    const session = await createSessionForUserId(verified.record.user.id);
+    if (!session) {
+      res.status(401).json({ error: 'Invalid username/email or password' });
+      return;
+    }
+
+    setSessionCookie(res, session.token);
     res.json({
-      user: result.record.user,
-      theme: result.record.theme,
-      chatBg: result.record.chatBg,
-      token: result.token,
+      user: session.record.user,
+      theme: session.record.theme,
+      chatBg: session.record.chatBg,
+      token: session.token,
     });
   } catch (err) {
     next(err);
   }
 });
+
+// =========================================================================
+// OAuth 2.0 (Google & GitHub)
+// =========================================================================
+
+app.get('/api/auth/providers', (_req, res) => {
+  res.json({
+    ...getConfiguredProviders(),
+    passkey: true,
+  });
+});
+
+app.get('/api/auth/oauth/:provider/url', authRateLimit, async (req, res, next) => {
+  try {
+    const rawProvider = String(req.params.provider || '').toLowerCase();
+    if (rawProvider !== 'google' && rawProvider !== 'github') {
+      res.status(400).json({ error: 'Unsupported OAuth provider.' });
+      return;
+    }
+    const provider: OAuthProvider = rawProvider;
+    if (!isOAuthProviderConfigured(provider)) {
+      res.status(400).json({
+        error: `${provider === 'google' ? 'Google' : 'GitHub'} sign-in is not configured yet.`,
+      });
+      return;
+    }
+
+    const mode = req.query.mode === 'link' ? 'link' : 'login';
+    let linkUserId: string | undefined;
+
+    if (mode === 'link') {
+      const token = extractBearerToken(req) || parseCookieToken(req.headers.cookie);
+      if (!token) {
+        res.status(401).json({ error: 'Authentication required to link an account.' });
+        return;
+      }
+      const userRecord = await getUserByToken(token);
+      if (!userRecord) {
+        res.status(401).json({ error: 'Invalid or expired session.' });
+        return;
+      }
+      linkUserId = userRecord.user.id;
+    }
+
+    const redirectUri = getOAuthRedirectUri();
+    const { state, nonce, codeChallenge } = createPendingOAuthState({
+      provider,
+      mode,
+      linkUserId,
+    });
+
+    res.append('Set-Cookie', buildOAuthStateCookie(nonce));
+
+    const url =
+      provider === 'google'
+        ? buildGoogleAuthUrl({ state, codeChallenge: codeChallenge!, redirectUri })
+        : buildGitHubAuthUrl({ state, redirectUri });
+
+    res.json({ provider, url });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
+  res.append('Set-Cookie', clearOAuthStateCookie());
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+
+  const errorParam = typeof req.query.error === 'string' ? req.query.error : '';
+  const errorDesc =
+    typeof req.query.error_description === 'string' ? req.query.error_description : '';
+  if (errorParam) {
+    res.status(200).send(
+      renderOAuthCallbackHtml(
+        {
+          type: 'OAUTH_AUTH_ERROR',
+          error: errorDesc || errorParam || 'Sign-in was cancelled.',
+        },
+        {
+          title: 'Sign-in cancelled',
+          message: errorDesc || 'Authorization was not completed. You can close this window.',
+          isError: true,
+        }
+      )
+    );
+    return;
+  }
+
+  const code = typeof req.query.code === 'string' ? req.query.code : '';
+  const state = typeof req.query.state === 'string' ? req.query.state : '';
+  const cookieNonce = parseCookieValue(req, OAUTH_STATE_COOKIE_NAME);
+
+  const pending = consumePendingOAuthState(state, cookieNonce);
+  if (!pending || !code) {
+    res.status(200).send(
+      renderOAuthCallbackHtml(
+        {
+          type: 'OAUTH_AUTH_ERROR',
+          error: 'Sign-in session expired or failed security verification. Please try again.',
+        },
+        {
+          title: 'Verification failed',
+          message: 'Your sign-in session expired. Please close this window and try again.',
+          isError: true,
+        }
+      )
+    );
+    return;
+  }
+
+  try {
+    const redirectUri = getOAuthRedirectUri();
+    const profile =
+      pending.provider === 'google'
+        ? await exchangeGoogleCode({
+            code,
+            codeVerifier: pending.codeVerifier || '',
+            redirectUri,
+          })
+        : await exchangeGitHubCode({ code, redirectUri });
+
+    if (pending.mode === 'link' && pending.linkUserId) {
+      const linkResult = await linkOAuthAccount({
+        userId: pending.linkUserId,
+        provider: profile.provider,
+        providerAccountId: profile.providerAccountId,
+        email: profile.email,
+      });
+      if ('error' in linkResult) {
+        res.status(200).send(
+          renderOAuthCallbackHtml(
+            {
+              type: 'OAUTH_AUTH_ERROR',
+              error: linkResult.error,
+            },
+            {
+              title: 'Could not link account',
+              message: linkResult.error,
+              isError: true,
+            }
+          )
+        );
+        return;
+      }
+
+      res.status(200).send(
+        renderOAuthCallbackHtml(
+          {
+            type: 'OAUTH_LINK_SUCCESS',
+            provider: profile.provider,
+          },
+          {
+            title: 'Account linked',
+            message: `${profile.provider === 'google' ? 'Google' : 'GitHub'} is now connected to your ChezaDM account.`,
+          }
+        )
+      );
+      return;
+    }
+
+    const resolved = await findOrCreateOAuthUser(profile);
+
+    if (resolved.totpEnabled) {
+      const challengeToken = createTwoFactorChallenge({
+        userId: resolved.userId,
+        provider: profile.provider,
+        isNewUser: resolved.isNewUser,
+      });
+      res.status(200).send(
+        renderOAuthCallbackHtml(
+          {
+            type: 'OAUTH_2FA_REQUIRED',
+            provider: profile.provider,
+            challengeToken,
+          },
+          {
+            title: 'Two-factor code required',
+            message: 'Enter your Google Authenticator code in ChezaDM to finish signing in.',
+          }
+        )
+      );
+      return;
+    }
+
+    const ticket = createOAuthHandoffTicket({
+      provider: profile.provider,
+      userId: resolved.userId,
+      isNewUser: resolved.isNewUser,
+      mode: 'login',
+    });
+
+    res.status(200).send(
+      renderOAuthCallbackHtml(
+        {
+          type: 'OAUTH_AUTH_SUCCESS',
+          provider: profile.provider,
+          ticket,
+        },
+        {
+          title: 'Signed in',
+          message: 'Returning to ChezaDM…',
+        }
+      )
+    );
+  } catch (err) {
+    const message =
+      err instanceof Error && err.message ? err.message : 'Unable to complete sign-in.';
+    res.status(200).send(
+      renderOAuthCallbackHtml(
+        {
+          type: 'OAUTH_AUTH_ERROR',
+          error: 'Unable to complete sign-in with the provider. Please try again.',
+        },
+        {
+          title: 'Sign-in failed',
+          message: message.slice(0, 120),
+          isError: true,
+        }
+      )
+    );
+  }
+});
+
+app.post('/api/auth/oauth/exchange', authRateLimit, async (req, res, next) => {
+  try {
+    const ticket = typeof req.body?.ticket === 'string' ? req.body.ticket : '';
+    const entry = consumeOAuthHandoffTicket(ticket);
+    if (!entry) {
+      res.status(401).json({ error: 'Sign-in link expired. Please try again.' });
+      return;
+    }
+    const session = await createSessionForUserId(entry.userId);
+    if (!session) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    setSessionCookie(res, session.token);
+    if (entry.isNewUser) {
+      broadcastToAllAuthenticated({ type: 'COMMUNITY_UPDATED' });
+    }
+    res.json({
+      user: session.record.user,
+      theme: session.record.theme,
+      chatBg: session.record.chatBg,
+      token: session.token,
+      provider: entry.provider,
+      isNewUser: entry.isNewUser,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/auth/linked-accounts', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const accounts = await listUserOAuthAccounts(req.auth!.user.id);
+    const security = await getUserSecurityRow(req.auth!.user.id);
+    res.json({
+      accounts,
+      hasPassword: Boolean(security?.hasPassword),
+      providers: getConfiguredProviders(),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete(
+  '/api/auth/linked-accounts/:provider',
+  requireAuth,
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const rawProvider = String(req.params.provider || '').toLowerCase();
+      if (rawProvider !== 'google' && rawProvider !== 'github') {
+        res.status(400).json({ error: 'Unsupported provider.' });
+        return;
+      }
+      const result = await unlinkOAuthProvider(req.auth!.user.id, rawProvider);
+      if ('error' in result) {
+        res.status(400).json({ error: result.error });
+        return;
+      }
+      const accounts = await listUserOAuthAccounts(req.auth!.user.id);
+      res.json({ ok: true, accounts });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// =========================================================================
+// 2FA (Google Authenticator / TOTP)
+// =========================================================================
+
+app.get('/api/auth/2fa/status', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const security = await getUserSecurityRow(req.auth!.user.id);
+    if (!security) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    res.json({
+      enabled: security.totpEnabled,
+      backupCodesRemaining: security.totpEnabled ? countBackupCodes(security.totpBackupCodes) : 0,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post(
+  '/api/auth/2fa/setup',
+  requireAuth,
+  authRateLimit,
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const security = await getUserSecurityRow(req.auth!.user.id);
+      if (!security) {
+        res.status(404).json({ error: 'Account not found.' });
+        return;
+      }
+      const secret = generateTotpSecret();
+      const accountName = security.email || security.username || security.name || security.id;
+      const otpauthUri = buildOtpAuthUri({ secret, accountName, issuer: 'ChezaDM' });
+      const qrDataUrl = await generateQrDataUrl(otpauthUri);
+      await setPendingTotpSecret(security.id, encryptSecret(secret));
+
+      res.json({ secret, otpauthUri, qrDataUrl });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+app.post(
+  '/api/auth/2fa/enable',
+  requireAuth,
+  authRateLimit,
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const code = typeof req.body?.code === 'string' ? req.body.code : '';
+      const security = await getUserSecurityRow(req.auth!.user.id);
+      if (!security) {
+        res.status(404).json({ error: 'Account not found.' });
+        return;
+      }
+      if (!security.totpPendingSecret) {
+        res.status(400).json({ error: 'Start 2FA setup first to scan your QR code.' });
+        return;
+      }
+      const secret = decryptSecret(security.totpPendingSecret);
+      if (!secret) {
+        res.status(400).json({ error: 'Pending 2FA setup expired. Please generate a new QR code.' });
+        return;
+      }
+      const check = verifyTotpCode(secret, code);
+      if (!check.valid) {
+        res.status(400).json({ error: 'Invalid 6-digit code. Check Google Authenticator and try again.' });
+        return;
+      }
+      const { plainCodes, hashedJson } = generateBackupCodes(8);
+      await enableUserTotp({
+        userId: security.id,
+        encryptedSecret: encryptSecret(secret),
+        hashedBackupCodesJson: hashedJson,
+        lastStep: check.step,
+      });
+      res.json({
+        enabled: true,
+        backupCodes: plainCodes,
+        backupCodesRemaining: plainCodes.length,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+app.post(
+  '/api/auth/2fa/disable',
+  requireAuth,
+  authRateLimit,
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const code = typeof req.body?.code === 'string' ? req.body.code : '';
+      const security = await getUserSecurityRow(req.auth!.user.id);
+      if (!security) {
+        res.status(404).json({ error: 'Account not found.' });
+        return;
+      }
+      if (!security.totpEnabled) {
+        res.json({ enabled: false });
+        return;
+      }
+      const secret = decryptSecret(security.totpSecret);
+      let ok = false;
+      if (secret) {
+        const totpCheck = verifyTotpCode(secret, code, security.totpLastStep);
+        if (totpCheck.valid) ok = true;
+      }
+      if (!ok) {
+        const backupCheck = consumeBackupCode(security.totpBackupCodes, code);
+        if (backupCheck.matched) ok = true;
+      }
+      if (!ok) {
+        res.status(400).json({ error: 'Enter a valid 6-digit authenticator code or backup code.' });
+        return;
+      }
+      await disableUserTotp(security.id);
+      res.json({ enabled: false });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+app.post(
+  '/api/auth/2fa/backup-codes/regenerate',
+  requireAuth,
+  authRateLimit,
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const code = typeof req.body?.code === 'string' ? req.body.code : '';
+      const security = await getUserSecurityRow(req.auth!.user.id);
+      if (!security || !security.totpEnabled) {
+        res.status(400).json({ error: 'Enable two-factor authentication first.' });
+        return;
+      }
+      const secret = decryptSecret(security.totpSecret);
+      const check = secret ? verifyTotpCode(secret, code, security.totpLastStep) : { valid: false, step: 0 };
+      if (!check.valid) {
+        res.status(400).json({ error: 'Enter a valid 6-digit Google Authenticator code.' });
+        return;
+      }
+      const { plainCodes, hashedJson } = generateBackupCodes(8);
+      await replaceUserTotpBackupCodes(security.id, hashedJson);
+      await updateUserTotpLastStep(security.id, check.step);
+      res.json({
+        backupCodes: plainCodes,
+        backupCodesRemaining: plainCodes.length,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+app.post('/api/auth/2fa/verify-login', authRateLimit, async (req, res, next) => {
+  try {
+    const challengeToken =
+      typeof req.body?.challengeToken === 'string' ? req.body.challengeToken : '';
+    const code = typeof req.body?.code === 'string' ? req.body.code : '';
+
+    const pending = peekTwoFactorChallenge(challengeToken);
+    if (!pending) {
+      res.status(401).json({ error: 'Verification session expired. Please sign in again.' });
+      return;
+    }
+
+    const security = await getUserSecurityRow(pending.userId);
+    if (!security || !security.totpEnabled) {
+      consumeTwoFactorChallenge(challengeToken);
+      res.status(401).json({ error: 'Two-factor configuration not found.' });
+      return;
+    }
+
+    let verified = false;
+    let usedBackupCode = false;
+    const secret = decryptSecret(security.totpSecret);
+    if (secret) {
+      const check = verifyTotpCode(secret, code, security.totpLastStep);
+      if (check.valid) {
+        verified = true;
+        await updateUserTotpLastStep(security.id, check.step);
+      }
+    }
+
+    if (!verified) {
+      const backupCheck = consumeBackupCode(security.totpBackupCodes, code);
+      if (backupCheck.matched) {
+        verified = true;
+        usedBackupCode = true;
+        await replaceUserTotpBackupCodes(security.id, backupCheck.remainingJson);
+      }
+    }
+
+    if (!verified) {
+      res.status(401).json({ error: 'Invalid authenticator or backup code. Please try again.' });
+      return;
+    }
+
+    consumeTwoFactorChallenge(challengeToken);
+    const session = await createSessionForUserId(security.id);
+    if (!session) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+
+    setSessionCookie(res, session.token);
+    if (pending.isNewUser) {
+      broadcastToAllAuthenticated({ type: 'COMMUNITY_UPDATED' });
+    }
+    res.json({
+      user: session.record.user,
+      theme: session.record.theme,
+      chatBg: session.record.chatBg,
+      token: session.token,
+      usedBackupCode,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// =========================================================================
+// Passkeys (WebAuthn)
+// =========================================================================
+
+app.get('/api/auth/passkeys', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const passkeys = await listUserPasskeys(req.auth!.user.id);
+    res.json({
+      passkeys: passkeys.map((pk) => ({
+        id: pk.id,
+        label: pk.label,
+        deviceType: pk.deviceType,
+        backedUp: pk.backedUp,
+        createdAt: pk.createdAt,
+        lastUsedAt: pk.lastUsedAt,
+      })),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post(
+  '/api/auth/passkey/register/options',
+  requireAuth,
+  authRateLimit,
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const user = req.auth!.user;
+      const existing = await listUserPasskeys(user.id);
+      const { rpID, rpName } = resolveWebAuthnRpConfig(req);
+
+      const options = await generateRegistrationOptions({
+        rpName,
+        rpID,
+        userID: new Uint8Array(Buffer.from(user.id, 'utf8')),
+        userName: user.username || user.email || user.name || user.id,
+        userDisplayName: user.name || user.username || 'ChezaDM User',
+        attestationType: 'none',
+        excludeCredentials: existing.map((pk) => ({
+          id: pk.id,
+          transports: pk.transports as AuthenticatorTransport[],
+        })),
+        authenticatorSelection: {
+          residentKey: 'preferred',
+          userVerification: 'preferred',
+        },
+      });
+
+      const challengeId = createWebAuthnChallenge({
+        challenge: options.challenge,
+        userId: user.id,
+        mode: 'register',
+      });
+
+      res.json({ options, challengeId });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+app.post(
+  '/api/auth/passkey/register/verify',
+  requireAuth,
+  authRateLimit,
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const challengeId = typeof req.body?.challengeId === 'string' ? req.body.challengeId : '';
+      const label = typeof req.body?.label === 'string' ? req.body.label : 'Passkey';
+      const response = req.body?.response as RegistrationResponseJSON | undefined;
+      if (!response || !challengeId) {
+        res.status(400).json({ error: 'Missing passkey registration response.' });
+        return;
+      }
+
+      const pending = consumeWebAuthnChallenge(challengeId, 'register', req.auth!.user.id);
+      if (!pending) {
+        res.status(400).json({ error: 'Passkey setup expired. Please try again.' });
+        return;
+      }
+
+      const { rpID, expectedOrigins } = resolveWebAuthnRpConfig(req);
+      const verification = await verifyRegistrationResponse({
+        response,
+        expectedChallenge: pending.challenge,
+        expectedOrigin: expectedOrigins,
+        expectedRPID: rpID,
+      });
+
+      if (!verification.verified || !verification.registrationInfo) {
+        res.status(400).json({ error: 'Passkey verification failed.' });
+        return;
+      }
+
+      const { credential, credentialDeviceType, credentialBackedUp } =
+        verification.registrationInfo;
+
+      const saved = await saveUserPasskey({
+        id: credential.id,
+        userId: req.auth!.user.id,
+        publicKey: Buffer.from(credential.publicKey).toString('base64url'),
+        counter: credential.counter,
+        deviceType: credentialDeviceType,
+        backedUp: credentialBackedUp,
+        transports: credential.transports || response.response?.transports || [],
+        label,
+      });
+
+      res.status(201).json({
+        ok: true,
+        passkey: {
+          id: saved.id,
+          label: saved.label,
+          deviceType: saved.deviceType,
+          backedUp: saved.backedUp,
+          createdAt: saved.createdAt,
+          lastUsedAt: saved.lastUsedAt,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+app.post('/api/auth/passkey/login/options', authRateLimit, async (req, res, next) => {
+  try {
+    const { rpID } = resolveWebAuthnRpConfig(req);
+    const options = await generateAuthenticationOptions({
+      rpID,
+      userVerification: 'preferred',
+    });
+
+    const challengeId = createWebAuthnChallenge({
+      challenge: options.challenge,
+      mode: 'login',
+    });
+
+    res.json({ options, challengeId });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/auth/passkey/login/verify', authRateLimit, async (req, res, next) => {
+  try {
+    const challengeId = typeof req.body?.challengeId === 'string' ? req.body.challengeId : '';
+    const response = req.body?.response as AuthenticationResponseJSON | undefined;
+    if (!response?.id || !challengeId) {
+      res.status(400).json({ error: 'Missing passkey authentication response.' });
+      return;
+    }
+
+    const pending = consumeWebAuthnChallenge(challengeId, 'login');
+    if (!pending) {
+      res.status(401).json({ error: 'Passkey sign-in expired. Please try again.' });
+      return;
+    }
+
+    const stored = await getPasskeyById(response.id);
+    if (!stored) {
+      res.status(401).json({ error: 'Passkey not recognized for any ChezaDM account.' });
+      return;
+    }
+
+    const { rpID, expectedOrigins } = resolveWebAuthnRpConfig(req);
+    const verification = await verifyAuthenticationResponse({
+      response,
+      expectedChallenge: pending.challenge,
+      expectedOrigin: expectedOrigins,
+      expectedRPID: rpID,
+      credential: {
+        id: stored.id,
+        publicKey: new Uint8Array(Buffer.from(stored.publicKey, 'base64url')),
+        counter: stored.counter,
+        transports: stored.transports as AuthenticatorTransport[],
+      },
+    });
+
+    if (!verification.verified) {
+      res.status(401).json({ error: 'Passkey verification failed.' });
+      return;
+    }
+
+    await updatePasskeyCounter(stored.id, verification.authenticationInfo.newCounter);
+    const session = await createSessionForUserId(stored.userId);
+    if (!session) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+
+    setSessionCookie(res, session.token);
+    res.json({
+      user: session.record.user,
+      theme: session.record.theme,
+      chatBg: session.record.chatBg,
+      token: session.token,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete(
+  '/api/auth/passkeys/:id',
+  requireAuth,
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const passkeyId = String(req.params.id || '');
+      const result = await deleteUserPasskey(req.auth!.user.id, passkeyId);
+      if ('error' in result) {
+        res.status(400).json({ error: result.error });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 function resolvePublicAppUrl(req: express.Request): string {
   const configured =
@@ -1166,13 +1987,17 @@ app.post('/api/auth/logout', async (req, res, next) => {
   }
 });
 
-app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
-  const record = req.auth!;
-  res.json({
-    user: record.user,
-    theme: record.theme,
-    chatBg: record.chatBg,
-  });
+app.get('/api/auth/me', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const record = (await getUserWithLinkedProviders(req.auth!.user.id)) || req.auth!;
+    res.json({
+      user: record.user,
+      theme: record.theme,
+      chatBg: record.chatBg,
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
 app.patch('/api/users/me', requireAuth, async (req: AuthenticatedRequest, res, next) => {

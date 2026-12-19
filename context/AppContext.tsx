@@ -203,7 +203,21 @@ interface AppContextType {
   messages: Message[];
   resources: RoomResource[];
   registerAccount: (input: RegisterAccountInput) => Promise<void>;
-  signIn: (username: string, password: string) => Promise<void>;
+  signIn: (
+    username: string,
+    password: string
+  ) => Promise<
+    | {
+        requiresTwoFactor: true;
+        challengeToken: string;
+        userPreview?: { name?: string; username?: string; avatarUrl?: string };
+      }
+    | { requiresTwoFactor: false }
+  >;
+  completeTwoFactorLogin: (challengeToken: string, code: string) => Promise<void>;
+  completeOAuthTicket: (ticket: string) => Promise<void>;
+  signInWithPasskey: () => Promise<void>;
+  refreshCurrentUser: () => Promise<void>;
   requestPasswordResetOtp: (
     email: string
   ) => Promise<{ cooldownSec: number; expiresInMinutes: number; message: string }>;
@@ -3287,6 +3301,33 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     }
   };
 
+  const finalizeAuthenticatedSession = async (
+    data: any,
+    options?: { welcomeNew?: boolean; title?: string; body?: string }
+  ) => {
+    authTokenRef.current = data.token || null;
+    currentUserRef.current = data.user;
+    currentUserIdRef.current = data.user.id;
+    setAuthToken(data.token || null);
+    setCurrentUser(data.user);
+    if (data.theme) setTheme(data.theme);
+    if (typeof data.chatBg === 'string') setChatBgState(data.chatBg);
+    if (options?.welcomeNew) {
+      setWelcomeUser({
+        name: data.user.name,
+        username: data.user.username,
+        avatarUrl: data.user.avatarUrl,
+      });
+    }
+    await fetchRecentRooms(data.token || null);
+    notify({
+      kind: 'success',
+      title: options?.title || `Welcome back, ${data.user.name}`,
+      body: options?.body || 'Your profile and active rooms have been restored.',
+      skipInbox: true,
+    });
+  };
+
   const signIn = async (username: string, password: string) => {
     setIsConnecting(true);
     setConnectionError(null);
@@ -3301,26 +3342,139 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       if (!res.ok) {
         throw new Error(data.error || 'Invalid username/email or password');
       }
-      authTokenRef.current = data.token || null;
-      currentUserRef.current = data.user;
-      currentUserIdRef.current = data.user.id;
-      setAuthToken(data.token || null);
-      setCurrentUser(data.user);
-      if (data.theme) setTheme(data.theme);
-      if (typeof data.chatBg === 'string') setChatBgState(data.chatBg);
-      await fetchRecentRooms(data.token || null);
-      notify({
-        kind: 'success',
-        title: `Welcome back, ${data.user.name}`,
-        body: 'Your profile and active rooms have been restored.',
-        skipInbox: true,
-      });
+      if (data.requiresTwoFactor && data.challengeToken) {
+        return {
+          requiresTwoFactor: true as const,
+          challengeToken: String(data.challengeToken),
+          userPreview: data.userPreview,
+        };
+      }
+      await finalizeAuthenticatedSession(data);
+      return { requiresTwoFactor: false as const };
     } catch (err: any) {
       const msg = err?.message || 'Unable to sign in';
       setConnectionError(msg);
       notify({ kind: 'error', title: 'Sign-in failed', body: msg, skipInbox: true });
+      return { requiresTwoFactor: false as const };
     } finally {
       setIsConnecting(false);
+    }
+  };
+
+  const completeTwoFactorLogin = async (challengeToken: string, code: string) => {
+    setIsConnecting(true);
+    setConnectionError(null);
+    try {
+      const res = await fetch('/api/auth/2fa/verify-login', {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildAuthHeaders(null, true),
+        body: JSON.stringify({ challengeToken, code: code.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Invalid authenticator or backup code.');
+      }
+      await finalizeAuthenticatedSession(data, {
+        body: data.usedBackupCode
+          ? 'Signed in with a backup code. Remember to save a fresh set in Settings.'
+          : 'Two-factor verification complete.',
+      });
+    } catch (err: any) {
+      const msg = err?.message || 'Verification failed.';
+      setConnectionError(msg);
+      throw err;
+    } finally {
+      setIsConnecting(false);
+    }
+  };
+
+  const completeOAuthTicket = async (ticket: string) => {
+    setIsConnecting(true);
+    setConnectionError(null);
+    try {
+      const res = await fetch('/api/auth/oauth/exchange', {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildAuthHeaders(null, true),
+        body: JSON.stringify({ ticket }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not complete sign-in.');
+      }
+      const providerLabel = data.provider === 'github' ? 'GitHub' : 'Google';
+      await finalizeAuthenticatedSession(data, {
+        welcomeNew: Boolean(data.isNewUser),
+        title: data.isNewUser ? `Karibu, ${data.user.name}` : `Welcome back, ${data.user.name}`,
+        body: `Signed in with ${providerLabel}.`,
+      });
+    } catch (err: any) {
+      const msg = err?.message || 'OAuth sign-in failed.';
+      setConnectionError(msg);
+      notify({ kind: 'error', title: 'Sign-in failed', body: msg, skipInbox: true });
+      throw err;
+    } finally {
+      setIsConnecting(false);
+    }
+  };
+
+  const signInWithPasskey = async () => {
+    setIsConnecting(true);
+    setConnectionError(null);
+    try {
+      const { startAuthentication } = await import('@simplewebauthn/browser');
+      const optRes = await fetch('/api/auth/passkey/login/options', {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildAuthHeaders(null, true),
+      });
+      const optData = await optRes.json().catch(() => ({}));
+      if (!optRes.ok || !optData.options || !optData.challengeId) {
+        throw new Error(optData.error || 'Passkey sign-in is unavailable right now.');
+      }
+      const assertion = await startAuthentication({ optionsJSON: optData.options });
+      const verifyRes = await fetch('/api/auth/passkey/login/verify', {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildAuthHeaders(null, true),
+        body: JSON.stringify({
+          challengeId: optData.challengeId,
+          response: assertion,
+        }),
+      });
+      const verifyData = await verifyRes.json().catch(() => ({}));
+      if (!verifyRes.ok) {
+        throw new Error(verifyData.error || 'Passkey verification failed.');
+      }
+      await finalizeAuthenticatedSession(verifyData, {
+        body: 'Signed in securely with your passkey.',
+      });
+    } catch (err: any) {
+      if (err?.name === 'NotAllowedError') {
+        const msg = 'Passkey prompt was cancelled.';
+        setConnectionError(msg);
+        throw new Error(msg);
+      }
+      const msg = err?.message || 'Passkey sign-in failed.';
+      setConnectionError(msg);
+      notify({ kind: 'error', title: 'Passkey sign-in failed', body: msg, skipInbox: true });
+      throw err;
+    } finally {
+      setIsConnecting(false);
+    }
+  };
+
+  const refreshCurrentUser = async () => {
+    const res = await fetch('/api/auth/me', {
+      credentials: 'include',
+      headers: buildAuthHeaders(authTokenRef.current),
+    });
+    if (!res.ok) return;
+    const data = await res.json().catch(() => null);
+    if (data?.user) {
+      currentUserRef.current = data.user;
+      setCurrentUser(data.user);
     }
   };
 
@@ -6506,6 +6660,10 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         resources,
         registerAccount,
         signIn,
+        completeTwoFactorLogin,
+        completeOAuthTicket,
+        signInWithPasskey,
+        refreshCurrentUser,
         requestPasswordResetOtp,
         verifyPasswordResetOtpCode,
         resetPasswordWithOtp,

@@ -20,6 +20,9 @@ export interface User {
   seenChangelogId?: string;
   isVerified?: boolean;
   premiumExpiresAt?: number;
+  totpEnabled?: boolean;
+  hasPassword?: boolean;
+  linkedProviders?: ('google' | 'github')[];
 }
 
 export interface FriendSummary {

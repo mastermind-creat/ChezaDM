@@ -236,10 +236,40 @@ export async function initDb(): Promise<void> {
           e2ee_key_backup TEXT NOT NULL DEFAULT '',
           e2ee_key_updated_at BIGINT NOT NULL DEFAULT 0,
           seen_changelog_id TEXT NOT NULL DEFAULT '',
+          totp_enabled INTEGER NOT NULL DEFAULT 0,
+          totp_secret TEXT NOT NULL DEFAULT '',
+          totp_pending_secret TEXT NOT NULL DEFAULT '',
+          totp_backup_codes TEXT NOT NULL DEFAULT '[]',
+          totp_last_step BIGINT NOT NULL DEFAULT 0,
           token_hash TEXT UNIQUE,
           last_seen BIGINT NOT NULL DEFAULT 0,
           created_at BIGINT NOT NULL,
           updated_at BIGINT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS user_oauth_accounts (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          provider TEXT NOT NULL,
+          provider_account_id TEXT NOT NULL,
+          email TEXT NOT NULL DEFAULT '',
+          created_at BIGINT NOT NULL,
+          UNIQUE (provider, provider_account_id),
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS user_passkeys (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          public_key TEXT NOT NULL,
+          counter BIGINT NOT NULL DEFAULT 0,
+          device_type TEXT NOT NULL DEFAULT '',
+          backed_up INTEGER NOT NULL DEFAULT 0,
+          transports TEXT NOT NULL DEFAULT '[]',
+          label TEXT NOT NULL DEFAULT 'Passkey',
+          created_at BIGINT NOT NULL,
+          last_used_at BIGINT NOT NULL DEFAULT 0,
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         );
 
         CREATE TABLE IF NOT EXISTS user_sessions (
@@ -700,6 +730,11 @@ export async function initDb(): Promise<void> {
         ALTER TABLE users ADD COLUMN IF NOT EXISTS seen_changelog_id TEXT NOT NULL DEFAULT '';
         ALTER TABLE users ADD COLUMN IF NOT EXISTS premium_expires_at BIGINT NOT NULL DEFAULT 0;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS bubble_style TEXT NOT NULL DEFAULT '';
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_enabled INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_secret TEXT NOT NULL DEFAULT '';
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_pending_secret TEXT NOT NULL DEFAULT '';
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_backup_codes TEXT NOT NULL DEFAULT '[]';
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_last_step BIGINT NOT NULL DEFAULT 0;
         ALTER TABLE tip_transactions ADD COLUMN IF NOT EXISTS item_type TEXT NOT NULL DEFAULT '';
         ALTER TABLE tip_transactions ADD COLUMN IF NOT EXISTS item_id TEXT NOT NULL DEFAULT '';
         ALTER TABLE users ALTER COLUMN token_hash DROP NOT NULL;
@@ -739,6 +774,8 @@ export async function initDb(): Promise<void> {
         CREATE UNIQUE INDEX IF NOT EXISTS idx_rooms_direct_pair
           ON rooms(direct_user_a, direct_user_b) WHERE is_direct = 1;
         CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id);
+        CREATE INDEX IF NOT EXISTS idx_user_oauth_accounts_user ON user_oauth_accounts(user_id);
+        CREATE INDEX IF NOT EXISTS idx_user_passkeys_user ON user_passkeys(user_id);
         CREATE INDEX IF NOT EXISTS idx_password_reset_otps_email ON password_reset_otps(email_lower, created_at);
         CREATE INDEX IF NOT EXISTS idx_password_reset_otps_user ON password_reset_otps(user_id, created_at);
         CREATE INDEX IF NOT EXISTS idx_messages_room_time ON messages(room_id, timestamp);
@@ -850,10 +887,40 @@ export async function initDb(): Promise<void> {
         e2ee_key_backup TEXT NOT NULL DEFAULT '',
         e2ee_key_updated_at BIGINT NOT NULL DEFAULT 0,
         seen_changelog_id TEXT NOT NULL DEFAULT '',
+        totp_enabled INTEGER NOT NULL DEFAULT 0,
+        totp_secret TEXT NOT NULL DEFAULT '',
+        totp_pending_secret TEXT NOT NULL DEFAULT '',
+        totp_backup_codes TEXT NOT NULL DEFAULT '[]',
+        totp_last_step BIGINT NOT NULL DEFAULT 0,
         token_hash TEXT UNIQUE,
         last_seen BIGINT NOT NULL DEFAULT 0,
         created_at BIGINT NOT NULL,
         updated_at BIGINT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS user_oauth_accounts (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        provider_account_id TEXT NOT NULL,
+        email TEXT NOT NULL DEFAULT '',
+        created_at BIGINT NOT NULL,
+        UNIQUE (provider, provider_account_id),
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS user_passkeys (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        public_key TEXT NOT NULL,
+        counter BIGINT NOT NULL DEFAULT 0,
+        device_type TEXT NOT NULL DEFAULT '',
+        backed_up INTEGER NOT NULL DEFAULT 0,
+        transports TEXT NOT NULL DEFAULT '[]',
+        label TEXT NOT NULL DEFAULT 'Passkey',
+        created_at BIGINT NOT NULL,
+        last_used_at BIGINT NOT NULL DEFAULT 0,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
       );
 
       CREATE TABLE IF NOT EXISTS user_sessions (
@@ -1383,8 +1450,25 @@ export async function initDb(): Promise<void> {
     if (!userCols.some((c) => c.name === 'bubble_style')) {
       sqliteDb.exec("ALTER TABLE users ADD COLUMN bubble_style TEXT NOT NULL DEFAULT ''");
     }
+    if (!userCols.some((c) => c.name === 'totp_enabled')) {
+      sqliteDb.exec('ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!userCols.some((c) => c.name === 'totp_secret')) {
+      sqliteDb.exec("ALTER TABLE users ADD COLUMN totp_secret TEXT NOT NULL DEFAULT ''");
+    }
+    if (!userCols.some((c) => c.name === 'totp_pending_secret')) {
+      sqliteDb.exec("ALTER TABLE users ADD COLUMN totp_pending_secret TEXT NOT NULL DEFAULT ''");
+    }
+    if (!userCols.some((c) => c.name === 'totp_backup_codes')) {
+      sqliteDb.exec("ALTER TABLE users ADD COLUMN totp_backup_codes TEXT NOT NULL DEFAULT '[]'");
+    }
+    if (!userCols.some((c) => c.name === 'totp_last_step')) {
+      sqliteDb.exec('ALTER TABLE users ADD COLUMN totp_last_step BIGINT NOT NULL DEFAULT 0');
+    }
     sqliteDb.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users(username_lower)');
     sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users(LOWER(email))');
+    sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_user_oauth_accounts_user ON user_oauth_accounts(user_id)');
+    sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_user_passkeys_user ON user_passkeys(user_id)');
 
     const tipTxCols = sqliteDb.prepare("PRAGMA table_info('tip_transactions')").all() as Array<{ name: string }>;
     if (!tipTxCols.some((c) => c.name === 'item_type')) {
@@ -1691,6 +1775,8 @@ function mapUserRow(row: any): UserRecord {
       isVerified,
       premiumExpiresAt: premiumExpiresAt > 0 ? premiumExpiresAt : undefined,
       bubbleStyle: row.bubble_style || undefined,
+      totpEnabled: Boolean(row.totp_enabled),
+      hasPassword: Boolean(row.password_hash),
       whatsappBot: {
         enabled: Boolean(row.wa_bot_enabled),
         webhookUrl: row.wa_bot_webhook || '',
@@ -9209,6 +9295,551 @@ export async function purchaseMonetizationItemFromWalletOrFree(input: {
     room: result.room,
     monetization,
   };
+}
+
+// =========================================================================
+// OAuth Accounts, Passkeys (WebAuthn), and TOTP 2FA Helpers
+// =========================================================================
+
+export interface UserSecurityRow {
+  id: string;
+  name: string;
+  username?: string;
+  email: string;
+  hasPassword: boolean;
+  totpEnabled: boolean;
+  totpSecret: string;
+  totpPendingSecret: string;
+  totpBackupCodes: string;
+  totpLastStep: number;
+}
+
+export interface LinkedOAuthAccount {
+  provider: 'google' | 'github';
+  email: string;
+  createdAt: number;
+}
+
+export interface StoredPasskey {
+  id: string;
+  userId: string;
+  publicKey: string;
+  counter: number;
+  deviceType: string;
+  backedUp: boolean;
+  transports: string[];
+  label: string;
+  createdAt: number;
+  lastUsedAt: number;
+}
+
+export async function verifyUserCredentials(
+  identifier: string,
+  password: string
+): Promise<{ record: UserRecord; totpEnabled: boolean } | null> {
+  if (typeof identifier !== 'string' || typeof password !== 'string' || !password) return null;
+  const trimmed = identifier.trim();
+  if (!trimmed) return null;
+
+  const isEmailLogin = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed);
+  const normalized = !isEmailLogin ? normalizeUsername(trimmed) : null;
+  if (!isEmailLogin && !normalized) return null;
+
+  const exec = getDefaultExecutor();
+  let matchedRow: any = null;
+  if (isEmailLogin) {
+    const candidates = await exec.all(
+      'SELECT * FROM users WHERE LOWER(TRIM(email)) = ? AND is_anonymous = 0 ORDER BY updated_at DESC LIMIT 5',
+      [trimmed.toLowerCase()]
+    );
+    matchedRow =
+      candidates.find((row) => row?.password_hash && verifyPassword(password, row.password_hash)) ||
+      null;
+  } else if (normalized) {
+    const row = await exec.get('SELECT * FROM users WHERE username_lower = ?', [normalized.lower]);
+    if (row && row.password_hash && verifyPassword(password, row.password_hash)) {
+      matchedRow = row;
+    }
+  }
+
+  if (!matchedRow) return null;
+  return {
+    record: mapUserRow(matchedRow),
+    totpEnabled: Boolean(matchedRow.totp_enabled),
+  };
+}
+
+export async function createSessionForUserId(
+  userId: string
+): Promise<{ record: UserRecord; token: string } | null> {
+  return withTransaction(async (exec) => {
+    const row = await exec.get('SELECT * FROM users WHERE id = ?', [userId]);
+    if (!row) return null;
+    const token = await issueSessionToken(exec, userId);
+    const linked = await exec.all(
+      'SELECT provider FROM user_oauth_accounts WHERE user_id = ?',
+      [userId]
+    );
+    const record = mapUserRow(row);
+    record.user.linkedProviders = linked
+      .map((item) => item.provider)
+      .filter((p): p is 'google' | 'github' => p === 'google' || p === 'github');
+    return { record, token };
+  });
+}
+
+export async function getUserSecurityRow(userId: string): Promise<UserSecurityRow | null> {
+  const exec = getDefaultExecutor();
+  const row = await exec.get(
+    `SELECT id, name, username, email, password_hash,
+            totp_enabled, totp_secret, totp_pending_secret, totp_backup_codes, totp_last_step
+     FROM users WHERE id = ?`,
+    [userId]
+  );
+  if (!row) return null;
+  return {
+    id: row.id,
+    name: row.name,
+    username: row.username || undefined,
+    email: row.email || '',
+    hasPassword: Boolean(row.password_hash),
+    totpEnabled: Boolean(row.totp_enabled),
+    totpSecret: row.totp_secret || '',
+    totpPendingSecret: row.totp_pending_secret || '',
+    totpBackupCodes: row.totp_backup_codes || '[]',
+    totpLastStep: Number(row.totp_last_step || 0),
+  };
+}
+
+export async function getUserWithLinkedProviders(userId: string): Promise<UserRecord | null> {
+  const exec = getDefaultExecutor();
+  const row = await exec.get('SELECT * FROM users WHERE id = ?', [userId]);
+  if (!row) return null;
+  const linked = await exec.all(
+    'SELECT provider FROM user_oauth_accounts WHERE user_id = ?',
+    [userId]
+  );
+  const record = mapUserRow(row);
+  record.user.linkedProviders = linked
+    .map((item) => item.provider)
+    .filter((p): p is 'google' | 'github' => p === 'google' || p === 'github');
+  return record;
+}
+
+export async function listUserOAuthAccounts(userId: string): Promise<LinkedOAuthAccount[]> {
+  const exec = getDefaultExecutor();
+  const rows = await exec.all(
+    'SELECT provider, email, created_at FROM user_oauth_accounts WHERE user_id = ? ORDER BY created_at ASC',
+    [userId]
+  );
+  return rows
+    .filter((r) => r.provider === 'google' || r.provider === 'github')
+    .map((r) => ({
+      provider: r.provider as 'google' | 'github',
+      email: r.email || '',
+      createdAt: Number(r.created_at || 0),
+    }));
+}
+
+async function generateUniqueOAuthUsername(
+  exec: SqlExecutor,
+  preferredSeed: string
+): Promise<{ display: string; lower: string }> {
+  const baseRaw = preferredSeed
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]/g, '')
+    .slice(0, 18);
+  const base = baseRaw.length >= 3 ? baseRaw : `user${crypto.randomBytes(2).toString('hex')}`;
+  for (let i = 0; i < 20; i += 1) {
+    const suffix = i === 0 ? '' : String(Math.floor(100 + Math.random() * 899));
+    const candidate = `${base}${suffix}`.slice(0, 24);
+    const exists = await exec.get('SELECT id FROM users WHERE username_lower = ?', [candidate]);
+    if (!exists) {
+      return { display: candidate, lower: candidate };
+    }
+  }
+  const fallback = `${base.slice(0, 14)}${crypto.randomBytes(3).toString('hex')}`;
+  return { display: fallback, lower: fallback };
+}
+
+export async function findOrCreateOAuthUser(input: {
+  provider: 'google' | 'github';
+  providerAccountId: string;
+  email: string;
+  emailVerified: boolean;
+  name: string;
+  avatarUrl?: string;
+}): Promise<{ userId: string; isNewUser: boolean; totpEnabled: boolean }> {
+  const cleanEmail = (input.email || '').trim().toLowerCase().slice(0, 120);
+  const now = Date.now();
+
+  return withTransaction(async (exec) => {
+    const existingLink = await exec.get(
+      `SELECT u.id, u.totp_enabled
+       FROM user_oauth_accounts oa
+       JOIN users u ON u.id = oa.user_id
+       WHERE oa.provider = ? AND oa.provider_account_id = ?`,
+      [input.provider, input.providerAccountId]
+    );
+    if (existingLink) {
+      if (cleanEmail) {
+        await exec.run(
+          'UPDATE user_oauth_accounts SET email = ? WHERE provider = ? AND provider_account_id = ?',
+          [cleanEmail, input.provider, input.providerAccountId]
+        );
+      }
+      return {
+        userId: existingLink.id,
+        isNewUser: false,
+        totpEnabled: Boolean(existingLink.totp_enabled),
+      };
+    }
+
+    // Only auto-link by email when provider confirms the email is verified
+    if (cleanEmail && input.emailVerified) {
+      const existingByEmail = await exec.get(
+        'SELECT id, totp_enabled FROM users WHERE LOWER(TRIM(email)) = ? AND is_anonymous = 0 ORDER BY updated_at DESC LIMIT 1',
+        [cleanEmail]
+      );
+      if (existingByEmail) {
+        await exec.run(
+          `INSERT INTO user_oauth_accounts (id, user_id, provider, provider_account_id, email, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          [
+            crypto.randomUUID(),
+            existingByEmail.id,
+            input.provider,
+            input.providerAccountId,
+            cleanEmail,
+            now,
+          ]
+        );
+        return {
+          userId: existingByEmail.id,
+          isNewUser: false,
+          totpEnabled: Boolean(existingByEmail.totp_enabled),
+        };
+      }
+    }
+
+    const id = await generateUniqueUserId(exec);
+    const seed = cleanEmail ? cleanEmail.split('@')[0] : input.name || input.provider;
+    const uname = await generateUniqueOAuthUsername(exec, seed);
+    const displayName = (input.name || uname.display).trim().slice(0, 40) || uname.display;
+    const safeAvatar =
+      input.avatarUrl && /^https:\/\/[^\s]+$/i.test(input.avatarUrl)
+        ? input.avatarUrl.slice(0, 500)
+        : `/api/avatars/dicebear/${encodeURIComponent(uname.lower || id)}.svg`;
+    const placeholderTokenHash = `session_only_${id}_${crypto.randomBytes(6).toString('hex')}`;
+
+    await exec.run(
+      `INSERT INTO users (
+         id, name, username, username_lower, email, phone, location, bio, vibe,
+         password_hash, is_anonymous, avatar_url, theme, chat_bg, seen_changelog_id,
+         token_hash, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, '', '', '', '', '', 0, ?, 'light', '', ?, ?, ?, ?)`,
+      [
+        id,
+        displayName,
+        uname.display,
+        uname.lower,
+        cleanEmail,
+        safeAvatar,
+        LATEST_CHANGELOG_ID,
+        placeholderTokenHash,
+        now,
+        now,
+      ]
+    );
+
+    await exec.run(
+      `INSERT INTO user_oauth_accounts (id, user_id, provider, provider_account_id, email, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [crypto.randomUUID(), id, input.provider, input.providerAccountId, cleanEmail, now]
+    );
+
+    return { userId: id, isNewUser: true, totpEnabled: false };
+  });
+}
+
+export async function linkOAuthAccount(input: {
+  userId: string;
+  provider: 'google' | 'github';
+  providerAccountId: string;
+  email: string;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const now = Date.now();
+  const cleanEmail = (input.email || '').trim().toLowerCase().slice(0, 120);
+
+  return withTransaction(async (exec) => {
+    const existing = await exec.get(
+      'SELECT user_id FROM user_oauth_accounts WHERE provider = ? AND provider_account_id = ?',
+      [input.provider, input.providerAccountId]
+    );
+    if (existing && existing.user_id !== input.userId) {
+      return {
+        ok: false,
+        error: `This ${input.provider === 'google' ? 'Google' : 'GitHub'} account is already linked to another ChezaDM account.`,
+      };
+    }
+    if (existing && existing.user_id === input.userId) {
+      await exec.run(
+        'UPDATE user_oauth_accounts SET email = ? WHERE provider = ? AND provider_account_id = ?',
+        [cleanEmail, input.provider, input.providerAccountId]
+      );
+      return { ok: true };
+    }
+    await exec.run(
+      'DELETE FROM user_oauth_accounts WHERE user_id = ? AND provider = ?',
+      [input.userId, input.provider]
+    );
+    await exec.run(
+      `INSERT INTO user_oauth_accounts (id, user_id, provider, provider_account_id, email, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [crypto.randomUUID(), input.userId, input.provider, input.providerAccountId, cleanEmail, now]
+    );
+    return { ok: true };
+  });
+}
+
+export async function unlinkOAuthProvider(
+  userId: string,
+  provider: 'google' | 'github'
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  return withTransaction(async (exec) => {
+    const user = await exec.get('SELECT password_hash FROM users WHERE id = ?', [userId]);
+    if (!user) return { ok: false, error: 'Account not found.' };
+
+    const oauthRows = await exec.all(
+      'SELECT provider FROM user_oauth_accounts WHERE user_id = ?',
+      [userId]
+    );
+    const hasProvider = oauthRows.some((r) => r.provider === provider);
+    if (!hasProvider) {
+      return { ok: false, error: 'That provider is not linked to your account.' };
+    }
+
+    const passkeyRow = await exec.get(
+      'SELECT COUNT(*) as cnt FROM user_passkeys WHERE user_id = ?',
+      [userId]
+    );
+    const hasPassword = Boolean(user.password_hash);
+    const passkeyCount = Number(passkeyRow?.cnt || 0);
+    const remainingOAuth = oauthRows.filter((r) => r.provider !== provider).length;
+
+    if (!hasPassword && passkeyCount === 0 && remainingOAuth === 0) {
+      return {
+        ok: false,
+        error: 'You cannot unlink your only sign-in method. Set a password or add a passkey first.',
+      };
+    }
+
+    await exec.run('DELETE FROM user_oauth_accounts WHERE user_id = ? AND provider = ?', [
+      userId,
+      provider,
+    ]);
+    return { ok: true };
+  });
+}
+
+export async function setPendingTotpSecret(userId: string, encryptedSecret: string): Promise<void> {
+  const exec = getDefaultExecutor();
+  await exec.run('UPDATE users SET totp_pending_secret = ?, updated_at = ? WHERE id = ?', [
+    encryptedSecret,
+    Date.now(),
+    userId,
+  ]);
+}
+
+export async function enableUserTotp(input: {
+  userId: string;
+  encryptedSecret: string;
+  hashedBackupCodesJson: string;
+  lastStep: number;
+}): Promise<void> {
+  const exec = getDefaultExecutor();
+  await exec.run(
+    `UPDATE users
+     SET totp_enabled = 1,
+         totp_secret = ?,
+         totp_pending_secret = '',
+         totp_backup_codes = ?,
+         totp_last_step = ?,
+         updated_at = ?
+     WHERE id = ?`,
+    [
+      input.encryptedSecret,
+      input.hashedBackupCodesJson,
+      input.lastStep,
+      Date.now(),
+      input.userId,
+    ]
+  );
+}
+
+export async function disableUserTotp(userId: string): Promise<void> {
+  const exec = getDefaultExecutor();
+  await exec.run(
+    `UPDATE users
+     SET totp_enabled = 0,
+         totp_secret = '',
+         totp_pending_secret = '',
+         totp_backup_codes = '[]',
+         totp_last_step = 0,
+         updated_at = ?
+     WHERE id = ?`,
+    [Date.now(), userId]
+  );
+}
+
+export async function updateUserTotpLastStep(userId: string, step: number): Promise<void> {
+  const exec = getDefaultExecutor();
+  await exec.run('UPDATE users SET totp_last_step = ?, updated_at = ? WHERE id = ?', [
+    step,
+    Date.now(),
+    userId,
+  ]);
+}
+
+export async function replaceUserTotpBackupCodes(
+  userId: string,
+  hashedBackupCodesJson: string
+): Promise<void> {
+  const exec = getDefaultExecutor();
+  await exec.run('UPDATE users SET totp_backup_codes = ?, updated_at = ? WHERE id = ?', [
+    hashedBackupCodesJson,
+    Date.now(),
+    userId,
+  ]);
+}
+
+function mapPasskeyRow(row: any): StoredPasskey {
+  let transports: string[] = [];
+  try {
+    const parsed = JSON.parse(row.transports || '[]');
+    if (Array.isArray(parsed)) {
+      transports = parsed.filter((t): t is string => typeof t === 'string');
+    }
+  } catch {
+    transports = [];
+  }
+  return {
+    id: row.id,
+    userId: row.user_id,
+    publicKey: row.public_key,
+    counter: Number(row.counter || 0),
+    deviceType: row.device_type || '',
+    backedUp: Boolean(row.backed_up),
+    transports,
+    label: row.label || 'Passkey',
+    createdAt: Number(row.created_at || 0),
+    lastUsedAt: Number(row.last_used_at || 0),
+  };
+}
+
+export async function listUserPasskeys(userId: string): Promise<StoredPasskey[]> {
+  const exec = getDefaultExecutor();
+  const rows = await exec.all(
+    'SELECT * FROM user_passkeys WHERE user_id = ? ORDER BY created_at DESC',
+    [userId]
+  );
+  return rows.map(mapPasskeyRow);
+}
+
+export async function getPasskeyById(id: string): Promise<StoredPasskey | null> {
+  const exec = getDefaultExecutor();
+  const row = await exec.get('SELECT * FROM user_passkeys WHERE id = ?', [id]);
+  return row ? mapPasskeyRow(row) : null;
+}
+
+export async function saveUserPasskey(input: {
+  id: string;
+  userId: string;
+  publicKey: string;
+  counter: number;
+  deviceType: string;
+  backedUp: boolean;
+  transports: string[];
+  label: string;
+}): Promise<StoredPasskey> {
+  const now = Date.now();
+  const cleanLabel = (input.label || 'Passkey').trim().slice(0, 60) || 'Passkey';
+  const exec = getDefaultExecutor();
+  await exec.run(
+    `INSERT INTO user_passkeys (
+       id, user_id, public_key, counter, device_type, backed_up, transports, label, created_at, last_used_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      input.id,
+      input.userId,
+      input.publicKey,
+      input.counter,
+      input.deviceType,
+      input.backedUp ? 1 : 0,
+      JSON.stringify(input.transports || []),
+      cleanLabel,
+      now,
+      now,
+    ]
+  );
+  return {
+    id: input.id,
+    userId: input.userId,
+    publicKey: input.publicKey,
+    counter: input.counter,
+    deviceType: input.deviceType,
+    backedUp: input.backedUp,
+    transports: input.transports || [],
+    label: cleanLabel,
+    createdAt: now,
+    lastUsedAt: now,
+  };
+}
+
+export async function updatePasskeyCounter(id: string, counter: number): Promise<void> {
+  const exec = getDefaultExecutor();
+  await exec.run('UPDATE user_passkeys SET counter = ?, last_used_at = ? WHERE id = ?', [
+    counter,
+    Date.now(),
+    id,
+  ]);
+}
+
+export async function deleteUserPasskey(
+  userId: string,
+  passkeyId: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  return withTransaction(async (exec) => {
+    const existing = await exec.get(
+      'SELECT id FROM user_passkeys WHERE id = ? AND user_id = ?',
+      [passkeyId, userId]
+    );
+    if (!existing) {
+      return { ok: false, error: 'Passkey not found.' };
+    }
+    const user = await exec.get('SELECT password_hash FROM users WHERE id = ?', [userId]);
+    const oauthCountRow = await exec.get(
+      'SELECT COUNT(*) as cnt FROM user_oauth_accounts WHERE user_id = ?',
+      [userId]
+    );
+    const passkeyCountRow = await exec.get(
+      'SELECT COUNT(*) as cnt FROM user_passkeys WHERE user_id = ?',
+      [userId]
+    );
+    const hasPassword = Boolean(user?.password_hash);
+    const oauthCount = Number(oauthCountRow?.cnt || 0);
+    const passkeyCount = Number(passkeyCountRow?.cnt || 0);
+
+    if (!hasPassword && oauthCount === 0 && passkeyCount <= 1) {
+      return {
+        ok: false,
+        error: 'You cannot remove your only sign-in method. Set a password or link Google/GitHub first.',
+      };
+    }
+
+    await exec.run('DELETE FROM user_passkeys WHERE id = ? AND user_id = ?', [passkeyId, userId]);
+    return { ok: true };
+  });
 }
 
 
