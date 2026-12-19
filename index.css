@@ -117,12 +117,45 @@
   animation: cheza-gold-pulse-ring 2.8s ease-in-out infinite;
 }
 
+@keyframes cheza-token-glow-pulse {
+  0%, 100% {
+    filter: brightness(1);
+    transform: translateZ(0);
+  }
+  50% {
+    filter: brightness(1.08);
+    transform: translateZ(0);
+  }
+}
+
+@keyframes cheza-token-gradient-drift {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+.cheza-theme-motion-glow_pulse {
+  animation: cheza-token-glow-pulse 2.6s ease-in-out infinite;
+}
+
+.cheza-theme-motion-gradient_drift {
+  animation: cheza-token-gradient-drift 6.5s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .cheza-bubble-sheen::after,
   .cheza-bubble-anim-neon_pulse,
   .cheza-bubble-anim-ember_glow,
   .cheza-bubble-anim-cyber_prism,
-  .cheza-bubble-anim-royal_gold {
+  .cheza-bubble-anim-royal_gold,
+  .cheza-theme-motion-glow_pulse,
+  .cheza-theme-motion-gradient_drift {
     animation: none !important;
   }
 }

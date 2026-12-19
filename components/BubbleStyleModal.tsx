@@ -28,6 +28,8 @@ import { useBackHandler } from '../utils/backNavigation';
 import { triggerHaptic } from '../utils/haptics';
 import { isPaystackCheckoutUrl } from '../utils/safeUrl';
 import { MonetizationModal } from './MonetizationModal';
+import { useCatalogThemes } from '../hooks/useCatalogThemes';
+import { TokenStyledBubble } from './ThemeBubbleRenderer';
 
 interface BubbleStyleModalProps {
   isOpen: boolean;
@@ -54,6 +56,12 @@ export const BubbleStyleModal: React.FC<BubbleStyleModalProps> = ({
 
   const t = THEMES[theme] || THEMES.dark;
   useBackHandler(isOpen, onClose);
+  const {
+    themes: catalogThemes,
+    ownedThemeIds: catalogOwnedIds,
+    selectedThemeId: catalogSelectedThemeId,
+    selectTheme: selectCatalogTheme,
+  } = useCatalogThemes(currentUser?.id);
 
   const equippedId = currentUser?.bubbleStyle || DEFAULT_BUBBLE_STYLE_ID;
   const [selectedId, setSelectedId] = useState<string>(equippedId);
@@ -616,6 +624,88 @@ export const BubbleStyleModal: React.FC<BubbleStyleModalProps> = ({
                     <Crown className="w-3.5 h-3.5" />
                     <span>All Free w/ Verified</span>
                   </button>
+                </div>
+              </div>
+            )}
+
+            {catalogThemes.length > 0 && (
+              <div className={`pt-4 border-t ${t.border} space-y-3`}>
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-bold">Curated Bubble Editions</p>
+                    <p className={`text-[11px] ${t.muted}`}>
+                      Schema-validated Kenyan token themes (free or granted to your account)
+                    </p>
+                  </div>
+                  {(catalogSelectedThemeId || currentUser?.selectedThemeId) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void selectCatalogTheme(null)
+                          .then(() => setSuccessMsg('Reset curated edition to standard bubble.'))
+                          .catch((err: any) => setError(err?.message || 'Could not reset theme.'));
+                      }}
+                      className={`text-[11px] font-semibold px-2.5 py-1 rounded-lg border ${t.border}`}
+                    >
+                      Clear Edition
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {catalogThemes.map((ct) => {
+                    const owned = ct.isFree || catalogOwnedIds.includes(ct.id);
+                    const isEquipped =
+                      (catalogSelectedThemeId || currentUser?.selectedThemeId) === ct.id;
+                    return (
+                      <div
+                        key={ct.id}
+                        className={`p-3 rounded-2xl border ${t.border} ${t.surface} space-y-2`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold truncate">{ct.name}</span>
+                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-500/15 shrink-0">
+                            {isEquipped
+                              ? 'Active'
+                              : ct.isFree
+                                ? 'Free'
+                                : owned
+                                  ? 'Owned'
+                                  : `KES ${Math.round(ct.priceKesSubunits / 100)}`}
+                          </span>
+                        </div>
+                        <TokenStyledBubble
+                          tokens={ct.tokens}
+                          side="sent"
+                          className="px-3 py-1.5 text-[11px]"
+                        >
+                          <span>Habari! ChezaDM</span>
+                        </TokenStyledBubble>
+                        <button
+                          type="button"
+                          disabled={!owned || isEquipped}
+                          onClick={() => {
+                            setError('');
+                            void selectCatalogTheme(ct.id)
+                              .then(() => {
+                                triggerHaptic('success');
+                                setSuccessMsg(`Equipped "${ct.name}" edition!`);
+                              })
+                              .catch((err: any) => setError(err?.message || 'Could not equip theme.'));
+                          }}
+                          className={`w-full py-1.5 rounded-xl text-[11px] font-semibold transition-colors ${
+                            isEquipped
+                              ? 'bg-emerald-500/15 text-emerald-500'
+                              : owned
+                                ? 'bg-sky-600 text-white hover:bg-sky-500'
+                                : `border ${t.border} ${t.muted} opacity-65 cursor-not-allowed`
+                          }`}
+                        >
+                          {isEquipped ? 'Active' : owned ? 'Use Edition' : 'Locked (Store soon)'}
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}

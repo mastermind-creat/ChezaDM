@@ -6,6 +6,7 @@ import {
   LogOut,
   Menu,
   MessagesSquare,
+  Palette,
   ShieldCheck,
   UserCog,
   Users,
@@ -13,7 +14,7 @@ import {
 } from 'lucide-react';
 import type { AdminMeResponse } from './adminApi';
 
-export type AdminSectionId = 'dashboard' | 'users' | 'rooms' | 'team' | 'audit';
+export type AdminSectionId = 'dashboard' | 'users' | 'rooms' | 'themes' | 'team' | 'audit';
 
 export const AdminShell: React.FC<{
   me: AdminMeResponse;
@@ -49,6 +50,12 @@ export const AdminShell: React.FC<{
       label: 'Rooms',
       icon: <MessagesSquare className="w-4 h-4" />,
       visible: perms.has('rooms:manage'),
+    },
+    {
+      id: 'themes',
+      label: 'Bubble Themes',
+      icon: <Palette className="w-4 h-4" />,
+      visible: perms.has('themes:read'),
     },
     {
       id: 'team',

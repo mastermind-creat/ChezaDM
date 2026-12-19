@@ -7,6 +7,7 @@ import { AdminDashboardPage } from './AdminDashboardPage';
 import { AdminRoomsPage } from './AdminRoomsPage';
 import { AdminShell, type AdminSectionId } from './AdminShell';
 import { AdminTeamPage } from './AdminTeamPage';
+import { AdminThemesPage } from './AdminThemesPage';
 import { AdminUsersPage } from './AdminUsersPage';
 import { AdminToastList, ErrorState, ReauthModal, type AdminToastItem } from './ui';
 
@@ -155,6 +156,9 @@ const AdminApp: React.FC<{ onExitAdmin: () => void }> = ({ onExitAdmin }) => {
     }
     if (activeSection === 'rooms' && perms.has('rooms:manage')) {
       return <AdminRoomsPage permissions={me.permissions} onToast={pushToast} />;
+    }
+    if (activeSection === 'themes' && perms.has('themes:read')) {
+      return <AdminThemesPage permissions={me.permissions} onToast={pushToast} />;
     }
     if (activeSection === 'team' && perms.has('admins:manage')) {
       return (
