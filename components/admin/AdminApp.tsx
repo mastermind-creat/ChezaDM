@@ -3,8 +3,11 @@ import { Loader2 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { AdminApiError, adminFetch, type AdminMeResponse } from './adminApi';
 import { AdminAuditPage } from './AdminAuditPage';
+import { AdminDashboardPage } from './AdminDashboardPage';
+import { AdminRoomsPage } from './AdminRoomsPage';
 import { AdminShell, type AdminSectionId } from './AdminShell';
 import { AdminTeamPage } from './AdminTeamPage';
+import { AdminUsersPage } from './AdminUsersPage';
 import { AdminToastList, ErrorState, ReauthModal, type AdminToastItem } from './ui';
 
 const AdminApp: React.FC<{ onExitAdmin: () => void }> = ({ onExitAdmin }) => {
@@ -12,7 +15,7 @@ const AdminApp: React.FC<{ onExitAdmin: () => void }> = ({ onExitAdmin }) => {
   const [me, setMe] = useState<AdminMeResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [activeSection, setActiveSection] = useState<AdminSectionId>('team');
+  const [activeSection, setActiveSection] = useState<AdminSectionId>('dashboard');
   const [toasts, setToasts] = useState<AdminToastItem[]>([]);
 
   // Password re-entry gate state
@@ -37,7 +40,13 @@ const AdminApp: React.FC<{ onExitAdmin: () => void }> = ({ onExitAdmin }) => {
       const data = await adminFetch<AdminMeResponse>('/api/admin/me');
       setMe(data);
       const perms = new Set(data.permissions);
-      if (!perms.has('admins:manage') && perms.has('audit:read')) {
+      if (perms.has('users:read')) {
+        setActiveSection('dashboard');
+      } else if (perms.has('rooms:manage')) {
+        setActiveSection('rooms');
+      } else if (perms.has('admins:manage')) {
+        setActiveSection('team');
+      } else if (perms.has('audit:read')) {
         setActiveSection('audit');
       }
     } catch (err: any) {
@@ -122,6 +131,50 @@ const AdminApp: React.FC<{ onExitAdmin: () => void }> = ({ onExitAdmin }) => {
 
   const perms = new Set(me.permissions);
 
+  const renderSection = () => {
+    if (activeSection === 'dashboard' && perms.has('users:read')) {
+      return (
+        <AdminDashboardPage
+          onNavigate={(target) => {
+            if (target === 'users' && perms.has('users:read')) setActiveSection('users');
+            if (target === 'rooms' && perms.has('rooms:manage')) setActiveSection('rooms');
+            if (target === 'audit' && perms.has('audit:read')) setActiveSection('audit');
+          }}
+        />
+      );
+    }
+    if (activeSection === 'users' && perms.has('users:read')) {
+      return (
+        <AdminUsersPage
+          currentUserId={me.user.id}
+          permissions={me.permissions}
+          withReauth={withReauth}
+          onToast={pushToast}
+        />
+      );
+    }
+    if (activeSection === 'rooms' && perms.has('rooms:manage')) {
+      return <AdminRoomsPage permissions={me.permissions} onToast={pushToast} />;
+    }
+    if (activeSection === 'team' && perms.has('admins:manage')) {
+      return (
+        <AdminTeamPage
+          currentUserId={me.user.id}
+          withReauth={withReauth}
+          onToast={pushToast}
+        />
+      );
+    }
+    if (activeSection === 'audit' && perms.has('audit:read')) {
+      return <AdminAuditPage onToast={pushToast} />;
+    }
+    return (
+      <div className="rounded-2xl border border-slate-800 bg-[#11192B] p-6 text-sm text-slate-300">
+        Signed in with role <strong>{me.role}</strong>. Select an available section from the sidebar.
+      </div>
+    );
+  };
+
   return (
     <>
       <AdminShell
@@ -133,19 +186,7 @@ const AdminApp: React.FC<{ onExitAdmin: () => void }> = ({ onExitAdmin }) => {
           void logout().finally(() => onExitAdmin());
         }}
       >
-        {activeSection === 'team' && perms.has('admins:manage') ? (
-          <AdminTeamPage
-            currentUserId={me.user.id}
-            withReauth={withReauth}
-            onToast={pushToast}
-          />
-        ) : perms.has('audit:read') ? (
-          <AdminAuditPage />
-        ) : (
-          <div className="rounded-2xl border border-slate-800 bg-[#11192B] p-6 text-sm text-slate-300">
-            Signed in with role <strong>{me.role}</strong>. Additional dashboard modules arrive in Phase 2.
-          </div>
-        )}
+        {renderSection()}
       </AdminShell>
 
       <ReauthModal open={reauthOpen} onClose={handleCloseReauth} onVerify={handleVerifyReauth} />

@@ -15,10 +15,12 @@ import {
   getAdminOnboardingChallenge,
   getClientIp,
   getRequestId,
+  hasPermission,
   isAdmin2faRequired,
   isAdminRole,
   isNativeClientRequest,
   isReservedUsername,
+  maskEmailForAudit,
   parseCookieValueByName,
   recordAuditLog,
   requireAdminSession,
@@ -32,8 +34,28 @@ import {
   type AdminRole,
 } from './admin.ts';
 import {
+  anonymizeAdminUser,
+  archiveAdminRoom,
+  buildAuditWhereClause,
+  exportAdminAuditCsv,
+  forceLogoutAdminUser,
+  getAdminDashboardMetrics,
+  getAdminReportAttachedMessage,
+  getAdminRoomDetail,
+  getAdminUserDetail,
+  isRoomArchived,
+  listAdminRooms,
+  listAdminUsers,
+  removeAdminRoomMember,
+  resolveJoinTargetByCode,
+  revealAdminUserPii,
+  rotateAdminRoomJoinCode,
+  updateAdminUserStatus,
+} from './admin-phase2.ts';
+import {
   clearFailedLoginsAndStampAuth,
   completeAdminPasswordChange,
+  createAdminTriggeredPasswordResetOtp,
   createTypedSessionForUserId,
   enableUserTotp,
   generateUniqueUserId,
@@ -57,6 +79,7 @@ import {
   verifyPassword,
   withTransaction,
 } from './db.ts';
+import { isEmailDeliveryConfigured, sendPasswordResetOtpEmail } from './email.ts';
 import {
   buildOtpAuthUri,
   consumeBackupCode,
@@ -499,39 +522,490 @@ router.patch(
   }
 );
 
+// =========================================================================
+// Phase 2: Dashboard, Users, Rooms, Report Message View, Audit Export
+// =========================================================================
+
+router.get('/dashboard', requirePermission('users:read'), async (req: AdminAuthenticatedRequest, res, next) => {
+  try {
+    const ctx = req.adminAuth!;
+    const daysRaw = Number.parseInt(String(req.query.days || '14'), 10);
+    const days = Number.isFinite(daysRaw) ? daysRaw : 14;
+    const from = typeof req.query.from === 'string' ? req.query.from.trim() : undefined;
+    const to = typeof req.query.to === 'string' ? req.query.to.trim() : undefined;
+    const includeRevenue = hasPermission(ctx.role, 'payments:read');
+
+    const metrics = await getAdminDashboardMetrics({
+      days,
+      from,
+      to,
+      includeRevenue,
+    });
+    res.json(metrics);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/users', requirePermission('users:read'), async (req: AdminAuthenticatedRequest, res, next) => {
+  try {
+    const result = await listAdminUsers({
+      q: typeof req.query.q === 'string' ? req.query.q : undefined,
+      status: typeof req.query.status === 'string' ? req.query.status : undefined,
+      role: typeof req.query.role === 'string' ? req.query.role : undefined,
+      createdFrom: typeof req.query.createdFrom === 'string' ? req.query.createdFrom : undefined,
+      createdTo: typeof req.query.createdTo === 'string' ? req.query.createdTo : undefined,
+      sortBy: typeof req.query.sortBy === 'string' ? req.query.sortBy : undefined,
+      sortDir: typeof req.query.sortDir === 'string' ? req.query.sortDir : undefined,
+      page: Number.parseInt(String(req.query.page || '1'), 10) || 1,
+      pageSize: Number.parseInt(String(req.query.pageSize || '20'), 10) || 20,
+    });
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/users/:userId', requirePermission('users:read'), async (req: AdminAuthenticatedRequest, res, next) => {
+  try {
+    const userId = String(req.params.userId || '').trim();
+    const detail = await getAdminUserDetail(userId);
+    if (!detail) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+    res.json(detail);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post(
+  '/users/:userId/reveal-pii',
+  requirePermission('users:read'),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const targetId = String(req.params.userId || '').trim();
+      const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 200) : '';
+      const pii = await revealAdminUserPii(targetId);
+      if (!pii) {
+        res.status(404).json({ error: 'User not found.' });
+        return;
+      }
+
+      await recordAuditLog({
+        actorId: ctx.record.user.id,
+        actorUsername: ctx.record.user.username || ctx.record.user.id,
+        action: 'user.pii_reveal',
+        targetType: 'user',
+        targetId,
+        after: { fields: ['email', 'phone'], reason: reason || 'Support verification' },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      res.json(pii);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.patch(
+  '/users/:userId/status',
+  requirePermission('users:suspend'),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const targetId = String(req.params.userId || '').trim();
+      const nextStatus = typeof req.body?.status === 'string' ? req.body.status.trim() : '';
+      const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 300) : '';
+
+      if (!VALID_STATUSES.has(nextStatus)) {
+        res.status(400).json({ error: 'Invalid user status.' });
+        return;
+      }
+
+      const result = await updateAdminUserStatus({
+        targetUserId: targetId,
+        nextStatus: nextStatus as UserStatus,
+        actorId: ctx.record.user.id,
+        actorRole: ctx.role,
+      });
+      if ('error' in result) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+
+      await recordAuditLog({
+        actorId: ctx.record.user.id,
+        actorUsername: ctx.record.user.username || ctx.record.user.id,
+        action: 'user.status_update',
+        targetType: 'user',
+        targetId,
+        before: { status: result.previousStatus },
+        after: { status: result.nextStatus, ...(reason ? { reason } : {}) },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      res.json({ ok: true, id: targetId, status: result.nextStatus });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/users/:userId/force-logout',
+  requirePermission('users:reset'),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const targetId = String(req.params.userId || '').trim();
+      const ok = await forceLogoutAdminUser(targetId);
+      if (!ok) {
+        res.status(404).json({ error: 'User not found.' });
+        return;
+      }
+
+      await recordAuditLog({
+        actorId: ctx.record.user.id,
+        actorUsername: ctx.record.user.username || ctx.record.user.id,
+        action: 'user.force_logout',
+        targetType: 'user',
+        targetId,
+        after: { sessionsRevoked: true },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/users/:userId/password-reset',
+  requirePermission('users:reset'),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const targetId = String(req.params.userId || '').trim();
+      if (!isEmailDeliveryConfigured()) {
+        res.status(503).json({
+          error: 'Email delivery is not configured yet (set RESEND_API_KEY or SMTP settings).',
+          code: 'EMAIL_NOT_CONFIGURED',
+        });
+        return;
+      }
+
+      const otpResult = await createAdminTriggeredPasswordResetOtp(targetId);
+      if ('error' in otpResult) {
+        const status =
+          otpResult.code === 'NOT_FOUND' ? 404 : otpResult.code === 'STAFF_FORBIDDEN' ? 403 : 400;
+        res.status(status).json({ error: otpResult.error });
+        return;
+      }
+
+      const configuredOrigin = (process.env.APP_URL || process.env.PUBLIC_URL || '').trim();
+      const host = req.get('host');
+      const fallbackOrigin = host ? `${req.protocol}://${host}` : 'https://chezadm.app';
+      await sendPasswordResetOtpEmail({
+        toEmail: otpResult.email,
+        recipientName: otpResult.recipientName,
+        username: otpResult.username,
+        otp: otpResult.otp,
+        expiresInMinutes: otpResult.expiresInMinutes,
+        appUrl: configuredOrigin || fallbackOrigin,
+      });
+
+      await recordAuditLog({
+        actorId: ctx.record.user.id,
+        actorUsername: ctx.record.user.username || ctx.record.user.id,
+        action: 'user.password_reset_sent',
+        targetType: 'user',
+        targetId,
+        after: { email: maskEmailForAudit(otpResult.email) },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      res.json({
+        ok: true,
+        sentToMasked: maskEmailForAudit(otpResult.email),
+        expiresInMinutes: otpResult.expiresInMinutes,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/users/:userId/anonymize',
+  requirePermission('users:delete'),
+  requireRecentPasswordAuth(),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const targetId = String(req.params.userId || '').trim();
+      const confirmPhrase =
+        typeof req.body?.confirmPhrase === 'string' ? req.body.confirmPhrase : '';
+      const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 300) : '';
+
+      const result = await anonymizeAdminUser({
+        targetUserId: targetId,
+        actorId: ctx.record.user.id,
+        confirmPhrase,
+      });
+      if ('error' in result) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+
+      await recordAuditLog({
+        actorId: ctx.record.user.id,
+        actorUsername: ctx.record.user.username || ctx.record.user.id,
+        action: 'user.anonymize',
+        targetType: 'user',
+        targetId,
+        after: { piiErased: true, ...(reason ? { reason } : {}) },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      res.json({ ok: true, id: targetId });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.get(
+  '/reports/:reportId/message',
+  requirePermission('reports:review'),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const reportId = String(req.params.reportId || '').trim();
+      const result = await getAdminReportAttachedMessage(reportId);
+      if ('error' in result) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+
+      await recordAuditLog({
+        actorId: ctx.record.user.id,
+        actorUsername: ctx.record.user.username || ctx.record.user.id,
+        action: 'report.message_view',
+        targetType: 'report',
+        targetId: reportId,
+        after: {
+          reportedId: result.reportedId,
+          roomId: result.roomId,
+          messageId: result.messageId,
+        },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.get('/rooms', requirePermission('rooms:manage'), async (req: AdminAuthenticatedRequest, res, next) => {
+  try {
+    const result = await listAdminRooms({
+      q: typeof req.query.q === 'string' ? req.query.q : undefined,
+      type: typeof req.query.type === 'string' ? req.query.type : undefined,
+      status: typeof req.query.status === 'string' ? req.query.status : undefined,
+      sortBy: typeof req.query.sortBy === 'string' ? req.query.sortBy : undefined,
+      sortDir: typeof req.query.sortDir === 'string' ? req.query.sortDir : undefined,
+      page: Number.parseInt(String(req.query.page || '1'), 10) || 1,
+      pageSize: Number.parseInt(String(req.query.pageSize || '20'), 10) || 20,
+    });
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/rooms/:roomId', requirePermission('rooms:manage'), async (req: AdminAuthenticatedRequest, res, next) => {
+  try {
+    const roomId = String(req.params.roomId || '').trim().toUpperCase();
+    const detail = await getAdminRoomDetail(roomId);
+    if (!detail) {
+      res.status(404).json({ error: 'Room not found.' });
+      return;
+    }
+    res.json(detail);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post(
+  '/rooms/:roomId/archive',
+  requirePermission('rooms:manage'),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const roomId = String(req.params.roomId || '').trim().toUpperCase();
+      const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 300) : '';
+      const result = await archiveAdminRoom(roomId);
+      if ('error' in result) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+
+      await recordAuditLog({
+        actorId: ctx.record.user.id,
+        actorUsername: ctx.record.user.username || ctx.record.user.id,
+        action: 'room.archive',
+        targetType: 'room',
+        targetId: result.roomId,
+        before: { isArchived: result.wasArchived },
+        after: { isArchived: true, archivedAt: result.archivedAt, ...(reason ? { reason } : {}) },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      res.json({ ok: true, id: result.roomId, isArchived: true, archivedAt: result.archivedAt });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/rooms/:roomId/rotate-code',
+  requirePermission('rooms:manage'),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const roomId = String(req.params.roomId || '').trim().toUpperCase();
+      const result = await rotateAdminRoomJoinCode(roomId);
+      if ('error' in result) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+
+      await recordAuditLog({
+        actorId: ctx.record.user.id,
+        actorUsername: ctx.record.user.username || ctx.record.user.id,
+        action: 'room.rotate_code',
+        targetType: 'room',
+        targetId: result.roomId,
+        before: { joinCode: result.previousJoinCode },
+        after: { joinCode: result.joinCode },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      res.json({ ok: true, id: result.roomId, joinCode: result.joinCode });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.delete(
+  '/rooms/:roomId/members/:userId',
+  requirePermission('rooms:manage'),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const roomId = String(req.params.roomId || '').trim().toUpperCase();
+      const targetUserId = String(req.params.userId || '').trim();
+      const result = await removeAdminRoomMember(roomId, targetUserId);
+      if ('error' in result) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+
+      await recordAuditLog({
+        actorId: ctx.record.user.id,
+        actorUsername: ctx.record.user.username || ctx.record.user.id,
+        action: 'room.remove_member',
+        targetType: 'room',
+        targetId: result.roomId,
+        after: { removedUserId: targetUserId },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      res.json({ ok: true, roomId: result.roomId, userId: targetUserId });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.get('/audit/export', requirePermission('audit:read'), async (req: AdminAuthenticatedRequest, res, next) => {
+  try {
+    const ctx = req.adminAuth!;
+    const filters = {
+      actor: typeof req.query.actor === 'string' ? req.query.actor : undefined,
+      action: typeof req.query.action === 'string' ? req.query.action : undefined,
+      target: typeof req.query.target === 'string' ? req.query.target : undefined,
+      q: typeof req.query.q === 'string' ? req.query.q : undefined,
+      dateFrom: typeof req.query.dateFrom === 'string' ? req.query.dateFrom : undefined,
+      dateTo: typeof req.query.dateTo === 'string' ? req.query.dateTo : undefined,
+    };
+
+    const csv = await exportAdminAuditCsv(filters);
+
+    await recordAuditLog({
+      actorId: ctx.record.user.id,
+      actorUsername: ctx.record.user.username || ctx.record.user.id,
+      action: 'audit.export',
+      targetType: 'audit',
+      targetId: 'csv',
+      after: { filters },
+      ip: getClientIp(req),
+      userAgent: String(req.headers['user-agent'] || ''),
+      requestId: getRequestId(req),
+    });
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="chezadm-audit-log.csv"');
+    res.send(csv);
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.get('/audit', requirePermission('audit:read'), async (req: AdminAuthenticatedRequest, res, next) => {
   try {
     const exec = getDefaultExecutor();
-    const actor = typeof req.query.actor === 'string' ? req.query.actor.trim().toLowerCase() : '';
-    const action = typeof req.query.action === 'string' ? req.query.action.trim().toLowerCase() : '';
-    const target = typeof req.query.target === 'string' ? req.query.target.trim().toLowerCase() : '';
-    const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+    const { whereSql, params } = buildAuditWhereClause({
+      actor: typeof req.query.actor === 'string' ? req.query.actor : undefined,
+      action: typeof req.query.action === 'string' ? req.query.action : undefined,
+      target: typeof req.query.target === 'string' ? req.query.target : undefined,
+      q: typeof req.query.q === 'string' ? req.query.q : undefined,
+      dateFrom: typeof req.query.dateFrom === 'string' ? req.query.dateFrom : undefined,
+      dateTo: typeof req.query.dateTo === 'string' ? req.query.dateTo : undefined,
+    });
     const page = Math.max(1, Number.parseInt(String(req.query.page || '1'), 10) || 1);
     const pageSize = Math.min(100, Math.max(5, Number.parseInt(String(req.query.pageSize || '25'), 10) || 25));
     const offset = (page - 1) * pageSize;
 
-    const whereParts: string[] = ['1 = 1'];
-    const params: unknown[] = [];
-
-    if (actor) {
-      whereParts.push('(LOWER(actor_username) LIKE ? OR LOWER(actor_id) = ?)');
-      params.push(`%${actor}%`, actor);
-    }
-    if (action) {
-      whereParts.push('LOWER(action) LIKE ?');
-      params.push(`%${action}%`);
-    }
-    if (target) {
-      whereParts.push('(LOWER(target_id) LIKE ? OR LOWER(target_type) LIKE ?)');
-      params.push(`%${target}%`, `%${target}%`);
-    }
-    if (q) {
-      whereParts.push('(LOWER(actor_username) LIKE ? OR LOWER(action) LIKE ? OR LOWER(target_id) LIKE ?)');
-      const like = `%${q}%`;
-      params.push(like, like, like);
-    }
-
-    const whereSql = whereParts.join(' AND ');
     const countRow = await exec.get<{ cnt: number | string }>(
       `SELECT COUNT(*) AS cnt FROM admin_audit_log WHERE ${whereSql}`,
       params
@@ -603,6 +1077,44 @@ export function mountAdminSecurityAndRoutes(app: express.Express): void {
   });
 
   app.use('/api/admin', adminRouter);
+
+  // Enforce archived-room close and rotated join_code resolution on room join endpoints
+  app.post(['/api/rooms/:roomId/join', '/api/rooms/:roomId/request-join'], async (req, res, next) => {
+    try {
+      const code = String(req.params.roomId || '').trim().toUpperCase();
+      const resolved = await resolveJoinTargetByCode(code);
+      if (resolved.status === 'ARCHIVED') {
+        res.status(410).json({ error: 'This room has been closed by an administrator.' });
+        return;
+      }
+      if (resolved.status === 'ROTATED_AWAY') {
+        res.status(404).json({ error: 'Room not found. Check the code and try again.' });
+        return;
+      }
+      if (resolved.status === 'OK' && resolved.roomId !== code) {
+        const suffix = req.path.endsWith('/request-join') ? '/request-join' : '/join';
+        const qsIndex = req.url.indexOf('?');
+        const qs = qsIndex >= 0 ? req.url.slice(qsIndex) : '';
+        req.url = `/api/rooms/${encodeURIComponent(resolved.roomId)}${suffix}${qs}`;
+      }
+      next();
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/rooms/:roomId/messages', async (req, res, next) => {
+    try {
+      const roomId = String(req.params.roomId || '').trim().toUpperCase();
+      if (await isRoomArchived(roomId)) {
+        res.status(410).json({ error: 'This room has been archived and is read-only.' });
+        return;
+      }
+      next();
+    } catch (err) {
+      next(err);
+    }
+  });
 
   // Guard /api/auth/login: native admin refusal, lockouts, status check, forced pw + 2FA onboarding
   app.post('/api/auth/login', async (req, res, next) => {
