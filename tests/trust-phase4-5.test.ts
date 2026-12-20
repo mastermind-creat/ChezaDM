@@ -185,10 +185,24 @@ describe('Trust Suite Phase 5: Chamas (Record-Keeping Only)', () => {
     });
     assert.equal(okContrib.ok, true);
 
-    // Dual control: chair proposes payout
-    const prop = await createChamaApprovalRequest({
+    // Non-treasurer cannot initiate payouts
+    const nonTreasPayout = await createChamaApprovalRequest({
       roomId,
       actorId: 'CH_CHAIR',
+      kind: 'payout',
+      payload: {
+        memberId: 'CH_MEM1',
+        amountMinor: 50000,
+        reason: 'Unauthorized payout proposal',
+      },
+    });
+    assert.equal(nonTreasPayout.ok, false);
+    if (!nonTreasPayout.ok) assert.equal(nonTreasPayout.status, 403);
+
+    // Dual control: treasurer initiates payout
+    const prop = await createChamaApprovalRequest({
+      roomId,
+      actorId: 'CH_TREAS',
       kind: 'payout',
       payload: {
         memberId: 'CH_MEM1',
@@ -203,7 +217,7 @@ describe('Trust Suite Phase 5: Chamas (Record-Keeping Only)', () => {
     const selfVote = await decideChamaApprovalRequest({
       roomId,
       requestId: prop.request.id,
-      approverId: 'CH_CHAIR',
+      approverId: 'CH_TREAS',
       decision: 'approve',
     });
     assert.equal(selfVote.ok, false);
@@ -212,7 +226,7 @@ describe('Trust Suite Phase 5: Chamas (Record-Keeping Only)', () => {
     const vote1 = await decideChamaApprovalRequest({
       roomId,
       requestId: prop.request.id,
-      approverId: 'CH_TREAS',
+      approverId: 'CH_CHAIR',
       decision: 'approve',
     });
     assert.equal(vote1.ok, true);
@@ -222,7 +236,7 @@ describe('Trust Suite Phase 5: Chamas (Record-Keeping Only)', () => {
     const dupVote = await decideChamaApprovalRequest({
       roomId,
       requestId: prop.request.id,
-      approverId: 'CH_TREAS',
+      approverId: 'CH_CHAIR',
       decision: 'approve',
     });
     assert.equal(dupVote.ok, false);

@@ -10,6 +10,7 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
+import { ChamaWorkspacePanel } from './ChamaWorkspacePanel';
 
 interface TrustFlagsBootstrap {
   flags: {
@@ -98,32 +99,9 @@ export const TrustCenterModal: React.FC<{
     link: '',
   });
 
-  // Chamas
-  const [chamas, setChamas] = useState<any[]>([]);
-  const [selectedChama, setSelectedChama] = useState<any>(null);
-  const [ledger, setLedger] = useState<any[]>([]);
-  const [approvals, setApprovals] = useState<any[]>([]);
-  const [chamaForm, setChamaForm] = useState({
-    name: '',
-    contributionKes: 1000,
-    frequency: 'monthly',
-    mode: 'rotation',
-    startDate: new Date().toISOString().slice(0, 10),
-  });
-  const [contribForm, setContribForm] = useState({ memberId: '', amountKes: 1000, method: 'mpesa_ref', referenceText: '' });
-  const [disputeTarget, setDisputeTarget] = useState('');
-  const [disputeReason, setDisputeReason] = useState('');
-  const [chainStatus, setChainStatus] = useState<any>(null);
   const [appealAlertId, setAppealAlertId] = useState<string | null>(null);
   const [appealReason, setAppealReason] = useState('');
   const [checkoutUrls, setCheckoutUrls] = useState<Record<string, string>>({});
-  const [chamaPlusUrl, setChamaPlusUrl] = useState<string | null>(null);
-  const [approvalForm, setApprovalForm] = useState({
-    kind: 'payout' as 'payout' | 'expense' | 'adjustment',
-    memberId: '',
-    amountKes: 500,
-    note: '',
-  });
 
   const loadBootstrap = useCallback(async () => {
     try {
@@ -159,37 +137,11 @@ export const TrustCenterModal: React.FC<{
     if (r.ok) setBizData(await r.json());
   }, []);
 
-  const loadChamas = useCallback(async () => {
-    const r = await fetch('/api/chamas', { credentials: 'include' });
-    if (r.ok) {
-      const d = await r.json();
-      setChamas(d.chamas || []);
-    }
-  }, []);
-
-  const openChama = useCallback(async (roomId: string) => {
-    const [dR, lR, aR] = await Promise.all([
-      fetch(`/api/chamas/${roomId}`, { credentials: 'include' }),
-      fetch(`/api/chamas/${roomId}/ledger`, { credentials: 'include' }),
-      fetch(`/api/chamas/${roomId}/approvals`, { credentials: 'include' }),
-    ]);
-    if (dR.ok) {
-      const det = await dR.json();
-      setSelectedChama(det);
-      if (det.members?.[0]?.userId) {
-        setContribForm((f) => ({ ...f, memberId: f.memberId || det.members[0].userId }));
-      }
-    }
-    if (lR.ok) setLedger((await lR.json()).entries || []);
-    if (aR.ok) setApprovals((await aR.json()).requests || []);
-  }, []);
-
   useEffect(() => {
     if (!open || !boot) return;
     if (tab === 'alerts' && boot.flags.scam_alerts_enabled) void loadAlerts(countyFilter);
     if (tab === 'verify' && boot.flags.verification_enabled) void loadVerifications();
-    if (tab === 'chamas' && boot.flags.chamas_enabled) void loadChamas();
-  }, [open, boot, tab, countyFilter, loadAlerts, loadVerifications, loadChamas]);
+  }, [open, boot, tab, countyFilter, loadAlerts, loadVerifications]);
 
   if (!open) return null;
 
@@ -288,64 +240,6 @@ export const TrustCenterModal: React.FC<{
     void loadVerifications();
   };
 
-  const handleCreateChama = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    const r = await fetch('/api/chamas', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'ChezaDM' },
-      body: JSON.stringify(chamaForm),
-    });
-    const d = await r.json();
-    if (!r.ok) return setError(d.error || 'Could not create Chama');
-    setNotice('Chama room created (record-keeping only).');
-    void loadChamas();
-    if (d.roomId) void openChama(d.roomId);
-  };
-
-  const handleRecordContribution = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedChama) return;
-    setError(null);
-    const r = await fetch(`/api/chamas/${selectedChama.roomId}/ledger/contributions`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'ChezaDM' },
-      body: JSON.stringify(contribForm),
-    });
-    const d = await r.json();
-    if (!r.ok) return setError(d.error || 'Could not record contribution');
-    setNotice('Contribution recorded in append-only ledger.');
-    void openChama(selectedChama.roomId);
-  };
-
-  const handleRaiseDispute = async () => {
-    if (!selectedChama || !disputeTarget) return;
-    setError(null);
-    const r = await fetch(`/api/chamas/${selectedChama.roomId}/disputes`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'ChezaDM' },
-      body: JSON.stringify({ ledgerEntryId: disputeTarget, reason: disputeReason }),
-    });
-    const d = await r.json();
-    if (!r.ok) return setError(d.error || 'Could not raise dispute');
-    setNotice('Dispute submitted and officials notified.');
-    setDisputeTarget('');
-    setDisputeReason('');
-  };
-
-  const handleVerifyChain = async () => {
-    if (!selectedChama) return;
-    const r = await fetch(`/api/chamas/${selectedChama.roomId}/verify-chain`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'X-Requested-With': 'ChezaDM' },
-    });
-    if (r.ok) setChainStatus(await r.json());
-  };
-
   const handleSubmitAppeal = async () => {
     if (!appealAlertId || !appealReason.trim()) return;
     setError(null);
@@ -376,65 +270,6 @@ export const TrustCenterModal: React.FC<{
       setCheckoutUrls((prev) => ({ ...prev, [appId]: d.authorizationUrl }));
       setNotice('Payment link ready — click "Open Paystack" below to complete payment.');
     }
-  };
-
-  const handleChamaPlusCheckout = async () => {
-    if (!selectedChama) return;
-    setError(null);
-    const r = await fetch(`/api/chamas/${selectedChama.roomId}/plus/checkout`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'ChezaDM' },
-      body: JSON.stringify({}),
-    });
-    const d = await r.json();
-    if (!r.ok) return setError(d.error || 'Could not start Chama Plus checkout');
-    if (d.authorizationUrl) {
-      setChamaPlusUrl(d.authorizationUrl);
-      setNotice('Chama Plus payment link ready — click "Open Paystack" below.');
-    }
-  };
-
-  const handleCreateApproval = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedChama) return;
-    setError(null);
-    const r = await fetch(`/api/chamas/${selectedChama.roomId}/approvals`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'ChezaDM' },
-      body: JSON.stringify({
-        kind: approvalForm.kind,
-        payload: {
-          memberId: approvalForm.memberId || selectedChama.members?.[0]?.userId,
-          amountKes: Number(approvalForm.amountKes),
-          reason: approvalForm.note,
-        },
-      }),
-    });
-    const d = await r.json();
-    if (!r.ok) return setError(d.error || 'Could not propose request');
-    setNotice('Approval request created. Requires 2 other officials to approve.');
-    setApprovalForm((f) => ({ ...f, note: '' }));
-    void openChama(selectedChama.roomId);
-  };
-
-  const handleDecideApproval = async (requestId: string, decision: 'approve' | 'reject') => {
-    if (!selectedChama) return;
-    setError(null);
-    const r = await fetch(
-      `/api/chamas/${selectedChama.roomId}/approvals/${encodeURIComponent(requestId)}/decide`,
-      {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'ChezaDM' },
-        body: JSON.stringify({ decision }),
-      }
-    );
-    const d = await r.json();
-    if (!r.ok) return setError(d.error || 'Could not record decision');
-    setNotice(`Request ${d.status || decision}.`);
-    void openChama(selectedChama.roomId);
   };
 
   return (
@@ -799,231 +634,14 @@ export const TrustCenterModal: React.FC<{
           ) : !boot.flags.chamas_enabled ? (
             <p className="text-xs text-slate-400">Chama rooms are currently turned off by an administrator.</p>
           ) : (
-            <div className="space-y-4 text-xs">
-              <p className="rounded-lg bg-sky-500/10 border border-sky-500/30 text-sky-200 px-3 py-2 text-[11px]">
-                Record-keeping only — ChezaDM does not hold, collect, or disburse Chama funds. Every entry is append-only and hash-chained.
-              </p>
-              <form onSubmit={handleCreateChama} className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 grid grid-cols-1 md:grid-cols-4 gap-2">
-                <input required value={chamaForm.name} onChange={(e) => setChamaForm({ ...chamaForm, name: e.target.value })} placeholder="Chama name" className="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2" />
-                <input type="number" min={1} value={chamaForm.contributionKes} onChange={(e) => setChamaForm({ ...chamaForm, contributionKes: Number(e.target.value) })} placeholder="KES" className="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2" />
-                <select value={chamaForm.frequency} onChange={(e) => setChamaForm({ ...chamaForm, frequency: e.target.value })} className="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2">
-                  <option value="weekly">Weekly</option>
-                  <option value="biweekly">Biweekly</option>
-                  <option value="monthly">Monthly</option>
-                </select>
-                <button type="submit" className="rounded-lg bg-emerald-500 text-slate-950 font-semibold px-3 py-2">
-                  Create Chama
-                </button>
-              </form>
-
-              <div className="flex flex-wrap gap-2">
-                {chamas.map((c) => (
-                  <button
-                    key={c.roomId}
-                    type="button"
-                    onClick={() => void openChama(c.roomId)}
-                    className={`px-3 py-2 rounded-lg border font-semibold ${
-                      selectedChama?.roomId === c.roomId
-                        ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-200'
-                        : 'bg-slate-900 border-slate-700 text-slate-300'
-                    }`}
-                  >
-                    {c.name} ({c.myRole})
-                  </button>
-                ))}
-              </div>
-
-              {selectedChama && (
-                <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <p className="text-sm font-bold text-slate-100">{selectedChama.name}</p>
-                      <p className="text-slate-400">
-                        Role: {selectedChama.myRole} • Recorded Net Balance: <strong>KES {(selectedChama.summary.netBalanceMinor / 100).toFixed(2)}</strong> • Plan: {selectedChama.planTier}
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      <button type="button" onClick={handleVerifyChain} className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-200 font-semibold">
-                        Verify Chain
-                      </button>
-                      <a
-                        href={`/api/chamas/${selectedChama.roomId}/statement?scope=mine&format=html`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="px-2.5 py-1 rounded-lg bg-sky-500/20 text-sky-300 font-semibold"
-                      >
-                        My HTML
-                      </a>
-                      <a
-                        href={`/api/chamas/${selectedChama.roomId}/statement?scope=mine&format=csv`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="px-2.5 py-1 rounded-lg bg-sky-500/20 text-sky-300 font-semibold"
-                      >
-                        My CSV
-                      </a>
-                      {selectedChama.planTier === 'plus' ? (
-                        <>
-                          <a
-                            href={`/api/chamas/${selectedChama.roomId}/statement?scope=group&format=csv`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 font-semibold"
-                          >
-                            Group CSV
-                          </a>
-                          <a
-                            href={`/api/chamas/${selectedChama.roomId}/statement?scope=group&format=html`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 font-semibold"
-                          >
-                            Group HTML
-                          </a>
-                        </>
-                      ) : chamaPlusUrl ? (
-                        <a
-                          href={chamaPlusUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="px-2.5 py-1 rounded-lg bg-emerald-500 text-slate-950 font-semibold"
-                        >
-                          Open Paystack
-                        </a>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => void handleChamaPlusCheckout()}
-                          className="px-2.5 py-1 rounded-lg bg-amber-500/20 text-amber-300 font-semibold"
-                        >
-                          Upgrade Plus (KES {boot.pricing.chamaPlusPriceKes})
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  {chainStatus && (
-                    <p className={chainStatus.valid ? 'text-emerald-300' : 'text-rose-300'}>
-                      Chain integrity: {chainStatus.valid ? `Valid (${chainStatus.checkedCount} entries)` : chainStatus.reason}
-                    </p>
-                  )}
-
-                  {selectedChama.myRole === 'treasurer' && (
-                    <form onSubmit={handleRecordContribution} className="grid grid-cols-1 md:grid-cols-4 gap-2 pt-2 border-t border-slate-800">
-                      <select value={contribForm.memberId} onChange={(e) => setContribForm({ ...contribForm, memberId: e.target.value })} className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5">
-                        {selectedChama.members.map((m: any) => <option key={m.userId} value={m.userId}>{m.name || m.userId}</option>)}
-                      </select>
-                      <input type="number" min={1} value={contribForm.amountKes} onChange={(e) => setContribForm({ ...contribForm, amountKes: Number(e.target.value) })} className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5" />
-                      <input value={contribForm.referenceText} onChange={(e) => setContribForm({ ...contribForm, referenceText: e.target.value })} placeholder="M-Pesa ref / note" className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5" />
-                      <button type="submit" className="rounded-lg bg-emerald-500 text-slate-950 font-semibold px-3 py-1.5">
-                        Confirm Contribution
-                      </button>
-                    </form>
-                  )}
-
-                  <div className="space-y-1 max-h-48 overflow-y-auto">
-                    {ledger.length === 0 ? (
-                      <p className="text-slate-500">No ledger entries recorded yet.</p>
-                    ) : (
-                      ledger.map((e) => (
-                        <div key={e.id} className="flex items-center justify-between border-b border-slate-800/70 py-1.5">
-                          <div>
-                            <span className="font-mono text-slate-400">#{e.seq}</span>{' '}
-                            <strong className="text-slate-100">{e.entryType}</strong> — KES {(e.amountMinor / 100).toFixed(2)}{' '}
-                            <span className="text-slate-400">({e.method} {e.referenceText})</span>
-                          </div>
-                          <button type="button" onClick={() => setDisputeTarget(e.id)} className="text-[11px] text-amber-300 hover:underline">
-                            Dispute
-                          </button>
-                        </div>
-                      ))
-                    )}
-                  </div>
-
-                  {disputeTarget && (
-                    <div className="flex gap-2 pt-2 border-t border-slate-800">
-                      <input value={disputeReason} onChange={(e) => setDisputeReason(e.target.value)} placeholder="Explain why you dispute this entry…" className="flex-1 rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5" />
-                      <button type="button" onClick={handleRaiseDispute} className="px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 font-semibold">
-                        Send Dispute
-                      </button>
-                    </div>
-                  )}
-
-                  {['chair', 'secretary', 'treasurer'].includes(selectedChama.myRole) && (
-                    <form onSubmit={handleCreateApproval} className="grid grid-cols-1 md:grid-cols-5 gap-2 pt-2 border-t border-slate-800">
-                      <select
-                        value={approvalForm.kind}
-                        onChange={(e) => setApprovalForm({ ...approvalForm, kind: e.target.value as any })}
-                        className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5"
-                      >
-                        <option value="payout">Payout</option>
-                        <option value="expense">Expense</option>
-                        <option value="adjustment">Adjustment</option>
-                      </select>
-                      <select
-                        value={approvalForm.memberId || selectedChama.members?.[0]?.userId || ''}
-                        onChange={(e) => setApprovalForm({ ...approvalForm, memberId: e.target.value })}
-                        className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5"
-                      >
-                        {selectedChama.members.map((m: any) => (
-                          <option key={m.userId} value={m.userId}>{m.name || m.userId}</option>
-                        ))}
-                      </select>
-                      <input
-                        type="number"
-                        min={1}
-                        value={approvalForm.amountKes}
-                        onChange={(e) => setApprovalForm({ ...approvalForm, amountKes: Number(e.target.value) })}
-                        placeholder="KES"
-                        className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5"
-                      />
-                      <input
-                        value={approvalForm.note}
-                        onChange={(e) => setApprovalForm({ ...approvalForm, note: e.target.value })}
-                        placeholder="Reason / note"
-                        className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5"
-                      />
-                      <button type="submit" className="rounded-lg bg-sky-500 text-slate-950 font-semibold px-3 py-1.5">
-                        Propose
-                      </button>
-                    </form>
-                  )}
-
-                  {approvals.length > 0 && (
-                    <div className="pt-2 border-t border-slate-800 space-y-1.5">
-                      <p className="font-semibold text-slate-200">Dual-Control Approvals ({approvals.length})</p>
-                      {approvals.map((req) => (
-                        <div key={req.id} className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-300 rounded-lg bg-slate-950/60 px-2.5 py-1.5">
-                          <span>
-                            <strong>{req.kind}</strong> — status: <strong>{req.status}</strong> ({req.votes?.length || 0}/{req.requiredApprovals} votes)
-                          </span>
-                          {req.status === 'pending' && ['chair', 'secretary', 'treasurer'].includes(selectedChama.myRole) && (
-                            <span className="flex gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => void handleDecideApproval(req.id, 'approve')}
-                                className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-semibold"
-                              >
-                                Approve
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => void handleDecideApproval(req.id, 'reject')}
-                                className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 font-semibold"
-                              >
-                                Reject
-                              </button>
-                            </span>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
+            <ChamaWorkspacePanel
+              chamaPlusPriceKes={boot.pricing.chamaPlusPriceKes}
+              freeMemberLimit={boot.pricing.chamaFreeMemberLimit}
+            />
           )}
         </div>
       </div>
     </div>
   );
 };
+

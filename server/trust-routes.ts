@@ -23,10 +23,21 @@ import {
 } from './business-verification.ts';
 import {
   addChamaMember,
+  addChamaMemberByUsername,
+  approveTurnSwap,
+  calculateMemberExitShare,
+  castChamaVote,
+  closeChama,
+  closeChamaVote,
   confirmContribution,
+  confirmPayoutReceipt,
   createChamaApprovalRequest,
+  createChamaMeeting,
   createChamaRoom,
+  createChamaVote,
   decideChamaApprovalRequest,
+  decideChamaJoinRequest,
+  escalateChamaDispute,
   exportChamaStatementCsv,
   exportChamaStatementHtml,
   fulfillChamaPlusPayment,
@@ -36,12 +47,28 @@ import {
   inspectChamaLedgerForDispute,
   listChamaApprovalRequests,
   listChamaDisputes,
+  listChamaJoinRequests,
   listChamaLedgerEntries,
+  listChamaMeetings,
+  listChamaReconciliations,
+  listChamaTurnSwaps,
+  listChamaVotes,
+  listContributionClaims,
+  listPayoutConfirmations,
   listUserChamas,
+  postChamaMinutes,
   raiseChamaDispute,
   registerChamaHooks,
+  requestJoinChamaByInvite,
+  requestTurnSwap,
+  respondToChamaDispute,
+  respondTurnSwap,
+  reviewContributionClaim,
   runChamaRemindersCron,
   setChamaSuspensionStatus,
+  submitChamaReconciliation,
+  submitContributionClaim,
+  updateChamaConstitutionAndMeta,
   verifyChamaChainIntegrity,
   type ChamaFrequency,
   type ChamaMode,
@@ -542,7 +569,8 @@ export function mountTrustSuiteRoutes(
       const freq = String(req.body?.frequency || 'monthly');
       const frequency: ChamaFrequency =
         freq === 'weekly' || freq === 'biweekly' || freq === 'custom' ? freq : 'monthly';
-      const mode: ChamaMode = req.body?.mode === 'pool' ? 'pool' : 'rotation';
+      const mode: ChamaMode =
+        req.body?.mode === 'pool' || req.body?.mode === 'goal' ? req.body.mode : 'rotation';
       const out = await createChamaRoom({
         creatorId: req.auth!.user.id,
         name: String(req.body?.name || ''),
@@ -551,6 +579,14 @@ export function mountTrustSuiteRoutes(
         startDate: String(req.body?.startDate || ''),
         mode,
         fineMinor: Math.round(Number(req.body?.fineKes || 0) * 100),
+        graceDays: req.body?.graceDays !== undefined ? Number(req.body.graceDays) : undefined,
+        goalTargetMinor: req.body?.goalTargetKes !== undefined ? Math.round(Number(req.body.goalTargetKes) * 100) : undefined,
+        goalDeadline: typeof req.body?.goalDeadline === 'string' ? req.body.goalDeadline : undefined,
+        isRegistered: Boolean(req.body?.isRegistered),
+        registrationNumber: typeof req.body?.registrationNumber === 'string' ? req.body.registrationNumber : undefined,
+        termLimitMonths: req.body?.termLimitMonths !== undefined ? Number(req.body.termLimitMonths) : undefined,
+        quorumPct: req.body?.quorumPct !== undefined ? Number(req.body.quorumPct) : undefined,
+        disputeResponseHours: req.body?.disputeResponseHours !== undefined ? Number(req.body.disputeResponseHours) : undefined,
         treasurerId: typeof req.body?.treasurerId === 'string' ? req.body.treasurerId : undefined,
         secretaryId: typeof req.body?.secretaryId === 'string' ? req.body.secretaryId : undefined,
       });
@@ -584,16 +620,43 @@ export function mountTrustSuiteRoutes(
   );
 
   app.post(
+    '/api/chamas/join',
+    requireFlag('chamas_enabled'),
+    deps.requireAuth,
+    async (req: AuthReqLike, res, next) => {
+      try {
+        const out = await requestJoinChamaByInvite({
+          inviteCode: String(req.body?.inviteCode || ''),
+          userId: req.auth!.user.id,
+          acceptedRules: Boolean(req.body?.acceptedRules),
+          note: typeof req.body?.note === 'string' ? req.body.note : '',
+        });
+        if ('error' in out) {
+          res.status(out.status).json({ error: out.error });
+          return;
+        }
+        res.status(201).json(out);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  app.post(
     '/api/chamas/:roomId/members',
     requireFlag('chamas_enabled'),
     deps.requireAuth,
     async (req: AuthReqLike, res, next) => {
       try {
-        const out = await addChamaMember({
-          roomId: String(req.params.roomId || '').trim().toUpperCase(),
-          actorId: req.auth!.user.id,
-          memberId: String(req.body?.memberId || '').trim(),
-        });
+        const roomId = String(req.params.roomId || '').trim().toUpperCase();
+        const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+        const out = username
+          ? await addChamaMemberByUsername({ roomId, actorId: req.auth!.user.id, username })
+          : await addChamaMember({
+              roomId,
+              actorId: req.auth!.user.id,
+              memberId: String(req.body?.memberId || '').trim(),
+            });
         if ('error' in out) {
           res.status(out.status).json({ error: out.error });
           return;
@@ -683,7 +746,7 @@ export function mountTrustSuiteRoutes(
       try {
         const roomId = String(req.params.roomId || '').trim().toUpperCase();
         const rawKind = String(req.body?.kind || '');
-        if (!['payout', 'expense', 'officer_change', 'adjustment'].includes(rawKind)) {
+        if (!['payout', 'expense', 'fine', 'officer_change', 'adjustment'].includes(rawKind)) {
           res.status(400).json({ error: 'Invalid approval request kind.' });
           return;
         }
@@ -696,7 +759,7 @@ export function mountTrustSuiteRoutes(
         const out = await createChamaApprovalRequest({
           roomId,
           actorId: req.auth!.user.id,
-          kind: rawKind as 'payout' | 'expense' | 'officer_change' | 'adjustment',
+          kind: rawKind as 'payout' | 'expense' | 'fine' | 'officer_change' | 'adjustment',
           payload,
           idempotencyKey:
             typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey : undefined,
@@ -907,6 +970,312 @@ export function mountTrustSuiteRoutes(
       }
     }
   );
+
+  // =========================================================================
+  // Full Chama Lifecycle Endpoints (join, claims, swaps, payouts, recon, meetings, votes, disputes, exit, close)
+  // =========================================================================
+
+  app.get('/api/chamas/:roomId/lifecycle', requireFlag('chamas_enabled'), deps.requireAuth, async (req: AuthReqLike, res, next) => {
+    try {
+      const roomId = String(req.params.roomId || '').trim().toUpperCase();
+      const details = await getChamaDetails(roomId, req.auth!.user.id);
+      if (!details) return res.status(404).json({ error: 'Chama not found or access denied.' });
+      const [joinRequests, claims, swaps, payoutConfirmations, reconciliations, meetings, votes, disputes] = await Promise.all([
+        listChamaJoinRequests(roomId),
+        listContributionClaims(roomId),
+        listChamaTurnSwaps(roomId),
+        listPayoutConfirmations(roomId),
+        listChamaReconciliations(roomId),
+        listChamaMeetings(roomId),
+        listChamaVotes(roomId),
+        listChamaDisputes(roomId),
+      ]);
+      res.json({ joinRequests, claims, swaps, payoutConfirmations, reconciliations, meetings, votes, disputes });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.patch('/api/chamas/:roomId/constitution', requireFlag('chamas_enabled'), deps.requireAuth, async (req: AuthReqLike, res, next) => {
+    try {
+      const roomId = String(req.params.roomId || '').trim().toUpperCase();
+      const out = await updateChamaConstitutionAndMeta({
+        roomId,
+        actorId: req.auth!.user.id,
+        constitutionText: typeof req.body?.constitutionText === 'string' ? req.body.constitutionText : undefined,
+        isRegistered: req.body?.isRegistered !== undefined ? Boolean(req.body.isRegistered) : undefined,
+        registrationNumber: typeof req.body?.registrationNumber === 'string' ? req.body.registrationNumber : undefined,
+        graceDays: req.body?.graceDays !== undefined ? Number(req.body.graceDays) : undefined,
+        fineMinor: req.body?.fineKes !== undefined ? Math.round(Number(req.body.fineKes) * 100) : undefined,
+      });
+      if ('error' in out) return res.status(out.status).json({ error: out.error });
+      res.json(out);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/chamas/:roomId/join-requests/:requestId/decide', requireFlag('chamas_enabled'), deps.requireAuth, async (req: AuthReqLike, res, next) => {
+    try {
+      const out = await decideChamaJoinRequest({
+        roomId: String(req.params.roomId || '').trim().toUpperCase(),
+        requestId: String(req.params.requestId || '').trim(),
+        actorId: req.auth!.user.id,
+        decision: req.body?.decision === 'reject' ? 'reject' : 'approve',
+      });
+      if ('error' in out) return res.status(out.status).json({ error: out.error });
+      res.json(out);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/chamas/:roomId/claims', requireFlag('chamas_enabled'), deps.requireAuth, async (req: AuthReqLike, res, next) => {
+    try {
+      const method = req.body?.method === 'cash' ? 'cash' : req.body?.method === 'other' ? 'other' : 'mpesa_ref';
+      const out = await submitContributionClaim({
+        roomId: String(req.params.roomId || '').trim().toUpperCase(),
+        memberId: req.auth!.user.id,
+        amountMinor: Math.round(Number(req.body?.amountKes || 0) * 100),
+        method,
+        referenceText: String(req.body?.referenceText || ''),
+        note: typeof req.body?.note === 'string' ? req.body.note : '',
+      });
+      if ('error' in out) return res.status(out.status).json({ error: out.error });
+      res.status(201).json(out);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/chamas/:roomId/claims/:claimId/review', requireFlag('chamas_enabled'), deps.requireAuth, async (req: AuthReqLike, res, next) => {
+    try {
+      const out = await reviewContributionClaim({
+        roomId: String(req.params.roomId || '').trim().toUpperCase(),
+        claimId: String(req.params.claimId || '').trim(),
+        actorId: req.auth!.user.id,
+        decision: req.body?.decision === 'reject' ? 'reject' : 'confirm',
+      });
+      if ('error' in out) return res.status(out.status).json({ error: out.error });
+      res.json(out);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/chamas/:roomId/swaps', requireFlag('chamas_enabled'), deps.requireAuth, async (req: AuthReqLike, res, next) => {
+    try {
+      const out = await requestTurnSwap({
+        roomId: String(req.params.roomId || '').trim().toUpperCase(),
+        requesterId: req.auth!.user.id,
+        targetId: String(req.body?.targetId || '').trim(),
+        reason: typeof req.body?.reason === 'string' ? req.body.reason : '',
+      });
+      if ('error' in out) return res.status(out.status).json({ error: out.error });
+      res.status(201).json(out);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/chamas/:roomId/swaps/:swapId/respond', requireFlag('chamas_enabled'), deps.requireAuth, async (req: AuthReqLike, res, next) => {
+    try {
+      const out = await respondTurnSwap({
+        roomId: String(req.params.roomId || '').trim().toUpperCase(),
+        swapId: String(req.params.swapId || '').trim(),
+        actorId: req.auth!.user.id,
+        decision: req.body?.decision === 'decline' ? 'decline' : 'agree',
+      });
+      if ('error' in out) return res.status(out.status).json({ error: out.error });
+      res.json(out);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/chamas/:roomId/swaps/:swapId/approve', requireFlag('chamas_enabled'), deps.requireAuth, async (req: AuthReqLike, res, next) => {
+    try {
+      const out = await approveTurnSwap({
+        roomId: String(req.params.roomId || '').trim().toUpperCase(),
+        swapId: String(req.params.swapId || '').trim(),
+        actorId: req.auth!.user.id,
+        decision: req.body?.decision === 'reject' ? 'reject' : 'approve',
+      });
+      if ('error' in out) return res.status(out.status).json({ error: out.error });
+      res.json(out);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/chamas/:roomId/payouts/:confirmationId/confirm', requireFlag('chamas_enabled'), deps.requireAuth, async (req: AuthReqLike, res, next) => {
+    try {
+      const out = await confirmPayoutReceipt({
+        roomId: String(req.params.roomId || '').trim().toUpperCase(),
+        confirmationId: String(req.params.confirmationId || '').trim(),
+        recipientId: req.auth!.user.id,
+        received: Boolean(req.body?.received),
+        note: typeof req.body?.note === 'string' ? req.body.note : '',
+      });
+      if ('error' in out) return res.status(out.status).json({ error: out.error });
+      res.json(out);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/chamas/:roomId/reconciliations', requireFlag('chamas_enabled'), deps.requireAuth, async (req: AuthReqLike, res, next) => {
+    try {
+      const out = await submitChamaReconciliation({
+        roomId: String(req.params.roomId || '').trim().toUpperCase(),
+        actorId: req.auth!.user.id,
+        periodKey: String(req.body?.periodKey || ''),
+        reportedBalanceMinor: Math.round(Number(req.body?.reportedBalanceKes || 0) * 100),
+        note: typeof req.body?.note === 'string' ? req.body.note : '',
+      });
+      if ('error' in out) return res.status(out.status).json({ error: out.error });
+      res.json(out);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/chamas/:roomId/meetings', requireFlag('chamas_enabled'), deps.requireAuth, async (req: AuthReqLike, res, next) => {
+    try {
+      const out = await createChamaMeeting({
+        roomId: String(req.params.roomId || '').trim().toUpperCase(),
+        actorId: req.auth!.user.id,
+        title: String(req.body?.title || ''),
+        scheduledAt: Number(req.body?.scheduledAt || Date.parse(String(req.body?.scheduledDate || '')) || Date.now()),
+        roomLink: typeof req.body?.roomLink === 'string' ? req.body.roomLink : '',
+      });
+      if ('error' in out) return res.status(out.status).json({ error: out.error });
+      res.status(201).json(out);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/chamas/:roomId/meetings/:meetingId/minutes', requireFlag('chamas_enabled'), deps.requireAuth, async (req: AuthReqLike, res, next) => {
+    try {
+      const out = await postChamaMinutes({
+        roomId: String(req.params.roomId || '').trim().toUpperCase(),
+        meetingId: String(req.params.meetingId || '').trim(),
+        actorId: req.auth!.user.id,
+        minutesText: String(req.body?.minutesText || ''),
+      });
+      if ('error' in out) return res.status(out.status).json({ error: out.error });
+      res.json(out);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/chamas/:roomId/votes', requireFlag('chamas_enabled'), deps.requireAuth, async (req: AuthReqLike, res, next) => {
+    try {
+      const kind = ['officer_change', 'rule_change', 'spending', 'dispute_escalation', 'election'].includes(String(req.body?.kind))
+        ? req.body.kind
+        : 'rule_change';
+      const out = await createChamaVote({
+        roomId: String(req.params.roomId || '').trim().toUpperCase(),
+        actorId: req.auth!.user.id,
+        kind,
+        title: String(req.body?.title || ''),
+        description: typeof req.body?.description === 'string' ? req.body.description : '',
+        payload: req.body?.payload && typeof req.body.payload === 'object' ? req.body.payload : {},
+      });
+      if ('error' in out) return res.status(out.status).json({ error: out.error });
+      res.status(201).json(out);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/chamas/:roomId/votes/:voteId/cast', requireFlag('chamas_enabled'), deps.requireAuth, async (req: AuthReqLike, res, next) => {
+    try {
+      const choice = req.body?.choice === 'no' ? 'no' : req.body?.choice === 'abstain' ? 'abstain' : 'yes';
+      const out = await castChamaVote({
+        roomId: String(req.params.roomId || '').trim().toUpperCase(),
+        voteId: String(req.params.voteId || '').trim(),
+        voterId: req.auth!.user.id,
+        choice,
+      });
+      if ('error' in out) return res.status(out.status).json({ error: out.error });
+      res.json(out);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/chamas/:roomId/votes/:voteId/close', requireFlag('chamas_enabled'), deps.requireAuth, async (req: AuthReqLike, res, next) => {
+    try {
+      const out = await closeChamaVote({
+        roomId: String(req.params.roomId || '').trim().toUpperCase(),
+        voteId: String(req.params.voteId || '').trim(),
+        actorId: req.auth!.user.id,
+      });
+      if ('error' in out) return res.status(out.status).json({ error: out.error });
+      res.json(out);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/chamas/:roomId/disputes/:disputeId/respond', requireFlag('chamas_enabled'), deps.requireAuth, async (req: AuthReqLike, res, next) => {
+    try {
+      const out = await respondToChamaDispute({
+        roomId: String(req.params.roomId || '').trim().toUpperCase(),
+        disputeId: String(req.params.disputeId || '').trim(),
+        actorId: req.auth!.user.id,
+        response: String(req.body?.response || ''),
+        resolve: Boolean(req.body?.resolve),
+      });
+      if ('error' in out) return res.status(out.status).json({ error: out.error });
+      res.json(out);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/chamas/:roomId/disputes/:disputeId/escalate', requireFlag('chamas_enabled'), deps.requireAuth, async (req: AuthReqLike, res, next) => {
+    try {
+      const out = await escalateChamaDispute({
+        roomId: String(req.params.roomId || '').trim().toUpperCase(),
+        disputeId: String(req.params.disputeId || '').trim(),
+        actorId: req.auth!.user.id,
+        target: req.body?.target === 'outside_mediation' ? 'outside_mediation' : 'room_vote',
+      });
+      if ('error' in out) return res.status(out.status).json({ error: out.error });
+      res.json(out);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/chamas/:roomId/exit-share/:memberId', requireFlag('chamas_enabled'), deps.requireAuth, async (req: AuthReqLike, res, next) => {
+    try {
+      const roomId = String(req.params.roomId || '').trim().toUpperCase();
+      const details = await getChamaDetails(roomId, req.auth!.user.id);
+      if (!details) return res.status(404).json({ error: 'Chama not found or access denied.' });
+      res.json(await calculateMemberExitShare(roomId, String(req.params.memberId || req.auth!.user.id)));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/chamas/:roomId/close', requireFlag('chamas_enabled'), deps.requireAuth, async (req: AuthReqLike, res, next) => {
+    try {
+      const out = await closeChama({
+        roomId: String(req.params.roomId || '').trim().toUpperCase(),
+        actorId: req.auth!.user.id,
+        reason: String(req.body?.reason || ''),
+      });
+      if ('error' in out) return res.status(out.status).json({ error: out.error });
+      res.json(out);
+    } catch (err) {
+      next(err);
+    }
+  });
 }
 
 // =========================================================================

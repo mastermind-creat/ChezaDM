@@ -21,6 +21,15 @@ export const TRUST_SUITE_TABLES: string[] = [
   'chama_plan_entitlements',
   'chama_reminder_runs',
   'chama_admin_inspections',
+  'chama_join_requests',
+  'chama_contribution_claims',
+  'chama_turn_swaps',
+  'chama_payout_confirmations',
+  'chama_reconciliations',
+  'chama_meetings',
+  'chama_votes',
+  'chama_vote_ballots',
+  'chama_member_exits',
 ];
 
 const SHARED_TRUST_DDL = `
@@ -322,7 +331,168 @@ const SHARED_TRUST_DDL = `
     created_at BIGINT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_chama_inspections_room ON chama_admin_inspections(room_id, created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS chama_join_requests (
+    id TEXT PRIMARY KEY,
+    room_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    rules_accepted_at BIGINT NOT NULL,
+    phone_verified INTEGER NOT NULL DEFAULT 0,
+    note TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    reviewed_by TEXT,
+    reviewed_at BIGINT,
+    created_at BIGINT NOT NULL,
+    UNIQUE(room_id, user_id)
+  );
+  CREATE INDEX IF NOT EXISTS idx_chama_join_req_room ON chama_join_requests(room_id, status, created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS chama_contribution_claims (
+    id TEXT PRIMARY KEY,
+    room_id TEXT NOT NULL,
+    member_id TEXT NOT NULL,
+    amount_minor BIGINT NOT NULL,
+    method TEXT NOT NULL DEFAULT 'mpesa_ref',
+    reference_text TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    ledger_entry_id TEXT,
+    reviewed_by TEXT,
+    reviewed_at BIGINT,
+    created_at BIGINT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_chama_claims_room ON chama_contribution_claims(room_id, status, created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS chama_turn_swaps (
+    id TEXT PRIMARY KEY,
+    room_id TEXT NOT NULL,
+    requester_id TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending_peer',
+    peer_agreed_at BIGINT,
+    approved_by TEXT,
+    resolved_at BIGINT,
+    created_at BIGINT NOT NULL,
+    CHECK (requester_id <> target_id)
+  );
+  CREATE INDEX IF NOT EXISTS idx_chama_swaps_room ON chama_turn_swaps(room_id, status, created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS chama_payout_confirmations (
+    id TEXT PRIMARY KEY,
+    room_id TEXT NOT NULL,
+    approval_request_id TEXT NOT NULL,
+    ledger_entry_id TEXT NOT NULL UNIQUE,
+    recipient_id TEXT NOT NULL,
+    amount_minor BIGINT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'awaiting_recipient',
+    note TEXT NOT NULL DEFAULT '',
+    confirmed_at BIGINT,
+    created_at BIGINT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_chama_payout_conf_room ON chama_payout_confirmations(room_id, status, created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS chama_reconciliations (
+    id TEXT PRIMARY KEY,
+    room_id TEXT NOT NULL,
+    period_key TEXT NOT NULL,
+    ledger_balance_minor BIGINT NOT NULL,
+    reported_balance_minor BIGINT NOT NULL,
+    discrepancy_minor BIGINT NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'pending_second',
+    attested_by_a TEXT NOT NULL,
+    attested_by_b TEXT,
+    note TEXT NOT NULL DEFAULT '',
+    created_at BIGINT NOT NULL,
+    finalized_at BIGINT,
+    UNIQUE(room_id, period_key)
+  );
+  CREATE INDEX IF NOT EXISTS idx_chama_recon_room ON chama_reconciliations(room_id, created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS chama_meetings (
+    id TEXT PRIMARY KEY,
+    room_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    scheduled_at BIGINT NOT NULL,
+    room_link TEXT NOT NULL DEFAULT '',
+    minutes_text TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL,
+    minutes_by TEXT,
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_chama_meetings_room ON chama_meetings(room_id, scheduled_at DESC);
+
+  CREATE TABLE IF NOT EXISTS chama_votes (
+    id TEXT PRIMARY KEY,
+    room_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    quorum_pct INTEGER NOT NULL DEFAULT 50,
+    threshold_pct INTEGER NOT NULL DEFAULT 50,
+    eligible_count INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'open',
+    outcome TEXT,
+    created_by TEXT NOT NULL,
+    closes_at BIGINT NOT NULL,
+    created_at BIGINT NOT NULL,
+    closed_at BIGINT
+  );
+  CREATE INDEX IF NOT EXISTS idx_chama_votes_room ON chama_votes(room_id, status, created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS chama_vote_ballots (
+    id TEXT PRIMARY KEY,
+    vote_id TEXT NOT NULL,
+    room_id TEXT NOT NULL,
+    voter_id TEXT NOT NULL,
+    choice TEXT NOT NULL,
+    created_at BIGINT NOT NULL,
+    UNIQUE(vote_id, voter_id)
+  );
+  CREATE INDEX IF NOT EXISTS idx_chama_ballots_vote ON chama_vote_ballots(vote_id);
+
+  CREATE TABLE IF NOT EXISTS chama_member_exits (
+    id TEXT PRIMARY KEY,
+    room_id TEXT NOT NULL,
+    member_id TEXT NOT NULL,
+    contributed_minor BIGINT NOT NULL,
+    paid_out_minor BIGINT NOT NULL,
+    fines_minor BIGINT NOT NULL,
+    adjustments_minor BIGINT NOT NULL,
+    net_share_minor BIGINT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    settlement_entry_id TEXT,
+    recorded_by TEXT NOT NULL,
+    created_at BIGINT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_chama_exits_room ON chama_member_exits(room_id, created_at DESC);
 `;
+
+const CHAMA_CONFIG_EXTRA_COLS: Array<{ name: string; pgType: string; sqliteType: string }> = [
+  { name: 'grace_days', pgType: 'INTEGER NOT NULL DEFAULT 0', sqliteType: 'INTEGER NOT NULL DEFAULT 0' },
+  { name: 'goal_target_minor', pgType: 'BIGINT NOT NULL DEFAULT 0', sqliteType: 'BIGINT NOT NULL DEFAULT 0' },
+  { name: 'goal_deadline', pgType: "TEXT NOT NULL DEFAULT ''", sqliteType: "TEXT NOT NULL DEFAULT ''" },
+  { name: 'is_registered', pgType: 'INTEGER NOT NULL DEFAULT 0', sqliteType: 'INTEGER NOT NULL DEFAULT 0' },
+  { name: 'registration_number', pgType: "TEXT NOT NULL DEFAULT ''", sqliteType: "TEXT NOT NULL DEFAULT ''" },
+  { name: 'term_limit_months', pgType: 'INTEGER NOT NULL DEFAULT 12', sqliteType: 'INTEGER NOT NULL DEFAULT 12' },
+  { name: 'quorum_pct', pgType: 'INTEGER NOT NULL DEFAULT 50', sqliteType: 'INTEGER NOT NULL DEFAULT 50' },
+  { name: 'dispute_response_hours', pgType: 'INTEGER NOT NULL DEFAULT 72', sqliteType: 'INTEGER NOT NULL DEFAULT 72' },
+  { name: 'constitution_text', pgType: "TEXT NOT NULL DEFAULT ''", sqliteType: "TEXT NOT NULL DEFAULT ''" },
+  { name: 'invite_code', pgType: "TEXT NOT NULL DEFAULT ''", sqliteType: "TEXT NOT NULL DEFAULT ''" },
+  { name: 'officer_term_ends_at', pgType: 'BIGINT', sqliteType: 'BIGINT' },
+  { name: 'closed_at', pgType: 'BIGINT', sqliteType: 'BIGINT' },
+  { name: 'closed_reason', pgType: "TEXT NOT NULL DEFAULT ''", sqliteType: "TEXT NOT NULL DEFAULT ''" },
+];
+
+const CHAMA_DISPUTE_EXTRA_COLS: Array<{ name: string; pgType: string; sqliteType: string }> = [
+  { name: 'response_deadline_at', pgType: 'BIGINT', sqliteType: 'BIGINT' },
+  { name: 'official_response', pgType: "TEXT NOT NULL DEFAULT ''", sqliteType: "TEXT NOT NULL DEFAULT ''" },
+  { name: 'responded_by', pgType: 'TEXT', sqliteType: 'TEXT' },
+  { name: 'responded_at', pgType: 'BIGINT', sqliteType: 'BIGINT' },
+  { name: 'escalated_to', pgType: "TEXT NOT NULL DEFAULT 'none'", sqliteType: "TEXT NOT NULL DEFAULT 'none'" },
+];
 
 export async function ensureTrustSchemaPg(
   client: PoolClient,
@@ -332,14 +502,32 @@ export async function ensureTrustSchemaPg(
   await client.query(`
     ALTER TABLE room_members ADD COLUMN IF NOT EXISTS chama_role TEXT;
   `);
+  for (const col of CHAMA_CONFIG_EXTRA_COLS) {
+    await client.query(`ALTER TABLE chama_configs ADD COLUMN IF NOT EXISTS ${col.name} ${col.pgType};`);
+  }
+  for (const col of CHAMA_DISPUTE_EXTRA_COLS) {
+    await client.query(`ALTER TABLE chama_disputes ADD COLUMN IF NOT EXISTS ${col.name} ${col.pgType};`);
+  }
   // Enable RLS with NO policies on every new Postgres table (backend service role bypasses RLS).
   await enableRls(client, TRUST_SUITE_TABLES);
 }
 
 export function ensureTrustSchemaSqlite(db: { exec: (sql: string) => unknown; prepare: (sql: string) => { all: () => Array<{ name: string }> } }): void {
   db.exec(SHARED_TRUST_DDL);
-  const cols = db.prepare("PRAGMA table_info('room_members')").all();
-  if (!cols.some((c) => c.name === 'chama_role')) {
+  const memberCols = db.prepare("PRAGMA table_info('room_members')").all();
+  if (!memberCols.some((c) => c.name === 'chama_role')) {
     db.exec('ALTER TABLE room_members ADD COLUMN chama_role TEXT');
+  }
+  const configCols = db.prepare("PRAGMA table_info('chama_configs')").all();
+  for (const col of CHAMA_CONFIG_EXTRA_COLS) {
+    if (!configCols.some((c) => c.name === col.name)) {
+      db.exec(`ALTER TABLE chama_configs ADD COLUMN ${col.name} ${col.sqliteType}`);
+    }
+  }
+  const disputeCols = db.prepare("PRAGMA table_info('chama_disputes')").all();
+  for (const col of CHAMA_DISPUTE_EXTRA_COLS) {
+    if (!disputeCols.some((c) => c.name === col.name)) {
+      db.exec(`ALTER TABLE chama_disputes ADD COLUMN ${col.name} ${col.sqliteType}`);
+    }
   }
 }

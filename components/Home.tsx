@@ -10,6 +10,7 @@ import {
   Fingerprint,
   Hash,
   KeyRound,
+  Landmark,
   Loader2,
   Lock,
   LogOut,
@@ -508,6 +509,17 @@ export const Home: React.FC = () => {
       icon: Radio,
       accent: 'bg-rose-500/15 text-rose-500',
     },
+    ...(trustFlags.chamas_enabled
+      ? [
+          {
+            id: 'chama' as const,
+            label: 'Chama Group',
+            shortHint: 'Start or join a record-keeping Chama',
+            icon: Landmark,
+            accent: 'bg-emerald-500/15 text-emerald-400',
+          },
+        ]
+      : []),
   ];
 
   const sidebarActions = [
@@ -2922,6 +2934,12 @@ export const Home: React.FC = () => {
                       type="button"
                       onClick={() => {
                         triggerHaptic('light');
+                        if (action.id === 'chama') {
+                          setShowQuickActionsSheet(false);
+                          setTrustModalTab('chamas');
+                          setTrustModalOpen(true);
+                          return;
+                        }
                         handleActionClick(action.id);
                       }}
                       className={`group min-h-[100px] p-3.5 rounded-2xl ${t.surface} border ${t.border} hover:border-[var(--cheza-accent-line,rgba(0,123,255,0.4))] text-left flex flex-col justify-between gap-2.5 transition-all active:scale-[0.98]`}
