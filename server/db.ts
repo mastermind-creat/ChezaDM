@@ -5,6 +5,7 @@ import { Pool } from 'pg';
 import type { PoolClient } from 'pg';
 import { validatePublicHttpUrl } from './mediaAndPush.ts';
 import { isReservedUsername } from './admin.ts';
+import { ensureTrustSchemaPg, ensureTrustSchemaSqlite } from './trust-schema.ts';
 import { LATEST_CHANGELOG_ID } from '../changelog.ts';
 import {
   CURATED_VIDEO_THEMES,
@@ -1015,6 +1016,7 @@ export async function initDb(): Promise<void> {
           await enablePostgresRls(client, ['themes', 'theme_versions', 'user_themes']);
           await enablePostgresRls(client, ['payment_refunds', 'admin_settings']);
           await enablePostgresRls(client, ['admin_announcements', 'bot_configs', 'bot_prompt_versions', 'bot_usage_events']);
+          await ensureTrustSchemaPg(client, enablePostgresRls);
           console.info(
             `PostgreSQL startup schema initialized in ${Date.now() - schemaStartedAt}ms (attempt ${attempt + 1}).`
           );
@@ -1970,6 +1972,7 @@ export async function initDb(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_bot_usage_day ON bot_usage_events(bot_type, day_key);
       CREATE INDEX IF NOT EXISTS idx_bot_usage_user_day ON bot_usage_events(user_id, bot_type, day_key);
     `);
+    ensureTrustSchemaSqlite(sqliteDb);
     sqliteDb.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users(username_lower)');
     sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users(LOWER(email))');
     sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_user_oauth_accounts_user ON user_oauth_accounts(user_id)');

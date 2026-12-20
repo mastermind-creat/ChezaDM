@@ -61,6 +61,7 @@ import { triggerHaptic } from '../utils/haptics';
 import { VideoThemePickerModal } from './VideoThemePickerModal';
 import { TipModal } from './TipModal';
 import { VerifiedBadge } from './VerifiedBadge';
+import { VerifiedBusinessBadge } from './VerifiedBusinessBadge';
 
 interface ChatProfileModalProps {
   roomId?: string;
@@ -971,6 +972,9 @@ export const ChatProfileModal: React.FC<ChatProfileModalProps> = ({
                       <span>{profile.name}</span>
                       {profile.isVerified && <VerifiedBadge size="md" />}
                     </h2>
+                    <div className="mt-1 flex justify-center">
+                      <VerifiedBusinessBadge userId={profile.id} />
+                    </div>
 
                     {profile.username ? (
                       <button

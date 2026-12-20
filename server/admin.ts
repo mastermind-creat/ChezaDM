@@ -28,7 +28,17 @@ export type AdminPermission =
   | 'flags:write'
   | 'settings:write'
   | 'admins:manage'
-  | 'audit:read';
+  | 'audit:read'
+  | 'scam:read'
+  | 'scam:rules:write'
+  | 'scam:reports:review'
+  | 'alerts:publish'
+  | 'verification:review'
+  | 'verification:revoke'
+  | 'chamas:read'
+  | 'chamas:inspect'
+  | 'chamas:suspend'
+  | 'plans:write';
 
 export const ADMIN_ROLES: readonly AdminRole[] = [
   'super_admin',
@@ -55,6 +65,16 @@ export const ALL_ADMIN_PERMISSIONS: readonly AdminPermission[] = [
   'settings:write',
   'admins:manage',
   'audit:read',
+  'scam:read',
+  'scam:rules:write',
+  'scam:reports:review',
+  'alerts:publish',
+  'verification:review',
+  'verification:revoke',
+  'chamas:read',
+  'chamas:inspect',
+  'chamas:suspend',
+  'plans:write',
 ];
 
 export const ROLE_PERMISSIONS: Record<UserRole, readonly AdminPermission[]> = {
@@ -74,10 +94,50 @@ export const ROLE_PERMISSIONS: Record<UserRole, readonly AdminPermission[]> = {
     'announcements:send',
     'flags:write',
     'audit:read',
+    'scam:read',
+    'scam:rules:write',
+    'scam:reports:review',
+    'alerts:publish',
+    'verification:review',
+    'verification:revoke',
+    'chamas:read',
+    'chamas:inspect',
+    'chamas:suspend',
   ],
-  moderator: ['users:read', 'users:suspend', 'rooms:manage', 'reports:review', 'audit:read'],
-  support: ['users:read', 'users:reset', 'reports:review', 'themes:read', 'payments:read', 'announcements:send'],
-  finance: ['users:read', 'payments:read', 'payments:refund', 'themes:read', 'themes:grant', 'audit:read'],
+  moderator: [
+    'users:read',
+    'users:suspend',
+    'rooms:manage',
+    'reports:review',
+    'audit:read',
+    'scam:read',
+    'scam:reports:review',
+    'alerts:publish',
+    'chamas:read',
+    'chamas:suspend',
+  ],
+  support: [
+    'users:read',
+    'users:reset',
+    'reports:review',
+    'themes:read',
+    'payments:read',
+    'announcements:send',
+    'scam:read',
+    'scam:reports:review',
+    'verification:review',
+    'chamas:read',
+  ],
+  finance: [
+    'users:read',
+    'payments:read',
+    'payments:refund',
+    'themes:read',
+    'themes:grant',
+    'audit:read',
+    'chamas:read',
+    'plans:write',
+  ],
   user: [],
 };
 

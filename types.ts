@@ -449,7 +449,10 @@ export interface RoomResource {
 export enum RoomType {
   PRIVATE = 'PRIVATE',
   GROUP = 'GROUP',
+  CHAMA = 'CHAMA',
 }
+
+export type ChamaRole = 'chair' | 'secretary' | 'treasurer' | 'member';
 
 export type ThemeType = 'light' | 'dark' | 'amoled' | 'kenya' | 'midnight' | 'sunset' | 'matrix';
 

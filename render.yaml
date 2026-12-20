@@ -72,6 +72,10 @@ services:
         value: com.mastermind.chezadm
       - key: ANDROID_SHA256_CERT_FINGERPRINTS
         sync: false
+      - key: GEMINI_DAILY_BUDGET_CALLS
+        sync: false
+      - key: CRON_SECRET
+        sync: false
 
 databases:
   - name: chezadm-db

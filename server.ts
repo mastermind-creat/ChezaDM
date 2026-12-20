@@ -234,6 +234,10 @@ import {
   sendPasswordResetOtpEmail,
 } from './server/email.ts';
 import { mountAdminSecurityAndRoutes } from './server/admin-routes.ts';
+import {
+  handleTrustPaystackMetadataWebhook,
+  mountTrustSuiteRoutes,
+} from './server/trust-routes.ts';
 import { seedInitialSuperAdmin } from './server/admin-seed.ts';
 import { recordPaystackWebhookEvent, registerAdminRuntimeHooks } from './server/admin-phase2.ts';
 import { grantThemeAfterVerifiedPaystackPurchase, seedInitialThemes } from './server/admin-themes.ts';
@@ -947,6 +951,44 @@ app.get('/api/android-release', async (_req, res) => {
 });
 
 mountAdminSecurityAndRoutes(app);
+mountTrustSuiteRoutes(app, {
+  requireAuth,
+  postSystemMessage: async (roomId, text) => {
+    broadcastToRoom(roomId, {
+      type: 'CHAT_MESSAGE',
+      message: {
+        id: `sys_${Date.now()}`,
+        roomId,
+        senderId: 'SYSTEM',
+        senderName: 'Chama Ledger',
+        content: text,
+        timestamp: Date.now(),
+        type: 'SYSTEM',
+      },
+    });
+  },
+  notifyRoomMembers: async (roomId, title, body) => {
+    if (!getVapidPublicKey()) return 0;
+    const memberIds = await getRoomMemberIds(roomId);
+    if (memberIds.length === 0) return 0;
+    const subs = await getPushSubscriptionsForUsers(memberIds);
+    if (subs.length === 0) return 0;
+    await sendWebPushBatch(
+      subs,
+      {
+        title,
+        body,
+        roomId,
+        messageId: `chama_${Date.now()}`,
+        url: `/?room=${encodeURIComponent(roomId)}`,
+      },
+      async (expiredEndpoint) => {
+        await deletePushSubscriptionByEndpoint(expiredEndpoint);
+      }
+    );
+    return subs.length;
+  },
+});
 
 // Auth & User Profile
 app.post('/api/auth/register', authRateLimit, async (req, res, next) => {
@@ -5417,6 +5459,12 @@ app.post(
 
     try {
       if (eventType === 'charge.success' && typeof data.reference === 'string') {
+        const metaType = String(data?.metadata?.item_type || '').toLowerCase();
+        if (metaType === 'business_verification' || metaType === 'chama_plus') {
+          await handleTrustPaystackMetadataWebhook(data);
+          res.json({ received: true });
+          return;
+        }
         const reference = data.reference.trim();
         const settled = await completePaystackPayment({
           reference,

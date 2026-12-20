@@ -3,16 +3,20 @@ import { Loader2 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { AdminApiError, adminFetch, type AdminMeResponse } from './adminApi';
 import { AdminAuditPage } from './AdminAuditPage';
+import { AdminChamasPage } from './AdminChamasPage';
 import { AdminDashboardPage } from './AdminDashboardPage';
 import { AdminOperationsPage } from './AdminOperationsPage';
 import { AdminPaymentsPage } from './AdminPaymentsPage';
 import { AdminReportsPage } from './AdminReportsPage';
 import { AdminRoomsPage } from './AdminRoomsPage';
+import { AdminScamReportsPage } from './AdminScamReportsPage';
+import { AdminScamShieldPage } from './AdminScamShieldPage';
 import { AdminShell, type AdminSectionId } from './AdminShell';
 import { AdminSystemPage } from './AdminSystemPage';
 import { AdminTeamPage } from './AdminTeamPage';
 import { AdminThemesPage } from './AdminThemesPage';
 import { AdminUsersPage } from './AdminUsersPage';
+import { AdminVerificationsPage } from './AdminVerificationsPage';
 import { AdminToastList, ErrorState, ReauthModal, type AdminToastItem } from './ui';
 
 const AdminApp: React.FC<{ onExitAdmin: () => void }> = ({ onExitAdmin }) => {
@@ -186,6 +190,18 @@ const AdminApp: React.FC<{ onExitAdmin: () => void }> = ({ onExitAdmin }) => {
     }
     if (activeSection === 'reports' && perms.has('reports:review')) {
       return <AdminReportsPage currentUserId={me.user.id} onToast={pushToast} />;
+    }
+    if (activeSection === 'scam_shield' && perms.has('scam:read')) {
+      return <AdminScamShieldPage permissions={me.permissions} onToast={pushToast} />;
+    }
+    if (activeSection === 'scam_reports' && (perms.has('scam:reports:review') || perms.has('alerts:publish'))) {
+      return <AdminScamReportsPage permissions={me.permissions} onToast={pushToast} />;
+    }
+    if (activeSection === 'verifications' && (perms.has('verification:review') || perms.has('verification:revoke'))) {
+      return <AdminVerificationsPage permissions={me.permissions} onToast={pushToast} />;
+    }
+    if (activeSection === 'chamas' && perms.has('chamas:read')) {
+      return <AdminChamasPage permissions={me.permissions} withReauth={withReauth} onToast={pushToast} />;
     }
     if (activeSection === 'themes' && perms.has('themes:read')) {
       return <AdminThemesPage permissions={me.permissions} onToast={pushToast} />;

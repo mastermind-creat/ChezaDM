@@ -1,15 +1,19 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
+  BadgeCheck,
   BarChart3,
   CreditCard,
   FileText,
   Flag,
+  Landmark,
   LogOut,
   Menu,
   MessagesSquare,
   Palette,
   Server,
+  ShieldAlert,
   ShieldCheck,
   Sliders,
   UserCog,
@@ -23,6 +27,10 @@ export type AdminSectionId =
   | 'users'
   | 'rooms'
   | 'reports'
+  | 'scam_shield'
+  | 'scam_reports'
+  | 'verifications'
+  | 'chamas'
   | 'themes'
   | 'payments'
   | 'operations'
@@ -70,6 +78,30 @@ export const AdminShell: React.FC<{
       label: 'Reports',
       icon: <Flag className="w-4 h-4" />,
       visible: perms.has('reports:review'),
+    },
+    {
+      id: 'scam_shield',
+      label: 'Scam Shield',
+      icon: <ShieldAlert className="w-4 h-4" />,
+      visible: perms.has('scam:read'),
+    },
+    {
+      id: 'scam_reports',
+      label: 'Scam Reports',
+      icon: <AlertTriangle className="w-4 h-4" />,
+      visible: perms.has('scam:reports:review') || perms.has('alerts:publish'),
+    },
+    {
+      id: 'verifications',
+      label: 'Businesses',
+      icon: <BadgeCheck className="w-4 h-4" />,
+      visible: perms.has('verification:review') || perms.has('verification:revoke'),
+    },
+    {
+      id: 'chamas',
+      label: 'Chamas',
+      icon: <Landmark className="w-4 h-4" />,
+      visible: perms.has('chamas:read'),
     },
     {
       id: 'themes',

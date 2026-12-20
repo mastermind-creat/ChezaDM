@@ -32,6 +32,7 @@ import {
   Search,
   Send,
   Settings as SettingsIcon,
+  ShieldAlert,
   ShieldCheck,
   Star,
   Trash2,
@@ -59,6 +60,7 @@ import { WalletModal } from './WalletModal';
 import { MomentsBar } from './MomentsBar';
 import { ChatProfileModal } from './ChatProfileModal';
 import { VerifiedBadge } from './VerifiedBadge';
+import { TrustCenterModal } from './TrustCenterModal';
 import { getDefaultAvatarUrl, resolveAvatarUrl } from '../utils/avatar';
 import { formatLastSeen } from '../utils/presence';
 import { triggerHaptic } from '../utils/haptics';
@@ -199,6 +201,14 @@ export const Home: React.FC = () => {
   const [e2eeUnlockBusy, setE2eeUnlockBusy] = useState(false);
   const [e2eeUnlockDismissed, setE2eeUnlockDismissed] = useState(false);
   const [showWallet, setShowWallet] = useState(false);
+  const [trustFlags, setTrustFlags] = useState({
+    scam_shield_enabled: false,
+    scam_alerts_enabled: false,
+    verification_enabled: false,
+    chamas_enabled: false,
+  });
+  const [trustModalOpen, setTrustModalOpen] = useState(false);
+  const [trustModalTab, setTrustModalTab] = useState<'shield' | 'alerts' | 'verify' | 'chamas'>('shield');
   const [showNotifications, setShowNotifications] = useState(false);
   const [showStarredSheet, setShowStarredSheet] = useState(false);
   const [friendsSubTab, setFriendsSubTab] = useState<'all' | 'friends'>('all');
@@ -269,6 +279,7 @@ export const Home: React.FC = () => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (tipTarget) setTipTarget(null);
+      else if (trustModalOpen) setTrustModalOpen(false);
       else if (showWallet) setShowWallet(false);
       else if (showStarredSheet) setShowStarredSheet(false);
       else if (confirmActionRoom) setConfirmActionRoom(null);
@@ -282,6 +293,7 @@ export const Home: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     tipTarget,
+    trustModalOpen,
     showWallet,
     showStarredSheet,
     confirmActionRoom,
@@ -292,6 +304,27 @@ export const Home: React.FC = () => {
     showMobileDrawer,
   ]);
 
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/trust/flags', { credentials: 'include' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!cancelled && d?.flags) {
+          setTrustFlags({
+            scam_shield_enabled: Boolean(d.flags.scam_shield_enabled),
+            scam_alerts_enabled: Boolean(d.flags.scam_alerts_enabled),
+            verification_enabled: Boolean(d.flags.verification_enabled),
+            chamas_enabled: Boolean(d.flags.chamas_enabled),
+          });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useBackHandler(trustModalOpen, () => setTrustModalOpen(false));
   useBackHandler(activeTab !== 'main' && !currentRoom, () => setActiveTab('main'));
   useBackHandler(showMobileDrawer, () => setShowMobileDrawer(false));
   useBackHandler(showQuickActionsSheet, () => setShowQuickActionsSheet(false));
@@ -729,6 +762,45 @@ export const Home: React.FC = () => {
             </button>
           );
         })}
+        {(trustFlags.scam_shield_enabled ||
+          trustFlags.scam_alerts_enabled ||
+          trustFlags.verification_enabled ||
+          trustFlags.chamas_enabled) && (
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('selection');
+              setShowMobileDrawer(false);
+              const firstTab = trustFlags.scam_shield_enabled
+                ? 'shield'
+                : trustFlags.scam_alerts_enabled
+                  ? 'alerts'
+                  : trustFlags.verification_enabled
+                    ? 'verify'
+                    : 'chamas';
+              setTrustModalTab(firstTab);
+              setTrustModalOpen(true);
+            }}
+            title="Safety & Trust"
+            aria-label="Safety & Trust"
+            className={`w-full min-h-[44px] flex items-center ${
+              collapsed ? 'justify-center px-0' : 'gap-3 px-2.5'
+            } py-2 rounded-xl transition-colors text-left ${
+              trustModalOpen
+                ? 'bg-emerald-500/15 text-emerald-400'
+                : `${t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'} ${t.text}`
+            }`}
+          >
+            <span className="relative w-9 h-9 rounded-xl flex items-center justify-center shrink-0 bg-emerald-500/15 text-emerald-400">
+              <ShieldAlert className="w-4 h-4" />
+            </span>
+            {!collapsed && (
+              <span className="flex-1 min-w-0 text-xs font-semibold truncate whitespace-nowrap">
+                Safety & Trust
+              </span>
+            )}
+          </button>
+        )}
         {Boolean(
           currentUser?.role &&
             ['super_admin', 'admin', 'moderator', 'support', 'finance'].includes(currentUser.role)
@@ -1113,6 +1185,32 @@ export const Home: React.FC = () => {
                   })}
                 </div>
               </div>
+              {trustFlags.scam_shield_enabled && chatFilter === 'all' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('selection');
+                    setTrustModalTab('shield');
+                    setTrustModalOpen(true);
+                  }}
+                  className={`mx-3 my-2 px-3 py-2.5 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/15 transition-colors flex items-center gap-3 text-left w-[calc(100%-1.5rem)]`}
+                >
+                  <div className="w-10 h-10 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">
+                    <ShieldAlert className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className={`text-xs font-bold truncate ${t.text}`}>Scam Shield</p>
+                      <span className="text-[10px] font-semibold text-emerald-400 uppercase tracking-wider shrink-0">
+                        Bot
+                      </span>
+                    </div>
+                    <p className={`text-[11px] truncate ${t.muted}`}>
+                      Paste a suspicious message or link to check red flags
+                    </p>
+                  </div>
+                </button>
+              )}
               {e2eeNeedsUnlock && !e2eeUnlockDismissed && (
                 <div className="mx-3 my-2 px-3 py-2.5 rounded-2xl border border-amber-500/30 bg-amber-500/10 flex items-center gap-2.5">
                   <div className="w-8 h-8 rounded-xl bg-amber-500/20 text-amber-500 flex items-center justify-center shrink-0">
@@ -3334,6 +3432,13 @@ export const Home: React.FC = () => {
       <AnimatePresence>
         {showWallet && <WalletModal onClose={() => setShowWallet(false)} />}
       </AnimatePresence>
+
+      {/* Safety, Verification & Chamas Modal */}
+      <TrustCenterModal
+        open={trustModalOpen}
+        initialTab={trustModalTab}
+        onClose={() => setTrustModalOpen(false)}
+      />
 
       {selectedHomeProfileId && (
         <ChatProfileModal

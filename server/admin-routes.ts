@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import express from 'express';
+import { createTrustAdminRouter } from './trust-routes.ts';
 import {
   ADMIN_ROLES,
   ROLE_PERMISSIONS,
@@ -2367,6 +2368,8 @@ router.get('/system', requirePermission('flags:write'), async (_req, res, next) 
   }
 });
 
+router.use('/trust', createTrustAdminRouter());
+
 router.use((_req, res) => {
   res.status(404).json({ error: 'Admin endpoint not found' });
 });
@@ -2507,7 +2510,9 @@ export function mountAdminSecurityAndRoutes(app: express.Express): void {
         req.path === '/auth/login' ||
         req.path === '/auth/logout' ||
         req.path === '/auth/me' ||
-        req.path === '/payments/paystack/webhook'
+        req.path === '/payments/paystack/webhook' ||
+        req.path === '/trust/flags' ||
+        req.path.startsWith('/cron/')
       ) {
         next();
         return;

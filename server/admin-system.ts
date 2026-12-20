@@ -79,6 +79,15 @@ const CORE_TABLES: readonly string[] = [
   'bot_configs',
   'bot_prompt_versions',
   'bot_usage_events',
+  'scam_rules',
+  'scam_trusted_domains',
+  'scam_check_events',
+  'scam_reports',
+  'scam_alerts',
+  'business_verifications',
+  'chama_configs',
+  'chama_ledger_entries',
+  'chama_disputes',
 ];
 
 let cachedPackageVersion: string | null = null;
