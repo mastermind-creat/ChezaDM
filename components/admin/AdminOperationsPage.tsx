@@ -13,9 +13,11 @@ import {
   Sliders,
   Smartphone,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import {
   adminFetch,
+  uploadAdminAppRelease,
   type AdminAnnouncementItem,
   type AdminBotConfigItem,
   type AdminBotPromptVersionItem,
@@ -69,6 +71,8 @@ export const AdminOperationsPage: React.FC<{
 
   // App Version Control state
   const [appVer, setAppVer] = useState<MobileAppVersionData | null>(null);
+  const [apkFile, setApkFile] = useState<File | null>(null);
+  const [apkUploading, setApkUploading] = useState(false);
 
   // Bots state
   const [bots, setBots] = useState<AdminBotConfigItem[]>([]);
@@ -230,6 +234,38 @@ export const AdminOperationsPage: React.FC<{
       onToast({ kind: 'error', title: 'Save failed', body: err?.message });
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleUploadApkRelease = async () => {
+    if (!appVer || !apkFile) return;
+    if (!apkFile.name.toLowerCase().endsWith('.apk')) {
+      onToast({ kind: 'error', title: 'Invalid file', body: 'Select an Android .apk file.' });
+      return;
+    }
+    setApkUploading(true);
+    try {
+      const res = await withReauth(() =>
+        uploadAdminAppRelease(apkFile, {
+          latest: appVer.latest,
+          minSupported: appVer.minSupported,
+          versionCode: appVer.versionCode ?? null,
+          notes: appVer.notes,
+        })
+      );
+      if (res) {
+        setAppVer(res);
+        setApkFile(null);
+        onToast({
+          kind: 'success',
+          title: `Published ChezaDM v${res.latest}`,
+          body: 'Users will now be prompted to download the uploaded APK.',
+        });
+      }
+    } catch (err: any) {
+      onToast({ kind: 'error', title: 'APK upload failed', body: err?.message });
+    } finally {
+      setApkUploading(false);
     }
   };
 
@@ -626,68 +662,142 @@ export const AdminOperationsPage: React.FC<{
 
       {/* App Version Control */}
       {tab === 'app_version' && appVer && (
-        <form
-          onSubmit={handleSaveAppVersion}
-          className="rounded-2xl border border-slate-800 bg-[#11192B] p-5 space-y-4 text-xs max-w-xl"
-        >
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-bold text-slate-100">Mobile App Version Control</h2>
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-800 text-slate-300">
-              Source: {appVer.source}
-            </span>
-          </div>
-          <p className="text-slate-400">
-            Stored values override APP_LATEST_VERSION / APP_MIN_VERSION / APP_APK_URL / APP_UPDATE_NOTES and are served uncached at GET /api/app-version.
-          </p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Latest Version (semver)</label>
-              <input
-                type="text"
-                required
-                value={appVer.latest}
-                onChange={(e) => setAppVer({ ...appVer, latest: e.target.value })}
-                className="w-full rounded-xl bg-[#0B111E] border border-slate-700 px-3 py-2 font-mono text-slate-100"
-              />
+        <div className="space-y-4 max-w-2xl">
+          <div className="rounded-2xl border border-slate-800 bg-[#11192B] p-5 space-y-4 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-slate-100">Upload Latest Android Release (.apk)</h2>
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-800 text-slate-300">
+                Source: {appVer.source}
+              </span>
+            </div>
+            <p className="text-slate-400">
+              Upload a signed release APK directly. It updates <span className="font-mono text-slate-300">/api/android-release</span>,{' '}
+              <span className="font-mono text-slate-300">/api/app-version</span>, and the in-app update banner immediately.
+            </p>
+            {appVer.ephemeralStorageWarning && (
+              <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-amber-200 text-[11px]">
+                This host looks like Render without a persistent disk (<span className="font-mono">RELEASES_DIR</span>). Uploaded APKs may be cleared on restart — for permanent production hosting, paste a GitHub Release or object-storage HTTPS link below.
+              </div>
+            )}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Latest Version (semver)</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="2.5.3"
+                  value={appVer.latest}
+                  onChange={(e) => setAppVer({ ...appVer, latest: e.target.value })}
+                  className="w-full rounded-xl bg-[#0B111E] border border-slate-700 px-3 py-2 font-mono text-slate-100"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Version Code (Android)</label>
+                <input
+                  type="number"
+                  min={1}
+                  placeholder="5"
+                  value={appVer.versionCode ?? ''}
+                  onChange={(e) =>
+                    setAppVer({
+                      ...appVer,
+                      versionCode: e.target.value ? Number.parseInt(e.target.value, 10) || null : null,
+                    })
+                  }
+                  className="w-full rounded-xl bg-[#0B111E] border border-slate-700 px-3 py-2 font-mono text-slate-100"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Min Supported Version</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="2.5.1"
+                  value={appVer.minSupported}
+                  onChange={(e) => setAppVer({ ...appVer, minSupported: e.target.value })}
+                  className="w-full rounded-xl bg-[#0B111E] border border-slate-700 px-3 py-2 font-mono text-slate-100"
+                />
+              </div>
             </div>
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Min Supported Version</label>
-              <input
-                type="text"
-                required
-                value={appVer.minSupported}
-                onChange={(e) => setAppVer({ ...appVer, minSupported: e.target.value })}
-                className="w-full rounded-xl bg-[#0B111E] border border-slate-700 px-3 py-2 font-mono text-slate-100"
+              <label className="block text-[11px] text-slate-400 mb-1">Release Notes</label>
+              <textarea
+                rows={3}
+                value={appVer.notes}
+                onChange={(e) => setAppVer({ ...appVer, notes: e.target.value })}
+                className="w-full rounded-xl bg-[#0B111E] border border-slate-700 px-3 py-2 text-slate-100"
               />
             </div>
+            <div className="flex flex-col sm:flex-row sm:items-center gap-3 pt-1">
+              <input
+                type="file"
+                accept=".apk,application/vnd.android.package-archive"
+                onChange={(e) => setApkFile(e.target.files?.[0] || null)}
+                className="block w-full text-[11px] text-slate-300 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-slate-800 file:text-slate-100 hover:file:bg-slate-700"
+              />
+              <button
+                type="button"
+                disabled={!apkFile || apkUploading || busy}
+                onClick={() => void handleUploadApkRelease()}
+                className="shrink-0 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 font-semibold text-white"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                {apkUploading ? 'Uploading APK...' : 'Upload & Publish APK'}
+              </button>
+            </div>
+            {apkFile && (
+              <p className="text-[11px] text-slate-400">
+                Selected: <span className="font-mono text-slate-200">{apkFile.name}</span> ({(apkFile.size / (1024 * 1024)).toFixed(2)} MB)
+              </p>
+            )}
+            {appVer.uploadedReleaseId && (
+              <div className="rounded-xl border border-slate-700/70 bg-[#0B111E] p-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="font-semibold text-slate-200 truncate">
+                    Current upload: {appVer.fileName || `ChezaDM-v${appVer.latest}.apk`}
+                    {appVer.fileSize ? ` · ${(appVer.fileSize / (1024 * 1024)).toFixed(2)} MB` : ''}
+                  </div>
+                  {appVer.sha256 && (
+                    <div className="font-mono text-slate-400 truncate">
+                      SHA-256: {appVer.sha256.slice(0, 16)}…{appVer.sha256.slice(-8)}
+                    </div>
+                  )}
+                </div>
+                <a
+                  href={appVer.apkUrl}
+                  download={appVer.fileName || undefined}
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 font-semibold"
+                >
+                  Test Download
+                </a>
+              </div>
+            )}
           </div>
-          <div>
-            <label className="block text-[11px] text-slate-400 mb-1">APK Download URL</label>
-            <input
-              type="url"
-              required
-              value={appVer.apkUrl}
-              onChange={(e) => setAppVer({ ...appVer, apkUrl: e.target.value })}
-              className="w-full rounded-xl bg-[#0B111E] border border-slate-700 px-3 py-2 font-mono text-slate-100"
-            />
-          </div>
-          <div>
-            <label className="block text-[11px] text-slate-400 mb-1">Release Notes</label>
-            <textarea
-              rows={3}
-              value={appVer.notes}
-              onChange={(e) => setAppVer({ ...appVer, notes: e.target.value })}
-              className="w-full rounded-xl bg-[#0B111E] border border-slate-700 px-3 py-2 text-slate-100"
-            />
-          </div>
-          <button
-            type="submit"
-            disabled={busy}
-            className="px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 font-semibold text-white"
+
+          <form
+            onSubmit={handleSaveAppVersion}
+            className="rounded-2xl border border-slate-800 bg-[#11192B] p-5 space-y-4 text-xs"
           >
-            Save Mobile Version Settings
-          </button>
-        </form>
+            <h3 className="text-sm font-bold text-slate-100">Or Save External Release URL</h3>
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">APK Download URL (https:// or uploaded path)</label>
+              <input
+                type="text"
+                required
+                value={appVer.apkUrl}
+                onChange={(e) => setAppVer({ ...appVer, apkUrl: e.target.value })}
+                className="w-full rounded-xl bg-[#0B111E] border border-slate-700 px-3 py-2 font-mono text-slate-100"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={busy || apkUploading}
+              className="px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-50 font-semibold text-white"
+            >
+              Save Mobile Version Settings
+            </button>
+          </form>
+        </div>
       )}
 
       {/* AI Bots */}

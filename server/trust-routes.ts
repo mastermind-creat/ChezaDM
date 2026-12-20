@@ -22,10 +22,12 @@ import {
   verifyBusinessPhoneOtp,
 } from './business-verification.ts';
 import {
+  activateChamaOnRoom,
   addChamaMember,
   addChamaMemberByUsername,
   approveTurnSwap,
   calculateMemberExitShare,
+  canPayChamaPlus,
   castChamaVote,
   closeChama,
   closeChamaVote,
@@ -43,8 +45,11 @@ import {
   fulfillChamaPlusPayment,
   getAdminChamasOverview,
   getChamaDetails,
+  getChamaStatusForRoom,
   initializeChamaPlusCheckout,
+  initializeChamaPlusMpesaStk,
   inspectChamaLedgerForDispute,
+  purchaseChamaPlusWithWallet,
   listChamaApprovalRequests,
   listChamaDisputes,
   listChamaJoinRequests,
@@ -601,6 +606,75 @@ export function mountTrustSuiteRoutes(
   });
 
   app.get(
+    '/api/chamas/room/:roomId/status',
+    requireFlag('chamas_enabled'),
+    deps.requireAuth,
+    async (req: AuthReqLike, res, next) => {
+      try {
+        const roomId = String(req.params.roomId || '').trim().toUpperCase();
+        const status = await getChamaStatusForRoom(roomId, req.auth!.user.id);
+        if (!status) {
+          res.status(404).json({ error: 'Group not found or access denied.' });
+          return;
+        }
+        res.json(status);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  app.post(
+    '/api/chamas/room/:roomId/activate',
+    requireFlag('chamas_enabled'),
+    deps.requireAuth,
+    async (req: AuthReqLike, res, next) => {
+      try {
+        const roomId = String(req.params.roomId || '').trim().toUpperCase();
+        const freq = String(req.body?.frequency || 'monthly');
+        const frequency: ChamaFrequency =
+          freq === 'weekly' || freq === 'biweekly' || freq === 'custom' ? freq : 'monthly';
+        const mode: ChamaMode =
+          req.body?.mode === 'pool' || req.body?.mode === 'goal' ? req.body.mode : 'rotation';
+        const out = await activateChamaOnRoom({
+          roomId,
+          actorId: req.auth!.user.id,
+          contributionMinor: Math.round(Number(req.body?.contributionKes || 0) * 100),
+          frequency,
+          startDate: typeof req.body?.startDate === 'string' ? req.body.startDate : undefined,
+          mode,
+          fineMinor: Math.round(Number(req.body?.fineKes || 0) * 100),
+          graceDays: req.body?.graceDays !== undefined ? Number(req.body.graceDays) : undefined,
+          goalTargetMinor:
+            req.body?.goalTargetKes !== undefined
+              ? Math.round(Number(req.body.goalTargetKes) * 100)
+              : undefined,
+          goalDeadline: typeof req.body?.goalDeadline === 'string' ? req.body.goalDeadline : undefined,
+          isRegistered: Boolean(req.body?.isRegistered),
+          registrationNumber:
+            typeof req.body?.registrationNumber === 'string' ? req.body.registrationNumber : undefined,
+          termLimitMonths:
+            req.body?.termLimitMonths !== undefined ? Number(req.body.termLimitMonths) : undefined,
+          quorumPct: req.body?.quorumPct !== undefined ? Number(req.body.quorumPct) : undefined,
+          disputeResponseHours:
+            req.body?.disputeResponseHours !== undefined
+              ? Number(req.body.disputeResponseHours)
+              : undefined,
+          treasurerId: typeof req.body?.treasurerId === 'string' ? req.body.treasurerId : undefined,
+          secretaryId: typeof req.body?.secretaryId === 'string' ? req.body.secretaryId : undefined,
+        });
+        if (out.ok === false) {
+          res.status(out.status).json({ error: out.error });
+          return;
+        }
+        res.status(201).json(out);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  app.get(
     '/api/chamas/:roomId',
     requireFlag('chamas_enabled'),
     deps.requireAuth,
@@ -915,6 +989,13 @@ export function mountTrustSuiteRoutes(
           res.status(404).json({ error: 'Chama not found or access denied.' });
           return;
         }
+        const allowed = await canPayChamaPlus(roomId, req.auth!.user.id);
+        if (!allowed) {
+          res.status(403).json({
+            error: 'Only a group admin, Chama chair, or treasurer can pay for Chama Plus.',
+          });
+          return;
+        }
         const out = await initializeChamaPlusCheckout({
           roomId,
           userId: req.auth!.user.id,
@@ -922,6 +1003,57 @@ export function mountTrustSuiteRoutes(
           callbackUrl: typeof req.body?.callbackUrl === 'string' ? req.body.callbackUrl : undefined,
         });
         if ('error' in out) {
+          res.status(out.status).json({ error: out.error });
+          return;
+        }
+        res.json(out);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  app.post(
+    '/api/chamas/:roomId/plus/mpesa-stk',
+    requireFlag('chamas_enabled'),
+    deps.requireAuth,
+    async (req: AuthReqLike, res, next) => {
+      try {
+        const roomId = String(req.params.roomId || '').trim().toUpperCase();
+        const phone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
+        if (!phone) {
+          res.status(400).json({ error: 'Enter the M-Pesa phone number to receive the prompt.' });
+          return;
+        }
+        const out = await initializeChamaPlusMpesaStk({
+          roomId,
+          userId: req.auth!.user.id,
+          userEmail: req.auth!.user.email || '',
+          phone,
+        });
+        if (out.ok === false) {
+          res.status(out.status).json({ error: out.error });
+          return;
+        }
+        res.json(out);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  app.post(
+    '/api/chamas/:roomId/plus/wallet',
+    requireFlag('chamas_enabled'),
+    deps.requireAuth,
+    async (req: AuthReqLike, res, next) => {
+      try {
+        const roomId = String(req.params.roomId || '').trim().toUpperCase();
+        const out = await purchaseChamaPlusWithWallet({
+          roomId,
+          userId: req.auth!.user.id,
+        });
+        if (out.ok === false) {
           res.status(out.status).json({ error: out.error });
           return;
         }

@@ -11,9 +11,11 @@ delete process.env.RENDER;
 
 import { getDefaultExecutor, initDb } from '../server/db.ts';
 import {
+  activateChamaOnRoom,
   addChamaMemberByUsername,
   approveTurnSwap,
   calculateMemberExitShare,
+  canPayChamaPlus,
   castChamaVote,
   closeChama,
   closeChamaVote,
@@ -26,11 +28,13 @@ import {
   decideChamaJoinRequest,
   escalateChamaDispute,
   getChamaDetails,
+  getChamaStatusForRoom,
   listChamaJoinRequests,
   listChamaLedgerEntries,
   listChamaMeetings,
   listPayoutConfirmations,
   postChamaMinutes,
+  purchaseChamaPlusWithWallet,
   raiseChamaDispute,
   requestJoinChamaByInvite,
   requestTurnSwap,
@@ -472,3 +476,141 @@ describe('Chama Full Lifecycle (Record-Keeping Only)', () => {
     if (goodClose.ok) assert.equal(goodClose.finalBalanceMinor, 50000);
   });
 });
+
+describe('Path A: In-Group Chama Activation & Admin/Treasurer Chama Plus Payment', () => {
+  it('activates Chama only for group admins on existing non-direct groups, flags large groups, and allows admin/treasurer wallet upgrades with 0% fee', async () => {
+    const exec = getDefaultExecutor();
+    const now = Date.now();
+
+    // Seed a direct room (should be rejected)
+    await exec.run(
+      `INSERT INTO rooms (id, name, type, created_by, created_at, active_bots, admin_ids, is_broadcast, requires_approval, allow_member_approval, is_direct)
+       VALUES ('DMROOM1', 'DM', 'PRIVATE', 'LC_CHAIR', ?, '[]', '["LC_CHAIR"]', 0, 0, 0, 1)`,
+      [now]
+    );
+    await exec.run(
+      "INSERT INTO room_members (room_id, user_id, joined_at, chama_role) VALUES ('DMROOM1', 'LC_CHAIR', ?, 'member')",
+      [now]
+    );
+
+    const dmAttempt = await activateChamaOnRoom({
+      roomId: 'DMROOM1',
+      actorId: 'LC_CHAIR',
+      contributionMinor: 50000,
+      frequency: 'monthly',
+      mode: 'pool',
+    });
+    assert.equal(dmAttempt.ok, false);
+    if (!dmAttempt.ok) assert.equal(dmAttempt.status, 400);
+
+    // Seed an existing group room with 16 members (> default free limit 15)
+    const grpId = 'GRPCHAMA1';
+    await exec.run(
+      `INSERT INTO rooms (id, name, type, created_by, created_at, active_bots, admin_ids, is_broadcast, requires_approval, allow_member_approval, is_direct)
+       VALUES (?, 'Estate Welfare Group', 'GROUP', 'LC_CHAIR', ?, '[]', '["LC_CHAIR"]', 0, 0, 0, 0)`,
+      [grpId, now]
+    );
+    const baseMembers = ['LC_CHAIR', 'LC_TREAS', 'LC_SEC', 'LC_MEM1', 'LC_MEM2', 'LC_MEM3'];
+    for (const uid of baseMembers) {
+      await exec.run(
+        "INSERT INTO room_members (room_id, user_id, joined_at, chama_role) VALUES (?, ?, ?, 'member')",
+        [grpId, uid, now]
+      );
+    }
+    for (let i = 1; i <= 10; i++) {
+      const uid = `LC_EXTRA_${i}`;
+      await seedUser(uid, `extra_${i}`);
+      await exec.run(
+        "INSERT INTO room_members (room_id, user_id, joined_at, chama_role) VALUES (?, ?, ?, 'member')",
+        [grpId, uid, now]
+      );
+    }
+
+    // Status before activation
+    const preStatus = await getChamaStatusForRoom(grpId, 'LC_CHAIR');
+    assert.ok(preStatus);
+    assert.equal(preStatus?.activated, false);
+    assert.equal(preStatus?.isGroupAdmin, true);
+    assert.equal(preStatus?.needsPlusUpgrade, true);
+
+    // Non-admin member cannot activate Chama
+    const nonAdmin = await activateChamaOnRoom({
+      roomId: grpId,
+      actorId: 'LC_MEM1',
+      contributionMinor: 100000,
+      frequency: 'monthly',
+      mode: 'rotation',
+    });
+    assert.equal(nonAdmin.ok, false);
+    if (!nonAdmin.ok) assert.equal(nonAdmin.status, 403);
+
+    // Group admin activates Chama directly on existing group
+    const activated = await activateChamaOnRoom({
+      roomId: grpId,
+      actorId: 'LC_CHAIR',
+      contributionMinor: 100000,
+      frequency: 'monthly',
+      mode: 'rotation',
+      treasurerId: 'LC_TREAS',
+      secretaryId: 'LC_SEC',
+    });
+    assert.equal(activated.ok, true);
+    if (!activated.ok) return;
+    assert.equal(activated.needsPlusUpgrade, true);
+    assert.equal(activated.chama?.summary.memberCount, 16);
+    assert.equal(activated.chama?.rotationOrder.length, 16);
+    assert.equal(activated.chama?.myRole, 'chair');
+
+    // Duplicate activation blocked
+    const dupAct = await activateChamaOnRoom({
+      roomId: grpId,
+      actorId: 'LC_CHAIR',
+      contributionMinor: 100000,
+      frequency: 'monthly',
+      mode: 'rotation',
+    });
+    assert.equal(dupAct.ok, false);
+    if (!dupAct.ok) assert.equal(dupAct.status, 409);
+
+    // Role check for Chama Plus payment
+    assert.equal(await canPayChamaPlus(grpId, 'LC_CHAIR'), true);
+    assert.equal(await canPayChamaPlus(grpId, 'LC_TREAS'), true);
+    assert.equal(await canPayChamaPlus(grpId, 'LC_MEM1'), false);
+
+    // Regular member blocked from paying Chama Plus
+    const memPay = await purchaseChamaPlusWithWallet({ roomId: grpId, userId: 'LC_MEM1' });
+    assert.equal(memPay.ok, false);
+    if (!memPay.ok) assert.equal(memPay.status, 403);
+
+    // Treasurer with insufficient balance blocked
+    await exec.run(
+      `INSERT OR REPLACE INTO user_wallets (user_id, currency, balance_kobo, pending_kobo, total_received_kobo, total_sent_kobo, total_withdrawn_kobo, created_at, updated_at)
+       VALUES ('LC_TREAS', 'KES', 10000, 0, 10000, 0, 0, ?, ?)`,
+      [now, now]
+    );
+    const lowBal = await purchaseChamaPlusWithWallet({ roomId: grpId, userId: 'LC_TREAS' });
+    assert.equal(lowBal.ok, false);
+    if (!lowBal.ok) assert.equal(lowBal.status, 400);
+
+    // Top up treasurer wallet to KES 1,000 (100000 subunits); Chama Plus default is KES 499 (49900 subunits)
+    await exec.run("UPDATE user_wallets SET balance_kobo = 100000 WHERE user_id = 'LC_TREAS'");
+    const paid = await purchaseChamaPlusWithWallet({ roomId: grpId, userId: 'LC_TREAS' });
+    assert.equal(paid.ok, true);
+    if (!paid.ok) return;
+    assert.equal(paid.balanceAfterKobo, 50100); // exact KES 499 deducted (0% tip fee!)
+
+    // Verify entitlement, plan_tier, wallet_ledger debit, and cleared needsPlusUpgrade
+    const afterStatus = await getChamaStatusForRoom(grpId, 'LC_CHAIR');
+    assert.equal(afterStatus?.chama?.planTier, 'plus');
+    assert.equal(afterStatus?.needsPlusUpgrade, false);
+
+    const ledgerRow = await exec.get<any>(
+      "SELECT * FROM wallet_ledger WHERE reference = ?",
+      [paid.reference]
+    );
+    assert.ok(ledgerRow);
+    assert.equal(Number(ledgerRow.amount_kobo), 49900);
+    assert.equal(String(ledgerRow.direction), 'DEBIT');
+  });
+});
+

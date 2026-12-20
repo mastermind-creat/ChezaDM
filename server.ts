@@ -242,7 +242,13 @@ import { seedInitialSuperAdmin } from './server/admin-seed.ts';
 import { recordPaystackWebhookEvent, registerAdminRuntimeHooks } from './server/admin-phase2.ts';
 import { grantThemeAfterVerifiedPaystackPurchase, seedInitialThemes } from './server/admin-themes.ts';
 import { registerPaystackLiveNotifier } from './server/admin-payments.ts';
-import { processDueScheduledAnnouncements, registerOpsRuntimeNotifier } from './server/admin-ops.ts';
+import {
+  getEffectiveAppVersion,
+  getUploadedReleaseFile,
+  processDueScheduledAnnouncements,
+  registerAppReleaseUpdatedHook,
+  registerOpsRuntimeNotifier,
+} from './server/admin-ops.ts';
 import type { UserRecord } from './server/db.ts';
 import type {
   MessageMeta,
@@ -571,6 +577,7 @@ app.use((req, res, next) => {
     req.path === '/api/chat-theme-videos/upload' ||
     req.path === '/api/chat-theme-videos/upload/chunk' ||
     req.path === '/api/chat-theme-images/upload' ||
+    req.path === '/api/admin/ops/app-version/upload' ||
     req.path === '/api/payments/paystack/webhook'
   ) {
     next();
@@ -770,11 +777,28 @@ function getDeployedVersionInfo() {
   };
 }
 
-app.get('/api/version', (_req, res) => {
+app.get('/api/version', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Expires', '0');
-  res.json({ ...getDeployedVersionInfo(), android: getAndroidShellInfo() });
+  let android: AndroidShellInfo | null = getAndroidShellInfo();
+  try {
+    const dbCfg = await getEffectiveAppVersion();
+    if (dbCfg.source === 'database' && dbCfg.latest && dbCfg.apkUrl) {
+      android = {
+        versionName: dbCfg.latest,
+        versionCode: dbCfg.versionCode ?? android?.versionCode ?? 1,
+        apkUrl: resolvePublicApkUrl(dbCfg.apkUrl, req),
+        releasesUrl: (process.env.ANDROID_RELEASES_URL || '').trim() || ANDROID_RELEASES_URL,
+        sha256: dbCfg.sha256,
+        fileSize: dbCfg.fileSize,
+        releaseNotes: dbCfg.notes || null,
+      };
+    }
+  } catch {
+    // fall back to static manifest info
+  }
+  res.json({ ...getDeployedVersionInfo(), android });
 });
 
 // --- Android TWA shell release ---
@@ -791,6 +815,29 @@ interface AndroidShellInfo {
   versionCode: number;
   apkUrl: string;
   releasesUrl: string;
+  sha256?: string | null;
+  fileSize?: number | null;
+  releaseNotes?: string | null;
+}
+
+function resolvePublicApkUrl(apkUrl: string, req: express.Request): string {
+  const trimmed = String(apkUrl || '').trim();
+  if (!trimmed.startsWith('/')) return trimmed;
+  const configuredBase = (
+    process.env.PUBLIC_APP_URL ||
+    process.env.APP_PUBLIC_URL ||
+    process.env.RENDER_EXTERNAL_URL ||
+    ''
+  )
+    .trim()
+    .replace(/\/+$/, '');
+  if (configuredBase && /^https?:\/\//i.test(configuredBase)) {
+    return `${configuredBase}${trimmed}`;
+  }
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+  const proto = forwardedProto === 'http' || forwardedProto === 'https' ? forwardedProto : req.protocol || 'https';
+  const host = req.get('host') || '';
+  return host ? `${proto}://${host}${trimmed}` : trimmed;
 }
 
 let androidShellInfoCache: AndroidShellInfo | null | undefined;
@@ -840,13 +887,21 @@ const NATIVE_RELEASE_CACHE_TTL_MS = 5 * 60 * 1000;
 interface NativeAndroidReleaseInfo {
   versionName: string;
   versionCode: number | null;
+  minSupportedVersion?: string | null;
   apkUrl: string;
   releasesUrl: string;
   releaseNotes?: string | null;
   publishedAt?: string | null;
+  sha256?: string | null;
+  fileSize?: number | null;
+  fileName?: string | null;
+  source?: 'database' | 'github' | 'fallback';
 }
 
 let nativeAndroidReleaseCache: { data: NativeAndroidReleaseInfo; fetchedAt: number } | null = null;
+registerAppReleaseUpdatedHook(() => {
+  nativeAndroidReleaseCache = null;
+});
 
 function readMobileAppJsonVersion(): { versionName: string; versionCode: number | null } {
   try {
@@ -864,7 +919,30 @@ function readMobileAppJsonVersion(): { versionName: string; versionCode: number 
   return { versionName: '', versionCode: null };
 }
 
-async function getNativeAndroidReleaseInfo(): Promise<NativeAndroidReleaseInfo | null> {
+async function getNativeAndroidReleaseInfo(req?: express.Request): Promise<NativeAndroidReleaseInfo | null> {
+  const releasesBaseUrl = (process.env.ANDROID_RELEASES_URL || '').trim() || ANDROID_RELEASES_URL;
+  // Admin-configured DB release always takes priority so uploads propagate immediately.
+  try {
+    const dbCfg = await getEffectiveAppVersion();
+    if (dbCfg.source === 'database' && dbCfg.latest && dbCfg.apkUrl) {
+      return {
+        versionName: dbCfg.latest,
+        versionCode: dbCfg.versionCode,
+        minSupportedVersion: dbCfg.minSupported,
+        apkUrl: req ? resolvePublicApkUrl(dbCfg.apkUrl, req) : dbCfg.apkUrl,
+        releasesUrl: releasesBaseUrl,
+        releaseNotes: dbCfg.notes || null,
+        publishedAt: dbCfg.publishedAt ? new Date(dbCfg.publishedAt).toISOString() : null,
+        sha256: dbCfg.sha256,
+        fileSize: dbCfg.fileSize,
+        fileName: dbCfg.fileName,
+        source: 'database',
+      };
+    }
+  } catch (err) {
+    console.warn('[android] Could not read DB app version config:', err);
+  }
+
   if (
     nativeAndroidReleaseCache &&
     Date.now() - nativeAndroidReleaseCache.fetchedAt < NATIVE_RELEASE_CACHE_TTL_MS
@@ -876,7 +954,6 @@ async function getNativeAndroidReleaseInfo(): Promise<NativeAndroidReleaseInfo |
   const envVersionName = (process.env.MOBILE_ANDROID_VERSION_NAME || '').trim().replace(/^v/i, '');
   const envVersionCode = Number.parseInt(process.env.MOBILE_ANDROID_VERSION_CODE || '', 10) || null;
   const envApkUrl = (process.env.MOBILE_ANDROID_APK_URL || '').trim();
-  const releasesBaseUrl = (process.env.ANDROID_RELEASES_URL || '').trim() || ANDROID_RELEASES_URL;
 
   try {
     const controller = new AbortController();
@@ -938,11 +1015,34 @@ async function getNativeAndroidReleaseInfo(): Promise<NativeAndroidReleaseInfo |
   return fallback;
 }
 
-app.get('/api/android-release', async (_req, res) => {
+app.get('/api/android-release/download/:id', async (req, res) => {
+  const id = String(req.params.id || '').trim();
+  const file = await getUploadedReleaseFile(id);
+  if (!file) {
+    res.status(404).json({ error: 'APK release file not found.' });
+    return;
+  }
+  res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+  res.setHeader('Content-Disposition', `attachment; filename="${file.downloadName}"`);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Length', String(file.size));
+  res.setHeader('Cache-Control', 'no-store');
+  if (file.sha256) {
+    res.setHeader('X-Checksum-SHA256', file.sha256);
+  }
+  const stream = fs.createReadStream(file.filePath);
+  stream.on('error', () => {
+    if (!res.headersSent) res.status(500).end();
+    else res.end();
+  });
+  stream.pipe(res);
+});
+
+app.get('/api/android-release', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Expires', '0');
-  const info = await getNativeAndroidReleaseInfo();
+  const info = await getNativeAndroidReleaseInfo(req);
   if (!info) {
     res.status(404).json({ error: 'No Android release configured' });
     return;

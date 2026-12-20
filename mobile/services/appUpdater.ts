@@ -10,6 +10,8 @@ export interface NativeAndroidRelease {
   releasesUrl: string;
   releaseNotes?: string | null;
   publishedAt?: string | null;
+  sha256?: string | null;
+  fileSize?: number | null;
 }
 
 export interface AndroidUpdateCheckResult {
@@ -74,13 +76,17 @@ async function fetchFromBackend(): Promise<NativeAndroidRelease | null> {
     const data = (await res.json()) as Partial<NativeAndroidRelease>;
     const versionName = String(data.versionName ?? '').trim().replace(/^v/i, '');
     if (!versionName) return null;
+    const rawApkUrl = typeof data.apkUrl === 'string' ? data.apkUrl.trim() : '';
+    const resolvedApkUrl = rawApkUrl.startsWith('/') ? `${base}${rawApkUrl}` : rawApkUrl;
     return {
       versionName,
       versionCode: typeof data.versionCode === 'number' ? data.versionCode : null,
-      apkUrl: data.apkUrl || DEFAULT_APK_URL,
+      apkUrl: resolvedApkUrl || DEFAULT_APK_URL,
       releasesUrl: data.releasesUrl || DEFAULT_RELEASES_URL,
       releaseNotes: data.releaseNotes ?? null,
       publishedAt: data.publishedAt ?? null,
+      sha256: typeof data.sha256 === 'string' ? data.sha256 : null,
+      fileSize: typeof data.fileSize === 'number' ? data.fileSize : null,
     };
   } catch {
     return null;

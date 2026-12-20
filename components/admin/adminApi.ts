@@ -104,6 +104,57 @@ export async function adminDownloadCsv(path: string, fallbackFilename: string): 
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+export async function uploadAdminAppRelease(
+  file: File,
+  meta: {
+    latest: string;
+    minSupported?: string;
+    versionCode?: number | null;
+    notes?: string;
+  }
+): Promise<MobileAppVersionData> {
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'ChezaDM',
+    'Content-Type': file.type || 'application/vnd.android.package-archive',
+    'X-Release-Version': encodeURIComponent(meta.latest.trim()),
+    'X-Release-Filename': encodeURIComponent(file.name),
+  };
+  if (meta.minSupported?.trim()) {
+    headers['X-Release-Min-Version'] = encodeURIComponent(meta.minSupported.trim());
+  }
+  if (typeof meta.versionCode === 'number' && Number.isInteger(meta.versionCode) && meta.versionCode > 0) {
+    headers['X-Release-Version-Code'] = String(meta.versionCode);
+  }
+  if (meta.notes !== undefined) {
+    headers['X-Release-Notes'] = encodeURIComponent(meta.notes.trim());
+  }
+  const csrf = readCookie('chezadm_csrf') || lastKnownCsrfToken;
+  if (csrf) {
+    headers['X-CSRF-Token'] = csrf;
+  }
+
+  const res = await fetch('/api/admin/ops/app-version/upload', {
+    method: 'POST',
+    credentials: 'include',
+    cache: 'no-store',
+    headers,
+    body: file,
+  });
+
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    if (res.status === 401) {
+      lastKnownCsrfToken = '';
+    }
+    throw new AdminApiError(
+      typeof data.error === 'string' ? data.error : `Upload failed (${res.status})`,
+      res.status,
+      typeof data.code === 'string' ? data.code : undefined
+    );
+  }
+  return data as unknown as MobileAppVersionData;
+}
+
 export interface AdminMeResponse {
   user: User;
   role: Exclude<UserRole, 'user'>;
@@ -701,6 +752,13 @@ export interface MobileAppVersionData {
   minSupported: string;
   apkUrl: string;
   notes: string;
+  versionCode?: number | null;
+  sha256?: string | null;
+  fileSize?: number | null;
+  fileName?: string | null;
+  uploadedReleaseId?: string | null;
+  publishedAt?: number | null;
+  ephemeralStorageWarning?: boolean;
   source: 'database' | 'env_default';
   updatedAt: number;
   updatedBy: string;

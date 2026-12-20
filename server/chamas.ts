@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { getDefaultExecutor, initDb, withTransaction } from './db.ts';
-import { initializePaystackTransaction } from './paystack.ts';
+import { chargeMpesaStkPush, initializePaystackTransaction } from './paystack.ts';
 import { getTrustSuiteConfig } from './trust-flags.ts';
 import {
   GENESIS_PREV_HASH,
@@ -119,6 +119,35 @@ async function getMemberRole(exec: any, roomId: string, userId: string): Promise
     return role;
   }
   return 'member';
+}
+
+function parseAdminIdsJson(raw: unknown): string[] {
+  try {
+    const parsed = JSON.parse(String(raw || '[]'));
+    return Array.isArray(parsed) ? parsed.map((id) => String(id)) : [];
+  } catch {
+    return [];
+  }
+}
+
+async function isRoomAdminInDb(exec: any, roomId: string, userId: string): Promise<boolean> {
+  const room = await exec.get(
+    'SELECT created_by, admin_ids FROM rooms WHERE id = ?',
+    [roomId]
+  );
+  if (!room) return false;
+  if (String(room.created_by || '') === userId) return true;
+  return parseAdminIdsJson(room.admin_ids).includes(userId);
+}
+
+export async function canPayChamaPlus(roomId: string, userId: string): Promise<boolean> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const [isGroupAdmin, role] = await Promise.all([
+    isRoomAdminInDb(exec, roomId, userId),
+    getMemberRole(exec, roomId, userId),
+  ]);
+  return isGroupAdmin || role === 'chair' || role === 'treasurer';
 }
 
 function formatKesMinor(amountMinor: number): string {
@@ -410,7 +439,7 @@ export async function addChamaMember(input: {
 export async function getChamaDetails(roomId: string, requesterId: string) {
   await initDb();
   const exec = getDefaultExecutor();
-  const [chama, room, members, myRole] = await Promise.all([
+  const [chama, room, members, myRole, isGroupAdmin, cfgSuite] = await Promise.all([
     exec.get<any>('SELECT * FROM chama_configs WHERE room_id = ?', [roomId]),
     exec.get<any>('SELECT id, name, type, created_by, created_at FROM rooms WHERE id = ?', [roomId]),
     exec.all<any>(
@@ -422,6 +451,8 @@ export async function getChamaDetails(roomId: string, requesterId: string) {
       [roomId]
     ),
     getMemberRole(exec, roomId, requesterId),
+    isRoomAdminInDb(exec, roomId, requesterId),
+    getTrustSuiteConfig(),
   ]);
   if (!chama || !room || !myRole) return null;
 
@@ -434,10 +465,19 @@ export async function getChamaDetails(roomId: string, requesterId: string) {
     [roomId]
   );
 
+  const planTier = String(chama.plan_tier || 'free');
+  const freeMemberLimit = cfgSuite.chama_free_member_limit;
+  const needsPlusUpgrade = members.length > freeMemberLimit && planTier !== 'plus';
+  const canPayPlus = isGroupAdmin || myRole === 'chair' || myRole === 'treasurer';
+
   return {
     roomId: String(room.id),
     name: String(room.name),
     myRole,
+    isGroupAdmin,
+    canPayPlus,
+    freeMemberLimit,
+    needsPlusUpgrade,
     contributionMinor: Number(chama.contribution_minor),
     currency: String(chama.currency || 'KES'),
     frequency: String(chama.frequency),
@@ -457,7 +497,7 @@ export async function getChamaDetails(roomId: string, requesterId: string) {
     disputeResponseHours: Number(chama.dispute_response_hours || 72),
     constitutionText: String(chama.constitution_text || ''),
     inviteCode: String(chama.invite_code || room.id),
-    planTier: String(chama.plan_tier || 'free'),
+    planTier,
     status: String(chama.status || 'active'),
     closedAt: chama.closed_at ? Number(chama.closed_at) : null,
     closedReason: String(chama.closed_reason || ''),
@@ -475,6 +515,216 @@ export async function getChamaDetails(roomId: string, requesterId: string) {
       username: String(m.username || ''),
       joinedAt: Number(m.joined_at || 0),
     })),
+  };
+}
+
+export async function getChamaStatusForRoom(roomId: string, userId: string) {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const [room, myRole, isGroupAdmin, chama, cntRow, cfgSuite] = await Promise.all([
+    exec.get<any>('SELECT id, name, type, is_direct FROM rooms WHERE id = ?', [roomId]),
+    getMemberRole(exec, roomId, userId),
+    isRoomAdminInDb(exec, roomId, userId),
+    exec.get<any>('SELECT room_id, mode, plan_tier, status, contribution_minor, frequency, is_registered FROM chama_configs WHERE room_id = ?', [roomId]),
+    exec.get<{ cnt: number | string }>('SELECT COUNT(*) AS cnt FROM room_members WHERE room_id = ?', [roomId]),
+    getTrustSuiteConfig(),
+  ]);
+  if (!room || !myRole) return null;
+  const memberCount = Number(cntRow?.cnt || 0);
+  const freeMemberLimit = cfgSuite.chama_free_member_limit;
+  const planTier = chama ? String(chama.plan_tier || 'free') : 'free';
+  return {
+    roomId: String(room.id),
+    isDirect: Boolean(room.is_direct),
+    activated: Boolean(chama),
+    isGroupAdmin,
+    myRole,
+    canPayPlus: isGroupAdmin || myRole === 'chair' || myRole === 'treasurer',
+    memberCount,
+    freeMemberLimit,
+    chamaPlusPriceKes: cfgSuite.chama_plus_price_kes_subunits / 100,
+    needsPlusUpgrade: memberCount > freeMemberLimit && planTier !== 'plus',
+    chama: chama
+      ? {
+          mode: String(chama.mode),
+          planTier,
+          status: String(chama.status),
+          contributionMinor: Number(chama.contribution_minor || 0),
+          frequency: String(chama.frequency),
+          isRegistered: Boolean(chama.is_registered),
+        }
+      : null,
+  };
+}
+
+export async function activateChamaOnRoom(input: {
+  roomId: string;
+  actorId: string;
+  contributionMinor: number;
+  frequency: ChamaFrequency;
+  startDate?: string;
+  mode: ChamaMode;
+  fineMinor?: number;
+  graceDays?: number;
+  goalTargetMinor?: number;
+  goalDeadline?: string;
+  isRegistered?: boolean;
+  registrationNumber?: string;
+  termLimitMonths?: number;
+  quorumPct?: number;
+  disputeResponseHours?: number;
+  treasurerId?: string;
+  secretaryId?: string;
+}): Promise<
+  | { ok: true; roomId: string; needsPlusUpgrade: boolean; chama: any }
+  | { ok: false; status: number; error: string }
+> {
+  await initDb();
+  const mode: ChamaMode =
+    input.mode === 'pool' || input.mode === 'goal' ? input.mode : 'rotation';
+  const contributionMinor = Math.round(Number(input.contributionMinor || 0));
+  if (!Number.isFinite(contributionMinor) || contributionMinor < 100) {
+    return { ok: false, status: 400, error: 'Contribution must be at least KES 1.00.' };
+  }
+  const fineMinor = Math.max(0, Math.round(Number(input.fineMinor || 0)));
+  const graceDays = Math.max(0, Math.min(30, Math.round(Number(input.graceDays || 0))));
+  const goalTargetMinor = Math.max(0, Math.round(Number(input.goalTargetMinor || 0)));
+  const goalDeadline = /^\d{4}-\d{2}-\d{2}$/.test(String(input.goalDeadline || ''))
+    ? String(input.goalDeadline)
+    : '';
+  const termLimitMonths = Math.max(3, Math.min(60, Math.round(Number(input.termLimitMonths || 12))));
+  const quorumPct = Math.max(25, Math.min(100, Math.round(Number(input.quorumPct || 50))));
+  const disputeResponseHours = Math.max(12, Math.min(336, Math.round(Number(input.disputeResponseHours || 72))));
+  const isRegistered = input.isRegistered ? 1 : 0;
+  const registrationNumber = String(input.registrationNumber || '').trim().slice(0, 64);
+  const now = Date.now();
+  const startDate = /^\d{4}-\d{2}-\d{2}$/.test(String(input.startDate || ''))
+    ? String(input.startDate)
+    : new Date(now).toISOString().slice(0, 10);
+  const nextDueAt = computeNextDueAt(startDate, input.frequency, now);
+  const officerTermEndsAt = now + termLimitMonths * 30 * 86400_000;
+  const inviteCode = generateInviteCode();
+  const cfgSuite = await getTrustSuiteConfig();
+
+  const txResult = await withTransaction(async (exec) => {
+    const room = await exec.get<any>(
+      'SELECT id, name, is_direct, created_by, admin_ids FROM rooms WHERE id = ?',
+      [input.roomId]
+    );
+    if (!room) return { ok: false as const, status: 404, error: 'Group not found.' };
+    if (Boolean(room.is_direct)) {
+      return { ok: false as const, status: 400, error: 'Chama can only be activated inside a group chat.' };
+    }
+    const isAdmin =
+      String(room.created_by || '') === input.actorId ||
+      parseAdminIdsJson(room.admin_ids).includes(input.actorId);
+    if (!isAdmin) {
+      return { ok: false as const, status: 403, error: 'Only a group admin can activate Chama for this group.' };
+    }
+
+    const existing = await exec.get('SELECT room_id FROM chama_configs WHERE room_id = ?', [input.roomId]);
+    if (existing) {
+      return { ok: false as const, status: 409, error: 'Chama is already active in this group.' };
+    }
+
+    const members = await exec.all<{ user_id: string }>(
+      'SELECT user_id FROM room_members WHERE room_id = ? ORDER BY joined_at ASC',
+      [input.roomId]
+    );
+    const memberIds = members.map((m) => String(m.user_id));
+    if (!memberIds.includes(input.actorId)) {
+      return { ok: false as const, status: 403, error: 'You must be a member of this group to activate Chama.' };
+    }
+
+    // Set activating group admin as chair; assign optional existing members as treasurer / secretary
+    await exec.run(
+      "UPDATE room_members SET chama_role = 'chair' WHERE room_id = ? AND user_id = ?",
+      [input.roomId, input.actorId]
+    );
+    if (
+      input.treasurerId &&
+      input.treasurerId !== input.actorId &&
+      memberIds.includes(input.treasurerId)
+    ) {
+      await exec.run(
+        "UPDATE room_members SET chama_role = 'treasurer' WHERE room_id = ? AND user_id = ?",
+        [input.roomId, input.treasurerId]
+      );
+    }
+    if (
+      input.secretaryId &&
+      input.secretaryId !== input.actorId &&
+      input.secretaryId !== input.treasurerId &&
+      memberIds.includes(input.secretaryId)
+    ) {
+      await exec.run(
+        "UPDATE room_members SET chama_role = 'secretary' WHERE room_id = ? AND user_id = ?",
+        [input.roomId, input.secretaryId]
+      );
+    }
+
+    const roomName = String(room.name || 'Group');
+    const constitutionText = buildConstitutionTemplate({
+      name: roomName,
+      mode,
+      contributionMinor,
+      frequency: input.frequency,
+      graceDays,
+      fineMinor,
+      termLimitMonths,
+      quorumPct,
+      disputeResponseHours,
+    });
+
+    await exec.run(
+      `INSERT INTO chama_configs (
+         room_id, contribution_minor, currency, frequency, start_date, mode,
+         rotation_order_json, fine_minor, grace_days, goal_target_minor, goal_deadline,
+         is_registered, registration_number, term_limit_months, quorum_pct,
+         dispute_response_hours, constitution_text, invite_code, officer_term_ends_at,
+         plan_tier, status, next_due_at, created_by, created_at, updated_at
+       ) VALUES (?, ?, 'KES', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'free', 'active', ?, ?, ?, ?)`,
+      [
+        input.roomId,
+        contributionMinor,
+        input.frequency,
+        startDate,
+        mode,
+        JSON.stringify(memberIds),
+        fineMinor,
+        graceDays,
+        goalTargetMinor,
+        goalDeadline,
+        isRegistered,
+        registrationNumber,
+        termLimitMonths,
+        quorumPct,
+        disputeResponseHours,
+        constitutionText,
+        inviteCode,
+        officerTermEndsAt,
+        nextDueAt,
+        input.actorId,
+        now,
+        now,
+      ]
+    );
+
+    const needsPlusUpgrade = memberIds.length > cfgSuite.chama_free_member_limit;
+    const msg = needsPlusUpgrade
+      ? `Chama activated for "${roomName}" (${mode}, record-keeping only). This group has ${memberIds.length} members (free limit: ${cfgSuite.chama_free_member_limit}). A group admin or treasurer can upgrade to Chama Plus inside Group Info to add more members and unlock group exports.`
+      : `Chama activated for "${roomName}" (${mode}, record-keeping only). Contribution: ${formatKesMinor(contributionMinor)} (${input.frequency}). All funds stay in the group's own bank or M-PESA Chama Account.`;
+    await emitChamaSystemMessage(exec, input.roomId, msg);
+
+    return { ok: true as const, needsPlusUpgrade };
+  });
+
+  if (txResult.ok === false) return txResult;
+  return {
+    ok: true,
+    roomId: input.roomId,
+    needsPlusUpgrade: txResult.needsPlusUpgrade,
+    chama: await getChamaDetails(input.roomId, input.actorId),
   };
 }
 
@@ -1035,7 +1285,142 @@ export async function fulfillChamaPlusPayment(input: {
       "UPDATE chama_configs SET plan_tier = 'plus', updated_at = ? WHERE room_id = ?",
       [now, input.roomId]
     );
+    await emitChamaSystemMessage(
+      exec,
+      input.roomId,
+      'Chama Plus is now active for 30 days — higher member capacity and full group CSV/HTML exports unlocked.'
+    );
     return { ok: true as const, alreadyFulfilled: false };
+  });
+}
+
+export async function initializeChamaPlusMpesaStk(input: {
+  roomId: string;
+  userId: string;
+  userEmail: string;
+  phone: string;
+}) {
+  await initDb();
+  const allowed = await canPayChamaPlus(input.roomId, input.userId);
+  if (!allowed) {
+    return {
+      ok: false as const,
+      status: 403,
+      error: 'Only a group admin, Chama chair, or treasurer can pay for Chama Plus.',
+    };
+  }
+  const cfg = await getTrustSuiteConfig();
+  const amountSubunits = cfg.chama_plus_price_kes_subunits;
+  const reference = `chmaplus_stk_${input.roomId.slice(0, 8)}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  try {
+    const prompt = await chargeMpesaStkPush({
+      email: input.userEmail || `${input.userId.toLowerCase()}@chezadm.app`,
+      amountKobo: amountSubunits,
+      reference,
+      phone: input.phone,
+      metadata: {
+        item_type: 'chama_plus',
+        room_id: input.roomId,
+        user_id: input.userId,
+      },
+    });
+    return { ok: true as const, ...prompt, amountKesSubunits: amountSubunits };
+  } catch (err: any) {
+    return {
+      ok: false as const,
+      status: 400,
+      error: err?.message || 'Unable to send M-Pesa prompt for Chama Plus.',
+    };
+  }
+}
+
+export async function purchaseChamaPlusWithWallet(input: {
+  roomId: string;
+  userId: string;
+}): Promise<
+  | { ok: true; reference: string; balanceAfterKobo: number; expiresAt: number }
+  | { ok: false; status: number; error: string }
+> {
+  await initDb();
+  const allowed = await canPayChamaPlus(input.roomId, input.userId);
+  if (!allowed) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Only a group admin, Chama chair, or treasurer can pay for Chama Plus.',
+    };
+  }
+  const cfg = await getTrustSuiteConfig();
+  const priceKobo = cfg.chama_plus_price_kes_subunits;
+  const reference = `chmaplus_wal_${input.roomId.slice(0, 8)}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+
+  return withTransaction(async (exec) => {
+    const chama = await exec.get<any>('SELECT room_id, status FROM chama_configs WHERE room_id = ?', [
+      input.roomId,
+    ]);
+    if (!chama) return { ok: false as const, status: 404, error: 'Chama not found.' };
+
+    const now = Date.now();
+    // Atomic debit: only succeeds if wallet has sufficient balance (0% platform tip fee)
+    const debit = await exec.run(
+      `UPDATE user_wallets
+       SET balance_kobo = balance_kobo - ?, total_sent_kobo = total_sent_kobo + ?, updated_at = ?
+       WHERE user_id = ? AND balance_kobo >= ?`,
+      [priceKobo, priceKobo, now, input.userId, priceKobo]
+    );
+    if (debit.changes === 0) {
+      return {
+        ok: false as const,
+        status: 400,
+        error: `Insufficient wallet balance. Top up at least ${formatKesMinor(priceKobo)} or pay via M-Pesa.`,
+      };
+    }
+
+    const walletAfter = await exec.get<{ balance_kobo: number | string; currency: string }>(
+      'SELECT balance_kobo, currency FROM user_wallets WHERE user_id = ?',
+      [input.userId]
+    );
+    const balanceAfterKobo = Number(walletAfter?.balance_kobo || 0);
+    const expiresAt = now + PLUS_DURATION_MS;
+
+    await exec.run(
+      `INSERT INTO wallet_ledger (
+         id, user_id, tx_type, direction, source, amount_kobo, balance_after_kobo,
+         currency, counterparty_id, counterparty_name, counterparty_username,
+         reference, description, status, created_at
+       ) VALUES (?, ?, 'PURCHASE', 'DEBIT', 'WALLET', ?, ?, ?, NULL, 'ChezaDM Chama Plus', '', ?, ?, 'COMPLETED', ?)`,
+      [
+        crypto.randomUUID(),
+        input.userId,
+        priceKobo,
+        balanceAfterKobo,
+        String(walletAfter?.currency || 'KES'),
+        reference,
+        `Chama Plus (30 days) for group ${input.roomId}`,
+        now,
+      ]
+    );
+
+    await exec.run(
+      `INSERT INTO chama_plan_entitlements (
+         id, room_id, purchased_by, plan, source, reference, status, expires_at, created_at, updated_at
+       ) VALUES (?, ?, ?, 'plus', 'wallet', ?, 'active', ?, ?, ?)
+       ON CONFLICT (reference) DO NOTHING`,
+      [crypto.randomUUID(), input.roomId, input.userId, reference, expiresAt, now, now]
+    );
+
+    await exec.run(
+      "UPDATE chama_configs SET plan_tier = 'plus', updated_at = ? WHERE room_id = ?",
+      [now, input.roomId]
+    );
+
+    await emitChamaSystemMessage(
+      exec,
+      input.roomId,
+      `Chama Plus activated for 30 days via wallet payment (${formatKesMinor(priceKobo)}). Higher member limit and group CSV/HTML exports are unlocked.`
+    );
+
+    return { ok: true as const, reference, balanceAfterKobo, expiresAt };
   });
 }
 

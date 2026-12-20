@@ -13,6 +13,9 @@ export interface AndroidShellRelease {
   versionCode: number;
   apkUrl: string;
   releasesUrl: string;
+  sha256?: string | null;
+  fileSize?: number | null;
+  releaseNotes?: string | null;
 }
 
 export interface DeployVersionInfo {

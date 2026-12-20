@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { RoomServiceClient } from 'livekit-server-sdk';
 import {
   deletePushSubscriptionByEndpoint,
@@ -869,7 +871,7 @@ export async function updatePlatformFlags(
 }
 
 // =========================================================================
-// 4. Mobile App Version Control (DB overrides APP_* env vars)
+// 4. Mobile App Version Control (DB overrides APP_* env vars + APK uploads)
 // =========================================================================
 
 export interface MobileAppVersionConfig {
@@ -877,12 +879,98 @@ export interface MobileAppVersionConfig {
   minSupported: string;
   apkUrl: string;
   notes: string;
+  versionCode: number | null;
+  sha256: string | null;
+  fileSize: number | null;
+  fileName: string | null;
+  uploadedReleaseId: string | null;
+  publishedAt: number | null;
   source: 'database' | 'env_default';
   updatedAt: number;
   updatedBy: string;
+  ephemeralStorageWarning: boolean;
 }
 
 const DEFAULT_APK_URL = 'https://github.com/mastermind-creat/ChezaDM/releases/latest/download/ChezaDM.apk';
+export const MAX_APK_UPLOAD_BYTES = 150 * 1024 * 1024; // 150 MB
+const SEMVER_RE = /^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?$/;
+const RELEASE_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const LOCAL_DOWNLOAD_URL_RE = /^\/api\/android-release\/download\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+const APK_ZIP_MAGIC = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
+
+let appReleaseUpdatedHook: (() => void) | null = null;
+
+export function registerAppReleaseUpdatedHook(fn: () => void): void {
+  appReleaseUpdatedHook = fn;
+}
+
+export function getReleasesDir(): string {
+  return path.resolve(process.env.RELEASES_DIR || path.join(process.cwd(), 'data', 'releases'));
+}
+
+export function isEphemeralReleaseStorage(): boolean {
+  return Boolean(process.env.RENDER) && !String(process.env.RELEASES_DIR || '').trim();
+}
+
+export function isSafeApkUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (LOCAL_DOWNLOAD_URL_RE.test(trimmed)) return true;
+  return /^https?:\/\/\S+$/i.test(trimmed);
+}
+
+export function sanitizeDownloadFilename(name: string, version?: string): string {
+  const fallback = version ? `ChezaDM-v${version.replace(/[^a-zA-Z0-9._-]/g, '')}.apk` : 'ChezaDM.apk';
+  const base = path.basename(String(name || '')).replace(/[^a-zA-Z0-9._-]/g, '_');
+  if (!base || !base.toLowerCase().endsWith('.apk')) return fallback;
+  return base.slice(0, 120);
+}
+
+function resolveReleaseFilePath(releaseId: string): string | null {
+  if (!RELEASE_ID_RE.test(releaseId)) return null;
+  const dir = getReleasesDir();
+  const resolved = path.resolve(dir, `${releaseId.toLowerCase()}.apk`);
+  const prefix = dir.endsWith(path.sep) ? dir : `${dir}${path.sep}`;
+  if (!resolved.startsWith(prefix)) return null;
+  return resolved;
+}
+
+function removeReleaseFileQuietly(releaseId: string | null | undefined): void {
+  if (!releaseId) return;
+  const filePath = resolveReleaseFilePath(releaseId);
+  if (!filePath) return;
+  try {
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  } catch {
+    // ignore cleanup failure
+  }
+}
+
+export async function getUploadedReleaseFile(
+  releaseId: string
+): Promise<{ filePath: string; size: number; downloadName: string; sha256: string | null } | null> {
+  const filePath = resolveReleaseFilePath(releaseId);
+  if (!filePath) return null;
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile()) return null;
+    const cfg = await getEffectiveAppVersion();
+    const matchesCurrent =
+      cfg.uploadedReleaseId &&
+      cfg.uploadedReleaseId.toLowerCase() === releaseId.toLowerCase();
+    const downloadName = matchesCurrent
+      ? sanitizeDownloadFilename(cfg.fileName || '', cfg.latest)
+      : 'ChezaDM.apk';
+    return {
+      filePath,
+      size: stat.size,
+      downloadName,
+      sha256: matchesCurrent ? cfg.sha256 : null,
+    };
+  } catch {
+    return null;
+  }
+}
 
 export async function getEffectiveAppVersion(): Promise<MobileAppVersionConfig> {
   await initDb();
@@ -895,6 +983,7 @@ export async function getEffectiveAppVersion(): Promise<MobileAppVersionConfig> 
   const envMin = (process.env.APP_MIN_VERSION || '').trim() || '1.0.0';
   const envUrl = (process.env.APP_APK_URL || '').trim() || DEFAULT_APK_URL;
   const envNotes = (process.env.APP_UPDATE_NOTES || '').trim() || 'Bug fixes and performance improvements.';
+  const envVersionCode = Number.parseInt(process.env.MOBILE_ANDROID_VERSION_CODE || '', 10) || null;
 
   if (row) {
     try {
@@ -906,14 +995,43 @@ export async function getEffectiveAppVersion(): Promise<MobileAppVersionConfig> 
           : envMin;
       const apkUrl = typeof parsed.apkUrl === 'string' && parsed.apkUrl.trim() ? parsed.apkUrl.trim() : envUrl;
       const notes = typeof parsed.notes === 'string' ? parsed.notes : envNotes;
+      const versionCode =
+        typeof parsed.versionCode === 'number' && Number.isInteger(parsed.versionCode) && parsed.versionCode > 0
+          ? parsed.versionCode
+          : null;
+      const sha256 =
+        typeof parsed.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(parsed.sha256)
+          ? parsed.sha256.toLowerCase()
+          : null;
+      const fileSize =
+        typeof parsed.fileSize === 'number' && Number.isFinite(parsed.fileSize) && parsed.fileSize > 0
+          ? Math.floor(parsed.fileSize)
+          : null;
+      const fileName =
+        typeof parsed.fileName === 'string' && parsed.fileName.trim() ? parsed.fileName.trim() : null;
+      const uploadedReleaseId =
+        typeof parsed.uploadedReleaseId === 'string' && RELEASE_ID_RE.test(parsed.uploadedReleaseId)
+          ? parsed.uploadedReleaseId.toLowerCase()
+          : null;
+      const publishedAt =
+        typeof parsed.publishedAt === 'number' && Number.isFinite(parsed.publishedAt) && parsed.publishedAt > 0
+          ? parsed.publishedAt
+          : Number(row.updated_at || 0) || null;
       return {
         latest,
         minSupported,
         apkUrl,
         notes,
+        versionCode,
+        sha256,
+        fileSize,
+        fileName,
+        uploadedReleaseId,
+        publishedAt,
         source: 'database',
         updatedAt: Number(row.updated_at || 0),
         updatedBy: String(row.updated_by || 'admin'),
+        ephemeralStorageWarning: Boolean(uploadedReleaseId) && isEphemeralReleaseStorage(),
       };
     } catch {
       // fall through
@@ -925,42 +1043,202 @@ export async function getEffectiveAppVersion(): Promise<MobileAppVersionConfig> 
     minSupported: envMin,
     apkUrl: envUrl,
     notes: envNotes,
+    versionCode: envVersionCode,
+    sha256: null,
+    fileSize: null,
+    fileName: null,
+    uploadedReleaseId: null,
+    publishedAt: null,
     source: 'env_default',
     updatedAt: 0,
     updatedBy: 'env',
+    ephemeralStorageWarning: isEphemeralReleaseStorage(),
   };
 }
 
+function parseOptionalVersionCode(raw: unknown): number | null | 'invalid' {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const n = typeof raw === 'number' ? raw : Number.parseInt(String(raw).trim(), 10);
+  if (!Number.isInteger(n) || n <= 0 || n > 2_000_000_000) return 'invalid';
+  return n;
+}
+
 export async function updateAppVersionConfig(
-  input: { latest: string; minSupported: string; apkUrl: string; notes: string },
+  input: {
+    latest: string;
+    minSupported: string;
+    apkUrl: string;
+    notes: string;
+    versionCode?: number | string | null;
+  },
   actorId: string
 ): Promise<
   | { ok: true; config: MobileAppVersionConfig; before: MobileAppVersionConfig }
   | { ok: false; status: number; error: string }
 > {
-  const semverRe = /^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?$/;
   const latest = input.latest.trim().replace(/^v/i, '');
   const minSupported = input.minSupported.trim().replace(/^v/i, '');
   const apkUrl = input.apkUrl.trim();
   const notes = input.notes.trim().slice(0, 1000);
+  const parsedCode = parseOptionalVersionCode(input.versionCode);
 
-  if (!semverRe.test(latest) || !semverRe.test(minSupported)) {
-    return { ok: false, status: 400, error: 'Versions must use semver format (e.g. 1.0.2).' };
+  if (!SEMVER_RE.test(latest) || !SEMVER_RE.test(minSupported)) {
+    return { ok: false, status: 400, error: 'Versions must use semver format (e.g. 2.5.3).' };
   }
-  if (!/^https?:\/\/\S+$/i.test(apkUrl)) {
-    return { ok: false, status: 400, error: 'APK URL must be a valid http(s) URL.' };
+  if (!isSafeApkUrl(apkUrl)) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'APK URL must be a valid http(s) URL or uploaded release path.',
+    };
+  }
+  if (parsedCode === 'invalid') {
+    return { ok: false, status: 400, error: 'Version code must be a positive integer.' };
   }
 
   const before = await getEffectiveAppVersion();
+  const localMatch = apkUrl.match(LOCAL_DOWNLOAD_URL_RE);
+  const keepsUploaded = Boolean(
+    localMatch &&
+      before.uploadedReleaseId &&
+      localMatch[1].toLowerCase() === before.uploadedReleaseId.toLowerCase()
+  );
+
   const now = Date.now();
+  const payload = {
+    latest,
+    minSupported,
+    apkUrl,
+    notes,
+    versionCode: parsedCode,
+    sha256: keepsUploaded ? before.sha256 : null,
+    fileSize: keepsUploaded ? before.fileSize : null,
+    fileName: keepsUploaded ? before.fileName : null,
+    uploadedReleaseId: keepsUploaded ? before.uploadedReleaseId : null,
+    publishedAt: now,
+  };
+
   const exec = getDefaultExecutor();
   await exec.run(
     `INSERT INTO admin_settings (key, value_json, updated_by, updated_at)
      VALUES ('mobile_app_version', ?, ?, ?)
      ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
-    [JSON.stringify({ latest, minSupported, apkUrl, notes }), actorId, now]
+    [JSON.stringify(payload), actorId, now]
   );
 
+  appReleaseUpdatedHook?.();
+  const config = await getEffectiveAppVersion();
+  return { ok: true, config, before };
+}
+
+export async function saveUploadedAppRelease(
+  input: {
+    buffer: Buffer;
+    originalFileName: string;
+    latest: string;
+    minSupported?: string;
+    versionCode?: number | string | null;
+    notes?: string;
+  },
+  actorId: string
+): Promise<
+  | { ok: true; config: MobileAppVersionConfig; before: MobileAppVersionConfig }
+  | { ok: false; status: number; error: string }
+> {
+  const latest = input.latest.trim().replace(/^v/i, '');
+  const before = await getEffectiveAppVersion();
+  const minSupported = (input.minSupported || before.minSupported || latest).trim().replace(/^v/i, '');
+  const notes = (input.notes ?? before.notes ?? '').trim().slice(0, 1000);
+  const parsedCode = parseOptionalVersionCode(input.versionCode);
+
+  if (!SEMVER_RE.test(latest) || !SEMVER_RE.test(minSupported)) {
+    return { ok: false, status: 400, error: 'Versions must use semver format (e.g. 2.5.3).' };
+  }
+  if (parsedCode === 'invalid') {
+    return { ok: false, status: 400, error: 'Version code must be a positive integer.' };
+  }
+
+  const rawName = path.basename(String(input.originalFileName || '').trim());
+  if (!rawName.toLowerCase().endsWith('.apk')) {
+    return { ok: false, status: 400, error: 'Only .apk Android package files are allowed.' };
+  }
+
+  if (!Buffer.isBuffer(input.buffer) || input.buffer.length < 64) {
+    return { ok: false, status: 400, error: 'Uploaded APK file is empty or invalid.' };
+  }
+  if (input.buffer.length > MAX_APK_UPLOAD_BYTES) {
+    return {
+      ok: false,
+      status: 413,
+      error: `APK exceeds the ${Math.round(MAX_APK_UPLOAD_BYTES / (1024 * 1024))} MB upload limit.`,
+    };
+  }
+  if (!input.buffer.subarray(0, 4).equals(APK_ZIP_MAGIC)) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Invalid APK file signature (expected Android ZIP/APK archive).',
+    };
+  }
+
+  const releaseId = crypto.randomUUID().toLowerCase();
+  const targetPath = resolveReleaseFilePath(releaseId);
+  if (!targetPath) {
+    return { ok: false, status: 500, error: 'Could not compute safe release storage path.' };
+  }
+
+  const sha256 = crypto.createHash('sha256').update(input.buffer).digest('hex');
+  const fileName = sanitizeDownloadFilename(`ChezaDM-v${latest}.apk`, latest);
+  const fileSize = input.buffer.length;
+  const apkUrl = `/api/android-release/download/${releaseId}`;
+
+  const dir = getReleasesDir();
+  fs.mkdirSync(dir, { recursive: true });
+  const tempPath = `${targetPath}.tmp`;
+  try {
+    fs.writeFileSync(tempPath, input.buffer, { mode: 0o644 });
+    fs.renameSync(tempPath, targetPath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+
+  const now = Date.now();
+  const payload = {
+    latest,
+    minSupported,
+    apkUrl,
+    notes,
+    versionCode: parsedCode,
+    sha256,
+    fileSize,
+    fileName,
+    uploadedReleaseId: releaseId,
+    publishedAt: now,
+  };
+
+  try {
+    const exec = getDefaultExecutor();
+    await exec.run(
+      `INSERT INTO admin_settings (key, value_json, updated_by, updated_at)
+       VALUES ('mobile_app_version', ?, ?, ?)
+       ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+      [JSON.stringify(payload), actorId, now]
+    );
+  } catch (err) {
+    removeReleaseFileQuietly(releaseId);
+    throw err;
+  }
+
+  if (before.uploadedReleaseId && before.uploadedReleaseId !== releaseId) {
+    removeReleaseFileQuietly(before.uploadedReleaseId);
+  }
+
+  appReleaseUpdatedHook?.();
   const config = await getEffectiveAppVersion();
   return { ok: true, config, before };
 }

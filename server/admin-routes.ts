@@ -123,10 +123,12 @@ import {
   previewAnnouncementAudience,
   pruneInvalidPushSubscriptions,
   rollbackAdminBotPrompt,
+  saveUploadedAppRelease,
   updateAdminBotConfig,
   updateAdminReportReview,
   updateAppVersionConfig,
   updatePlatformFlags,
+  MAX_APK_UPLOAD_BYTES,
   type AnnouncementSegment,
   type AnnouncementSeverity,
   type ReportOutcomeAction,
@@ -2143,6 +2145,7 @@ router.put(
           minSupported: typeof req.body?.minSupported === 'string' ? req.body.minSupported : '',
           apkUrl: typeof req.body?.apkUrl === 'string' ? req.body.apkUrl : '',
           notes: typeof req.body?.notes === 'string' ? req.body.notes : '',
+          versionCode: req.body?.versionCode ?? null,
         },
         ctx.record.user.id
       );
@@ -2165,6 +2168,91 @@ router.put(
       });
 
       res.json(result.config);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+function decodeHeaderValue(value: unknown): string {
+  const raw = typeof value === 'string' ? value : Array.isArray(value) ? String(value[0] || '') : '';
+  if (!raw) return '';
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+router.post(
+  '/ops/app-version/upload',
+  requirePermission('flags:write'),
+  requireRecentPasswordAuth(),
+  express.raw({
+    type: () => true,
+    limit: MAX_APK_UPLOAD_BYTES + 1024 * 1024,
+  }),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const bodyBuffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const latest = decodeHeaderValue(req.headers['x-release-version'] ?? req.query?.version);
+      const minSupported = decodeHeaderValue(
+        req.headers['x-release-min-version'] ?? req.query?.minSupported
+      );
+      const versionCodeRaw = decodeHeaderValue(
+        req.headers['x-release-version-code'] ?? req.query?.versionCode
+      );
+      const notes = decodeHeaderValue(req.headers['x-release-notes'] ?? req.query?.notes);
+      const originalFileName = decodeHeaderValue(
+        req.headers['x-release-filename'] ?? req.query?.filename
+      );
+
+      const result = await saveUploadedAppRelease(
+        {
+          buffer: bodyBuffer,
+          originalFileName: originalFileName || `ChezaDM-v${latest || 'release'}.apk`,
+          latest,
+          minSupported: minSupported || undefined,
+          versionCode: versionCodeRaw || null,
+          notes: notes || undefined,
+        },
+        ctx.record.user.id
+      );
+
+      if ('error' in result) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+
+      await recordAuditLog({
+        actorId: ctx.record.user.id,
+        actorUsername: ctx.record.user.username || ctx.record.user.id,
+        action: 'ops.app_version_upload',
+        targetType: 'settings',
+        targetId: 'mobile_app_version',
+        before: {
+          latest: result.before.latest,
+          minSupported: result.before.minSupported,
+          versionCode: result.before.versionCode,
+          uploadedReleaseId: result.before.uploadedReleaseId,
+          sha256: result.before.sha256,
+        },
+        after: {
+          latest: result.config.latest,
+          minSupported: result.config.minSupported,
+          versionCode: result.config.versionCode,
+          fileSize: result.config.fileSize,
+          fileName: result.config.fileName,
+          uploadedReleaseId: result.config.uploadedReleaseId,
+          sha256: result.config.sha256,
+        },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      res.status(201).json(result.config);
     } catch (err) {
       next(err);
     }
@@ -2415,8 +2503,13 @@ export function mountAdminSecurityAndRoutes(app: express.Express): void {
       res.json({
         latest: cfg.latest,
         minSupported: cfg.minSupported,
+        versionCode: cfg.versionCode,
         apkUrl: cfg.apkUrl,
         notes: cfg.notes,
+        sha256: cfg.sha256,
+        fileSize: cfg.fileSize,
+        fileName: cfg.fileName,
+        publishedAt: cfg.publishedAt,
       });
     } catch (err) {
       next(err);
@@ -2506,6 +2599,8 @@ export function mountAdminSecurityAndRoutes(app: express.Express): void {
         req.path.startsWith('/admin') ||
         req.path.startsWith('/health') ||
         req.path === '/app-version' ||
+        req.path === '/android-release' ||
+        req.path.startsWith('/android-release/download/') ||
         req.path === '/announcements/active' ||
         req.path === '/auth/login' ||
         req.path === '/auth/logout' ||

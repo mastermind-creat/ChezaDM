@@ -58,7 +58,8 @@ export const AndroidAppUpdateBanner: React.FC = () => {
         <div className="min-w-0">
           <p className={`text-xs font-bold truncate ${t.text}`}>App update available</p>
           <p className={`text-[11px] truncate ${t.muted}`}>
-            ChezaDM {androidRelease.versionName} is ready to install.
+            ChezaDM {androidRelease.versionName}
+            {androidRelease.fileSize ? ` (${(androidRelease.fileSize / (1024 * 1024)).toFixed(1)} MB)` : ''} is ready to install.
           </p>
         </div>
       </div>
@@ -66,6 +67,7 @@ export const AndroidAppUpdateBanner: React.FC = () => {
       <div className="flex items-center gap-1.5 shrink-0">
         <a
           href={androidRelease.apkUrl}
+          download={`ChezaDM-v${androidRelease.versionName}.apk`}
           onClick={dismissApkUpdateBanner}
           className="min-h-[38px] px-3.5 rounded-xl bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
         >

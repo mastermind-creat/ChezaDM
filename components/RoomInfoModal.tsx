@@ -7,6 +7,7 @@ import {
   Copy,
   Film,
   Globe,
+  Landmark,
   Lock,
   LogOut,
   Palette,
@@ -43,6 +44,7 @@ import { MessageType, RoomType, ThemeType, TriviaData } from '../types';
 import { VideoThemePickerModal } from './VideoThemePickerModal';
 import { BubbleStyleModal } from './BubbleStyleModal';
 import { VerifiedBadge } from './VerifiedBadge';
+import { ChamaWorkspacePanel } from './ChamaWorkspacePanel';
 
 interface RoomInfoModalProps {
   onClose: () => void;
@@ -118,6 +120,22 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
   const [boostPendingRef, setBoostPendingRef] = useState<string | null>(null);
   const [boostFeedback, setBoostFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
+  // In-group Chama state (record-keeping only, Path A)
+  const [chamaStatus, setChamaStatus] = useState<any>(null);
+  const [showChamaActivate, setShowChamaActivate] = useState(false);
+  const [showChamaModal, setShowChamaModal] = useState(false);
+  const [chamaActivating, setChamaActivating] = useState(false);
+  const [chamaMsg, setChamaMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [chamaForm, setChamaForm] = useState({
+    mode: 'rotation' as 'rotation' | 'pool' | 'goal',
+    contributionKes: 1000,
+    frequency: 'monthly',
+    graceDays: 3,
+    fineKes: 100,
+    treasurerId: '',
+    secretaryId: '',
+  });
+
   const hasSharedRoomTheme = Boolean(
     currentRoom?.sharedTheme || currentRoom?.sharedAccentColor || currentRoom?.sharedWallpaper
   );
@@ -164,7 +182,30 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
     setConfirmEndSession(false);
     setMemberActionMsg(null);
     setAdminActionError(null);
+    setChamaMsg(null);
+    setShowChamaActivate(false);
   }, [currentRoom]);
+
+  useEffect(() => {
+    if (!currentRoom || currentRoom.isDirect) {
+      setChamaStatus(null);
+      return;
+    }
+    let cancelled = false;
+    fetch(`/api/chamas/room/${encodeURIComponent(currentRoom.id)}/status`, {
+      credentials: 'include',
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!cancelled) setChamaStatus(d);
+      })
+      .catch(() => {
+        if (!cancelled) setChamaStatus(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentRoom?.id, currentRoom?.isDirect]);
 
   useEffect(() => {
     if (!currentRoom) return;
@@ -1094,6 +1135,200 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
             </div>
           )}
 
+          {/* Chama Record-Keeping (in-group activation — Path A) */}
+          {!currentRoom.isDirect && chamaStatus && (
+            <div className={`p-4 rounded-2xl ${t.surface} border ${t.border} space-y-3`}>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Landmark className="w-4 h-4 text-emerald-400" />
+                  <p className={`text-xs font-bold ${t.text}`}>Chama Record-Keeping</p>
+                </div>
+                {chamaStatus.activated && (
+                  <span className="text-[10px] font-semibold uppercase px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300">
+                    {chamaStatus.chama?.planTier === 'plus' ? 'Chama Plus' : 'Free Plan'}
+                  </span>
+                )}
+              </div>
+
+              {chamaMsg && (
+                <p className={`text-[11px] rounded-lg px-2.5 py-1.5 ${chamaMsg.kind === 'ok' ? 'bg-emerald-500/15 text-emerald-200' : 'bg-rose-500/15 text-rose-200'}`}>
+                  {chamaMsg.text}
+                </p>
+              )}
+
+              {chamaStatus.activated ? (
+                <div className="space-y-2.5 text-xs">
+                  <p className={`${t.muted}`}>
+                    Active ({chamaStatus.chama?.mode} • {chamaStatus.chama?.frequency}) — members keep funds in the group&apos;s own bank or M-PESA Chama Account.
+                  </p>
+                  {chamaStatus.needsPlusUpgrade && (
+                    <p className="text-[11px] rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-200 px-2.5 py-1.5">
+                      This group has {chamaStatus.memberCount} members (free limit: {chamaStatus.freeMemberLimit}).{' '}
+                      {chamaStatus.canPayPlus
+                        ? 'Upgrade to Chama Plus inside the workspace (Wallet, M-Pesa, or Paystack).'
+                        : 'A group admin or treasurer can upgrade to Chama Plus.'}
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowChamaModal(true)}
+                    className="w-full min-h-[40px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold flex items-center justify-center gap-2"
+                  >
+                    <Landmark className="w-3.5 h-3.5" />
+                    Open Chama Workspace
+                  </button>
+                </div>
+              ) : isRoomAdmin ? (
+                <div className="space-y-2.5 text-xs">
+                  <p className={`${t.muted}`}>
+                    Turn this group into a Chama with an append-only ledger, member roles, votes, and monthly reconciliation. Funds stay outside ChezaDM.
+                  </p>
+                  {chamaStatus.memberCount > chamaStatus.freeMemberLimit && (
+                    <p className="text-[11px] rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-200 px-2.5 py-1.5">
+                      This group has {chamaStatus.memberCount} members (free limit: {chamaStatus.freeMemberLimit}). You can activate now and upgrade to Chama Plus (KES {chamaStatus.chamaPlusPriceKes}/mo) right after.
+                    </p>
+                  )}
+                  {!showChamaActivate ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowChamaActivate(true)}
+                      className="w-full min-h-[40px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold"
+                    >
+                      Activate Chama for This Group
+                    </button>
+                  ) : (
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        setChamaActivating(true);
+                        setChamaMsg(null);
+                        try {
+                          const r = await fetch(
+                            `/api/chamas/room/${encodeURIComponent(currentRoom.id)}/activate`,
+                            {
+                              method: 'POST',
+                              credentials: 'include',
+                              headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'ChezaDM' },
+                              body: JSON.stringify(chamaForm),
+                            }
+                          );
+                          const d = await r.json();
+                          if (!r.ok) throw new Error(d.error || 'Could not activate Chama');
+                          setChamaStatus((prev: any) => ({
+                            ...prev,
+                            activated: true,
+                            needsPlusUpgrade: d.needsPlusUpgrade,
+                            chama: {
+                              mode: chamaForm.mode,
+                              planTier: 'free',
+                              status: 'active',
+                              contributionMinor: chamaForm.contributionKes * 100,
+                              frequency: chamaForm.frequency,
+                              isRegistered: false,
+                            },
+                          }));
+                          setShowChamaActivate(false);
+                          setChamaMsg({ kind: 'ok', text: 'Chama activated! Opening workspace…' });
+                          setShowChamaModal(true);
+                        } catch (err: any) {
+                          setChamaMsg({ kind: 'err', text: err?.message || 'Activation failed.' });
+                        } finally {
+                          setChamaActivating(false);
+                        }
+                      }}
+                      className="space-y-2 pt-1"
+                    >
+                      <div className="grid grid-cols-2 gap-2">
+                        <select
+                          value={chamaForm.mode}
+                          onChange={(e) => setChamaForm({ ...chamaForm, mode: e.target.value as any })}
+                          className={`rounded-lg px-2.5 py-2 text-xs ${t.card} border ${t.border} ${t.text}`}
+                        >
+                          <option value="rotation">Merry-go-round</option>
+                          <option value="pool">Savings pool</option>
+                          <option value="goal">Goal / Welfare</option>
+                        </select>
+                        <select
+                          value={chamaForm.frequency}
+                          onChange={(e) => setChamaForm({ ...chamaForm, frequency: e.target.value })}
+                          className={`rounded-lg px-2.5 py-2 text-xs ${t.card} border ${t.border} ${t.text}`}
+                        >
+                          <option value="weekly">Weekly</option>
+                          <option value="biweekly">Biweekly</option>
+                          <option value="monthly">Monthly</option>
+                        </select>
+                        <input
+                          type="number"
+                          min={1}
+                          value={chamaForm.contributionKes}
+                          onChange={(e) => setChamaForm({ ...chamaForm, contributionKes: Number(e.target.value) })}
+                          placeholder="KES / cycle"
+                          className={`rounded-lg px-2.5 py-2 text-xs ${t.card} border ${t.border} ${t.text}`}
+                        />
+                        <input
+                          type="number"
+                          min={0}
+                          value={chamaForm.fineKes}
+                          onChange={(e) => setChamaForm({ ...chamaForm, fineKes: Number(e.target.value) })}
+                          placeholder="Late fine KES"
+                          className={`rounded-lg px-2.5 py-2 text-xs ${t.card} border ${t.border} ${t.text}`}
+                        />
+                        <select
+                          value={chamaForm.treasurerId}
+                          onChange={(e) => setChamaForm({ ...chamaForm, treasurerId: e.target.value })}
+                          className={`rounded-lg px-2.5 py-2 text-xs ${t.card} border ${t.border} ${t.text}`}
+                        >
+                          <option value="">Treasurer (elect later)</option>
+                          {roomMembers
+                            .filter((m) => m.id !== currentUser?.id)
+                            .map((m) => (
+                              <option key={m.id} value={m.id}>
+                                {m.name || m.username}
+                              </option>
+                            ))}
+                        </select>
+                        <select
+                          value={chamaForm.secretaryId}
+                          onChange={(e) => setChamaForm({ ...chamaForm, secretaryId: e.target.value })}
+                          className={`rounded-lg px-2.5 py-2 text-xs ${t.card} border ${t.border} ${t.text}`}
+                        >
+                          <option value="">Secretary (elect later)</option>
+                          {roomMembers
+                            .filter((m) => m.id !== currentUser?.id && m.id !== chamaForm.treasurerId)
+                            .map((m) => (
+                              <option key={m.id} value={m.id}>
+                                {m.name || m.username}
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+                      <div className="flex gap-2">
+                        <button
+                          type="submit"
+                          disabled={chamaActivating}
+                          className="flex-1 min-h-[38px] rounded-xl bg-emerald-500 text-slate-950 text-xs font-bold disabled:opacity-50"
+                        >
+                          {chamaActivating ? 'Activating…' : 'Confirm Activation'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowChamaActivate(false)}
+                          className={`px-3 rounded-xl border ${t.border} text-xs ${t.muted}`}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </div>
+              ) : (
+                <p className={`text-[11px] ${t.muted}`}>
+                  Group admins can activate Chama record-keeping for this group.
+                </p>
+              )}
+            </div>
+          )}
+
           {/* Broadcast & Group Entry Permissions (Admin) */}
           {isRoomAdmin && !currentRoom.isDirect && (
             <div className={`p-4 rounded-2xl ${t.surface} border ${t.border} space-y-3.5`}>
@@ -1566,6 +1801,34 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
           displayedTheme || currentRoom.sharedTheme || theme
         )}
       />
+
+      {showChamaModal && chamaStatus && (
+        <div className="fixed inset-0 z-[70] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-4xl max-h-[90vh] overflow-hidden rounded-2xl border border-slate-700/80 bg-[#0B1220] text-slate-100 flex flex-col">
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-800">
+              <div className="flex items-center gap-2">
+                <Landmark className="w-4 h-4 text-emerald-400" />
+                <h3 className="text-sm font-bold">{currentRoom.name} — Chama Workspace</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowChamaModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4">
+              <ChamaWorkspacePanel
+                chamaPlusPriceKes={chamaStatus.chamaPlusPriceKes}
+                freeMemberLimit={chamaStatus.freeMemberLimit}
+                initialRoomId={currentRoom.id}
+                hideDirectory
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 };

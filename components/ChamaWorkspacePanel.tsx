@@ -16,6 +16,8 @@ import {
 interface ChamaWorkspacePanelProps {
   chamaPlusPriceKes: number;
   freeMemberLimit: number;
+  initialRoomId?: string;
+  hideDirectory?: boolean;
 }
 
 type ChamaSubTab = 'ledger' | 'members' | 'reconcile' | 'meetings' | 'constitution';
@@ -29,6 +31,8 @@ const KES = (minor: number) =>
 export const ChamaWorkspacePanel: React.FC<ChamaWorkspacePanelProps> = ({
   chamaPlusPriceKes,
   freeMemberLimit,
+  initialRoomId,
+  hideDirectory = false,
 }) => {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -49,6 +53,9 @@ export const ChamaWorkspacePanel: React.FC<ChamaWorkspacePanelProps> = ({
   const [subTab, setSubTab] = useState<ChamaSubTab>('ledger');
   const [chainStatus, setChainStatus] = useState<any>(null);
   const [chamaPlusUrl, setChamaPlusUrl] = useState<string | null>(null);
+  const [plusPanelOpen, setPlusPanelOpen] = useState(false);
+  const [plusPhone, setPlusPhone] = useState('');
+  const [plusBusy, setPlusBusy] = useState(false);
   const [exitShare, setExitShare] = useState<any>(null);
 
   // Create form
@@ -171,8 +178,13 @@ export const ChamaWorkspacePanel: React.FC<ChamaWorkspacePanelProps> = ({
   );
 
   useEffect(() => {
-    void loadChamas();
-  }, [loadChamas]);
+    if (initialRoomId) {
+      void openChama(initialRoomId);
+    }
+    if (!hideDirectory) {
+      void loadChamas();
+    }
+  }, [initialRoomId, hideDirectory, loadChamas, openChama]);
 
   const flash = (msg: string) => {
     setError(null);
@@ -225,70 +237,74 @@ export const ChamaWorkspacePanel: React.FC<ChamaWorkspacePanelProps> = ({
       )}
 
       {/* Create & Join Forms */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
-        <form onSubmit={handleCreate} className="lg:col-span-2 rounded-xl border border-slate-800 bg-slate-900/50 p-3.5 space-y-2">
-          <p className="font-bold text-slate-200">Create a Chama</p>
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-            <input required value={createForm.name} onChange={(e) => setCreateForm({ ...createForm, name: e.target.value })} placeholder="Group name" className="col-span-2 rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5" />
-            <select value={createForm.mode} onChange={(e) => setCreateForm({ ...createForm, mode: e.target.value as any })} className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5">
-              <option value="rotation">Merry-go-round</option>
-              <option value="pool">Savings pool</option>
-              <option value="goal">Goal / Welfare</option>
-            </select>
-            <select value={createForm.frequency} onChange={(e) => setCreateForm({ ...createForm, frequency: e.target.value })} className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5">
-              <option value="weekly">Weekly</option>
-              <option value="biweekly">Biweekly</option>
-              <option value="monthly">Monthly</option>
-            </select>
-            <input type="number" min={1} value={createForm.contributionKes} onChange={(e) => setCreateForm({ ...createForm, contributionKes: Number(e.target.value) })} placeholder="KES / cycle" className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5" />
-            <input type="number" min={0} value={createForm.graceDays} onChange={(e) => setCreateForm({ ...createForm, graceDays: Number(e.target.value) })} placeholder="Grace days" className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5" />
-            <input type="number" min={0} value={createForm.fineKes} onChange={(e) => setCreateForm({ ...createForm, fineKes: Number(e.target.value) })} placeholder="Late fine KES" className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5" />
-            <button type="submit" className="rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold px-3 py-1.5">
-              Create Chama
-            </button>
-            {createForm.mode === 'goal' && (
-              <>
-                <input type="number" min={0} value={createForm.goalTargetKes} onChange={(e) => setCreateForm({ ...createForm, goalTargetKes: Number(e.target.value) })} placeholder="Target KES" className="col-span-2 rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5" />
-                <input type="date" value={createForm.goalDeadline} onChange={(e) => setCreateForm({ ...createForm, goalDeadline: e.target.value })} className="col-span-2 rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5" />
-              </>
-            )}
+      {!hideDirectory && (
+        <>
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+            <form onSubmit={handleCreate} className="lg:col-span-2 rounded-xl border border-slate-800 bg-slate-900/50 p-3.5 space-y-2">
+              <p className="font-bold text-slate-200">Create a Chama</p>
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+                <input required value={createForm.name} onChange={(e) => setCreateForm({ ...createForm, name: e.target.value })} placeholder="Group name" className="col-span-2 rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5" />
+                <select value={createForm.mode} onChange={(e) => setCreateForm({ ...createForm, mode: e.target.value as any })} className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5">
+                  <option value="rotation">Merry-go-round</option>
+                  <option value="pool">Savings pool</option>
+                  <option value="goal">Goal / Welfare</option>
+                </select>
+                <select value={createForm.frequency} onChange={(e) => setCreateForm({ ...createForm, frequency: e.target.value })} className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5">
+                  <option value="weekly">Weekly</option>
+                  <option value="biweekly">Biweekly</option>
+                  <option value="monthly">Monthly</option>
+                </select>
+                <input type="number" min={1} value={createForm.contributionKes} onChange={(e) => setCreateForm({ ...createForm, contributionKes: Number(e.target.value) })} placeholder="KES / cycle" className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5" />
+                <input type="number" min={0} value={createForm.graceDays} onChange={(e) => setCreateForm({ ...createForm, graceDays: Number(e.target.value) })} placeholder="Grace days" className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5" />
+                <input type="number" min={0} value={createForm.fineKes} onChange={(e) => setCreateForm({ ...createForm, fineKes: Number(e.target.value) })} placeholder="Late fine KES" className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5" />
+                <button type="submit" className="rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold px-3 py-1.5">
+                  Create Chama
+                </button>
+                {createForm.mode === 'goal' && (
+                  <>
+                    <input type="number" min={0} value={createForm.goalTargetKes} onChange={(e) => setCreateForm({ ...createForm, goalTargetKes: Number(e.target.value) })} placeholder="Target KES" className="col-span-2 rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5" />
+                    <input type="date" value={createForm.goalDeadline} onChange={(e) => setCreateForm({ ...createForm, goalDeadline: e.target.value })} className="col-span-2 rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5" />
+                  </>
+                )}
+              </div>
+              <p className="text-[10px] text-slate-400">
+                Tip: To turn an existing group into a Chama without creating a new room, open Group Info → Activate Chama. Table banking / loans is held back pending legal review.
+              </p>
+            </form>
+
+            <form onSubmit={handleJoin} className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5 space-y-2">
+              <p className="font-bold text-slate-200">Join with Invite Code</p>
+              <input required value={joinCode} onChange={(e) => setJoinCode(e.target.value)} placeholder="e.g. CH8A2F1C" className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 uppercase" />
+              <label className="flex items-start gap-2 text-[11px] text-slate-300 cursor-pointer">
+                <input type="checkbox" checked={acceptedRules} onChange={(e) => setAcceptedRules(e.target.checked)} className="mt-0.5" />
+                <span>I accept the Chama&apos;s constitution &amp; rules. Officials must approve my request.</span>
+              </label>
+              <button type="submit" disabled={!acceptedRules} className="w-full rounded-lg bg-sky-500 disabled:opacity-40 text-slate-950 font-semibold py-1.5">
+                Request to Join
+              </button>
+            </form>
           </div>
-          <p className="text-[10px] text-slate-400">
-            Table banking / loans is not included in this build pending legal review.
-          </p>
-        </form>
 
-        <form onSubmit={handleJoin} className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5 space-y-2">
-          <p className="font-bold text-slate-200">Join with Invite Code</p>
-          <input required value={joinCode} onChange={(e) => setJoinCode(e.target.value)} placeholder="e.g. CH8A2F1C" className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 uppercase" />
-          <label className="flex items-start gap-2 text-[11px] text-slate-300 cursor-pointer">
-            <input type="checkbox" checked={acceptedRules} onChange={(e) => setAcceptedRules(e.target.checked)} className="mt-0.5" />
-            <span>I accept the Chama&apos;s constitution &amp; rules. Officials must approve my request.</span>
-          </label>
-          <button type="submit" disabled={!acceptedRules} className="w-full rounded-lg bg-sky-500 disabled:opacity-40 text-slate-950 font-semibold py-1.5">
-            Request to Join
-          </button>
-        </form>
-      </div>
-
-      {/* Room Picker */}
-      {chamas.length > 0 && (
-        <div className="flex flex-wrap gap-2">
-          {chamas.map((c) => (
-            <button
-              key={c.roomId}
-              type="button"
-              onClick={() => void openChama(c.roomId)}
-              className={`px-3 py-1.5 rounded-lg border font-semibold ${
-                selected?.roomId === c.roomId
-                  ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-200'
-                  : 'bg-slate-900 border-slate-700 text-slate-300'
-              }`}
-            >
-              {c.name} ({c.myRole})
-            </button>
-          ))}
-        </div>
+          {/* Room Picker */}
+          {chamas.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {chamas.map((c) => (
+                <button
+                  key={c.roomId}
+                  type="button"
+                  onClick={() => void openChama(c.roomId)}
+                  className={`px-3 py-1.5 rounded-lg border font-semibold ${
+                    selected?.roomId === c.roomId
+                      ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-200'
+                      : 'bg-slate-900 border-slate-700 text-slate-300'
+                  }`}
+                >
+                  {c.name} ({c.myRole})
+                </button>
+              ))}
+            </div>
+          )}
+        </>
       )}
 
       {/* Selected Chama Workspace */}
@@ -357,26 +373,114 @@ export const ChamaWorkspacePanel: React.FC<ChamaWorkspacePanelProps> = ({
                   <a href={`/api/chamas/${selected.roomId}/statement?scope=group&format=csv`} target="_blank" rel="noopener noreferrer" className="px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 font-semibold">Group CSV</a>
                   <a href={`/api/chamas/${selected.roomId}/statement?scope=group&format=html`} target="_blank" rel="noopener noreferrer" className="px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 font-semibold">Group HTML</a>
                 </>
-              ) : chamaPlusUrl ? (
-                <a href={chamaPlusUrl} target="_blank" rel="noopener noreferrer" className="px-2.5 py-1 rounded-lg bg-emerald-500 text-slate-950 font-semibold">Open Paystack</a>
-              ) : (
+              ) : selected.canPayPlus ? (
                 <button
                   type="button"
-                  onClick={async () => {
-                    try {
-                      const d = await api(`/api/chamas/${selected.roomId}/plus/checkout`, { method: 'POST', body: '{}' });
-                      if (d.authorizationUrl) setChamaPlusUrl(d.authorizationUrl);
-                    } catch (err: any) {
-                      setError(err?.message);
-                    }
-                  }}
+                  onClick={() => setPlusPanelOpen((v) => !v)}
                   className="px-2.5 py-1 rounded-lg bg-amber-500/20 text-amber-300 font-semibold"
                 >
                   Upgrade Plus (KES {chamaPlusPriceKes})
                 </button>
-              )}
+              ) : null}
             </div>
           </div>
+
+          {selected.needsPlusUpgrade && (
+            <div className="rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-200 px-3 py-2 text-[11px]">
+              <strong>Large group notice:</strong> This group has {selected.summary.memberCount} members (free plan covers up to {selected.freeMemberLimit || freeMemberLimit}).{' '}
+              {selected.canPayPlus
+                ? 'As a group admin or treasurer, upgrade to Chama Plus below to add more members and unlock group CSV/HTML exports.'
+                : 'Ask a group admin or the Chama treasurer to upgrade to Chama Plus to add more members and unlock group exports.'}
+            </div>
+          )}
+
+          {plusPanelOpen && selected.canPayPlus && selected.planTier !== 'plus' && (
+            <div className="rounded-lg border border-amber-500/30 bg-slate-950/70 p-3 space-y-2.5 text-[11px]">
+              <p className="font-semibold text-amber-200">
+                Upgrade group to Chama Plus — KES {chamaPlusPriceKes} / 30 days (no tip fee)
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={plusBusy}
+                  onClick={async () => {
+                    setPlusBusy(true);
+                    try {
+                      await api(`/api/chamas/${selected.roomId}/plus/wallet`, { method: 'POST', body: '{}' });
+                      flash('Chama Plus activated from your ChezaDM wallet!');
+                      setPlusPanelOpen(false);
+                      await openChama(selected.roomId);
+                    } catch (err: any) {
+                      setError(err?.message);
+                    } finally {
+                      setPlusBusy(false);
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold disabled:opacity-50"
+                >
+                  Pay with Wallet
+                </button>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    value={plusPhone}
+                    onChange={(e) => setPlusPhone(e.target.value)}
+                    placeholder="M-Pesa 0712345678"
+                    className="rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-[11px] w-40"
+                  />
+                  <button
+                    type="button"
+                    disabled={plusBusy || !plusPhone.trim()}
+                    onClick={async () => {
+                      setPlusBusy(true);
+                      try {
+                        const d = await api(`/api/chamas/${selected.roomId}/plus/mpesa-stk`, {
+                          method: 'POST',
+                          body: JSON.stringify({ phone: plusPhone.trim() }),
+                        });
+                        flash(d.displayText || 'M-Pesa prompt sent! Enter your PIN on your phone to unlock Chama Plus.');
+                      } catch (err: any) {
+                        setError(err?.message);
+                      } finally {
+                        setPlusBusy(false);
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-sky-500 text-slate-950 font-semibold disabled:opacity-50"
+                  >
+                    Send M-Pesa Prompt
+                  </button>
+                </div>
+                {chamaPlusUrl ? (
+                  <a
+                    href={chamaPlusUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3 py-1.5 rounded-lg bg-emerald-500/20 text-emerald-300 font-semibold"
+                  >
+                    Open Paystack
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={plusBusy}
+                    onClick={async () => {
+                      setPlusBusy(true);
+                      try {
+                        const d = await api(`/api/chamas/${selected.roomId}/plus/checkout`, { method: 'POST', body: '{}' });
+                        if (d.authorizationUrl) setChamaPlusUrl(d.authorizationUrl);
+                      } catch (err: any) {
+                        setError(err?.message);
+                      } finally {
+                        setPlusBusy(false);
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-200 font-semibold disabled:opacity-50"
+                  >
+                    Paystack Link
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           {selected.registrationNudge && (
             <p className="rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-200 px-3 py-1.5 text-[11px]">
