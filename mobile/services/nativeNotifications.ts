@@ -11,6 +11,9 @@ type ChezaNotificationsNative = {
   areNotificationsEnabled?: () => Promise<{ enabled: boolean; osEnabled: boolean }>;
   openNotificationSettings?: () => Promise<boolean>;
   wakeScreen?: (durationMs: number) => void;
+  setBadgeCount?: (count: number) => Promise<boolean>;
+  isIgnoringBatteryOptimizations?: () => Promise<boolean>;
+  requestIgnoreBatteryOptimizations?: () => Promise<boolean>;
   showNotification?: (options: {
     id?: number;
     title: string;
@@ -20,6 +23,7 @@ type ChezaNotificationsNative = {
     isCall?: boolean;
     sound?: boolean;
     wakeScreen?: boolean;
+    badgeCount?: number;
   }) => Promise<boolean>;
   cancelNotification?: (id: number) => void;
   cancelAllNotifications?: () => void;
@@ -119,6 +123,42 @@ export function wakeScreenNow(durationMs = 6000): void {
   }
 }
 
+export async function setAppBadgeCount(count: number): Promise<void> {
+  const native = getNative();
+  if (!native?.setBadgeCount) return;
+  try {
+    await native.setBadgeCount(Math.max(0, Math.floor(count || 0)));
+  } catch {
+    // ignore on unsupported launchers
+  }
+}
+
+export async function isIgnoringBatteryOptimizations(): Promise<boolean> {
+  if (Platform.OS !== 'android') return true;
+  const native = getNative();
+  if (!native?.isIgnoringBatteryOptimizations) return true;
+  try {
+    return Boolean(await native.isIgnoringBatteryOptimizations());
+  } catch {
+    return false;
+  }
+}
+
+export async function requestIgnoreBatteryOptimizations(): Promise<boolean> {
+  if (Platform.OS !== 'android') return true;
+  const native = getNative();
+  if (!native?.requestIgnoreBatteryOptimizations) {
+    await Linking.openSettings().catch(() => {});
+    return false;
+  }
+  try {
+    return Boolean(await native.requestIgnoreBatteryOptimizations());
+  } catch {
+    await Linking.openSettings().catch(() => {});
+    return false;
+  }
+}
+
 export async function dispatchSystemNotification(options: {
   id?: number;
   title: string;
@@ -128,6 +168,7 @@ export async function dispatchSystemNotification(options: {
   isCall?: boolean;
   wakeScreen?: boolean;
   ignoreBgPref?: boolean;
+  badgeCount?: number;
 }): Promise<boolean> {
   const native = getNative();
   if (!native?.showNotification) return false;
@@ -165,6 +206,7 @@ export async function dispatchSystemNotification(options: {
       isCall: Boolean(options.isCall),
       sound: shouldSound,
       wakeScreen: shouldWake,
+      badgeCount: options.badgeCount ?? 0,
     });
   } catch {
     return false;

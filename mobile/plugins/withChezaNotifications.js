@@ -12,6 +12,7 @@ const ANDROID_PERMISSIONS = [
   'android.permission.VIBRATE',
   'android.permission.USE_FULL_SCREEN_INTENT',
   'android.permission.RECEIVE_BOOT_COMPLETED',
+  'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
 ];
 
 function buildModuleKotlin(packageName) {
@@ -48,6 +49,9 @@ class ChezaNotificationsModule(private val reactContext: ReactApplicationContext
     const val CHANNEL_MESSAGES = "chezadm_messages_v2"
     const val CHANNEL_CALLS = "chezadm_calls_v2"
     const val CHANNEL_SOCIAL = "chezadm_social_v2"
+    const val GROUP_MESSAGES = "chezadm_messages_group"
+    const val SUMMARY_NOTIF_ID = 990001
+    const val BADGE_SUMMARY_ID = 990002
   }
 
   init {
@@ -226,6 +230,180 @@ class ChezaNotificationsModule(private val reactContext: ReactApplicationContext
   }
 
   @ReactMethod
+  fun getAppVersion(promise: Promise) {
+    try {
+      val pm = reactContext.packageManager
+      val pkgName = reactContext.packageName
+      val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        pm.getPackageInfo(pkgName, PackageManager.PackageInfoFlags.of(0))
+      } else {
+        @Suppress("DEPRECATION")
+        pm.getPackageInfo(pkgName, 0)
+      }
+      val versionName = info.versionName ?: "2.5.4"
+      val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        info.longVersionCode.toInt()
+      } else {
+        @Suppress("DEPRECATION")
+        info.versionCode
+      }
+      val map = Arguments.createMap().apply {
+        putString("versionName", versionName)
+        putInt("versionCode", versionCode)
+        putString("packageName", pkgName)
+      }
+      promise.resolve(map)
+    } catch (t: Throwable) {
+      promise.reject("VERSION_READ_ERROR", t.message, t)
+    }
+  }
+
+  private fun sendVendorBadgeBroadcasts(count: Int) {
+    val safeCount = count.coerceAtLeast(0).coerceAtMost(999)
+    val pkg = reactContext.packageName
+    val launchIntent = reactContext.packageManager.getLaunchIntentForPackage(pkg)
+    val activityClass = launchIntent?.component?.className ?: "$pkg.MainActivity"
+
+    // 1. Samsung TouchWiz / One UI + LG + generic Android badge broadcast
+    try {
+      val intent = Intent("android.intent.action.BADGE_COUNT_UPDATE").apply {
+        putExtra("badge_count", safeCount)
+        putExtra("badge_count_package_name", pkg)
+        putExtra("badge_count_class_name", activityClass)
+      }
+      reactContext.sendBroadcast(intent)
+    } catch (_: Throwable) {}
+
+    // 2. Sony Xperia Home launcher
+    try {
+      val sonyIntent = Intent("com.sonyericsson.home.action.UPDATE_BADGE").apply {
+        putExtra("com.sonyericsson.home.intent.extra.badge.ACTIVITY_NAME", activityClass)
+        putExtra("com.sonyericsson.home.intent.extra.badge.SHOW_MESSAGE", safeCount > 0)
+        putExtra("com.sonyericsson.home.intent.extra.badge.MESSAGE", if (safeCount > 0) safeCount.toString() else "")
+        putExtra("com.sonyericsson.home.intent.extra.badge.PACKAGE_NAME", pkg)
+      }
+      reactContext.sendBroadcast(sonyIntent)
+    } catch (_: Throwable) {}
+
+    // 3. Huawei / Honor EMUI launcher
+    try {
+      val bundle = android.os.Bundle().apply {
+        putString("package", pkg)
+        putString("class", activityClass)
+        putInt("badgenumber", safeCount)
+      }
+      reactContext.contentResolver.call(
+        Uri.parse("content://com.huawei.android.launcher.settings/badge/"),
+        "change_badge",
+        null,
+        bundle
+      )
+    } catch (_: Throwable) {}
+
+    // 4. Transsion (Tecno / Infinix / Itel) & HTC Sense fallback
+    try {
+      val htcIntent = Intent("com.htc.launcher.action.SET_NOTIFICATION").apply {
+        putExtra("com.htc.launcher.extra.COMPONENT", "$pkg/$activityClass")
+        putExtra("com.htc.launcher.extra.COUNT", safeCount)
+      }
+      reactContext.sendBroadcast(htcIntent)
+    } catch (_: Throwable) {}
+  }
+
+  @ReactMethod
+  fun setBadgeCount(count: Int, promise: Promise) {
+    try {
+      val safeCount = count.coerceAtLeast(0).coerceAtMost(999)
+      sendVendorBadgeBroadcasts(safeCount)
+
+      val nm = NotificationManagerCompat.from(reactContext)
+      if (safeCount <= 0) {
+        nm.cancel(BADGE_SUMMARY_ID)
+        nm.cancel(SUMMARY_NOTIF_ID)
+        promise.resolve(true)
+        return
+      }
+
+      if (isNotificationPermissionGranted()) {
+        ensureChannelsInternal()
+        val launchIntent = (reactContext.packageManager.getLaunchIntentForPackage(reactContext.packageName) ?: Intent()).apply {
+          addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+          PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else {
+          PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        val contentIntent = PendingIntent.getActivity(reactContext, BADGE_SUMMARY_ID, launchIntent, pendingFlags)
+        val label = if (safeCount == 1) "1 unread message" else "$safeCount unread messages"
+        val summary = NotificationCompat.Builder(reactContext, CHANNEL_MESSAGES)
+          .setSmallIcon(resolveSmallIcon())
+          .setContentTitle("ChezaDM")
+          .setContentText(label)
+          .setNumber(safeCount)
+          .setBadgeIconType(NotificationCompat.BADGE_ICON_SMALL)
+          .setGroup(GROUP_MESSAGES)
+          .setGroupSummary(true)
+          .setSilent(true)
+          .setOnlyAlertOnce(true)
+          .setAutoCancel(true)
+          .setContentIntent(contentIntent)
+          .setPriority(NotificationCompat.PRIORITY_LOW)
+          .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+          .build()
+        nm.notify(BADGE_SUMMARY_ID, summary)
+      }
+      promise.resolve(true)
+    } catch (_: Throwable) {
+      promise.resolve(false)
+    }
+  }
+
+  @ReactMethod
+  fun isIgnoringBatteryOptimizations(promise: Promise) {
+    try {
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+        promise.resolve(true)
+        return
+      }
+      val pm = reactContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+      val ignoring = pm?.isIgnoringBatteryOptimizations(reactContext.packageName) ?: true
+      promise.resolve(ignoring)
+    } catch (_: Throwable) {
+      promise.resolve(false)
+    }
+  }
+
+  @ReactMethod
+  fun requestIgnoreBatteryOptimizations(promise: Promise) {
+    try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        val pm = reactContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        if (pm != null && !pm.isIgnoringBatteryOptimizations(reactContext.packageName)) {
+          val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+            data = Uri.parse("package:\${reactContext.packageName}")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+          }
+          reactContext.startActivity(intent)
+          promise.resolve(true)
+          return
+        }
+      }
+      promise.resolve(true)
+    } catch (_: Throwable) {
+      try {
+        val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        reactContext.startActivity(fallback)
+        promise.resolve(true)
+      } catch (_: Throwable) {
+        promise.resolve(false)
+      }
+    }
+  }
+
+  @ReactMethod
   fun wakeScreen(durationMs: Int) {
     wakeScreenInternal(durationMs.toLong())
   }
@@ -280,6 +458,8 @@ class ChezaNotificationsModule(private val reactContext: ReactApplicationContext
         pendingFlags
       )
 
+      val badgeCount = if (options.hasKey("badgeCount")) options.getInt("badgeCount") else 0
+
       val builder = NotificationCompat.Builder(reactContext, channelId)
         .setSmallIcon(resolveSmallIcon())
         .setContentTitle(title)
@@ -290,6 +470,15 @@ class ChezaNotificationsModule(private val reactContext: ReactApplicationContext
         .setAutoCancel(true)
         .setContentIntent(contentIntent)
         .setCategory(if (isCall) NotificationCompat.CATEGORY_CALL else NotificationCompat.CATEGORY_MESSAGE)
+
+      if (channelId == CHANNEL_MESSAGES) {
+        builder.setGroup(GROUP_MESSAGES)
+        builder.setBadgeIconType(NotificationCompat.BADGE_ICON_SMALL)
+      }
+      if (badgeCount > 0) {
+        builder.setNumber(badgeCount)
+        sendVendorBadgeBroadcasts(badgeCount)
+      }
 
       if (!shouldSound) {
         builder.setSilent(true)

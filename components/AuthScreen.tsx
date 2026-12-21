@@ -26,6 +26,7 @@ import {
 import { useApp } from '../context/AppContext';
 import { THEMES } from '../constants';
 import { PWAInstallButton } from './PWAInstallButton';
+import { TurnstileWidget } from './TurnstileWidget';
 import { triggerHaptic } from '../utils/haptics';
 import {
   AUTH_ATMOSPHERE,
@@ -168,6 +169,15 @@ export const AuthScreen: React.FC = () => {
   const [resetBusy, setResetBusy] = useState(false);
   const [resendCooldownSec, setResendCooldownSec] = useState(0);
 
+  // Cloudflare Turnstile (web anti-bot verification)
+  const [turnstileConfig, setTurnstileConfig] = useState<{
+    enabled: boolean;
+    siteKey: string | null;
+  }>({ enabled: false, siteKey: null });
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
+  const turnstileActive = Boolean(turnstileConfig.enabled && turnstileConfig.siteKey);
+
   // OAuth / Passkey / Step-Up Verification state
   const [oauthBusy, setOauthBusy] = useState<'google' | 'github' | 'passkey' | null>(null);
   const popupRef = useRef<Window | null>(null);
@@ -277,6 +287,30 @@ export const AuthScreen: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    let active = true;
+    fetch('/api/auth/providers', {
+      credentials: 'include',
+      cache: 'no-store',
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active || !data?.turnstile) return;
+        const enabled = Boolean(data.turnstile.enabled && data.turnstile.siteKey);
+        const siteKey =
+          typeof data.turnstile.siteKey === 'string' && data.turnstile.siteKey.trim()
+            ? data.turnstile.siteKey.trim()
+            : null;
+        setTurnstileConfig({ enabled, siteKey });
+      })
+      .catch(() => {
+        // Keep Turnstile disabled on provider fetch error; server enforces if configured.
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
     if (resendCooldownSec <= 0) return;
     const timer = window.setInterval(() => {
       setResendCooldownSec((prev) => (prev <= 1 ? 0 : prev - 1));
@@ -289,6 +323,7 @@ export const AuthScreen: React.FC = () => {
     setAuthMode(nextMode);
     setFormError(null);
     setInfoMessage(null);
+    setTurnstileToken('');
     clearConnectionError();
     if (nextMode === 'forgot') {
       setResetStep('email');
@@ -310,10 +345,18 @@ export const AuthScreen: React.FC = () => {
       setFormError('Enter your username or email and password.');
       return;
     }
+    if (turnstileActive && !turnstileToken) {
+      setFormError('Please complete the verification check.');
+      return;
+    }
     triggerHaptic('light');
     setSignInBusy(true);
     try {
-      const result = await signIn(cleanId, signInPassword);
+      const result = await signIn(
+        cleanId,
+        signInPassword,
+        turnstileActive ? turnstileToken : undefined
+      );
       if ('requiresAdminOnboarding' in result && result.requiresAdminOnboarding) {
         const preview = result.userPreview?.username
           ? `@${result.userPreview.username}`
@@ -342,6 +385,10 @@ export const AuthScreen: React.FC = () => {
       }
     } finally {
       setSignInBusy(false);
+      if (turnstileActive) {
+        setTurnstileToken('');
+        setTurnstileResetKey((prev) => prev + 1);
+      }
     }
   };
 
@@ -547,7 +594,7 @@ export const AuthScreen: React.FC = () => {
     }
   };
 
-  const handleRegisterSubmit = (e: React.FormEvent) => {
+  const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
     setInfoMessage(null);
@@ -571,17 +618,29 @@ export const AuthScreen: React.FC = () => {
       setFormError('Password must be 6+ characters.');
       return;
     }
+    if (turnstileActive && !turnstileToken) {
+      setFormError('Please complete the verification check.');
+      return;
+    }
 
     triggerHaptic('light');
-    registerAccount({
-      name: cleanName,
-      username: cleanUsername,
-      email: cleanEmail,
-      password: regPassword,
-    });
+    try {
+      await registerAccount({
+        name: cleanName,
+        username: cleanUsername,
+        email: cleanEmail,
+        password: regPassword,
+        ...(turnstileActive ? { turnstileToken } : {}),
+      });
+    } finally {
+      if (turnstileActive) {
+        setTurnstileToken('');
+        setTurnstileResetKey((prev) => prev + 1);
+      }
+    }
   };
 
-  const handleGuestSubmit = (e: React.FormEvent) => {
+  const handleGuestSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
     setInfoMessage(null);
@@ -590,8 +649,19 @@ export const AuthScreen: React.FC = () => {
       setFormError('Enter a nickname.');
       return;
     }
+    if (turnstileActive && !turnstileToken) {
+      setFormError('Please complete the verification check.');
+      return;
+    }
     triggerHaptic('light');
-    login(clean);
+    try {
+      await login(clean, undefined, turnstileActive ? turnstileToken : undefined);
+    } finally {
+      if (turnstileActive) {
+        setTurnstileToken('');
+        setTurnstileResetKey((prev) => prev + 1);
+      }
+    }
   };
 
   const handleSendResetOtp = async (e?: React.FormEvent) => {
@@ -605,10 +675,17 @@ export const AuthScreen: React.FC = () => {
       setFormError('Enter a valid email.');
       return;
     }
+    if (turnstileActive && !turnstileToken) {
+      setFormError('Please complete the verification check.');
+      return;
+    }
 
     setResetBusy(true);
     try {
-      const res = await requestPasswordResetOtp(cleanEmail);
+      const res = await requestPasswordResetOtp(
+        cleanEmail,
+        turnstileActive ? turnstileToken : undefined
+      );
       triggerHaptic('success');
       setResendCooldownSec(res.cooldownSec || 45);
       setInfoMessage('Code sent.');
@@ -620,6 +697,10 @@ export const AuthScreen: React.FC = () => {
       setFormError(err?.message || 'Could not send code.');
     } finally {
       setResetBusy(false);
+      if (turnstileActive) {
+        setTurnstileToken('');
+        setTurnstileResetKey((prev) => prev + 1);
+      }
     }
   };
 
@@ -935,6 +1016,16 @@ export const AuthScreen: React.FC = () => {
                       </button>
                     </div>
 
+                    {turnstileActive && turnstileConfig.siteKey && (
+                      <TurnstileWidget
+                        siteKey={turnstileConfig.siteKey}
+                        action="login"
+                        isDark={atm.isDark}
+                        resetKey={turnstileResetKey}
+                        onTokenChange={setTurnstileToken}
+                      />
+                    )}
+
                     <AnimatePresence>
                       {activeError && (
                         <motion.div
@@ -1095,6 +1186,16 @@ export const AuthScreen: React.FC = () => {
                       </div>
                     )}
 
+                    {turnstileActive && turnstileConfig.siteKey && (
+                      <TurnstileWidget
+                        siteKey={turnstileConfig.siteKey}
+                        action="register"
+                        isDark={atm.isDark}
+                        resetKey={turnstileResetKey}
+                        onTokenChange={setTurnstileToken}
+                      />
+                    )}
+
                     <AnimatePresence>
                       {activeError && (
                         <motion.div
@@ -1171,6 +1272,15 @@ export const AuthScreen: React.FC = () => {
                               className={`${inputBase} pl-11 pr-4`}
                             />
                           </div>
+                          {turnstileActive && turnstileConfig.siteKey && (
+                            <TurnstileWidget
+                              siteKey={turnstileConfig.siteKey}
+                              action="forgot_password"
+                              isDark={atm.isDark}
+                              resetKey={turnstileResetKey}
+                              onTokenChange={setTurnstileToken}
+                            />
+                          )}
                           {activeError && (
                             <div role="alert" className={errorBannerClass}>
                               {activeError}
@@ -1246,6 +1356,15 @@ export const AuthScreen: React.FC = () => {
                               <span>Verify</span>
                             )}
                           </motion.button>
+                          {turnstileActive && turnstileConfig.siteKey && resendCooldownSec === 0 && (
+                            <TurnstileWidget
+                              siteKey={turnstileConfig.siteKey}
+                              action="forgot_password"
+                              isDark={atm.isDark}
+                              resetKey={turnstileResetKey}
+                              onTokenChange={setTurnstileToken}
+                            />
+                          )}
                           <div className="flex items-center justify-center">
                             <button
                               type="button"
@@ -1381,6 +1500,16 @@ export const AuthScreen: React.FC = () => {
                       onChange={(e) => setGuestName(e.target.value)}
                       className={`${inputBase} px-4`}
                     />
+
+                    {turnstileActive && turnstileConfig.siteKey && (
+                      <TurnstileWidget
+                        siteKey={turnstileConfig.siteKey}
+                        action="guest"
+                        isDark={atm.isDark}
+                        resetKey={turnstileResetKey}
+                        onTokenChange={setTurnstileToken}
+                      />
+                    )}
 
                     {activeError && (
                       <div role="alert" className={errorBannerClass}>

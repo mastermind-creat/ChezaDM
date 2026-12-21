@@ -822,6 +822,135 @@ export async function sendWebPushBatch(
   );
 }
 
+export interface StoredMobilePushToken {
+  userId: string;
+  token: string;
+  platform: string;
+  provider: string;
+}
+
+export async function sendMobilePushBatch(
+  tokens: StoredMobilePushToken[],
+  payload: {
+    title: string;
+    body: string;
+    roomId: string;
+    messageId: string;
+    channelId?: string;
+    silent?: boolean;
+    urgent?: boolean;
+    badgeByUserId?: Record<string, number>;
+  },
+  onInvalidToken: (token: string) => Promise<void>
+): Promise<void> {
+  if (tokens.length === 0) return;
+
+  const expoTokens = tokens.filter(
+    (t) => t.provider === 'expo' || t.token.startsWith('ExponentPushToken[') || t.token.startsWith('ExpoPushToken[')
+  );
+  const fcmTokens = tokens.filter(
+    (t) => !expoTokens.includes(t) && t.token.length >= 20
+  );
+
+  // 1. Expo Push API (zero extra server keys needed for ExponentPushToken[...])
+  if (expoTokens.length > 0) {
+    const messages = expoTokens.map((entry) => ({
+      to: entry.token,
+      title: payload.title,
+      body: payload.body,
+      sound: payload.silent ? null : 'default',
+      priority: payload.urgent ? 'high' : 'high',
+      channelId: payload.channelId || 'chezadm_messages_v2',
+      badge: Math.max(0, Number(payload.badgeByUserId?.[entry.userId] ?? 1)),
+      data: {
+        roomId: payload.roomId,
+        messageId: payload.messageId,
+        url: payload.roomId ? `chezadm:///${encodeURIComponent(payload.roomId)}` : 'chezadm://',
+      },
+    }));
+
+    // Expo Push accepts batches of up to 100 messages per request
+    for (let i = 0; i < messages.length; i += 100) {
+      const chunk = messages.slice(i, i + 100);
+      const chunkTokens = expoTokens.slice(i, i + 100);
+      try {
+        const res = await fetch('https://exp.host/--/api/v2/push/send', {
+          method: 'POST',
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(chunk),
+        });
+        if (!res.ok) continue;
+        const json = (await res.json().catch(() => null)) as {
+          data?: Array<{ status?: string; details?: { error?: string } }>;
+        } | null;
+        if (Array.isArray(json?.data)) {
+          await Promise.allSettled(
+            json.data.map(async (ticket, idx) => {
+              if (
+                ticket?.status === 'error' &&
+                ticket?.details?.error === 'DeviceNotRegistered' &&
+                chunkTokens[idx]
+              ) {
+                await onInvalidToken(chunkTokens[idx].token).catch(() => {});
+              }
+            })
+          );
+        }
+      } catch {
+        // Ignore transient push gateway failures
+      }
+    }
+  }
+
+  // 2. Optional legacy FCM HTTP API (if FCM_SERVER_KEY is configured in environment)
+  const fcmServerKey = (process.env.FCM_SERVER_KEY || '').trim();
+  if (fcmTokens.length > 0 && fcmServerKey) {
+    await Promise.allSettled(
+      fcmTokens.map(async (entry) => {
+        try {
+          const badge = Math.max(0, Number(payload.badgeByUserId?.[entry.userId] ?? 1));
+          const res = await fetch('https://fcm.googleapis.com/fcm/send', {
+            method: 'POST',
+            headers: {
+              Authorization: `key=${fcmServerKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              to: entry.token,
+              priority: 'high',
+              notification: {
+                title: payload.title,
+                body: payload.body,
+                sound: payload.silent ? undefined : 'default',
+                android_channel_id: payload.channelId || 'chezadm_messages_v2',
+                badge,
+              },
+              data: {
+                roomId: payload.roomId,
+                messageId: payload.messageId,
+                badge: String(badge),
+              },
+            }),
+          });
+          if (!res.ok) return;
+          const json = (await res.json().catch(() => null)) as {
+            results?: Array<{ error?: string }>;
+          } | null;
+          const errCode = json?.results?.[0]?.error;
+          if (errCode === 'NotRegistered' || errCode === 'InvalidRegistration') {
+            await onInvalidToken(entry.token).catch(() => {});
+          }
+        } catch {
+          // Ignore transient FCM errors
+        }
+      })
+    );
+  }
+}
+
 // ---------------------------------------------------------------------------
 // 6. LiveKit Server-Issued Call Token
 // ---------------------------------------------------------------------------

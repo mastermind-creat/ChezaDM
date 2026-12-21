@@ -70,8 +70,10 @@ import { getApiBase } from '@shared/services/apiClient';
 import {
   areSystemNotificationsEnabled,
   dispatchSystemNotification,
+  isIgnoringBatteryOptimizations,
   openAppNotificationSettings,
   PREF_KEY_WAKE_SCREEN,
+  requestIgnoreBatteryOptimizations,
   requestSystemNotificationPermission,
 } from '../../services/nativeNotifications';
 import {
@@ -88,6 +90,8 @@ import BubbleStyleModal from '../../components/BubbleStyleModal';
 import VideoThemePickerModal from '../../components/VideoThemePickerModal';
 import {
   checkForAndroidAppUpdate,
+  getInstalledAppVersion,
+  getInstalledAppVersionAsync,
   openApkDownload,
 } from '../../services/appUpdater';
 
@@ -262,8 +266,24 @@ export default function SettingsScreen() {
   const activeVideoThemeUri = activeBgMedia?.kind === 'video' ? activeBgMedia.url : null;
   const activeImageThemeUri = activeBgMedia?.kind === 'image' ? activeBgMedia.url : null;
 
-  const appVersion = Constants.expoConfig?.version ?? '1.0.2';
-  const buildCode = Constants.expoConfig?.android?.versionCode ?? 3;
+  const [appVersion, setAppVersion] = useState(() => getInstalledAppVersion().versionName);
+  const [buildCode, setBuildCode] = useState(() => getInstalledAppVersion().versionCode);
+  const [batteryExempt, setBatteryExempt] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    void getInstalledAppVersionAsync().then((info) => {
+      if (!active) return;
+      setAppVersion(info.versionName);
+      setBuildCode(info.versionCode);
+    });
+    void isIgnoringBatteryOptimizations().then((exempt) => {
+      if (active) setBatteryExempt(exempt);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Restore local preferences on mount
   useEffect(() => {
@@ -541,7 +561,7 @@ export default function SettingsScreen() {
         setUpdateMsg(`Update available: v${result.release.versionName}`);
         Alert.alert(
           'Update available',
-          `ChezaDM v${result.release.versionName} is ready to install on GitHub Releases.`,
+          `ChezaDM v${result.release.versionName} is ready to install (you have v${result.installedVersion}).`,
           [
             { text: 'Later', style: 'cancel' },
             {
@@ -1469,6 +1489,37 @@ export default function SettingsScreen() {
             </Text>
           </TouchableOpacity>
         </View>
+
+        {Platform.OS === 'android' && (
+          <TouchableOpacity
+            style={[
+              styles.secondaryCardBtn,
+              {
+                marginTop: 10,
+                backgroundColor: batteryExempt ? 'rgba(16,185,129,0.12)' : 'rgba(245,158,11,0.12)',
+                borderColor: batteryExempt ? 'rgba(16,185,129,0.35)' : 'rgba(245,158,11,0.35)',
+              },
+            ]}
+            onPress={async () => {
+              await requestIgnoreBatteryOptimizations();
+              const exempt = await isIgnoringBatteryOptimizations();
+              setBatteryExempt(exempt);
+            }}
+            activeOpacity={0.8}
+          >
+            <Bell size={15} color={batteryExempt ? '#10B981' : '#F59E0B'} />
+            <Text
+              style={[
+                styles.secondaryCardBtnText,
+                { color: batteryExempt ? '#10B981' : '#F59E0B' },
+              ]}
+            >
+              {batteryExempt
+                ? 'Background alerts allowed (Unrestricted)'
+                : 'Keep alerts alive — Allow Unrestricted Battery'}
+            </Text>
+          </TouchableOpacity>
+        )}
       </View>
     );
   }

@@ -189,6 +189,9 @@ function AppShell() {
         const title = data.roomName ?? 'New message';
         const senderPrefix = data.message?.senderName ? `${data.message.senderName}: ` : '';
         const rawText = (data.message?.content ?? '').trim();
+        const isEncrypted =
+          rawText.startsWith('{"v":1,') ||
+          (rawText.startsWith('{') && rawText.includes('"ciphertext"'));
         const fallbackBody =
           data.message?.type === 'IMAGE'
             ? 'Sent a photo'
@@ -197,7 +200,8 @@ function AppShell() {
               : data.message?.type === 'FILE'
                 ? 'Shared a file'
                 : 'New message';
-        const body = `${senderPrefix}${rawText || fallbackBody}`.slice(0, 140);
+        const safeText = isEncrypted ? 'New encrypted message' : rawText || fallbackBody;
+        const body = `${senderPrefix}${safeText}`.slice(0, 140);
         addNotification({ kind: 'message', title, body, roomId: data.roomId });
         showToast({ kind: 'message', title, body: body.slice(0, 60), roomId: data.roomId });
         void dispatchSystemNotification({
@@ -223,11 +227,16 @@ function AppShell() {
         if (msg.type === 'SYSTEM') return;
         if (AppState.currentState === 'active') return;
         const title = msg.senderName ?? 'New message';
-        const body =
-          (msg.content ?? '').trim().slice(0, 140) ||
-          (msg.type === 'IMAGE' ? 'Sent a photo' : msg.type === 'AUDIO' ? 'Sent a voice note' : 'New message');
+        const rawText = (msg.content ?? '').trim();
+        const isEncrypted =
+          rawText.startsWith('{"v":1,') ||
+          (rawText.startsWith('{') && rawText.includes('"ciphertext"'));
+        const body = isEncrypted
+          ? 'New encrypted message'
+          : rawText.slice(0, 140) ||
+            (msg.type === 'IMAGE' ? 'Sent a photo' : msg.type === 'AUDIO' ? 'Sent a voice note' : 'New message');
         void dispatchSystemNotification({
-          id: hashNotificationId(`chat_${msg.id ?? Date.now()}`),
+          id: hashNotificationId(`msg_${msg.id ?? data.roomId ?? Date.now()}`),
           title,
           body,
           channel: 'messages',

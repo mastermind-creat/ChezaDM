@@ -759,6 +759,7 @@ export interface MobileAppVersionData {
   uploadedReleaseId?: string | null;
   publishedAt?: number | null;
   ephemeralStorageWarning?: boolean;
+  uploadedFilePresent?: boolean;
   source: 'database' | 'env_default';
   updatedAt: number;
   updatedBy: string;

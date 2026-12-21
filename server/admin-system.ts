@@ -62,6 +62,7 @@ const CORE_TABLES: readonly string[] = [
   'room_members',
   'messages',
   'push_subscriptions',
+  'mobile_push_tokens',
   'tip_transactions',
   'paystack_webhook_events',
   'payment_refunds',

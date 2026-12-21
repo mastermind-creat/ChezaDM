@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import express from 'express';
 import { createTrustAdminRouter } from './trust-routes.ts';
+import { extractTurnstileToken, verifyTurnstileToken } from './turnstile.ts';
 import {
   ADMIN_ROLES,
   ROLE_PERMISSIONS,
@@ -2494,22 +2495,43 @@ export function mountAdminSecurityAndRoutes(app: express.Express): void {
   app.use('/api/admin', adminRouter);
 
   // Public mobile app-version check (DB overrides APP_* env vars; never cached)
-  app.get('/api/app-version', async (_req, res, next) => {
+  app.get('/api/app-version', async (req, res, next) => {
     try {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
       res.setHeader('Pragma', 'no-cache');
       res.setHeader('Expires', '0');
       const cfg = await getEffectiveAppVersion();
+      let apkUrl = cfg.apkUrl;
+      if (typeof apkUrl === 'string' && apkUrl.trim().startsWith('/')) {
+        const configuredBase = (
+          process.env.PUBLIC_APP_URL ||
+          process.env.APP_PUBLIC_URL ||
+          process.env.RENDER_EXTERNAL_URL ||
+          ''
+        )
+          .trim()
+          .replace(/\/+$/, '');
+        if (configuredBase && /^https?:\/\//i.test(configuredBase)) {
+          apkUrl = `${configuredBase}${apkUrl.trim()}`;
+        } else {
+          const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+          const proto = forwardedProto === 'http' || forwardedProto === 'https' ? forwardedProto : req.protocol || 'https';
+          const host = req.get('host') || '';
+          apkUrl = host ? `${proto}://${host}${apkUrl.trim()}` : apkUrl.trim();
+        }
+      }
       res.json({
         latest: cfg.latest,
         minSupported: cfg.minSupported,
         versionCode: cfg.versionCode,
-        apkUrl: cfg.apkUrl,
+        apkUrl,
         notes: cfg.notes,
         sha256: cfg.sha256,
         fileSize: cfg.fileSize,
         fileName: cfg.fileName,
         publishedAt: cfg.publishedAt,
+        source: cfg.source,
+        uploadedFilePresent: cfg.uploadedFilePresent,
       });
     } catch (err) {
       next(err);
@@ -2952,6 +2974,21 @@ export function mountAdminSecurityAndRoutes(app: express.Express): void {
       if (!checkLoginBucketLimit(ip, identifier.toLowerCase())) {
         res.status(429).json({ error: 'Too many requests. Please wait a moment and try again.' });
         return;
+      }
+
+      if (!isNative) {
+        const turnstileCheck = await verifyTurnstileToken({
+          token: extractTurnstileToken(req.body),
+          remoteIp: ip,
+          expectedAction: 'login',
+        });
+        if (!turnstileCheck.ok) {
+          res.status(turnstileCheck.status).json({
+            error: turnstileCheck.error || 'Please complete the verification check.',
+            code: turnstileCheck.code,
+          });
+          return;
+        }
       }
 
       if (!identifier || !password) {

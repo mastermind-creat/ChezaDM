@@ -165,6 +165,7 @@ export interface RegisterAccountInput {
   bio?: string;
   vibe?: string;
   avatarUrl?: string;
+  turnstileToken?: string;
 }
 
 export interface UpgradeAccountInput {
@@ -240,7 +241,7 @@ interface AppContextType {
   messages: Message[];
   resources: RoomResource[];
   registerAccount: (input: RegisterAccountInput) => Promise<void>;
-  signIn: (username: string, password: string) => Promise<SignInResult>;
+  signIn: (username: string, password: string, turnstileToken?: string) => Promise<SignInResult>;
   completeTwoFactorLogin: (challengeToken: string, code: string) => Promise<void>;
   completeAdminPasswordChange: (
     challengeToken: string,
@@ -257,12 +258,13 @@ interface AppContextType {
   signInWithPasskey: () => Promise<void>;
   refreshCurrentUser: () => Promise<void>;
   requestPasswordResetOtp: (
-    email: string
+    email: string,
+    turnstileToken?: string
   ) => Promise<{ cooldownSec: number; expiresInMinutes: number; message: string }>;
   verifyPasswordResetOtpCode: (email: string, otp: string) => Promise<void>;
   resetPasswordWithOtp: (email: string, otp: string, newPassword: string) => Promise<void>;
   upgradeAccount: (input: UpgradeAccountInput) => Promise<void>;
-  login: (name: string, avatarUrl?: string) => Promise<void>;
+  login: (name: string, avatarUrl?: string, turnstileToken?: string) => Promise<void>;
   logout: () => Promise<void>;
   updateUser: (updates: Partial<User>) => Promise<void>;
   createRoom: (type: RoomType, options?: CreateRoomOptions) => Promise<Room | undefined>;
@@ -3478,7 +3480,11 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     });
   };
 
-  const signIn = async (username: string, password: string): Promise<SignInResult> => {
+  const signIn = async (
+    username: string,
+    password: string,
+    turnstileToken?: string
+  ): Promise<SignInResult> => {
     setIsConnecting(true);
     setConnectionError(null);
     try {
@@ -3486,7 +3492,12 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         method: 'POST',
         credentials: 'include',
         headers: buildAuthHeaders(null, true),
-        body: JSON.stringify({ identifier: username, username, password }),
+        body: JSON.stringify({
+          identifier: username,
+          username,
+          password,
+          ...(turnstileToken ? { turnstileToken } : {}),
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -3745,12 +3756,15 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     }
   };
 
-  const requestPasswordResetOtp = async (email: string) => {
+  const requestPasswordResetOtp = async (email: string, turnstileToken?: string) => {
     const res = await fetch('/api/auth/forgot-password', {
       method: 'POST',
       credentials: 'include',
       headers: buildAuthHeaders(null, true),
-      body: JSON.stringify({ email: email.trim() }),
+      body: JSON.stringify({
+        email: email.trim(),
+        ...(turnstileToken ? { turnstileToken } : {}),
+      }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -3844,7 +3858,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     });
   };
 
-  const login = async (name: string, avatarUrl?: string) => {
+  const login = async (name: string, avatarUrl?: string, turnstileToken?: string) => {
     setIsConnecting(true);
     setConnectionError(null);
     try {
@@ -3852,7 +3866,11 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         method: 'POST',
         credentials: 'include',
         headers: buildAuthHeaders(null, true),
-        body: JSON.stringify({ name, avatarUrl }),
+        body: JSON.stringify({
+          name,
+          avatarUrl,
+          ...(turnstileToken ? { turnstileToken } : {}),
+        }),
       });
       const data = await res.json();
       if (!res.ok) {

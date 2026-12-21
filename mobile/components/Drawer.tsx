@@ -35,6 +35,7 @@ import VerifiedBadge from './VerifiedBadge';
 import {
   checkForAndroidAppUpdate,
   getInstalledAppVersion,
+  getInstalledAppVersionAsync,
   openApkDownload,
 } from '../services/appUpdater';
 
@@ -68,7 +69,19 @@ export default function Drawer({
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const { theme, accent } = useTheme();
   const insets = useSafeAreaInsets();
-  const installedVersion = getInstalledAppVersion().versionName;
+  const [installedVersion, setInstalledVersion] = useState(
+    () => getInstalledAppVersion().versionName
+  );
+
+  useEffect(() => {
+    let active = true;
+    void getInstalledAppVersionAsync().then((info) => {
+      if (active) setInstalledVersion(info.versionName);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const isAmoled = theme.id === 'amoled';
   const isDark = theme.isDark;

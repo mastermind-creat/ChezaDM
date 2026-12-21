@@ -666,17 +666,34 @@ export const AdminOperationsPage: React.FC<{
           <div className="rounded-2xl border border-slate-800 bg-[#11192B] p-5 space-y-4 text-xs">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-bold text-slate-100">Upload Latest Android Release (.apk)</h2>
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-800 text-slate-300">
-                Source: {appVer.source}
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                  appVer.uploadedReleaseId && appVer.uploadedFilePresent !== false
+                    ? 'bg-emerald-500/20 text-emerald-300'
+                    : appVer.uploadedReleaseId && appVer.uploadedFilePresent === false
+                      ? 'bg-rose-500/20 text-rose-300'
+                      : 'bg-slate-800 text-slate-300'
+                }`}
+              >
+                {appVer.uploadedReleaseId
+                  ? appVer.uploadedFilePresent === false
+                    ? 'Upload Missing'
+                    : 'Uploaded APK Active'
+                  : `Source: ${appVer.source}`}
               </span>
             </div>
             <p className="text-slate-400">
               Upload a signed release APK directly. It updates <span className="font-mono text-slate-300">/api/android-release</span>,{' '}
               <span className="font-mono text-slate-300">/api/app-version</span>, and the in-app update banner immediately.
             </p>
+            {appVer.uploadedReleaseId && appVer.uploadedFilePresent === false && (
+              <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-rose-200 text-[11px]">
+                The previously uploaded APK file is missing from the server disk (likely cleared after a restart/deploy). Re-upload the APK below so users can download it directly instead of seeing an error or fallback.
+              </div>
+            )}
             {appVer.ephemeralStorageWarning && (
               <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-amber-200 text-[11px]">
-                This host looks like Render without a persistent disk (<span className="font-mono">RELEASES_DIR</span>). Uploaded APKs may be cleared on restart — for permanent production hosting, paste a GitHub Release or object-storage HTTPS link below.
+                This host looks like Render without a persistent disk (<span className="font-mono">RELEASES_DIR</span>). Uploaded APKs may be cleared on restart — attach a persistent disk or re-upload after redeploys.
               </div>
             )}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -779,6 +796,11 @@ export const AdminOperationsPage: React.FC<{
             className="rounded-2xl border border-slate-800 bg-[#11192B] p-5 space-y-4 text-xs"
           >
             <h3 className="text-sm font-bold text-slate-100">Or Save External Release URL</h3>
+            {appVer.uploadedReleaseId && (
+              <p className="text-[11px] text-amber-200/90">
+                An uploaded APK is currently active (<span className="font-mono">{appVer.apkUrl}</span>). Only change this field if you want to replace it with an external link.
+              </p>
+            )}
             <div>
               <label className="block text-[11px] text-slate-400 mb-1">APK Download URL (https:// or uploaded path)</label>
               <input

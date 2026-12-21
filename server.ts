@@ -154,6 +154,11 @@ import {
   updateWalletPayoutSettings,
   upgradeGuestAccount,
   upsertPushSubscription,
+  upsertMobilePushToken,
+  removeMobilePushToken,
+  deleteMobilePushTokenByValue,
+  getMobilePushTokensForUsers,
+  getTotalUnreadCountForUser,
   verifyPasswordResetOtp,
   voteIcebreaker,
   votePoll,
@@ -238,6 +243,12 @@ import {
   sendPasswordResetOtpEmail,
 } from './server/email.ts';
 import { mountAdminSecurityAndRoutes } from './server/admin-routes.ts';
+import { getClientIp, isNativeClientRequest } from './server/admin.ts';
+import {
+  extractTurnstileToken,
+  getTurnstilePublicConfig,
+  verifyTurnstileToken,
+} from './server/turnstile.ts';
 import {
   handleTrustPaystackMetadataWebhook,
   mountTrustSuiteRoutes,
@@ -293,6 +304,7 @@ import {
   resolveImageInputToDataUrl,
   saveLocalMediaUpload,
   sendWebPushBatch,
+  sendMobilePushBatch,
   signCloudinaryUploadParams,
   signUploadFileId,
   validatePublicHttpUrl,
@@ -546,7 +558,7 @@ app.use((req, res, next) => {
   if (!req.path.startsWith('/api/')) {
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; connect-src 'self' ws: wss: https:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors *;"
+      "default-src 'self'; script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; connect-src 'self' ws: wss: https: https://challenges.cloudflare.com; frame-src 'self' https://challenges.cloudflare.com; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors *;"
     );
   }
   next();
@@ -789,15 +801,22 @@ app.get('/api/version', async (req, res) => {
   try {
     const dbCfg = await getEffectiveAppVersion();
     if (dbCfg.source === 'database' && dbCfg.latest && dbCfg.apkUrl) {
-      android = {
-        versionName: dbCfg.latest,
-        versionCode: dbCfg.versionCode ?? android?.versionCode ?? 1,
-        apkUrl: resolvePublicApkUrl(dbCfg.apkUrl, req),
-        releasesUrl: (process.env.ANDROID_RELEASES_URL || '').trim() || ANDROID_RELEASES_URL,
-        sha256: dbCfg.sha256,
-        fileSize: dbCfg.fileSize,
-        releaseNotes: dbCfg.notes || null,
-      };
+      const resolvedUrl = resolvePublicApkUrl(dbCfg.apkUrl, req);
+      const isUploaded = Boolean(dbCfg.uploadedReleaseId);
+      const hasUploadedFile = !isUploaded || dbCfg.uploadedFilePresent;
+      if (hasUploadedFile) {
+        android = {
+          versionName: dbCfg.latest,
+          versionCode: dbCfg.versionCode ?? android?.versionCode ?? 1,
+          apkUrl: resolvedUrl,
+          releasesUrl: isUploaded
+            ? resolvedUrl
+            : (process.env.ANDROID_RELEASES_URL || '').trim() || ANDROID_RELEASES_URL,
+          sha256: dbCfg.sha256,
+          fileSize: dbCfg.fileSize,
+          releaseNotes: dbCfg.notes || null,
+        };
+      }
     }
   } catch {
     // fall back to static manifest info
@@ -929,19 +948,28 @@ async function getNativeAndroidReleaseInfo(req?: express.Request): Promise<Nativ
   try {
     const dbCfg = await getEffectiveAppVersion();
     if (dbCfg.source === 'database' && dbCfg.latest && dbCfg.apkUrl) {
-      return {
-        versionName: dbCfg.latest,
-        versionCode: dbCfg.versionCode,
-        minSupportedVersion: dbCfg.minSupported,
-        apkUrl: req ? resolvePublicApkUrl(dbCfg.apkUrl, req) : dbCfg.apkUrl,
-        releasesUrl: releasesBaseUrl,
-        releaseNotes: dbCfg.notes || null,
-        publishedAt: dbCfg.publishedAt ? new Date(dbCfg.publishedAt).toISOString() : null,
-        sha256: dbCfg.sha256,
-        fileSize: dbCfg.fileSize,
-        fileName: dbCfg.fileName,
-        source: 'database',
-      };
+      const resolvedApkUrl = req ? resolvePublicApkUrl(dbCfg.apkUrl, req) : dbCfg.apkUrl;
+      const isUploaded = Boolean(dbCfg.uploadedReleaseId);
+      const fileAvailable = !isUploaded || dbCfg.uploadedFilePresent;
+      if (fileAvailable) {
+        return {
+          versionName: dbCfg.latest,
+          versionCode: dbCfg.versionCode,
+          minSupportedVersion: dbCfg.minSupported,
+          apkUrl: resolvedApkUrl,
+          // Never send users to GitHub when an admin-uploaded APK is the active release.
+          releasesUrl: isUploaded ? resolvedApkUrl : releasesBaseUrl,
+          releaseNotes: dbCfg.notes || null,
+          publishedAt: dbCfg.publishedAt ? new Date(dbCfg.publishedAt).toISOString() : null,
+          sha256: dbCfg.sha256,
+          fileSize: dbCfg.fileSize,
+          fileName: dbCfg.fileName,
+          source: 'database',
+        };
+      }
+      console.warn(
+        `[android] Uploaded APK release ${dbCfg.uploadedReleaseId} (v${dbCfg.latest}) is missing on disk; falling back.`
+      );
     }
   } catch (err) {
     console.warn('[android] Could not read DB app version config:', err);
@@ -1098,6 +1126,20 @@ mountTrustSuiteRoutes(app, {
 app.post('/api/auth/register', authRateLimit, async (req, res, next) => {
   try {
     const body = req.body || {};
+    if (!isNativeClientRequest(req)) {
+      const turnstileCheck = await verifyTurnstileToken({
+        token: extractTurnstileToken(body),
+        remoteIp: getClientIp(req),
+        expectedAction: 'register',
+      });
+      if (!turnstileCheck.ok) {
+        res.status(turnstileCheck.status).json({
+          error: turnstileCheck.error || 'Please complete the verification check.',
+          code: turnstileCheck.code,
+        });
+        return;
+      }
+    }
     const result = await registerUserAccount({
       username: typeof body.username === 'string' ? body.username : '',
       password: typeof body.password === 'string' ? body.password : '',
@@ -1132,6 +1174,20 @@ app.post('/api/auth/register', authRateLimit, async (req, res, next) => {
 
 app.post('/api/auth/login', authRateLimit, async (req, res, next) => {
   try {
+    if (!isNativeClientRequest(req)) {
+      const turnstileCheck = await verifyTurnstileToken({
+        token: extractTurnstileToken(req.body),
+        remoteIp: getClientIp(req),
+        expectedAction: 'login',
+      });
+      if (!turnstileCheck.ok) {
+        res.status(turnstileCheck.status).json({
+          error: turnstileCheck.error || 'Please complete the verification check.',
+          code: turnstileCheck.code,
+        });
+        return;
+      }
+    }
     const identifier =
       typeof req.body?.identifier === 'string'
         ? req.body.identifier
@@ -1193,6 +1249,7 @@ app.get('/api/auth/providers', (_req, res) => {
   res.json({
     ...getConfiguredProviders(),
     passkey: true,
+    turnstile: getTurnstilePublicConfig(),
   });
 });
 
@@ -2664,6 +2721,20 @@ function resolvePublicAppUrl(req: express.Request): string {
 
 app.post('/api/auth/forgot-password', otpRateLimit, async (req, res, next) => {
   try {
+    if (!isNativeClientRequest(req)) {
+      const turnstileCheck = await verifyTurnstileToken({
+        token: extractTurnstileToken(req.body),
+        remoteIp: getClientIp(req),
+        expectedAction: 'forgot_password',
+      });
+      if (!turnstileCheck.ok) {
+        res.status(turnstileCheck.status).json({
+          error: turnstileCheck.error || 'Please complete the verification check.',
+          code: turnstileCheck.code,
+        });
+        return;
+      }
+    }
     const email = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       res.status(400).json({ error: 'Please enter a valid email address.' });
@@ -2781,6 +2852,20 @@ app.post('/api/auth/reset-password', otpRateLimit, async (req, res, next) => {
 
 app.post('/api/auth/session', authRateLimit, async (req, res, next) => {
   try {
+    if (!isNativeClientRequest(req)) {
+      const turnstileCheck = await verifyTurnstileToken({
+        token: extractTurnstileToken(req.body),
+        remoteIp: getClientIp(req),
+        expectedAction: 'guest',
+      });
+      if (!turnstileCheck.ok) {
+        res.status(turnstileCheck.status).json({
+          error: turnstileCheck.error || 'Please complete the verification check.',
+          code: turnstileCheck.code,
+        });
+        return;
+      }
+    }
     const name = typeof req.body?.name === 'string' ? req.body.name : '';
     const avatarUrl = typeof req.body?.avatarUrl === 'string' ? req.body.avatarUrl : undefined;
     const { record, token } = await createUserSession(name, avatarUrl);
@@ -4126,28 +4211,51 @@ app.post('/api/moments/:momentId/reactions', requireAuth, async (req: Authentica
           momentMediaType: moment.mediaType || null,
           reactedAt: Date.now(),
         });
-        if (!hasOpenUserSocket(moment.userId) && getVapidPublicKey()) {
-          getPushSubscriptionsForUsers([moment.userId])
-            .then((subs) => {
-              if (!subs.length) return;
-              const body = snippet
-                ? `"${snippet}"`
-                : moment.mediaType?.startsWith('video')
-                  ? 'On your video status'
-                  : moment.mediaType
-                    ? 'On your photo status'
-                    : 'Reacted to your status update';
-              return sendWebPushBatch(
-                subs,
+        if (!hasOpenUserSocket(moment.userId)) {
+          const body = snippet
+            ? `"${snippet}"`
+            : moment.mediaType?.startsWith('video')
+              ? 'On your video status'
+              : moment.mediaType
+                ? 'On your photo status'
+                : 'Reacted to your status update';
+          const title = `${reactorLabel} reacted ${emoji} to your status`;
+          if (getVapidPublicKey()) {
+            getPushSubscriptionsForUsers([moment.userId])
+              .then((subs) => {
+                if (!subs.length) return;
+                return sendWebPushBatch(
+                  subs,
+                  {
+                    title,
+                    body,
+                    roomId: '',
+                    messageId: `moment:${moment.id}`,
+                    url: '/',
+                  },
+                  async (expiredEndpoint) => {
+                    await deletePushSubscriptionByEndpoint(expiredEndpoint);
+                  }
+                );
+              })
+              .catch(() => {});
+          }
+          getMobilePushTokensForUsers([moment.userId])
+            .then(async (tokens) => {
+              if (!tokens.length) return;
+              const badge = await getTotalUnreadCountForUser(moment.userId).catch(() => 1);
+              return sendMobilePushBatch(
+                tokens,
                 {
-                  title: `${reactorLabel} reacted ${emoji} to your status`,
+                  title,
                   body,
                   roomId: '',
                   messageId: `moment:${moment.id}`,
-                  url: '/',
+                  channelId: 'chezadm_social_v2',
+                  badgeByUserId: { [moment.userId]: badge },
                 },
-                async (expiredEndpoint) => {
-                  await deletePushSubscriptionByEndpoint(expiredEndpoint);
+                async (badToken) => {
+                  await deleteMobilePushTokenByValue(badToken);
                 }
               );
             })
@@ -7438,6 +7546,38 @@ app.delete('/api/push/subscribe', requireAuth, async (req: AuthenticatedRequest,
   }
 });
 
+// Mobile Push Notifications (Expo Push / FCM)
+app.post('/api/push/mobile/register', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    const platform = req.body?.platform === 'ios' ? 'ios' : 'android';
+    const provider = req.body?.provider === 'fcm' ? 'fcm' : 'expo';
+    const deviceName = typeof req.body?.deviceName === 'string' ? req.body.deviceName.trim() : '';
+    if (!token || token.length < 16 || token.length > 512) {
+      res.status(400).json({ error: 'Invalid mobile push token' });
+      return;
+    }
+    await upsertMobilePushToken(req.auth!.user.id, { token, platform, provider, deviceName });
+    res.status(201).json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/push/mobile/unregister', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    if (!token) {
+      res.status(400).json({ error: 'Push token is required' });
+      return;
+    }
+    await removeMobilePushToken(req.auth!.user.id, token);
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // Call Logs & Missed Calls
 app.get('/api/calls', requireAuth, async (req: AuthenticatedRequest, res, next) => {
   try {
@@ -7615,13 +7755,40 @@ async function dispatchCallPushNotifications(
   targetUserIds: string[],
   payload: { title: string; body: string; roomId: string; messageId: string; url: string }
 ) {
-  if (!getVapidPublicKey() || targetUserIds.length === 0) return;
+  if (targetUserIds.length === 0) return;
   try {
-    const subs = await getPushSubscriptionsForUsers(targetUserIds);
-    if (subs.length === 0) return;
-    await sendWebPushBatch(subs, payload, async (expiredEndpoint) => {
-      await deletePushSubscriptionByEndpoint(expiredEndpoint);
-    });
+    if (getVapidPublicKey()) {
+      const subs = await getPushSubscriptionsForUsers(targetUserIds);
+      if (subs.length > 0) {
+        await sendWebPushBatch(subs, payload, async (expiredEndpoint) => {
+          await deletePushSubscriptionByEndpoint(expiredEndpoint);
+        });
+      }
+    }
+    const mobileTokens = await getMobilePushTokensForUsers(targetUserIds);
+    if (mobileTokens.length > 0) {
+      const badgeByUserId: Record<string, number> = {};
+      await Promise.all(
+        [...new Set(mobileTokens.map((t) => t.userId))].map(async (uid) => {
+          badgeByUserId[uid] = await getTotalUnreadCountForUser(uid).catch(() => 1);
+        })
+      );
+      await sendMobilePushBatch(
+        mobileTokens,
+        {
+          title: payload.title,
+          body: payload.body,
+          roomId: payload.roomId,
+          messageId: payload.messageId,
+          channelId: 'chezadm_calls_v2',
+          urgent: true,
+          badgeByUserId,
+        },
+        async (badToken) => {
+          await deleteMobilePushTokenByValue(badToken);
+        }
+      );
+    }
   } catch {
     // ignore push errors
   }
@@ -8137,7 +8304,6 @@ async function resolveAndAttachLinkPreview(roomId: string, message: any) {
 }
 
 async function dispatchOfflinePushNotifications(room: Room, message: any, senderId: string) {
-  if (!getVapidPublicKey()) return;
   if (!message || message.type === 'SYSTEM' || message.isBot) return;
 
   let offlineTargets: string[] = [];
@@ -8162,8 +8328,11 @@ async function dispatchOfflinePushNotifications(room: Room, message: any, sender
 
   if (offlineTargets.length === 0) return;
 
-  const subs = await getPushSubscriptionsForUsers(offlineTargets);
-  if (subs.length === 0) return;
+  const [subs, mobileTokens] = await Promise.all([
+    getVapidPublicKey() ? getPushSubscriptionsForUsers(offlineTargets) : Promise.resolve([]),
+    getMobilePushTokensForUsers(offlineTargets),
+  ]);
+  if (subs.length === 0 && mobileTokens.length === 0) return;
 
   const senderLabel = message.senderUsername ? `@${message.senderUsername}` : message.senderName;
   const encrypted = isEncryptedMessagePayload(message.content, message.meta);
@@ -8185,21 +8354,53 @@ async function dispatchOfflinePushNotifications(room: Room, message: any, sender
 
   const title = room.isDirect ? senderLabel : `${senderLabel} mentioned you in ${room.name}`;
 
-  await sendWebPushBatch(
-    subs,
-    {
-      title,
-      body: previewBody,
-      roomId: room.id,
-      messageId: message.id,
-      url: `/?room=${encodeURIComponent(room.id)}`,
-      silent: message.notificationMode === 'SILENT',
-      urgent: message.notificationMode === 'URGENT',
-    },
-    async (expiredEndpoint) => {
-      await deletePushSubscriptionByEndpoint(expiredEndpoint);
-    }
-  );
+  const tasks: Promise<unknown>[] = [];
+  if (subs.length > 0) {
+    tasks.push(
+      sendWebPushBatch(
+        subs,
+        {
+          title,
+          body: previewBody,
+          roomId: room.id,
+          messageId: message.id,
+          url: `/?room=${encodeURIComponent(room.id)}`,
+          silent: message.notificationMode === 'SILENT',
+          urgent: message.notificationMode === 'URGENT',
+        },
+        async (expiredEndpoint) => {
+          await deletePushSubscriptionByEndpoint(expiredEndpoint);
+        }
+      )
+    );
+  }
+  if (mobileTokens.length > 0) {
+    const badgeByUserId: Record<string, number> = {};
+    await Promise.all(
+      [...new Set(mobileTokens.map((t) => t.userId))].map(async (uid) => {
+        badgeByUserId[uid] = await getTotalUnreadCountForUser(uid).catch(() => 1);
+      })
+    );
+    tasks.push(
+      sendMobilePushBatch(
+        mobileTokens,
+        {
+          title,
+          body: previewBody,
+          roomId: room.id,
+          messageId: message.id,
+          channelId: 'chezadm_messages_v2',
+          silent: message.notificationMode === 'SILENT',
+          urgent: message.notificationMode === 'URGENT',
+          badgeByUserId,
+        },
+        async (badToken) => {
+          await deleteMobilePushTokenByValue(badToken);
+        }
+      )
+    );
+  }
+  await Promise.allSettled(tasks);
 }
 
 async function notifyOffscreenRoomMembers(roomId: string, roomName: string, message: any, senderId: string) {

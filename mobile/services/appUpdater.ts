@@ -1,4 +1,4 @@
-import { Linking, Platform } from 'react-native';
+import { Linking, NativeModules, Platform } from 'react-native';
 import Constants from 'expo-constants';
 import * as SecureStore from 'expo-secure-store';
 import { getApiBase } from '@shared/services/apiClient';
@@ -12,6 +12,7 @@ export interface NativeAndroidRelease {
   publishedAt?: string | null;
   sha256?: string | null;
   fileSize?: number | null;
+  source?: 'database' | 'github' | 'fallback';
 }
 
 export interface AndroidUpdateCheckResult {
@@ -28,10 +29,55 @@ const DEFAULT_RELEASES_URL = 'https://github.com/mastermind-creat/ChezaDM/releas
 const DEFAULT_APK_URL = `${DEFAULT_RELEASES_URL}/latest/download/app-release.apk`;
 const DISMISSED_VERSION_KEY = 'chezadm_dismissed_apk_version';
 
+let cachedNativeVersion: { versionName: string; versionCode: number } | null = null;
+
 export function getInstalledAppVersion(): { versionName: string; versionCode: number } {
-  const versionName = String(Constants.expoConfig?.version ?? '2.5.1').trim().replace(/^v/i, '');
-  const versionCode = Number(Constants.expoConfig?.android?.versionCode ?? 4) || 4;
+  if (cachedNativeVersion) return cachedNativeVersion;
+  const expoVer = String(Constants.expoConfig?.version ?? '2.5.4').trim().replace(/^v/i, '');
+  const nativeVer =
+    typeof (Constants as { nativeAppVersion?: unknown }).nativeAppVersion === 'string'
+      ? String((Constants as { nativeAppVersion?: string }).nativeAppVersion).trim().replace(/^v/i, '')
+      : '';
+  const nativeBuild = Number(
+    (Constants as { nativeBuildVersion?: unknown }).nativeBuildVersion ?? 0
+  );
+  const expoBuild = Number(Constants.expoConfig?.android?.versionCode ?? 6) || 6;
+
+  const versionName = nativeVer || expoVer || '2.5.4';
+  const versionCode = Number.isFinite(nativeBuild) && nativeBuild > 0 ? nativeBuild : expoBuild;
   return { versionName, versionCode };
+}
+
+/**
+ * Reads the compiled Android PackageInfo (versionName & longVersionCode) directly from the OS
+ * so the displayed version always matches the actual installed APK.
+ */
+export async function getInstalledAppVersionAsync(): Promise<{
+  versionName: string;
+  versionCode: number;
+}> {
+  if (Platform.OS === 'android') {
+    const native = NativeModules?.ChezaNotifications as
+      | { getAppVersion?: () => Promise<{ versionName?: string; versionCode?: number }> }
+      | undefined;
+    if (native?.getAppVersion) {
+      try {
+        const res = await native.getAppVersion();
+        const vn = String(res?.versionName ?? '').trim().replace(/^v/i, '');
+        const vc = Number(res?.versionCode ?? 0);
+        if (vn) {
+          cachedNativeVersion = {
+            versionName: vn,
+            versionCode: Number.isFinite(vc) && vc > 0 ? vc : getInstalledAppVersion().versionCode,
+          };
+          return cachedNativeVersion;
+        }
+      } catch {
+        // fall through to Constants
+      }
+    }
+  }
+  return getInstalledAppVersion();
 }
 
 function parseSemverParts(version: string): number[] {
@@ -58,12 +104,9 @@ export function compareVersions(a: string, b: string): number {
   return 0;
 }
 
-async function fetchFromBackend(): Promise<NativeAndroidRelease | null> {
-  const base = (getApiBase() || process.env.EXPO_PUBLIC_API_URL || '').replace(/\/+$/, '');
-  if (!base) return null;
-
+async function fetchBackendOnce(base: string, timeoutMs: number): Promise<NativeAndroidRelease | null> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5000);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(`${base}/api/android-release?_=${Date.now()}`, {
       headers: {
@@ -78,21 +121,39 @@ async function fetchFromBackend(): Promise<NativeAndroidRelease | null> {
     if (!versionName) return null;
     const rawApkUrl = typeof data.apkUrl === 'string' ? data.apkUrl.trim() : '';
     const resolvedApkUrl = rawApkUrl.startsWith('/') ? `${base}${rawApkUrl}` : rawApkUrl;
+    const isDatabase = data.source === 'database';
+    const safeApkUrl = resolvedApkUrl || (isDatabase ? '' : DEFAULT_APK_URL);
+    if (!safeApkUrl) return null;
     return {
       versionName,
       versionCode: typeof data.versionCode === 'number' ? data.versionCode : null,
-      apkUrl: resolvedApkUrl || DEFAULT_APK_URL,
-      releasesUrl: data.releasesUrl || DEFAULT_RELEASES_URL,
+      apkUrl: safeApkUrl,
+      releasesUrl: isDatabase
+        ? safeApkUrl
+        : data.releasesUrl || DEFAULT_RELEASES_URL,
       releaseNotes: data.releaseNotes ?? null,
       publishedAt: data.publishedAt ?? null,
       sha256: typeof data.sha256 === 'string' ? data.sha256 : null,
       fileSize: typeof data.fileSize === 'number' ? data.fileSize : null,
+      source: data.source,
     };
   } catch {
     return null;
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function fetchFromBackend(): Promise<{ baseConfigured: boolean; release: NativeAndroidRelease | null }> {
+  const base = (getApiBase() || process.env.EXPO_PUBLIC_API_URL || '').replace(/\/+$/, '');
+  if (!base) return { baseConfigured: false, release: null };
+
+  // Generous timeout + 1 retry so slow mobile data or Render cold starts never silently
+  // fall back to GitHub Releases when an admin-uploaded APK is hosted on our backend.
+  const first = await fetchBackendOnce(base, 15000);
+  if (first) return { baseConfigured: true, release: first };
+  const second = await fetchBackendOnce(base, 15000);
+  return { baseConfigured: true, release: second };
 }
 
 async function fetchFromGitHubDirectly(): Promise<NativeAndroidRelease | null> {
@@ -125,6 +186,7 @@ async function fetchFromGitHubDirectly(): Promise<NativeAndroidRelease | null> {
       releasesUrl: data.html_url || DEFAULT_RELEASES_URL,
       releaseNotes: typeof data.body === 'string' ? data.body.slice(0, 600) : null,
       publishedAt: typeof data.published_at === 'string' ? data.published_at : null,
+      source: 'github',
     };
   } catch {
     return null;
@@ -134,7 +196,8 @@ async function fetchFromGitHubDirectly(): Promise<NativeAndroidRelease | null> {
 }
 
 export async function checkForAndroidAppUpdate(): Promise<AndroidUpdateCheckResult> {
-  const { versionName: installedVersion, versionCode: installedBuildCode } = getInstalledAppVersion();
+  const { versionName: installedVersion, versionCode: installedBuildCode } =
+    await getInstalledAppVersionAsync();
 
   if (Platform.OS !== 'android') {
     return {
@@ -147,7 +210,9 @@ export async function checkForAndroidAppUpdate(): Promise<AndroidUpdateCheckResu
     };
   }
 
-  const release = (await fetchFromBackend()) ?? (await fetchFromGitHubDirectly());
+  const backend = await fetchFromBackend();
+  // Only fall back to GitHub directly when no backend API URL is configured.
+  const release = backend.release ?? (backend.baseConfigured ? null : await fetchFromGitHubDirectly());
   if (!release) {
     return {
       hasUpdate: false,
@@ -195,13 +260,18 @@ export async function dismissAndroidUpdateVersion(versionName: string): Promise<
 }
 
 export async function openApkDownload(release: NativeAndroidRelease | null): Promise<boolean> {
-  const target = release?.apkUrl || release?.releasesUrl || DEFAULT_APK_URL;
+  if (!release) return false;
+  const target = release.apkUrl || release.releasesUrl;
+  if (!target || !/^https?:\/\//i.test(target)) return false;
   try {
     await Linking.openURL(target);
     return true;
   } catch {
+    // Never jump to GitHub when the release was uploaded directly to our backend.
+    if (release.source === 'database') return false;
     try {
-      await Linking.openURL(release?.releasesUrl || DEFAULT_RELEASES_URL);
+      const fallback = release.releasesUrl || DEFAULT_RELEASES_URL;
+      await Linking.openURL(fallback);
       return true;
     } catch {
       return false;

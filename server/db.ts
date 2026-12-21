@@ -527,6 +527,18 @@ export async function initDb(): Promise<void> {
           FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         );
 
+        CREATE TABLE IF NOT EXISTS mobile_push_tokens (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          token TEXT NOT NULL UNIQUE,
+          platform TEXT NOT NULL DEFAULT 'android',
+          provider TEXT NOT NULL DEFAULT 'expo',
+          device_name TEXT NOT NULL DEFAULT '',
+          created_at BIGINT NOT NULL,
+          updated_at BIGINT NOT NULL,
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
         CREATE TABLE IF NOT EXISTS link_previews (
           url TEXT PRIMARY KEY,
           domain TEXT NOT NULL,
@@ -998,6 +1010,7 @@ export async function initDb(): Promise<void> {
         CREATE INDEX IF NOT EXISTS idx_room_resources_room ON room_resources(room_id, created_at);
         CREATE INDEX IF NOT EXISTS idx_join_requests_room_status ON room_join_requests(room_id, status);
         CREATE INDEX IF NOT EXISTS idx_push_subs_user ON push_subscriptions(user_id);
+        CREATE INDEX IF NOT EXISTS idx_mobile_push_tokens_user ON mobile_push_tokens(user_id);
         CREATE INDEX IF NOT EXISTS idx_call_logs_room_time ON call_logs(room_id, started_at);
         CREATE INDEX IF NOT EXISTS idx_call_log_participants_user ON call_log_participants(user_id, seen);
         CREATE INDEX IF NOT EXISTS idx_starred_messages_user ON starred_messages(user_id, starred_at);
@@ -1386,6 +1399,18 @@ export async function initDb(): Promise<void> {
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
       );
 
+      CREATE TABLE IF NOT EXISTS mobile_push_tokens (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        token TEXT NOT NULL UNIQUE,
+        platform TEXT NOT NULL DEFAULT 'android',
+        provider TEXT NOT NULL DEFAULT 'expo',
+        device_name TEXT NOT NULL DEFAULT '',
+        created_at BIGINT NOT NULL,
+        updated_at BIGINT NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+
       CREATE TABLE IF NOT EXISTS link_previews (
         url TEXT PRIMARY KEY,
         domain TEXT NOT NULL,
@@ -1565,6 +1590,7 @@ export async function initDb(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_room_resources_room ON room_resources(room_id, created_at);
       CREATE INDEX IF NOT EXISTS idx_join_requests_room_status ON room_join_requests(room_id, status);
       CREATE INDEX IF NOT EXISTS idx_push_subs_user ON push_subscriptions(user_id);
+      CREATE INDEX IF NOT EXISTS idx_mobile_push_tokens_user ON mobile_push_tokens(user_id);
       CREATE INDEX IF NOT EXISTS idx_call_logs_room_time ON call_logs(room_id, started_at);
       CREATE INDEX IF NOT EXISTS idx_call_log_participants_user ON call_log_participants(user_id, seen);
       CREATE INDEX IF NOT EXISTS idx_starred_messages_user ON starred_messages(user_id, starred_at);
@@ -7148,6 +7174,105 @@ export async function getPushSubscriptionsForUsers(
     p256dh: r.p256dh,
     auth: r.auth,
   }));
+}
+
+export async function upsertMobilePushToken(
+  userId: string,
+  input: {
+    token: string;
+    platform?: 'android' | 'ios';
+    provider?: 'expo' | 'fcm';
+    deviceName?: string;
+  }
+): Promise<void> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  const now = Date.now();
+  const id = crypto.randomUUID();
+  const platform = input.platform === 'ios' ? 'ios' : 'android';
+  const provider =
+    input.provider === 'fcm' || !input.token.startsWith('ExponentPushToken[') ? 'fcm' : 'expo';
+  await exec.run(
+    `INSERT INTO mobile_push_tokens (id, user_id, token, platform, provider, device_name, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (token) DO UPDATE SET
+       user_id = excluded.user_id,
+       platform = excluded.platform,
+       provider = excluded.provider,
+       device_name = excluded.device_name,
+       updated_at = excluded.updated_at`,
+    [id, userId, input.token.trim(), platform, provider, String(input.deviceName || '').slice(0, 120), now, now]
+  );
+}
+
+export async function removeMobilePushToken(userId: string, token: string): Promise<void> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  await exec.run('DELETE FROM mobile_push_tokens WHERE user_id = ? AND token = ?', [
+    userId,
+    token.trim(),
+  ]);
+}
+
+export async function deleteMobilePushTokenByValue(token: string): Promise<void> {
+  await initDb();
+  const exec = getDefaultExecutor();
+  await exec.run('DELETE FROM mobile_push_tokens WHERE token = ?', [token.trim()]);
+}
+
+export async function getMobilePushTokensForUsers(
+  userIds: string[]
+): Promise<Array<{ userId: string; token: string; platform: string; provider: string }>> {
+  if (userIds.length === 0) return [];
+  await initDb();
+  const exec = getDefaultExecutor();
+  const unique = [...new Set(userIds.filter(Boolean))];
+  const placeholders = unique.map(() => '?').join(',');
+  const rows = await exec.all<{
+    user_id: string;
+    token: string;
+    platform: string;
+    provider: string;
+  }>(
+    `SELECT user_id, token, platform, provider FROM mobile_push_tokens WHERE user_id IN (${placeholders})`,
+    unique
+  );
+  return rows.map((r) => ({
+    userId: r.user_id,
+    token: r.token,
+    platform: r.platform,
+    provider: r.provider,
+  }));
+}
+
+export async function getTotalUnreadCountForUser(userId: string): Promise<number> {
+  if (!userId) return 0;
+  await initDb();
+  const exec = getDefaultExecutor();
+  const now = Date.now();
+  const row = await exec.get<{ total_unread: number | string }>(
+    `SELECT COUNT(*) AS total_unread
+     FROM messages m
+     INNER JOIN room_members rm ON rm.room_id = m.room_id AND rm.user_id = ?
+     LEFT JOIN room_read_receipts rr ON rr.room_id = m.room_id AND rr.user_id = ?
+     LEFT JOIN user_room_prefs up ON up.room_id = m.room_id AND up.user_id = ?
+     WHERE m.is_deleted = 0
+       AND (m.expires_at IS NULL OR m.expires_at > ?)
+       AND m.sender_id <> ?
+       AND m.type <> 'SYSTEM'
+       AND m.timestamp > (
+         CASE
+           WHEN COALESCE(rr.last_read_at, 0) >= COALESCE(rm.joined_at, 0)
+            AND COALESCE(rr.last_read_at, 0) >= COALESCE(up.cleared_at, 0)
+             THEN COALESCE(rr.last_read_at, 0)
+           WHEN COALESCE(up.cleared_at, 0) >= COALESCE(rm.joined_at, 0)
+             THEN COALESCE(up.cleared_at, 0)
+           ELSE COALESCE(rm.joined_at, 0)
+         END
+       )`,
+    [userId, userId, userId, now, userId]
+  );
+  return Math.max(0, Number(row?.total_unread || 0));
 }
 
 export async function updateUserLastSeen(userId: string, timestamp = Date.now()): Promise<number> {

@@ -889,6 +889,7 @@ export interface MobileAppVersionConfig {
   updatedAt: number;
   updatedBy: string;
   ephemeralStorageWarning: boolean;
+  uploadedFilePresent: boolean;
 }
 
 const DEFAULT_APK_URL = 'https://github.com/mastermind-creat/ChezaDM/releases/latest/download/ChezaDM.apk';
@@ -1017,6 +1018,10 @@ export async function getEffectiveAppVersion(): Promise<MobileAppVersionConfig> 
         typeof parsed.publishedAt === 'number' && Number.isFinite(parsed.publishedAt) && parsed.publishedAt > 0
           ? parsed.publishedAt
           : Number(row.updated_at || 0) || null;
+      const uploadedFilePath = uploadedReleaseId ? resolveReleaseFilePath(uploadedReleaseId) : null;
+      const uploadedFilePresent = Boolean(
+        uploadedFilePath && fs.existsSync(uploadedFilePath)
+      );
       return {
         latest,
         minSupported,
@@ -1032,6 +1037,7 @@ export async function getEffectiveAppVersion(): Promise<MobileAppVersionConfig> 
         updatedAt: Number(row.updated_at || 0),
         updatedBy: String(row.updated_by || 'admin'),
         ephemeralStorageWarning: Boolean(uploadedReleaseId) && isEphemeralReleaseStorage(),
+        uploadedFilePresent,
       };
     } catch {
       // fall through
@@ -1053,6 +1059,7 @@ export async function getEffectiveAppVersion(): Promise<MobileAppVersionConfig> 
     updatedAt: 0,
     updatedBy: 'env',
     ephemeralStorageWarning: isEphemeralReleaseStorage(),
+    uploadedFilePresent: false,
   };
 }
 

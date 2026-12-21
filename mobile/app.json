@@ -2,7 +2,7 @@
   "expo": {
     "name": "ChezaDM",
     "slug": "chezadm",
-    "version": "2.5.1",
+    "version": "2.5.4",
     "orientation": "portrait",
     "scheme": "chezadm",
     "newArchEnabled": true,
@@ -15,7 +15,7 @@
     },
     "android": {
       "package": "com.mastermind.chezadm",
-      "versionCode": 4,
+      "versionCode": 6,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#0B111E"

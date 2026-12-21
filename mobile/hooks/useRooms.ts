@@ -10,6 +10,7 @@ import {
   prefetchRoom,
   setCachedRoomsList,
 } from '../services/roomCache';
+import { setAppBadgeCount } from '../services/nativeNotifications';
 
 type WsRoomEvent = { type: string };
 
@@ -120,6 +121,16 @@ export function useRooms(): {
   useEffect(() => {
     void fetchRooms();
   }, [fetchRooms]);
+
+  // Keep the home-screen launcher app icon badge synced with server unread counts
+  const totalUnreadCount = useMemo(
+    () => rooms.reduce((sum, r) => sum + Math.max(0, Number(r.unreadCount ?? 0)), 0),
+    [rooms]
+  );
+
+  useEffect(() => {
+    void setAppBadgeCount(totalUnreadCount);
+  }, [totalUnreadCount]);
 
   // Silently re-sync when app comes back to foreground
   useEffect(() => {
