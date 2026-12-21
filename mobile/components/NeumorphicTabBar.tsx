@@ -19,7 +19,6 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import Svg, { Path } from 'react-native-svg';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
@@ -345,22 +344,6 @@ export default function NeumorphicTabBar({ state, navigation }: NeumorphicTabBar
             ]}
           />
 
-          {/* Curved center arch saddle seamlessly kissing the top edge */}
-          <View pointerEvents="none" style={styles.saddleWrap}>
-            <Svg width={128} height={26} viewBox="0 0 128 26">
-              <Path
-                d="M0 26 C24 26 30 2 64 2 C98 2 104 26 128 26 Z"
-                fill={palette.barBg}
-              />
-              <Path
-                d="M0 24.5 C24 24.5 30 2 64 2 C98 2 104 24.5 128 24.5"
-                fill="none"
-                stroke={palette.barTopEdge}
-                strokeWidth={1.5}
-              />
-            </Svg>
-          </View>
-
           {/* 5-slot balanced tab row with empty center spacer under the raised FAB */}
           <View style={styles.tabsRow}>
             {LEFT_TABS.map(renderTab)}
@@ -369,12 +352,12 @@ export default function NeumorphicTabBar({ state, navigation }: NeumorphicTabBar
           </View>
         </View>
 
-        {/* Raised Center FAB Cradle (positioned above bar with unobstructed hit-testing) */}
+        {/* Raised Center FAB Cradle overlapping the straight top edge cleanly */}
         <View
           pointerEvents="box-none"
           style={[
             styles.fabAnchor,
-            { bottom: bottomInset + 22 },
+            { bottom: bottomInset + 25 },
           ]}
         >
           <View
@@ -861,15 +844,6 @@ const styles = StyleSheet.create({
     bottom: 0,
     height: '45%',
     opacity: 0.55,
-  },
-  saddleWrap: {
-    position: 'absolute',
-    top: -24,
-    left: '50%',
-    marginLeft: -64,
-    width: 128,
-    height: 26,
-    alignItems: 'center',
   },
   tabsRow: {
     flexDirection: 'row',

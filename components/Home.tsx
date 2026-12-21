@@ -2866,36 +2866,6 @@ export const Home: React.FC = () => {
                 : 'cheza-neu-nav-light'
           }`}
         >
-          {/* Subtle curved top saddle behind the raised center FAB */}
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 128 26"
-            className="pointer-events-none absolute left-1/2 -translate-x-1/2 -top-[24px] w-[124px] h-[26px] overflow-visible"
-          >
-            <path
-              d="M0 26 C24 26 30 2 64 2 C98 2 104 26 128 26 Z"
-              fill={
-                theme === 'amoled'
-                  ? '#101218'
-                  : t.isDark
-                    ? '#192338'
-                    : '#f6f8fc'
-              }
-            />
-            <path
-              d="M0 24.5 C24 24.5 30 2 64 2 C98 2 104 24.5 128 24.5"
-              fill="none"
-              stroke={
-                theme === 'amoled'
-                  ? 'rgba(255,255,255,0.11)'
-                  : t.isDark
-                    ? 'rgba(255,255,255,0.09)'
-                    : 'rgba(255,255,255,0.95)'
-              }
-              strokeWidth="1.5"
-            />
-          </svg>
-
           <div className="relative z-10 grid grid-cols-[1fr_1fr_64px_1fr_1fr] items-center gap-0.5">
             {(() => {
               const renderNavTab = (tab: (typeof navTabs)[number]) => {
@@ -2971,8 +2941,8 @@ export const Home: React.FC = () => {
                 <>
                   {navTabs.slice(0, 2).map(renderNavTab)}
 
-                  {/* Center Raised Neumorphic FAB Cradle (Style #06) */}
-                  <div className="flex items-center justify-center -mt-7">
+                  {/* Center Raised Neumorphic FAB Cradle (clean straight-edge overlap) */}
+                  <div className="flex items-center justify-center -mt-[30px]">
                     <div
                       className={`p-[5px] rounded-full ${
                         theme === 'amoled'
