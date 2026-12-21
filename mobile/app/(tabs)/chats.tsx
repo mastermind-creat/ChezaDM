@@ -460,13 +460,69 @@ export default function ChatsScreen() {
     );
   }
 
+  const isAmoled = theme.id === 'amoled';
+  const isDark = theme.isDark;
+  const neu = isAmoled
+    ? {
+        btnBg: '#12151E',
+        btnHi: 'rgba(255,255,255,0.12)',
+        btnLo: 'rgba(0,0,0,0.92)',
+        wellBg: '#06080D',
+        wellHi: 'rgba(0,0,0,0.92)',
+        wellLo: 'rgba(255,255,255,0.08)',
+        chipBg: '#11141C',
+        chipHi: 'rgba(255,255,255,0.10)',
+        chipLo: 'rgba(0,0,0,0.88)',
+        shadow: '#000000',
+      }
+    : isDark
+      ? {
+          btnBg: '#1A253C',
+          btnHi: 'rgba(255,255,255,0.11)',
+          btnLo: 'rgba(0,0,0,0.58)',
+          wellBg: '#0F1625',
+          wellHi: 'rgba(0,0,0,0.62)',
+          wellLo: 'rgba(255,255,255,0.075)',
+          chipBg: '#182237',
+          chipHi: 'rgba(255,255,255,0.09)',
+          chipLo: 'rgba(0,0,0,0.52)',
+          shadow: '#000000',
+        }
+      : {
+          btnBg: '#F6F8FC',
+          btnHi: 'rgba(255,255,255,0.98)',
+          btnLo: 'rgba(15,23,42,0.11)',
+          wellBg: '#EBF0F8',
+          wellHi: 'rgba(15,23,42,0.12)',
+          wellLo: 'rgba(255,255,255,0.96)',
+          chipBg: '#F5F7FC',
+          chipHi: 'rgba(255,255,255,0.96)',
+          chipLo: 'rgba(15,23,42,0.10)',
+          shadow: '#0F172A',
+        };
+
   return (
     <View style={[styles.container, { paddingTop: insets.top, backgroundColor: theme.bg }]}>
       {/* Header */}
       <View style={[styles.header, { backgroundColor: theme.bg, borderBottomColor: theme.border }]}>
-        <TouchableOpacity onPress={() => setDrawerOpen(true)} hitSlop={8}>
+        <TouchableOpacity
+          onPress={() => setDrawerOpen(true)}
+          activeOpacity={0.8}
+          hitSlop={6}
+          style={[
+            styles.neuHeaderBtn,
+            {
+              backgroundColor: neu.btnBg,
+              borderTopColor: neu.btnHi,
+              borderLeftColor: neu.btnHi,
+              borderBottomColor: neu.btnLo,
+              borderRightColor: neu.btnLo,
+              shadowColor: neu.shadow,
+            },
+          ]}
+        >
           <View>
-            <Menu size={24} color={theme.text} />
+            <Menu size={20} color={theme.text} />
             {activeFilter !== 'All' && (
               <View style={[styles.menuFilterDot, { backgroundColor: accent.hex }]} />
             )}
@@ -474,9 +530,24 @@ export default function ChatsScreen() {
         </TouchableOpacity>
         <Text style={[styles.headerTitle, { color: theme.text }]}>ChezaDM</Text>
         {/* Bell with unread badge */}
-        <TouchableOpacity hitSlop={8} onPress={() => setShowInbox(true)}>
+        <TouchableOpacity
+          hitSlop={6}
+          activeOpacity={0.8}
+          onPress={() => setShowInbox(true)}
+          style={[
+            styles.neuHeaderBtn,
+            {
+              backgroundColor: neu.btnBg,
+              borderTopColor: neu.btnHi,
+              borderLeftColor: neu.btnHi,
+              borderBottomColor: neu.btnLo,
+              borderRightColor: neu.btnLo,
+              shadowColor: neu.shadow,
+            },
+          ]}
+        >
           <View>
-            <Bell size={22} color={theme.text} />
+            <Bell size={19} color={theme.text} />
             {unreadCount > 0 && (
               <View
                 style={[
@@ -553,8 +624,19 @@ export default function ChatsScreen() {
         </View>
       )}
 
-      {/* Search bar */}
-      <View style={[styles.searchBar, { backgroundColor: theme.card, borderWidth: 1, borderColor: theme.border }]}>
+      {/* Search bar (recessed neumorphic well) */}
+      <View
+        style={[
+          styles.searchBar,
+          {
+            backgroundColor: neu.wellBg,
+            borderTopColor: neu.wellHi,
+            borderLeftColor: neu.wellHi,
+            borderBottomColor: neu.wellLo,
+            borderRightColor: neu.wellLo,
+          },
+        ]}
+      >
         <Search size={16} color={theme.muted} />
         <TextInput
           style={[styles.searchInput, { color: theme.text }]}
@@ -565,8 +647,21 @@ export default function ChatsScreen() {
           returnKeyType="search"
         />
         {searchQuery.length > 0 && (
-          <TouchableOpacity onPress={() => setSearchQuery('')} hitSlop={8}>
-            <X size={16} color={theme.muted} />
+          <TouchableOpacity
+            onPress={() => setSearchQuery('')}
+            hitSlop={8}
+            style={[
+              styles.searchClearBtn,
+              {
+                backgroundColor: neu.btnBg,
+                borderTopColor: neu.btnHi,
+                borderLeftColor: neu.btnHi,
+                borderBottomColor: neu.btnLo,
+                borderRightColor: neu.btnLo,
+              },
+            ]}
+          >
+            <X size={13} color={theme.muted} />
           </TouchableOpacity>
         )}
       </View>
@@ -581,7 +676,7 @@ export default function ChatsScreen() {
         />
       )}
 
-      {/* Filter chips */}
+      {/* Filter chips (extruded 3D resting / domed active) */}
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
@@ -595,16 +690,44 @@ export default function ChatsScreen() {
               key={f}
               style={[
                 styles.chip,
-                {
-                  backgroundColor: isActive ? accent.hex : theme.card,
-                  borderColor: theme.border,
-                  borderWidth: 1,
-                },
+                isActive
+                  ? {
+                      backgroundColor: accent.hex,
+                      borderTopColor: 'rgba(255,255,255,0.34)',
+                      borderLeftColor: 'rgba(255,255,255,0.22)',
+                      borderBottomColor: 'rgba(0,0,0,0.24)',
+                      borderRightColor: 'rgba(0,0,0,0.18)',
+                      shadowColor: accent.hex,
+                      shadowOffset: { width: 0, height: 4 },
+                      shadowOpacity: 0.36,
+                      shadowRadius: 8,
+                      elevation: 5,
+                    }
+                  : {
+                      backgroundColor: neu.chipBg,
+                      borderTopColor: neu.chipHi,
+                      borderLeftColor: neu.chipHi,
+                      borderBottomColor: neu.chipLo,
+                      borderRightColor: neu.chipLo,
+                      shadowColor: neu.shadow,
+                      shadowOffset: { width: 0, height: 2 },
+                      shadowOpacity: isDark ? 0.38 : 0.10,
+                      shadowRadius: 5,
+                      elevation: 2,
+                    },
               ]}
               onPress={() => setActiveFilter(f)}
-              activeOpacity={0.7}
+              activeOpacity={0.78}
             >
-              <Text style={[styles.chipText, { color: isActive ? '#ffffff' : theme.muted }]}>
+              <Text
+                style={[
+                  styles.chipText,
+                  {
+                    color: isActive ? '#ffffff' : theme.muted,
+                    fontWeight: isActive ? '700' : '600',
+                  },
+                ]}
+              >
                 {f}
               </Text>
             </TouchableOpacity>
@@ -932,18 +1055,31 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
     borderBottomWidth: 1,
+  },
+  neuHeaderBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.22,
+    shadowRadius: 6,
+    elevation: 4,
   },
   headerTitle: {
     fontSize: 18,
-    fontWeight: '700',
+    fontWeight: '800',
+    letterSpacing: -0.2,
   },
   bellBadge: {
     position: 'absolute',
-    top: -4,
-    right: -4,
+    top: -6,
+    right: -6,
     minWidth: 16,
     height: 16,
     borderRadius: 8,
@@ -953,8 +1089,8 @@ const styles = StyleSheet.create({
   },
   menuFilterDot: {
     position: 'absolute',
-    top: 0,
-    right: -2,
+    top: -2,
+    right: -3,
     width: 8,
     height: 8,
     borderRadius: 4,
@@ -967,12 +1103,21 @@ const styles = StyleSheet.create({
   searchBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderRadius: 20,
+    borderRadius: 22,
+    borderWidth: 1,
     marginHorizontal: 12,
     marginVertical: 8,
-    paddingVertical: 10,
+    paddingVertical: 9,
     paddingHorizontal: 14,
     gap: 8,
+  },
+  searchClearBtn: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   searchInput: {
     flex: 1,
@@ -985,20 +1130,21 @@ const styles = StyleSheet.create({
   },
   filterContent: {
     paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingVertical: 10,
     gap: 8,
     flexDirection: 'row',
     alignItems: 'center',
   },
   chip: {
-    borderRadius: 16,
+    borderRadius: 17,
+    borderWidth: 1,
     paddingHorizontal: 14,
-    paddingVertical: 6,
+    paddingVertical: 7,
     alignSelf: 'flex-start',
   },
   chipText: {
     fontSize: 13,
-    fontWeight: '500',
+    fontWeight: '600',
   },
   row: {
     flexDirection: 'row',

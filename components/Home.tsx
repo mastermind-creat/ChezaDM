@@ -638,10 +638,74 @@ export const Home: React.FC = () => {
     }
   };
 
-  const renderSidebarContent = (collapsed: boolean, isMobileDrawer: boolean) => (
-    <div className={`flex flex-col h-full ${t.card}`}>
-      {/* Top Row: Collapse Toggle (desktop) or Close (mobile) + Profile */}
-      <div className={`p-3 border-b ${t.border} shrink-0`}>
+  const neuMode = theme === 'amoled' ? 'amoled' : t.isDark ? 'dark' : 'light';
+  const neuSidebar =
+    neuMode === 'amoled'
+      ? 'cheza-neu-sidebar-amoled'
+      : neuMode === 'dark'
+        ? 'cheza-neu-sidebar-dark'
+        : 'cheza-neu-sidebar-light';
+  const neuCard =
+    neuMode === 'amoled'
+      ? 'cheza-neu-card-amoled'
+      : neuMode === 'dark'
+        ? 'cheza-neu-card-dark'
+        : 'cheza-neu-card-light';
+  const neuAvatarWell =
+    neuMode === 'amoled'
+      ? 'cheza-neu-avatar-well-amoled'
+      : neuMode === 'dark'
+        ? 'cheza-neu-avatar-well-dark'
+        : 'cheza-neu-avatar-well-light';
+  const neuRow =
+    neuMode === 'amoled'
+      ? 'cheza-neu-row-amoled'
+      : neuMode === 'dark'
+        ? 'cheza-neu-row-dark'
+        : 'cheza-neu-row-light';
+  const neuRowActive =
+    neuMode === 'amoled'
+      ? 'cheza-neu-row-active-amoled'
+      : neuMode === 'dark'
+        ? 'cheza-neu-row-active-dark'
+        : 'cheza-neu-row-active-light';
+  const neuIcon =
+    neuMode === 'amoled'
+      ? 'cheza-neu-icon-amoled'
+      : neuMode === 'dark'
+        ? 'cheza-neu-icon-dark'
+        : 'cheza-neu-icon-light';
+  const neuGroove =
+    neuMode === 'amoled'
+      ? 'cheza-neu-groove-amoled'
+      : neuMode === 'dark'
+        ? 'cheza-neu-groove-dark'
+        : 'cheza-neu-groove-light';
+  const neuWell =
+    neuMode === 'amoled'
+      ? 'cheza-neu-well-amoled'
+      : neuMode === 'dark'
+        ? 'cheza-neu-well-dark'
+        : 'cheza-neu-well-light';
+  const neuChip =
+    neuMode === 'amoled'
+      ? 'cheza-neu-chip-amoled'
+      : neuMode === 'dark'
+        ? 'cheza-neu-chip-dark'
+        : 'cheza-neu-chip-light';
+  const neuSheet =
+    neuMode === 'amoled'
+      ? 'cheza-neu-sheet-amoled'
+      : neuMode === 'dark'
+        ? 'cheza-neu-sheet-dark'
+        : 'cheza-neu-sheet-light';
+
+  const renderSidebarContent = (collapsed: boolean, isMobileDrawer: boolean) => {
+
+    return (
+    <div className={`flex flex-col h-full ${neuSidebar}`}>
+      {/* Top Row: Collapse Toggle (desktop) or Close (mobile) + 3D Profile Card */}
+      <div className="p-3 shrink-0">
         <div className={`flex items-center ${collapsed ? 'justify-center' : 'justify-between'} mb-3`}>
           {!collapsed && (
             <span className={`text-xs font-semibold ${t.muted} px-1`}>Account</span>
@@ -651,11 +715,9 @@ export const Home: React.FC = () => {
               type="button"
               onClick={() => setShowMobileDrawer(false)}
               aria-label="Close sidebar"
-              className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl ${
-                t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
-              } ${t.text}`}
+              className={`cheza-neu-surface-btn min-w-[38px] min-h-[38px] flex items-center justify-center rounded-xl ${neuCard} ${t.text} focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cheza-accent,#007BFF)]`}
             >
-              <X className="w-5 h-5" />
+              <X className="w-4 h-4" />
             </button>
           ) : (
             <button
@@ -663,9 +725,7 @@ export const Home: React.FC = () => {
               onClick={() => setIsRailCollapsed((prev) => !prev)}
               aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
               title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-              className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl ${
-                t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
-              } ${t.text} transition-colors`}
+              className={`cheza-neu-surface-btn min-w-[38px] min-h-[38px] flex items-center justify-center rounded-xl ${neuCard} ${t.text} focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cheza-accent,#007BFF)]`}
             >
               {collapsed ? (
                 <PanelLeftOpen className="w-4 h-4" />
@@ -687,18 +747,20 @@ export const Home: React.FC = () => {
               ? `${currentUser.name}${currentUser.username ? ` (@${currentUser.username})` : ''}${currentUser.location ? ` · ${currentUser.location}` : ''}`
               : 'View your profile'
           }
-          className={`w-full flex items-center ${collapsed ? 'justify-center' : 'gap-3 px-1'} py-1.5 rounded-xl ${
-            t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
-          } text-left transition-colors`}
+          className={`cheza-neu-surface-btn w-full flex items-center ${
+            collapsed ? 'justify-center p-1.5 rounded-full' : 'gap-3 p-2.5 rounded-2xl'
+          } ${neuCard} text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cheza-accent,#007BFF)]`}
         >
-          <img
-            src={currentUser.avatarUrl || getDefaultAvatar(currentUser.name)}
-            width={40}
-            height={40}
-            referrerPolicy="no-referrer"
-            className={`w-10 h-10 rounded-full border ${t.border} bg-slate-200 object-cover shrink-0`}
-            alt={currentUser.name}
-          />
+          <span className={`p-[3px] rounded-full shrink-0 ${neuAvatarWell}`}>
+            <img
+              src={currentUser.avatarUrl || getDefaultAvatar(currentUser.name)}
+              width={40}
+              height={40}
+              referrerPolicy="no-referrer"
+              className="w-10 h-10 rounded-full bg-slate-200 object-cover block"
+              alt={currentUser.name}
+            />
+          </span>
           {!collapsed && (
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1 min-w-0">
@@ -719,10 +781,12 @@ export const Home: React.FC = () => {
         </button>
       </div>
 
+      <div className={`mx-3 shrink-0 ${neuGroove}`} aria-hidden="true" />
+
       {/* Workspace Navigation */}
-      <nav aria-label="Workspace navigation" className="flex-1 overflow-y-auto p-2 space-y-1">
+      <nav aria-label="Workspace navigation" className="flex-1 overflow-y-auto px-2.5 py-2.5 space-y-1.5">
         {!collapsed && (
-          <p className={`px-2.5 pt-1 pb-1.5 text-[11px] font-semibold uppercase tracking-wider ${t.muted}`}>
+          <p className={`px-2 pt-0.5 pb-1 text-[11px] font-semibold tracking-wide ${t.muted}`}>
             Workspace
           </p>
         )}
@@ -735,19 +799,21 @@ export const Home: React.FC = () => {
               onClick={() => handleSidebarActionClick(action.id)}
               title={action.label}
               aria-label={action.label}
-              className={`w-full min-h-[44px] flex items-center ${
+              className={`cheza-neu-surface-btn w-full min-h-[46px] flex items-center ${
                 collapsed ? 'justify-center px-0' : 'gap-3 px-2.5'
-              } py-2 rounded-xl transition-colors text-left ${
+              } py-2 rounded-2xl text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cheza-accent,#007BFF)] ${
                 action.active
-                  ? 'bg-[var(--cheza-accent-soft,rgba(0,123,255,0.12))] text-[var(--cheza-accent,#007BFF)]'
-                  : `${t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'} ${t.text}`
+                  ? `${neuRowActive} text-[var(--cheza-accent,#007BFF)]`
+                  : `${neuRow} ${t.text}`
               }`}
             >
-              <span className={`relative w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${action.accent}`}>
+              <span
+                className={`relative w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${neuIcon} ${action.accent}`}
+              >
                 <Icon className="w-4 h-4" />
                 {collapsed && action.badge > 0 && (
                   <span
-                    className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full text-white text-[9px] font-bold flex items-center justify-center"
+                    className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full text-white text-[9px] font-bold tabular-nums flex items-center justify-center"
                     style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
                   >
                     {action.badge > 9 ? '9+' : action.badge}
@@ -795,15 +861,15 @@ export const Home: React.FC = () => {
             }}
             title="Safety & Trust"
             aria-label="Safety & Trust"
-            className={`w-full min-h-[44px] flex items-center ${
+            className={`cheza-neu-surface-btn w-full min-h-[46px] flex items-center ${
               collapsed ? 'justify-center px-0' : 'gap-3 px-2.5'
-            } py-2 rounded-xl transition-colors text-left ${
+            } py-2 rounded-2xl text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
               trustModalOpen
-                ? 'bg-emerald-500/15 text-emerald-400'
-                : `${t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'} ${t.text}`
+                ? `${neuRowActive} text-emerald-400`
+                : `${neuRow} ${t.text}`
             }`}
           >
-            <span className="relative w-9 h-9 rounded-xl flex items-center justify-center shrink-0 bg-emerald-500/15 text-emerald-400">
+            <span className={`relative w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${neuIcon} bg-emerald-500/15 text-emerald-400`}>
               <ShieldAlert className="w-4 h-4" />
             </span>
             {!collapsed && (
@@ -817,9 +883,10 @@ export const Home: React.FC = () => {
           currentUser?.role &&
             ['super_admin', 'admin', 'moderator', 'support', 'finance'].includes(currentUser.role)
         ) && (
-          <div className={`pt-2 mt-2 border-t ${t.border}`}>
+          <div className="pt-2 mt-2">
+            <div className={`mb-2.5 mx-1 ${neuGroove}`} aria-hidden="true" />
             {!collapsed && (
-              <p className={`px-2.5 pb-1.5 text-[11px] font-semibold uppercase tracking-wider ${t.muted}`}>
+              <p className={`px-2 pb-1 text-[11px] font-semibold tracking-wide ${t.muted}`}>
                 Operations
               </p>
             )}
@@ -837,13 +904,13 @@ export const Home: React.FC = () => {
               }}
               title="Admin Dashboard"
               aria-label="Admin Dashboard"
-              className={`w-full min-h-[44px] flex items-center ${
+              className={`cheza-neu-surface-btn w-full min-h-[46px] flex items-center ${
                 collapsed ? 'justify-center px-0' : 'gap-3 px-2.5'
-              } py-2 rounded-xl transition-colors text-left bg-sky-500/10 hover:bg-sky-500/20 ${
+              } py-2 rounded-2xl text-left ${neuRow} ${
                 t.isDark ? 'text-sky-300' : 'text-sky-700'
               }`}
             >
-              <span className="relative w-9 h-9 rounded-xl flex items-center justify-center shrink-0 bg-sky-500/20 text-sky-400">
+              <span className={`relative w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${neuIcon} bg-sky-500/18 text-sky-400`}>
                 <ShieldCheck className="w-4 h-4" />
               </span>
               {!collapsed && (
@@ -851,7 +918,7 @@ export const Home: React.FC = () => {
                   <span className="text-xs font-semibold truncate whitespace-nowrap">
                     Admin Dashboard
                   </span>
-                  <span className="text-[10px] font-semibold uppercase tracking-wider opacity-80 shrink-0">
+                  <span className="text-[10px] font-semibold opacity-75 shrink-0">
                     {currentUser.role === 'super_admin' ? 'Super' : currentUser.role}
                   </span>
                 </span>
@@ -861,10 +928,12 @@ export const Home: React.FC = () => {
         )}
       </nav>
 
+      <div className={`mx-3 shrink-0 ${neuGroove}`} aria-hidden="true" />
+
       {/* Bottom: Install, Quiet Hours, Update Check & Preferences */}
-      <div className={`p-2 border-t ${t.border} space-y-1 shrink-0`}>
+      <div className="p-2.5 space-y-1.5 shrink-0">
         {!collapsed && (
-          <div className="px-1.5 pb-1">
+          <div className="px-1 pb-1">
             <PWAInstallButton variant="compact" />
           </div>
         )}
@@ -877,41 +946,38 @@ export const Home: React.FC = () => {
           title={prefs.quietHoursEnabled ? 'Quiet hours active (silenced)' : 'Enable quiet hours'}
           aria-label="Toggle quiet hours"
           aria-pressed={prefs.quietHoursEnabled}
-          className={`w-full min-h-[44px] flex items-center ${
+          className={`cheza-neu-surface-btn w-full min-h-[46px] flex items-center ${
             collapsed ? 'justify-center px-0' : 'gap-3 px-2.5'
-          } py-2 rounded-xl ${
+          } py-2 rounded-2xl text-left ${
             prefs.quietHoursEnabled
-              ? 'bg-amber-500/12 text-amber-500'
-              : `${t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'} ${t.text}`
-          } transition-colors text-left`}
+              ? `${neuRowActive} text-amber-500`
+              : `${neuRow} ${t.text}`
+          }`}
         >
           <span
-            className={`relative w-9 h-9 rounded-xl ${
+            className={`relative w-9 h-9 rounded-xl ${neuIcon} ${
               prefs.quietHoursEnabled
                 ? 'bg-amber-500 text-white'
                 : `${t.surface} ${t.muted}`
             } flex items-center justify-center shrink-0`}
           >
             <Moon className="w-4 h-4" />
-            {prefs.quietHoursEnabled && collapsed && (
-              <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-amber-400 ring-2 ring-white" />
-            )}
           </span>
           {!collapsed && (
             <span className="flex-1 min-w-0 flex items-center justify-between gap-2">
               <span className="text-xs font-semibold truncate whitespace-nowrap">Quiet hours</span>
               <span
-                className={`w-8 h-[18px] rounded-full transition-colors relative shrink-0 ${
+                className={`w-9 h-5 rounded-full transition-colors relative shrink-0 ${
                   prefs.quietHoursEnabled
                     ? 'bg-amber-500'
-                    : t.isDark
-                      ? 'bg-white/15'
-                      : 'bg-slate-300'
+                    : neuMode === 'light'
+                      ? 'cheza-neu-toggle-well-light'
+                      : 'cheza-neu-toggle-well-dark'
                 }`}
               >
                 <span
-                  className={`absolute top-0.5 left-0.5 w-3.5 h-3.5 rounded-full bg-white shadow transition-transform ${
-                    prefs.quietHoursEnabled ? 'translate-x-3.5' : 'translate-x-0'
+                  className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow-md transition-transform duration-200 ${
+                    prefs.quietHoursEnabled ? 'translate-x-4' : 'translate-x-0'
                   }`}
                 />
               </span>
@@ -946,17 +1012,15 @@ export const Home: React.FC = () => {
           }}
           title={updateAvailable ? 'Install new update' : 'Check for updates'}
           aria-label={updateAvailable ? 'Install new update' : 'Check for updates'}
-          className={`w-full min-h-[44px] flex items-center ${
+          className={`cheza-neu-surface-btn w-full min-h-[46px] flex items-center ${
             collapsed ? 'justify-center px-0' : 'gap-3 px-2.5'
-          } py-2 rounded-xl ${
-            updateAvailable
-              ? 'bg-blue-500/10 hover:bg-blue-500/15'
-              : `${t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'} ${t.text}`
-          } transition-colors text-left disabled:opacity-60`}
+          } py-2 rounded-2xl text-left disabled:opacity-60 ${
+            updateAvailable ? neuRowActive : `${neuRow} ${t.text}`
+          }`}
           style={updateAvailable ? { color: 'var(--cheza-accent, #007BFF)' } : undefined}
         >
           <span
-            className={`relative w-9 h-9 rounded-xl ${
+            className={`relative w-9 h-9 rounded-xl ${neuIcon} ${
               updateAvailable ? 'text-white' : `${t.surface} ${t.muted}`
             } flex items-center justify-center shrink-0`}
             style={updateAvailable ? { backgroundColor: 'var(--cheza-accent, #007BFF)' } : undefined}
@@ -964,9 +1028,6 @@ export const Home: React.FC = () => {
             <RefreshCw
               className={`w-4 h-4 ${isChecking || isUpdating ? 'animate-spin' : ''}`}
             />
-            {updateAvailable && collapsed && (
-              <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-white" />
-            )}
           </span>
           {!collapsed && (
             <span className="flex-1 min-w-0 flex items-center justify-between gap-2">
@@ -979,12 +1040,6 @@ export const Home: React.FC = () => {
                       ? 'Update ready'
                       : 'Check for updates'}
               </span>
-              {updateAvailable && (
-                <span
-                  className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
-                />
-              )}
             </span>
           )}
         </button>
@@ -997,11 +1052,11 @@ export const Home: React.FC = () => {
           }}
           title="Preferences"
           aria-label="Preferences"
-          className={`w-full min-h-[44px] flex items-center ${
+          className={`cheza-neu-surface-btn w-full min-h-[46px] flex items-center ${
             collapsed ? 'justify-center px-0' : 'gap-3 px-2.5'
-          } py-2 rounded-xl ${t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'} transition-colors text-left ${t.text}`}
+          } py-2 rounded-2xl text-left ${neuRow} ${t.text}`}
         >
-          <span className={`w-9 h-9 rounded-xl ${t.surface} flex items-center justify-center shrink-0 ${t.muted}`}>
+          <span className={`w-9 h-9 rounded-xl ${neuIcon} ${t.surface} flex items-center justify-center shrink-0 ${t.muted}`}>
             <SettingsIcon className="w-4 h-4" />
           </span>
           {!collapsed && (
@@ -1010,7 +1065,8 @@ export const Home: React.FC = () => {
         </button>
       </div>
     </div>
-  );
+    );
+  };
 
   const navTabs = [
     { id: 'main' as const, label: 'Chats', icon: MessageCircle, badge: 0 },
@@ -1024,34 +1080,42 @@ export const Home: React.FC = () => {
       {/* Persistent Collapsible Sidebar Rail on Desktop (md+) */}
       <aside
         aria-label="Primary sidebar"
-        className={`hidden md:flex flex-col shrink-0 h-full border-r ${t.border} transition-[width] duration-200 overflow-hidden`}
-        // Width lives inline rather than in w-[68px]/w-[224px] classes: one source of truth for
-        // the two states, and readable without inspecting the generated stylesheet. Note that a
-        // computed width sampled while this transition runs can look stuck — automated browsers
-        // suspend CSS transitions, so measure with transition disabled.
-        style={{ width: isRailCollapsed ? 68 : 224 }}
+        className="hidden md:flex flex-col shrink-0 h-full relative z-20 transition-[width] duration-200 ease-out overflow-hidden"
+        style={{ width: isRailCollapsed ? 72 : 236 }}
       >
         {renderSidebarContent(isRailCollapsed, false)}
       </aside>
 
-      {/* Telegram-style Mobile Slide-over Drawer (< md) */}
-      {showMobileDrawer && (
-        <div
-          className="fixed inset-0 z-50 md:hidden flex"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Navigation drawer"
-        >
-          <div
-            onClick={() => setShowMobileDrawer(false)}
-            className="fixed inset-0 bg-black/50 backdrop-blur-sm transition-opacity"
-            aria-hidden="true"
-          />
-          <div className={`relative z-10 w-[290px] max-w-[84vw] h-full shadow-2xl border-r ${t.border}`}>
-            {renderSidebarContent(false, true)}
-          </div>
-        </div>
-      )}
+      {/* Smooth 3D Neumorphic Mobile Slide-over Drawer (< md) */}
+      <AnimatePresence>
+        {showMobileDrawer && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2 }}
+            className="fixed inset-0 z-50 md:hidden flex"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Navigation drawer"
+          >
+            <div
+              onClick={() => setShowMobileDrawer(false)}
+              className="fixed inset-0 bg-black/50 backdrop-blur-sm"
+              aria-hidden="true"
+            />
+            <motion.div
+              initial={{ x: '-100%' }}
+              animate={{ x: 0 }}
+              exit={{ x: '-100%' }}
+              transition={{ type: 'spring', stiffness: 320, damping: 32 }}
+              className="relative z-10 w-[294px] max-w-[84vw] h-full overflow-hidden rounded-r-3xl shadow-2xl"
+            >
+              {renderSidebarContent(false, true)}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Main Column: Header + Scrollable Content + Bottom Tab Bar */}
       <div className="flex-1 lg:flex-none flex flex-col min-w-0 min-h-0 h-full relative lg:w-[300px] xl:w-[350px]">
@@ -1069,15 +1133,13 @@ export const Home: React.FC = () => {
               }
             }}
             aria-label={updateAvailable ? 'Toggle sidebar menu (update available)' : 'Toggle sidebar menu'}
-            className={`relative min-w-[44px] min-h-[44px] -ml-1.5 flex items-center justify-center rounded-xl ${
-              t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
-            } transition-colors ${t.text}`}
+            className={`cheza-neu-surface-btn relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl ${neuCard} ${t.text} focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cheza-accent,#007BFF)]`}
           >
-            <Menu className="w-5 h-5" />
+            <Menu className="w-[19px] h-[19px]" />
             {updateAvailable && (
               <span
                 aria-hidden="true"
-                className={`md:hidden absolute top-2.5 right-2.5 w-2.5 h-2.5 rounded-full ring-2 ${
+                className={`md:hidden absolute top-1.5 right-1.5 w-2.5 h-2.5 rounded-full ring-2 ${
                   theme === 'amoled' ? 'ring-black' : t.isDark ? 'ring-[#131C2E]' : 'ring-white'
                 }`}
                 style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
@@ -1101,15 +1163,13 @@ export const Home: React.FC = () => {
               setShowNotifications(true);
             }}
             aria-label={unreadCount > 0 ? `Open notifications (${unreadCount} unread)` : 'Open notifications'}
-            className={`relative min-w-[44px] min-h-[44px] -mr-1.5 flex items-center justify-center rounded-xl ${
-              t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
-            } transition-colors ${t.text}`}
+            className={`cheza-neu-surface-btn relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl ${neuCard} ${t.text} focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cheza-accent,#007BFF)]`}
           >
-            <Bell className="w-5 h-5" />
+            <Bell className="w-[19px] h-[19px]" />
             {unreadCount > 0 && (
               <span
                 aria-hidden="true"
-                className={`absolute top-2.5 right-2.5 w-2.5 h-2.5 rounded-full ring-2 ${
+                className={`absolute top-1.5 right-1.5 w-2.5 h-2.5 rounded-full ring-2 ${
                   theme === 'amoled' ? 'ring-black' : t.isDark ? 'ring-[#131C2E]' : 'ring-white'
                 }`}
                 style={{ backgroundColor: 'var(--cheza-accent, #007BFF)' }}
@@ -1134,7 +1194,7 @@ export const Home: React.FC = () => {
                 }`}
               >
                 <div
-                  className={`flex items-center gap-2 rounded-full px-3.5 py-2 ${t.input} border ${t.border} transition-colors`}
+                  className={`flex items-center gap-2 rounded-full px-3.5 py-2 ${neuWell}`}
                 >
                   <Search className={`w-4 h-4 shrink-0 ${t.muted}`} />
                   <input
@@ -1153,7 +1213,7 @@ export const Home: React.FC = () => {
                         setSearchQuery('');
                       }}
                       aria-label="Clear search"
-                      className={`w-6 h-6 rounded-full flex items-center justify-center hover:bg-black/10 dark:hover:bg-white/10 ${t.muted}`}
+                      className={`cheza-neu-surface-btn w-6 h-6 rounded-full flex items-center justify-center ${neuCard} ${t.muted}`}
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -1161,7 +1221,7 @@ export const Home: React.FC = () => {
                 </div>
 
                 {/* Interactive Filter Chips */}
-                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5" role="group" aria-label="Filter chats">
+                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-1 px-0.5" role="group" aria-label="Filter chats">
                   {(
                     [
                       { id: 'all', label: 'All' },
@@ -1180,10 +1240,11 @@ export const Home: React.FC = () => {
                           triggerHaptic('selection');
                           setChatFilter(chip.id);
                         }}
-                        className={`h-8 px-3 rounded-full text-xs font-semibold whitespace-nowrap transition-all shrink-0 border ${
+                        aria-pressed={selected}
+                        className={`h-8 px-3.5 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cheza-accent,#007BFF)] ${
                           selected
-                            ? 'text-white border-transparent shadow-sm'
-                            : `${t.surface} ${t.border} ${t.muted} hover:opacity-90`
+                            ? 'cheza-neu-chip-active'
+                            : `${neuChip} ${t.muted}`
                         }`}
                         style={
                           selected
@@ -2974,10 +3035,10 @@ export const Home: React.FC = () => {
               exit={{ y: 48, opacity: 0, scale: 0.97 }}
               transition={{ type: 'spring', stiffness: 360, damping: 28 }}
               onClick={(e) => e.stopPropagation()}
-              className={`w-full sm:max-w-md ${t.card} rounded-t-3xl sm:rounded-3xl border ${t.border} shadow-2xl p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))]`}
+              className={`w-full sm:max-w-md ${neuSheet} rounded-t-3xl sm:rounded-3xl p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))]`}
             >
-              <div className={`sm:hidden w-10 h-1.5 ${t.isDark ? 'bg-slate-700' : 'bg-slate-300'} rounded-full mx-auto mb-3`} />
-              <div className="flex items-center justify-between mb-3.5 px-1">
+              <div className={`sm:hidden w-10 h-1.5 rounded-full mx-auto mb-3 ${neuWell}`} />
+              <div className="flex items-center justify-between mb-4 px-1">
                 <div>
                   <h2 className={`text-sm font-extrabold tracking-tight ${t.text}`}>Start or join</h2>
                   <p className={`text-[11px] ${t.muted}`}>Create a room or enter an invite code</p>
@@ -2986,15 +3047,13 @@ export const Home: React.FC = () => {
                   type="button"
                   onClick={() => setShowQuickActionsSheet(false)}
                   aria-label="Close actions"
-                  className={`min-w-[36px] min-h-[36px] flex items-center justify-center rounded-xl ${
-                    t.isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
-                  } ${t.muted}`}
+                  className={`cheza-neu-surface-btn min-w-[38px] min-h-[38px] flex items-center justify-center rounded-xl ${neuCard} ${t.muted} focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cheza-accent,#007BFF)]`}
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-2 gap-3">
                 {quickActions.map((action) => {
                   const Icon = action.icon;
                   return (
@@ -3011,13 +3070,13 @@ export const Home: React.FC = () => {
                         }
                         handleActionClick(action.id);
                       }}
-                      className={`group min-h-[100px] p-3.5 rounded-2xl ${t.surface} border ${t.border} hover:border-[var(--cheza-accent-line,rgba(0,123,255,0.4))] text-left flex flex-col justify-between gap-2.5 transition-all active:scale-[0.98]`}
+                      className={`cheza-neu-surface-btn group min-h-[104px] p-3.5 rounded-2xl ${neuCard} text-left flex flex-col justify-between gap-2.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cheza-accent,#007BFF)]`}
                     >
                       <div className="flex items-center justify-between w-full">
-                        <span className={`w-9 h-9 rounded-xl flex items-center justify-center ${action.accent}`}>
+                        <span className={`w-9 h-9 rounded-xl ${neuIcon} flex items-center justify-center ${action.accent}`}>
                           <Icon className="w-4 h-4" />
                         </span>
-                        <ArrowRight className={`w-3.5 h-3.5 opacity-0 group-hover:opacity-70 transition-opacity ${t.muted}`} />
+                        <ArrowRight className={`w-3.5 h-3.5 opacity-0 group-hover:opacity-75 transition-opacity ${t.muted}`} />
                       </div>
                       <div>
                         <p className={`text-xs font-bold leading-snug ${t.text}`}>{action.label}</p>

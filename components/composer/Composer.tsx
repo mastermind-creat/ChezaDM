@@ -241,6 +241,19 @@ export const Composer: React.FC<ComposerProps> = ({
   BotIconComponent,
 }) => {
   const t = THEMES[theme];
+  const neuMode = theme === 'amoled' ? 'amoled' : t.isDark ? 'dark' : 'light';
+  const neuCard =
+    neuMode === 'amoled'
+      ? 'cheza-neu-card-amoled'
+      : neuMode === 'dark'
+        ? 'cheza-neu-card-dark'
+        : 'cheza-neu-card-light';
+  const neuWell =
+    neuMode === 'amoled'
+      ? 'cheza-neu-well-amoled'
+      : neuMode === 'dark'
+        ? 'cheza-neu-well-dark'
+        : 'cheza-neu-well-light';
   const [panel, setPanel] = useState<ComposerPanelState>('none');
   const [emojiTab, setEmojiTab] = useState<EmojiPanelTab>('emoji');
   const panelHeight = usePersistedKeyboardHeight();
@@ -617,11 +630,16 @@ export const Composer: React.FC<ComposerProps> = ({
             aria-label={panel === 'tray' ? 'Close actions tray' : 'Open actions tray'}
             aria-expanded={panel === 'tray'}
             title="More actions"
-            className={`w-10 h-10 sm:w-11 sm:h-11 shrink-0 rounded-full flex items-center justify-center border transition-colors duration-150 ${
+            className={`cheza-neu-surface-btn w-10 h-10 sm:w-11 sm:h-11 shrink-0 rounded-full flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cheza-accent,#007BFF)] ${
               panel === 'tray'
-                ? 'bg-[var(--cheza-accent,#007BFF)] text-white border-transparent'
-                : `${t.surface} ${t.border} ${t.text} hover:bg-black/5 dark:hover:bg-white/5`
+                ? 'cheza-neu-fab text-white'
+                : `${neuCard} ${t.text}`
             }`}
+            style={
+              panel === 'tray'
+                ? { backgroundColor: effectiveAccentHex || 'var(--cheza-accent, #007BFF)' }
+                : undefined
+            }
           >
             <Plus
               className={`w-5 h-5 transition-transform duration-150 ${
@@ -633,7 +651,7 @@ export const Composer: React.FC<ComposerProps> = ({
 
           {/* Center Pill: [Emoji/Keyboard Toggle | Auto-grow Textarea | (AI Polish on sm+) | Paperclip] */}
           <div
-            className={`${t.input} rounded-3xl flex-1 min-w-0 flex items-end px-0.5 sm:px-1.5 py-0.5 border ${t.border} focus-within:border-[var(--cheza-accent,#007BFF)] transition-colors`}
+            className={`${neuWell} rounded-3xl flex-1 min-w-0 flex items-end px-0.5 sm:px-1.5 py-0.5`}
           >
             <button
               type="button"
@@ -780,7 +798,7 @@ export const Composer: React.FC<ComposerProps> = ({
                   triggerHaptic('light');
                   onSendClick();
                 }}
-                className="w-10 h-10 sm:w-11 sm:h-11 flex items-center justify-center rounded-full text-white transition-opacity hover:opacity-95 shadow-sm"
+                className="cheza-neu-fab w-10 h-10 sm:w-11 sm:h-11 flex items-center justify-center rounded-full text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cheza-accent,#007BFF)]"
                 style={{ backgroundColor: effectiveAccentHex || 'var(--cheza-accent, #007BFF)' }}
               >
                 <Send className="w-4 h-4" aria-hidden="true" />
@@ -791,7 +809,7 @@ export const Composer: React.FC<ComposerProps> = ({
                 onPointerDown={onPointerDownVoiceButton}
                 title="Tap to record or hold & slide left to cancel (max 2 min)"
                 aria-label="Record voice note"
-                className={`w-10 h-10 sm:w-11 sm:h-11 flex items-center justify-center rounded-full ${t.surface} border ${t.border} ${t.text} hover:border-[var(--cheza-accent,#007BFF)] transition-colors touch-none`}
+                className={`cheza-neu-surface-btn w-10 h-10 sm:w-11 sm:h-11 flex items-center justify-center rounded-full ${neuCard} ${t.text} focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cheza-accent,#007BFF)] touch-none`}
               >
                 <Mic className="w-4 h-4" aria-hidden="true" />
               </button>

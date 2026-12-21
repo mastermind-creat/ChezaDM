@@ -137,6 +137,13 @@ export default function NeumorphicTabBar({ state, navigation }: NeumorphicTabBar
         keycapBorderTop: 'rgba(255,255,255,0.14)',
         keycapBorderBottom: 'rgba(0,0,0,0.85)',
         badgeRing: '#0A0C11',
+        sheetBg: '#0B0D13',
+        tileBg: '#131620',
+        tileHi: 'rgba(255,255,255,0.11)',
+        tileLo: 'rgba(0,0,0,0.92)',
+        wellBg: '#05070B',
+        wellHi: 'rgba(0,0,0,0.92)',
+        wellLo: 'rgba(255,255,255,0.08)',
       }
     : isDark
       ? {
@@ -149,6 +156,13 @@ export default function NeumorphicTabBar({ state, navigation }: NeumorphicTabBar
           keycapBorderTop: 'rgba(255,255,255,0.12)',
           keycapBorderBottom: 'rgba(0,0,0,0.55)',
           badgeRing: '#151F33',
+          sheetBg: '#131C2E',
+          tileBg: '#1B2740',
+          tileHi: 'rgba(255,255,255,0.11)',
+          tileLo: 'rgba(0,0,0,0.58)',
+          wellBg: '#0D1422',
+          wellHi: 'rgba(0,0,0,0.62)',
+          wellLo: 'rgba(255,255,255,0.075)',
         }
       : {
           barBg: '#F4F6FB',
@@ -160,6 +174,13 @@ export default function NeumorphicTabBar({ state, navigation }: NeumorphicTabBar
           keycapBorderTop: 'rgba(255,255,255,1)',
           keycapBorderBottom: 'rgba(15,23,42,0.10)',
           badgeRing: '#F4F6FB',
+          sheetBg: '#F2F5FB',
+          tileBg: '#FAFBFD',
+          tileHi: 'rgba(255,255,255,1)',
+          tileLo: 'rgba(15,23,42,0.11)',
+          wellBg: '#E6ECF5',
+          wellHi: 'rgba(15,23,42,0.12)',
+          wellLo: 'rgba(255,255,255,0.96)',
         };
 
   const totalUnread = rooms.reduce((sum, r) => sum + (r.unreadCount ?? 0), 0);
@@ -428,13 +449,23 @@ export default function NeumorphicTabBar({ state, navigation }: NeumorphicTabBar
             style={[
               styles.sheet,
               {
-                backgroundColor: theme.card,
-                borderTopColor: theme.border,
+                backgroundColor: palette.sheetBg,
+                borderTopColor: palette.barTopEdge,
                 paddingBottom: Math.max(insets.bottom, 18) + 12,
+                shadowColor: isDark ? '#000000' : '#0F172A',
               },
             ]}
           >
-            <View style={[styles.sheetHandle, { backgroundColor: theme.border }]} />
+            <View
+              style={[
+                styles.sheetHandle,
+                {
+                  backgroundColor: palette.wellBg,
+                  borderTopColor: palette.wellHi,
+                  borderBottomColor: palette.wellLo,
+                },
+              ]}
+            />
 
             {fabMode === null ? (
               <>
@@ -442,8 +473,22 @@ export default function NeumorphicTabBar({ state, navigation }: NeumorphicTabBar
                   <Text style={[styles.sheetTitle, { color: theme.text }]}>
                     Start or Join
                   </Text>
-                  <TouchableOpacity onPress={closeSheet} hitSlop={8}>
-                    <X size={20} color={theme.muted} />
+                  <TouchableOpacity
+                    onPress={closeSheet}
+                    hitSlop={6}
+                    style={[
+                      styles.sheetCircleBtn,
+                      {
+                        backgroundColor: palette.tileBg,
+                        borderTopColor: palette.tileHi,
+                        borderLeftColor: palette.tileHi,
+                        borderBottomColor: palette.tileLo,
+                        borderRightColor: palette.tileLo,
+                        shadowColor: isDark ? '#000000' : '#0F172A',
+                      },
+                    ]}
+                  >
+                    <X size={18} color={theme.muted} />
                   </TouchableOpacity>
                 </View>
 
@@ -451,13 +496,31 @@ export default function NeumorphicTabBar({ state, navigation }: NeumorphicTabBar
                   <TouchableOpacity
                     style={[
                       styles.tile,
-                      { backgroundColor: theme.bg, borderColor: theme.border },
+                      {
+                        backgroundColor: palette.tileBg,
+                        borderTopColor: palette.tileHi,
+                        borderLeftColor: palette.tileHi,
+                        borderBottomColor: palette.tileLo,
+                        borderRightColor: palette.tileLo,
+                        shadowColor: isDark ? '#000000' : '#0F172A',
+                      },
                     ]}
                     onPress={() => void createRoom('PRIVATE')}
                     disabled={creatingRoom}
                     activeOpacity={0.82}
                   >
-                    <View style={[styles.tileIcon, { backgroundColor: '#7C3AED20' }]}>
+                    <View
+                      style={[
+                        styles.tileIcon,
+                        {
+                          backgroundColor: '#7C3AED22',
+                          borderTopColor: palette.tileHi,
+                          borderLeftColor: palette.tileHi,
+                          borderBottomColor: palette.tileLo,
+                          borderRightColor: palette.tileLo,
+                        },
+                      ]}
+                    >
                       <Lock size={20} color="#8B5CF6" />
                     </View>
                     <Text style={[styles.tileTitle, { color: theme.text }]}>
@@ -471,12 +534,30 @@ export default function NeumorphicTabBar({ state, navigation }: NeumorphicTabBar
                   <TouchableOpacity
                     style={[
                       styles.tile,
-                      { backgroundColor: theme.bg, borderColor: theme.border },
+                      {
+                        backgroundColor: palette.tileBg,
+                        borderTopColor: palette.tileHi,
+                        borderLeftColor: palette.tileHi,
+                        borderBottomColor: palette.tileLo,
+                        borderRightColor: palette.tileLo,
+                        shadowColor: isDark ? '#000000' : '#0F172A',
+                      },
                     ]}
                     onPress={() => setFabMode('group')}
                     activeOpacity={0.82}
                   >
-                    <View style={[styles.tileIcon, { backgroundColor: '#10B98120' }]}>
+                    <View
+                      style={[
+                        styles.tileIcon,
+                        {
+                          backgroundColor: '#10B98122',
+                          borderTopColor: palette.tileHi,
+                          borderLeftColor: palette.tileHi,
+                          borderBottomColor: palette.tileLo,
+                          borderRightColor: palette.tileLo,
+                        },
+                      ]}
+                    >
                       <Users size={20} color="#10B981" />
                     </View>
                     <Text style={[styles.tileTitle, { color: theme.text }]}>
@@ -490,7 +571,14 @@ export default function NeumorphicTabBar({ state, navigation }: NeumorphicTabBar
                   <TouchableOpacity
                     style={[
                       styles.tile,
-                      { backgroundColor: theme.bg, borderColor: theme.border },
+                      {
+                        backgroundColor: palette.tileBg,
+                        borderTopColor: palette.tileHi,
+                        borderLeftColor: palette.tileHi,
+                        borderBottomColor: palette.tileLo,
+                        borderRightColor: palette.tileLo,
+                        shadowColor: isDark ? '#000000' : '#0F172A',
+                      },
                     ]}
                     onPress={() => {
                       closeSheet();
@@ -498,7 +586,18 @@ export default function NeumorphicTabBar({ state, navigation }: NeumorphicTabBar
                     }}
                     activeOpacity={0.82}
                   >
-                    <View style={[styles.tileIcon, { backgroundColor: `${accent.hex}20` }]}>
+                    <View
+                      style={[
+                        styles.tileIcon,
+                        {
+                          backgroundColor: `${accent.hex}22`,
+                          borderTopColor: palette.tileHi,
+                          borderLeftColor: palette.tileHi,
+                          borderBottomColor: palette.tileLo,
+                          borderRightColor: palette.tileLo,
+                        },
+                      ]}
+                    >
                       <Hash size={20} color={accent.hex} />
                     </View>
                     <Text style={[styles.tileTitle, { color: theme.text }]}>
@@ -512,12 +611,30 @@ export default function NeumorphicTabBar({ state, navigation }: NeumorphicTabBar
                   <TouchableOpacity
                     style={[
                       styles.tile,
-                      { backgroundColor: theme.bg, borderColor: theme.border },
+                      {
+                        backgroundColor: palette.tileBg,
+                        borderTopColor: palette.tileHi,
+                        borderLeftColor: palette.tileHi,
+                        borderBottomColor: palette.tileLo,
+                        borderRightColor: palette.tileLo,
+                        shadowColor: isDark ? '#000000' : '#0F172A',
+                      },
                     ]}
                     onPress={() => setFabMode('broadcast')}
                     activeOpacity={0.82}
                   >
-                    <View style={[styles.tileIcon, { backgroundColor: '#E11D4820' }]}>
+                    <View
+                      style={[
+                        styles.tileIcon,
+                        {
+                          backgroundColor: '#E11D4822',
+                          borderTopColor: palette.tileHi,
+                          borderLeftColor: palette.tileHi,
+                          borderBottomColor: palette.tileLo,
+                          borderRightColor: palette.tileLo,
+                        },
+                      ]}
+                    >
                       <Radio size={20} color="#E11D48" />
                     </View>
                     <Text style={[styles.tileTitle, { color: theme.text }]}>
@@ -532,8 +649,22 @@ export default function NeumorphicTabBar({ state, navigation }: NeumorphicTabBar
             ) : fabMode === 'group' ? (
               <>
                 <View style={styles.sheetHeaderRow}>
-                  <TouchableOpacity onPress={() => setFabMode(null)} hitSlop={8}>
-                    <ChevronLeft size={22} color={theme.text} />
+                  <TouchableOpacity
+                    onPress={() => setFabMode(null)}
+                    hitSlop={6}
+                    style={[
+                      styles.sheetCircleBtn,
+                      {
+                        backgroundColor: palette.tileBg,
+                        borderTopColor: palette.tileHi,
+                        borderLeftColor: palette.tileHi,
+                        borderBottomColor: palette.tileLo,
+                        borderRightColor: palette.tileLo,
+                        shadowColor: isDark ? '#000000' : '#0F172A',
+                      },
+                    ]}
+                  >
+                    <ChevronLeft size={19} color={theme.text} />
                   </TouchableOpacity>
                   <Text
                     style={[
@@ -543,17 +674,34 @@ export default function NeumorphicTabBar({ state, navigation }: NeumorphicTabBar
                   >
                     Create Group
                   </Text>
-                  <TouchableOpacity onPress={closeSheet} hitSlop={8}>
-                    <X size={20} color={theme.muted} />
+                  <TouchableOpacity
+                    onPress={closeSheet}
+                    hitSlop={6}
+                    style={[
+                      styles.sheetCircleBtn,
+                      {
+                        backgroundColor: palette.tileBg,
+                        borderTopColor: palette.tileHi,
+                        borderLeftColor: palette.tileHi,
+                        borderBottomColor: palette.tileLo,
+                        borderRightColor: palette.tileLo,
+                        shadowColor: isDark ? '#000000' : '#0F172A',
+                      },
+                    ]}
+                  >
+                    <X size={18} color={theme.muted} />
                   </TouchableOpacity>
                 </View>
                 <TextInput
                   style={[
                     styles.sheetInput,
                     {
-                      backgroundColor: theme.bg,
+                      backgroundColor: palette.wellBg,
                       color: theme.text,
-                      borderColor: theme.border,
+                      borderTopColor: palette.wellHi,
+                      borderLeftColor: palette.wellHi,
+                      borderBottomColor: palette.wellLo,
+                      borderRightColor: palette.wellLo,
                     },
                   ]}
                   placeholder="Group name"
@@ -562,7 +710,13 @@ export default function NeumorphicTabBar({ state, navigation }: NeumorphicTabBar
                   onChangeText={setNewRoomName}
                 />
                 <TouchableOpacity
-                  style={[styles.sheetBtn, { backgroundColor: accent.hex }]}
+                  style={[
+                    styles.sheetBtn,
+                    {
+                      backgroundColor: accent.hex,
+                      shadowColor: accent.hex,
+                    },
+                  ]}
                   onPress={() => void createRoom('GROUP')}
                   disabled={creatingRoom}
                   activeOpacity={0.85}
@@ -577,8 +731,22 @@ export default function NeumorphicTabBar({ state, navigation }: NeumorphicTabBar
             ) : (
               <>
                 <View style={styles.sheetHeaderRow}>
-                  <TouchableOpacity onPress={() => setFabMode(null)} hitSlop={8}>
-                    <ChevronLeft size={22} color={theme.text} />
+                  <TouchableOpacity
+                    onPress={() => setFabMode(null)}
+                    hitSlop={6}
+                    style={[
+                      styles.sheetCircleBtn,
+                      {
+                        backgroundColor: palette.tileBg,
+                        borderTopColor: palette.tileHi,
+                        borderLeftColor: palette.tileHi,
+                        borderBottomColor: palette.tileLo,
+                        borderRightColor: palette.tileLo,
+                        shadowColor: isDark ? '#000000' : '#0F172A',
+                      },
+                    ]}
+                  >
+                    <ChevronLeft size={19} color={theme.text} />
                   </TouchableOpacity>
                   <Text
                     style={[
@@ -588,17 +756,34 @@ export default function NeumorphicTabBar({ state, navigation }: NeumorphicTabBar
                   >
                     Broadcast Room
                   </Text>
-                  <TouchableOpacity onPress={closeSheet} hitSlop={8}>
-                    <X size={20} color={theme.muted} />
+                  <TouchableOpacity
+                    onPress={closeSheet}
+                    hitSlop={6}
+                    style={[
+                      styles.sheetCircleBtn,
+                      {
+                        backgroundColor: palette.tileBg,
+                        borderTopColor: palette.tileHi,
+                        borderLeftColor: palette.tileHi,
+                        borderBottomColor: palette.tileLo,
+                        borderRightColor: palette.tileLo,
+                        shadowColor: isDark ? '#000000' : '#0F172A',
+                      },
+                    ]}
+                  >
+                    <X size={18} color={theme.muted} />
                   </TouchableOpacity>
                 </View>
                 <TextInput
                   style={[
                     styles.sheetInput,
                     {
-                      backgroundColor: theme.bg,
+                      backgroundColor: palette.wellBg,
                       color: theme.text,
-                      borderColor: theme.border,
+                      borderTopColor: palette.wellHi,
+                      borderLeftColor: palette.wellHi,
+                      borderBottomColor: palette.wellLo,
+                      borderRightColor: palette.wellLo,
                     },
                   ]}
                   placeholder="Room name"
@@ -610,9 +795,12 @@ export default function NeumorphicTabBar({ state, navigation }: NeumorphicTabBar
                   style={[
                     styles.sheetInput,
                     {
-                      backgroundColor: theme.bg,
+                      backgroundColor: palette.wellBg,
                       color: theme.text,
-                      borderColor: theme.border,
+                      borderTopColor: palette.wellHi,
+                      borderLeftColor: palette.wellHi,
+                      borderBottomColor: palette.wellLo,
+                      borderRightColor: palette.wellLo,
                       marginTop: 10,
                     },
                   ]}
@@ -622,7 +810,13 @@ export default function NeumorphicTabBar({ state, navigation }: NeumorphicTabBar
                   onChangeText={setNewRoomNote}
                 />
                 <TouchableOpacity
-                  style={[styles.sheetBtn, { backgroundColor: '#E11D48' }]}
+                  style={[
+                    styles.sheetBtn,
+                    {
+                      backgroundColor: '#E11D48',
+                      shadowColor: '#E11D48',
+                    },
+                  ]}
                   onPress={() => void createRoom('BROADCAST')}
                   disabled={creatingRoom}
                   activeOpacity={0.85}
@@ -787,16 +981,22 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(0,0,0,0.45)',
   },
   sheet: {
-    borderTopLeftRadius: 26,
-    borderTopRightRadius: 26,
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
     borderTopWidth: 1,
     paddingHorizontal: 18,
     paddingTop: 10,
+    shadowOffset: { width: 0, height: -10 },
+    shadowOpacity: 0.28,
+    shadowRadius: 24,
+    elevation: 18,
   },
   sheetHandle: {
-    width: 40,
-    height: 4,
-    borderRadius: 2,
+    width: 42,
+    height: 5,
+    borderRadius: 3,
+    borderTopWidth: 1,
+    borderBottomWidth: 1,
     alignSelf: 'center',
     marginBottom: 14,
   },
@@ -804,31 +1004,49 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 14,
-    gap: 8,
+    marginBottom: 16,
+    gap: 10,
+  },
+  sheetCircleBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.2,
+    shadowRadius: 5,
+    elevation: 3,
   },
   sheetTitle: {
     fontSize: 17,
-    fontWeight: '700',
+    fontWeight: '800',
+    letterSpacing: -0.2,
   },
   tileGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 10,
+    gap: 12,
     marginBottom: 6,
   },
   tile: {
-    width: '48%',
+    width: '47%',
     flexGrow: 1,
-    borderRadius: 18,
+    borderRadius: 20,
     borderWidth: 1,
     padding: 14,
-    gap: 8,
+    gap: 9,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.18,
+    shadowRadius: 8,
+    elevation: 5,
   },
   tileIcon: {
-    width: 40,
-    height: 40,
-    borderRadius: 12,
+    width: 42,
+    height: 42,
+    borderRadius: 13,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -841,7 +1059,7 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
   },
   sheetInput: {
-    borderRadius: 14,
+    borderRadius: 16,
     borderWidth: 1,
     paddingHorizontal: 14,
     paddingVertical: 12,
@@ -849,10 +1067,16 @@ const styles = StyleSheet.create({
   },
   sheetBtn: {
     marginTop: 14,
-    borderRadius: 14,
+    borderRadius: 16,
     paddingVertical: 14,
     alignItems: 'center',
     justifyContent: 'center',
+    borderTopWidth: 1,
+    borderColor: 'rgba(255,255,255,0.28)',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.34,
+    shadowRadius: 10,
+    elevation: 6,
   },
   sheetBtnText: {
     color: '#ffffff',
