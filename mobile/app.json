@@ -26,7 +26,12 @@
         "WAKE_LOCK",
         "USE_FULL_SCREEN_INTENT",
         "VIBRATE",
-        "RECEIVE_BOOT_COMPLETED"
+        "RECEIVE_BOOT_COMPLETED",
+        "CAMERA",
+        "RECORD_AUDIO",
+        "MODIFY_AUDIO_SETTINGS",
+        "BLUETOOTH_CONNECT",
+        "ACCESS_NETWORK_STATE"
       ]
     },
     "ios": {

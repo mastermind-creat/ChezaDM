@@ -374,7 +374,8 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   listContent: {
-    paddingVertical: 8,
+    paddingTop: 8,
+    paddingBottom: 112,
   },
   emptyContent: {
     flexGrow: 1,

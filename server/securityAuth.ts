@@ -39,6 +39,27 @@ export interface PendingOAuthPollResult {
   error?: string;
   passkeyName?: string;
   e2eeSyncMode?: 'all_devices' | 'current_device';
+  e2eeUnlockTicket?: string;
+  createdAt: number;
+}
+
+export interface PendingE2eeUnlockTicket {
+  userId: string;
+  syncMode: 'all_devices' | 'current_device';
+  createdAt: number;
+}
+
+export interface PendingMobileCallSession {
+  userId: string;
+  roomId: string;
+  roomName: string;
+  callId: string;
+  kind: 'audio' | 'video';
+  livekitUrl: string;
+  livekitToken: string;
+  displayName: string;
+  peerName: string;
+  peerAvatar?: string;
   createdAt: number;
 }
 
@@ -90,6 +111,8 @@ interface SecurityAuthStores {
   twoFactorChallenges: Map<string, PendingTwoFactorChallenge>;
   webAuthnChallenges: Map<string, PendingWebAuthnChallenge>;
   mobileHandoffs: Map<string, MobileAuthHandoff>;
+  e2eeUnlockTickets: Map<string, PendingE2eeUnlockTicket>;
+  mobileCallSessions: Map<string, PendingMobileCallSession>;
 }
 
 const globalRef = globalThis as typeof globalThis & {
@@ -105,6 +128,8 @@ function getStores(): SecurityAuthStores {
       twoFactorChallenges: new Map(),
       webAuthnChallenges: new Map(),
       mobileHandoffs: new Map(),
+      e2eeUnlockTickets: new Map(),
+      mobileCallSessions: new Map(),
     };
   }
   if (!globalRef.__chezaSecurityAuthStores.oauthPolls) {
@@ -112,6 +137,12 @@ function getStores(): SecurityAuthStores {
   }
   if (!globalRef.__chezaSecurityAuthStores.mobileHandoffs) {
     globalRef.__chezaSecurityAuthStores.mobileHandoffs = new Map();
+  }
+  if (!globalRef.__chezaSecurityAuthStores.e2eeUnlockTickets) {
+    globalRef.__chezaSecurityAuthStores.e2eeUnlockTickets = new Map();
+  }
+  if (!globalRef.__chezaSecurityAuthStores.mobileCallSessions) {
+    globalRef.__chezaSecurityAuthStores.mobileCallSessions = new Map();
   }
   return globalRef.__chezaSecurityAuthStores;
 }
@@ -1100,4 +1131,64 @@ export function renderOAuthCallbackHtml(
   </script>
 </body>
 </html>`;
+}
+
+export function createE2eeUnlockTicket(params: {
+  userId: string;
+  syncMode: 'all_devices' | 'current_device';
+}): string {
+  const { e2eeUnlockTickets } = getStores();
+  pruneMap(e2eeUnlockTickets, OAUTH_TICKET_TTL_MS);
+  const ticket = crypto.randomBytes(32).toString('base64url');
+  e2eeUnlockTickets.set(sha256Hex(ticket), {
+    userId: params.userId,
+    syncMode: params.syncMode,
+    createdAt: Date.now(),
+  });
+  return ticket;
+}
+
+export function consumeE2eeUnlockTicket(
+  ticket: string,
+  expectedUserId: string
+): PendingE2eeUnlockTicket | null {
+  const trimmed = String(ticket || '').trim();
+  if (!trimmed) return null;
+  const { e2eeUnlockTickets } = getStores();
+  pruneMap(e2eeUnlockTickets, OAUTH_TICKET_TTL_MS);
+  const hash = sha256Hex(trimmed);
+  const entry = e2eeUnlockTickets.get(hash);
+  if (!entry) return null;
+  if (!safeEqualStrings(entry.userId, expectedUserId)) {
+    return null;
+  }
+  e2eeUnlockTickets.delete(hash);
+  return entry;
+}
+
+const MOBILE_CALL_SESSION_TTL_MS = 2 * 60 * 1000;
+
+export function createMobileCallSession(
+  params: Omit<PendingMobileCallSession, 'createdAt'>
+): string {
+  const { mobileCallSessions } = getStores();
+  pruneMap(mobileCallSessions, MOBILE_CALL_SESSION_TTL_MS);
+  const ticket = crypto.randomBytes(32).toString('base64url');
+  mobileCallSessions.set(sha256Hex(ticket), {
+    ...params,
+    createdAt: Date.now(),
+  });
+  return ticket;
+}
+
+export function consumeMobileCallSession(ticket: string): PendingMobileCallSession | null {
+  const trimmed = String(ticket || '').trim();
+  if (!trimmed) return null;
+  const { mobileCallSessions } = getStores();
+  pruneMap(mobileCallSessions, MOBILE_CALL_SESSION_TTL_MS);
+  const hash = sha256Hex(trimmed);
+  const entry = mobileCallSessions.get(hash);
+  if (!entry) return null;
+  mobileCallSessions.delete(hash);
+  return entry;
 }

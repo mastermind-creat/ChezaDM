@@ -1,5 +1,5 @@
 import * as FileSystem from 'expo-file-system';
-import type { Message, Room, RoomMemberSummary, RoomReadReceipt } from '@shared/types';
+import type { Message, Moment, Room, RoomMemberSummary, RoomReadReceipt } from '@shared/types';
 import { getApiBase } from '@shared/services/apiClient';
 
 export interface CachedRoomSnapshot {
@@ -13,11 +13,19 @@ export interface CachedRoomSnapshot {
 const roomMemoryCache = new Map<string, CachedRoomSnapshot>();
 const inflightPrefetch = new Map<string, Promise<CachedRoomSnapshot | null>>();
 let cachedRoomsList: Room[] = [];
+let cachedRoomsUserId: string | null = null;
+let cachedMomentsList: Moment[] = [];
+let cachedMomentsUserId: string | null = null;
+
 const MAX_CACHED_MESSAGES = 80;
 const PREFETCH_TTL_MS = 20_000;
 
 function normalizeRoomId(roomId: string): string {
   return String(roomId || '').trim().toUpperCase();
+}
+
+function safeId(value?: string | null): string {
+  return String(value || '').replace(/[^a-zA-Z0-9_-]/g, '');
 }
 
 function getRoomDiskPath(roomId: string): string | null {
@@ -27,13 +35,109 @@ function getRoomDiskPath(roomId: string): string | null {
   return `${FileSystem.cacheDirectory}chezadm_room_${safe}.json`;
 }
 
-export function getCachedRoomsList(): Room[] {
+function getRoomsListDiskPath(userId?: string | null): string | null {
+  if (!FileSystem.cacheDirectory) return null;
+  const safe = safeId(userId);
+  if (!safe) return null;
+  return `${FileSystem.cacheDirectory}chezadm_rooms_list_${safe}.json`;
+}
+
+function getMomentsListDiskPath(userId?: string | null): string | null {
+  if (!FileSystem.cacheDirectory) return null;
+  const safe = safeId(userId);
+  if (!safe) return null;
+  return `${FileSystem.cacheDirectory}chezadm_moments_list_${safe}.json`;
+}
+
+// ── Rooms list cache (memory + disk) ─────────────────────────────────────────
+
+export function getCachedRoomsList(userId?: string | null): Room[] {
+  if (userId && cachedRoomsUserId && cachedRoomsUserId !== userId) {
+    return [];
+  }
   return cachedRoomsList;
 }
 
-export function setCachedRoomsList(rooms: Room[]): void {
+export function setCachedRoomsList(rooms: Room[], userId?: string | null): void {
   cachedRoomsList = rooms;
+  if (userId) cachedRoomsUserId = userId;
+  const targetUser = userId || cachedRoomsUserId;
+  const path = getRoomsListDiskPath(targetUser);
+  if (path) {
+    FileSystem.writeAsStringAsync(
+      path,
+      JSON.stringify({ updatedAt: Date.now(), rooms })
+    ).catch(() => {});
+  }
 }
+
+export async function hydrateRoomsListFromDisk(userId?: string | null): Promise<Room[]> {
+  if (!userId) return [];
+  if (cachedRoomsUserId === userId && cachedRoomsList.length > 0) {
+    return cachedRoomsList;
+  }
+  const path = getRoomsListDiskPath(userId);
+  if (!path) return [];
+  try {
+    const raw = await FileSystem.readAsStringAsync(path);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as { rooms?: Room[] };
+    const list = Array.isArray(parsed?.rooms) ? parsed.rooms : [];
+    if (list.length > 0 && cachedRoomsList.length === 0) {
+      cachedRoomsList = list;
+      cachedRoomsUserId = userId;
+    }
+    return list;
+  } catch {
+    return [];
+  }
+}
+
+// ── Moments list cache (memory + disk) ───────────────────────────────────────
+
+export function getCachedMomentsList(userId?: string | null): Moment[] {
+  if (userId && cachedMomentsUserId && cachedMomentsUserId !== userId) {
+    return [];
+  }
+  return cachedMomentsList;
+}
+
+export function setCachedMomentsList(moments: Moment[], userId?: string | null): void {
+  cachedMomentsList = moments;
+  if (userId) cachedMomentsUserId = userId;
+  const targetUser = userId || cachedMomentsUserId;
+  const path = getMomentsListDiskPath(targetUser);
+  if (path) {
+    FileSystem.writeAsStringAsync(
+      path,
+      JSON.stringify({ updatedAt: Date.now(), moments })
+    ).catch(() => {});
+  }
+}
+
+export async function hydrateMomentsListFromDisk(userId?: string | null): Promise<Moment[]> {
+  if (!userId) return [];
+  if (cachedMomentsUserId === userId && cachedMomentsList.length > 0) {
+    return cachedMomentsList;
+  }
+  const path = getMomentsListDiskPath(userId);
+  if (!path) return [];
+  try {
+    const raw = await FileSystem.readAsStringAsync(path);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as { moments?: Moment[] };
+    const list = Array.isArray(parsed?.moments) ? parsed.moments : [];
+    if (list.length > 0 && cachedMomentsList.length === 0) {
+      cachedMomentsList = list;
+      cachedMomentsUserId = userId;
+    }
+    return list;
+  } catch {
+    return [];
+  }
+}
+
+// ── Individual room snapshot cache (memory + disk) ───────────────────────────
 
 export function findRoomInListCache(roomId: string): Room | null {
   const key = normalizeRoomId(roomId);
@@ -70,13 +174,11 @@ export function saveRoomSnapshot(
     room,
     messages: sorted,
     members: members && members.length > 0 ? members : prev?.members,
-    readReceipts:
-      Array.isArray(readReceipts) ? readReceipts : prev?.readReceipts,
+    readReceipts: Array.isArray(readReceipts) ? readReceipts : prev?.readReceipts,
     updatedAt: Date.now(),
   };
   roomMemoryCache.set(key, snapshot);
 
-  // Also refresh room metadata in the rooms list cache so back navigation stays crisp
   if (cachedRoomsList.length > 0) {
     const idx = cachedRoomsList.findIndex((r) => normalizeRoomId(r.id) === key);
     if (idx !== -1) {
@@ -134,7 +236,6 @@ export async function loadRoomDiskSnapshot(roomId: string): Promise<CachedRoomSn
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CachedRoomSnapshot;
     if (!parsed?.room || !Array.isArray(parsed.messages)) return null;
-    // Populate memory cache only if network hasn't already populated newer data
     const current = roomMemoryCache.get(key);
     if (!current || current.messages.length === 0) {
       roomMemoryCache.set(key, parsed);
@@ -196,7 +297,14 @@ export function prefetchRoom(roomId: string, token: string): Promise<CachedRoomS
   return task;
 }
 
-export function clearRoomCache(): void {
+export function clearRoomCache(userId?: string | null): void {
+  const roomsPath = getRoomsListDiskPath(userId || cachedRoomsUserId);
+  const momentsPath = getMomentsListDiskPath(userId || cachedMomentsUserId);
   roomMemoryCache.clear();
   cachedRoomsList = [];
+  cachedRoomsUserId = null;
+  cachedMomentsList = [];
+  cachedMomentsUserId = null;
+  if (roomsPath) FileSystem.deleteAsync(roomsPath, { idempotent: true }).catch(() => {});
+  if (momentsPath) FileSystem.deleteAsync(momentsPath, { idempotent: true }).catch(() => {});
 }

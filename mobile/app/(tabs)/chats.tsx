@@ -61,6 +61,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { Room } from '@shared/types';
 import { RoomType } from '@shared/types';
 import { useAuth } from '../../context/AuthContext';
+import { useE2ee } from '../../context/E2eeContext';
 import { useWallet } from '../../context/WalletContext';
 import { useRooms } from '../../hooks/useRooms';
 import { prefetchRoom } from '../../services/roomCache';
@@ -172,8 +173,9 @@ export default function ChatsScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { user, logout, token } = useAuth();
+  const { decryptMessageContent } = useE2ee();
   const { wallet } = useWallet();
-  const { rooms, loading, typingByRoom, refresh } = useRooms();
+  const { rooms, loading, refreshing, typingByRoom, refresh } = useRooms();
   const { theme, accent } = useTheme();
   const { unreadCount } = useNotifications();
 
@@ -186,12 +188,6 @@ export default function ChatsScreen() {
   const [tipRoomId, setTipRoomId] = useState<string | undefined>(undefined);
   const [showInbox, setShowInbox] = useState(false);
 
-  // FAB bottom sheet state
-  const [showStartSheet, setShowStartSheet] = useState(false);
-  const [fabMode, setFabMode] = useState<null | 'group' | 'broadcast'>(null);
-  const [newRoomName, setNewRoomName] = useState('');
-  const [newRoomNote, setNewRoomNote] = useState('');
-  const [creatingRoom, setCreatingRoom] = useState(false);
   const [peekRoom, setPeekRoom] = useState<Room | null>(null);
   const [themeRoom, setThemeRoom] = useState<Room | null>(null);
   const [notifBlocked, setNotifBlocked] = useState(false);
@@ -268,36 +264,6 @@ export default function ChatsScreen() {
     }
   }
 
-  async function createRoom(type: 'PRIVATE' | 'GROUP' | 'BROADCAST') {
-    if (!token) return;
-    setCreatingRoom(true);
-    try {
-      const body: Record<string, unknown> = { id: generateShortID(), type };
-      if (type === 'GROUP' || type === 'BROADCAST') body.name = newRoomName.trim() || 'New Room';
-      if (type === 'BROADCAST') {
-        body.isBroadcast = true;
-        body.requiresApproval = false;
-        body.broadcastNote = newRoomNote.trim() || undefined;
-      }
-      const res = await fetch(`${getApiBase()}/api/rooms`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify(body),
-      });
-      const room = (await res.json()) as { id?: string; error?: string };
-      if (!res.ok) throw new Error(room.error ?? 'Failed to create room');
-      setShowStartSheet(false);
-      setFabMode(null);
-      setNewRoomName('');
-      setNewRoomNote('');
-      if (room.id) router.push(`/${room.id}` as never);
-    } catch (err) {
-      Alert.alert('Error', err instanceof Error ? err.message : 'Failed to create room');
-    } finally {
-      setCreatingRoom(false);
-    }
-  }
-
   let filtered: Room[] = rooms;
   if (activeFilter === 'Unread') filtered = rooms.filter((r) => (r.unreadCount ?? 0) > 0);
   if (activeFilter === 'Groups') filtered = rooms.filter((r) => !r.isDirect && !r.isBroadcast);
@@ -316,7 +282,19 @@ export default function ChatsScreen() {
   }
 
   function RoomRow({ item }: { item: Room }) {
-    const preview = buildSmartPreview(item.lastMessage, item.isDirect ?? false, user?.id ?? '');
+    const decLast = item.lastMessage
+      ? decryptMessageContent(item.lastMessage, item.id, item.directParticipant?.e2eePublicKey)
+      : null;
+    const effectiveLast =
+      item.lastMessage && decLast && decLast.isEncrypted && !decLast.isLocked
+        ? {
+            ...item.lastMessage,
+            content: decLast.text,
+            e2eeEncrypted: false,
+            e2eeError: undefined,
+          }
+        : item.lastMessage;
+    const preview = buildSmartPreview(effectiveLast, item.isDirect ?? false, user?.id ?? '');
     const isUnread = (item.unreadCount ?? 0) > 0;
     const title = item.isDirect ? item.directParticipant?.name ?? item.name : item.name;
     const timestamp = item.lastMessage?.timestamp ?? item.createdAt;
@@ -725,36 +703,51 @@ export default function ChatsScreen() {
           keyExtractor={(item) => item.id}
           renderItem={({ item }) => <RoomRow item={item} />}
           estimatedItemSize={76}
-          contentContainerStyle={{ paddingBottom: 84 }}
+          contentContainerStyle={{ paddingBottom: 112 + insets.bottom }}
           ItemSeparatorComponent={() => <View style={[styles.separator, { backgroundColor: theme.border }]} />}
           ListEmptyComponent={
-            <View style={styles.emptyState}>
-              <Text style={[styles.emptyText, { color: theme.muted }]}>No conversations yet</Text>
-            </View>
+            loading && rooms.length === 0 ? (
+              <View style={styles.skeletonList}>
+                {[0, 1, 2, 3, 4].map((idx) => (
+                  <View key={idx} style={styles.skeletonRow}>
+                    <View
+                      style={[
+                        styles.skeletonAvatar,
+                        { backgroundColor: theme.card, opacity: 1 - idx * 0.14 },
+                      ]}
+                    />
+                    <View style={styles.skeletonBody}>
+                      <View
+                        style={[
+                          styles.skeletonLine,
+                          { width: '48%', backgroundColor: theme.card, opacity: 1 - idx * 0.14 },
+                        ]}
+                      />
+                      <View
+                        style={[
+                          styles.skeletonLineShort,
+                          { width: '76%', backgroundColor: theme.card, opacity: 0.75 - idx * 0.12 },
+                        ]}
+                      />
+                    </View>
+                  </View>
+                ))}
+              </View>
+            ) : (
+              <View style={styles.emptyState}>
+                <Text style={[styles.emptyText, { color: theme.muted }]}>No conversations yet</Text>
+              </View>
+            )
           }
           refreshControl={
-            <RefreshControl refreshing={loading} onRefresh={refresh} tintColor={accent.hex} />
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={() => refresh({ manual: true })}
+              tintColor={accent.hex}
+            />
           }
         />
       </View>
-
-      {/* Restyled FAB (matches web Home.tsx) */}
-      <TouchableOpacity
-        style={[
-          styles.fab,
-          {
-            bottom: 18,
-            backgroundColor: accent.hex,
-            shadowColor: accent.hex,
-            borderWidth: 1,
-            borderColor: 'rgba(255,255,255,0.28)',
-          },
-        ]}
-        onPress={() => setShowStartSheet(true)}
-        activeOpacity={0.85}
-      >
-        <Plus size={25} color="#ffffff" strokeWidth={2.4} />
-      </TouchableOpacity>
 
       {/* Drawer */}
       {user && (
@@ -813,157 +806,6 @@ export default function ChatsScreen() {
       {/* Notification Inbox */}
       <NotificationInbox visible={showInbox} onClose={() => setShowInbox(false)} />
 
-      {/* FAB Start/Join Sheet */}
-      <Modal
-        visible={showStartSheet}
-        transparent
-        animationType="slide"
-        onRequestClose={() => { setShowStartSheet(false); setFabMode(null); }}
-      >
-        <TouchableOpacity
-          style={{ flex: 1 }}
-          activeOpacity={1}
-          onPress={() => { setShowStartSheet(false); setFabMode(null); }}
-        />
-        <View style={[styles.sheet, { backgroundColor: theme.card, borderTopColor: theme.border }]}>
-          {/* Handle bar */}
-          <View style={[styles.sheetHandle, { backgroundColor: theme.border }]} />
-
-          {fabMode === null ? (
-            <>
-              <View style={styles.sheetHeaderRow}>
-                <Text style={[styles.sheetTitle, { color: theme.text }]}>Start or Join</Text>
-                <TouchableOpacity
-                  onPress={() => { setShowStartSheet(false); setFabMode(null); }}
-                  hitSlop={8}
-                >
-                  <X size={20} color={theme.muted} />
-                </TouchableOpacity>
-              </View>
-              <View style={styles.tileGrid}>
-                {/* Private */}
-                <TouchableOpacity
-                  style={[styles.tile, { backgroundColor: theme.bg, borderColor: theme.border }]}
-                  onPress={() => createRoom('PRIVATE')}
-                >
-                  <View style={[styles.tileIcon, { backgroundColor: '#7C3AED20' }]}>
-                    <Lock size={20} color="#8B5CF6" />
-                  </View>
-                  <Text style={[styles.tileTitle, { color: theme.text }]}>{`New Private\nSession`}</Text>
-                  <Text style={[styles.tileSub, { color: theme.muted }]}>One-on-one private room</Text>
-                </TouchableOpacity>
-
-                {/* Group */}
-                <TouchableOpacity
-                  style={[styles.tile, { backgroundColor: theme.bg, borderColor: theme.border }]}
-                  onPress={() => setFabMode('group')}
-                >
-                  <View style={[styles.tileIcon, { backgroundColor: '#10B98120' }]}>
-                    <Users size={20} color="#10B981" />
-                  </View>
-                  <Text style={[styles.tileTitle, { color: theme.text }]}>{`Create\nGroup`}</Text>
-                  <Text style={[styles.tileSub, { color: theme.muted }]}>Group chat room</Text>
-                </TouchableOpacity>
-
-                {/* Join with code */}
-                <TouchableOpacity
-                  style={[styles.tile, { backgroundColor: theme.bg, borderColor: theme.border }]}
-                  onPress={() => { setShowStartSheet(false); setFabMode(null); router.push('/(tabs)/join'); }}
-                >
-                  <View style={[styles.tileIcon, { backgroundColor: `${accent.hex}20` }]}>
-                    <Hash size={20} color={accent.hex} />
-                  </View>
-                  <Text style={[styles.tileTitle, { color: theme.text }]}>{`Join with\nCode`}</Text>
-                  <Text style={[styles.tileSub, { color: theme.muted }]}>Enter a room code</Text>
-                </TouchableOpacity>
-
-                {/* Broadcast */}
-                <TouchableOpacity
-                  style={[styles.tile, { backgroundColor: theme.bg, borderColor: theme.border }]}
-                  onPress={() => setFabMode('broadcast')}
-                >
-                  <View style={[styles.tileIcon, { backgroundColor: '#E11D4820' }]}>
-                    <Radio size={20} color="#E11D48" />
-                  </View>
-                  <Text style={[styles.tileTitle, { color: theme.text }]}>{`Broadcast\nRoom Live`}</Text>
-                  <Text style={[styles.tileSub, { color: theme.muted }]}>Stream to audience</Text>
-                </TouchableOpacity>
-              </View>
-            </>
-          ) : fabMode === 'group' ? (
-            <>
-              <View style={styles.sheetHeaderRow}>
-                <TouchableOpacity onPress={() => setFabMode(null)} hitSlop={8}>
-                  <ChevronLeft size={22} color={theme.text} />
-                </TouchableOpacity>
-                <Text style={[styles.sheetTitle, { color: theme.text, flex: 1, marginBottom: 0 }]}>Create Group</Text>
-                <TouchableOpacity onPress={() => { setShowStartSheet(false); setFabMode(null); }} hitSlop={8}>
-                  <X size={20} color={theme.muted} />
-                </TouchableOpacity>
-              </View>
-              <TextInput
-                style={[styles.sheetInput, { backgroundColor: theme.bg, color: theme.text, borderColor: theme.border }]}
-                placeholder="Group name"
-                placeholderTextColor={theme.muted}
-                value={newRoomName}
-                onChangeText={setNewRoomName}
-              />
-              <TouchableOpacity
-                style={[styles.sheetBtn, { backgroundColor: accent.hex }]}
-                onPress={() => createRoom('GROUP')}
-                disabled={creatingRoom}
-              >
-                {creatingRoom ? (
-                  <ActivityIndicator color="#fff" />
-                ) : (
-                  <Text style={styles.sheetBtnText}>Create Group</Text>
-                )}
-              </TouchableOpacity>
-            </>
-          ) : (
-            <>
-              <View style={styles.sheetHeaderRow}>
-                <TouchableOpacity onPress={() => setFabMode(null)} hitSlop={8}>
-                  <ChevronLeft size={22} color={theme.text} />
-                </TouchableOpacity>
-                <Text style={[styles.sheetTitle, { color: theme.text, flex: 1, marginBottom: 0 }]}>Broadcast Room</Text>
-                <TouchableOpacity onPress={() => { setShowStartSheet(false); setFabMode(null); }} hitSlop={8}>
-                  <X size={20} color={theme.muted} />
-                </TouchableOpacity>
-              </View>
-              <TextInput
-                style={[styles.sheetInput, { backgroundColor: theme.bg, color: theme.text, borderColor: theme.border }]}
-                placeholder="Room name"
-                placeholderTextColor={theme.muted}
-                value={newRoomName}
-                onChangeText={setNewRoomName}
-              />
-              <TextInput
-                style={[
-                  styles.sheetInput,
-                  { backgroundColor: theme.bg, color: theme.text, borderColor: theme.border, marginTop: 10 },
-                ]}
-                placeholder="Optional description"
-                placeholderTextColor={theme.muted}
-                value={newRoomNote}
-                onChangeText={setNewRoomNote}
-              />
-              <TouchableOpacity
-                style={[styles.sheetBtn, { backgroundColor: '#E11D48' }]}
-                onPress={() => createRoom('BROADCAST')}
-                disabled={creatingRoom}
-              >
-                {creatingRoom ? (
-                  <ActivityIndicator color="#fff" />
-                ) : (
-                  <Text style={styles.sheetBtnText}>Go Live</Text>
-                )}
-              </TouchableOpacity>
-            </>
-          )}
-        </View>
-      </Modal>
-
       {/* Long-press peek / quick actions */}
       <Modal visible={peekRoom !== null} transparent animationType="slide" onRequestClose={() => setPeekRoom(null)}>
         <TouchableOpacity style={styles.peekBackdrop} activeOpacity={1} onPress={() => setPeekRoom(null)} />
@@ -978,15 +820,17 @@ export default function ChatsScreen() {
                   {(() => {
                     const last = peekRoom.lastMessage;
                     if (!last) return 'No messages yet';
-                    if (
-                      last.e2eeError ||
-                      last.e2eeEncrypted ||
-                      (typeof last.content === 'string' && last.content.startsWith('e2ee:v1:'))
-                    ) {
+                    const dec = decryptMessageContent(
+                      last,
+                      peekRoom.id,
+                      peekRoom.directParticipant?.e2eePublicKey
+                    );
+                    if (dec.isLocked) {
                       return `${last.senderName ? `${last.senderName}: ` : ''}Encrypted message`;
                     }
-                    return last.content?.trim()
-                      ? `${last.senderName ? `${last.senderName}: ` : ''}${last.content}`
+                    const text = dec.isEncrypted ? dec.text : last.content;
+                    return text?.trim()
+                      ? `${last.senderName ? `${last.senderName}: ` : ''}${text}`
                       : 'No messages yet';
                   })()}
                 </Text>
@@ -1263,6 +1107,33 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingTop: 80,
+  },
+  skeletonList: {
+    paddingHorizontal: 16,
+    paddingTop: 12,
+  },
+  skeletonRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 12,
+    gap: 12,
+  },
+  skeletonAvatar: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+  },
+  skeletonBody: {
+    flex: 1,
+    gap: 8,
+  },
+  skeletonLine: {
+    height: 12,
+    borderRadius: 6,
+  },
+  skeletonLineShort: {
+    height: 10,
+    borderRadius: 5,
   },
   emptyText: {
     fontSize: 15,

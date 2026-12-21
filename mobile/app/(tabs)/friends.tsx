@@ -186,6 +186,16 @@ export default function FriendsScreen() {
       {/* Header */}
       <View style={[styles.header, { backgroundColor: theme.card, borderBottomColor: theme.border }]}>
         <Text style={[styles.headerTitle, { color: theme.text }]}>Friends · {friends.length}</Text>
+        <TouchableOpacity
+          style={[styles.headerAddBtn, { backgroundColor: accent.hex }]}
+          onPress={() => setAddModalVisible(true)}
+          activeOpacity={0.85}
+          accessibilityRole="button"
+          accessibilityLabel="Add friend"
+        >
+          <Plus size={16} color="#ffffff" strokeWidth={2.5} />
+          <Text style={styles.headerAddText}>Add</Text>
+        </TouchableOpacity>
       </View>
 
       <FlatList
@@ -311,17 +321,11 @@ export default function FriendsScreen() {
             </View>
           )
         }
-        contentContainerStyle={friends.length === 0 ? { flexGrow: 1 } : undefined}
+        contentContainerStyle={[
+          { paddingBottom: 108 + insets.bottom },
+          friends.length === 0 ? { flexGrow: 1 } : null,
+        ]}
       />
-
-      {/* FAB */}
-      <TouchableOpacity
-        style={[styles.fab, { bottom: 20 + insets.bottom, backgroundColor: accent.hex, shadowColor: accent.hex }]}
-        onPress={() => setAddModalVisible(true)}
-        activeOpacity={0.85}
-      >
-        <Plus size={28} color="#ffffff" />
-      </TouchableOpacity>
 
       {/* Add Friend Modal */}
       <Modal
@@ -478,12 +482,28 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     paddingHorizontal: 16,
-    paddingVertical: 14,
+    paddingVertical: 12,
     borderBottomWidth: 1,
   },
   headerTitle: {
     fontSize: 20,
+    fontWeight: '700',
+  },
+  headerAddBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+  },
+  headerAddText: {
+    color: '#ffffff',
+    fontSize: 13,
     fontWeight: '700',
   },
   sectionLabel: {

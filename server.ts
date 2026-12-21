@@ -195,14 +195,18 @@ import {
   buildOtpAuthUri,
   clearOAuthStateCookie,
   consumeBackupCode,
+  consumeE2eeUnlockTicket,
   consumeMobileAuthHandoff,
+  consumeMobileCallSession,
   consumeOAuthHandoffTicket,
   consumeOAuthPollResult,
   consumePendingOAuthState,
   consumeTwoFactorChallenge,
   consumeWebAuthnChallenge,
   countBackupCodes,
+  createE2eeUnlockTicket,
   createMobileAuthHandoff,
+  createMobileCallSession,
   createOAuthHandoffTicket,
   createPendingOAuthState,
   createTwoFactorChallenge,
@@ -1711,11 +1715,12 @@ app.get('/auth/mobile-passkey/:handoffId', (req, res) => {
   <p>${escapeHtmlSafe(copy.subtitle)}</p>
   <button id="go" type="button">${escapeHtmlSafe(copy.btn)}</button>
   <div id="status" class="status"></div>
-  <a id="ret" class="back" href="chezadm://auth?done=1" style="display:none">Return to ChezaDM</a>
+  <a id="ret" class="back" href="chezadm://auth?done=1&amp;kind=${escapeHtmlSafe(handoff.kind)}" style="display:none">Return to ChezaDM</a>
 </div>
 <script>
 (function(){
   const handoffId = ${JSON.stringify(handoffId)};
+  const handoffKind = ${JSON.stringify(handoff.kind)};
   const isRegister = ${JSON.stringify(isRegister)};
   const btn = document.getElementById('go');
   const statusEl = document.getElementById('status');
@@ -1798,7 +1803,8 @@ app.get('/auth/mobile-passkey/:handoffId', (req, res) => {
       statusEl.className='status ok';
       statusEl.textContent='Verified! Returning to ChezaDM…';
       retEl.style.display='inline-block';
-      setTimeout(function(){ window.location.href = 'chezadm://auth?done=1'; }, 250);
+      const returnUrl = 'chezadm://auth?done=1&kind=' + encodeURIComponent(handoffKind);
+      setTimeout(function(){ window.location.href = returnUrl; }, 220);
     } catch(err){
       statusEl.className='status err';
       statusEl.textContent = (err && err.message) ? err.message : 'Passkey prompt cancelled.';
@@ -1972,9 +1978,26 @@ app.post('/api/auth/mobile-passkey/:handoffId/verify', authRateLimit, async (req
 
     if (handoff.kind === 'passkey_unlock_e2ee') {
       const state = await getUserE2eeSyncState(stored.userId);
+      const hasAnySavedKey = Boolean(state?.e2eePasskeyVault || state?.e2eeSyncedBundle);
+      if (!hasAnySavedKey) {
+        recordOAuthPollResult(handoff.pollId, {
+          type: 'OAUTH_AUTH_ERROR',
+          error: 'No saved encryption key bundle found yet. Enable key sync or passkey unlock on web first.',
+        });
+        res.status(404).json({
+          error: 'No saved encryption key bundle found yet. Enable key sync on web first.',
+        });
+        return;
+      }
+      const syncMode = state?.e2eeSyncMode || 'all_devices';
+      const e2eeUnlockTicket = createE2eeUnlockTicket({
+        userId: stored.userId,
+        syncMode,
+      });
       recordOAuthPollResult(handoff.pollId, {
         type: 'E2EE_UNLOCK_SUCCESS',
-        e2eeSyncMode: state?.e2eeSyncMode || 'all_devices',
+        e2eeSyncMode: syncMode,
+        e2eeUnlockTicket,
       });
       res.json({ ok: true });
       return;
@@ -3447,6 +3470,57 @@ app.post('/api/users/me/e2ee-passkey/unlock/verify', requireAuth, authRateLimit,
     res.json({
       bundle: validatedBundle,
       syncMode: state.e2eeSyncMode,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Mobile claims its decrypted E2EE key bundle using the short-lived, single-use
+// ticket issued after passkey verification in the system browser.
+app.post('/api/users/me/e2ee-passkey/mobile-claim', requireAuth, authRateLimit, async (req: AuthenticatedRequest, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const userId = req.auth!.user.id;
+    const ticket = typeof req.body?.ticket === 'string' ? req.body.ticket.trim() : '';
+    const consumed = consumeE2eeUnlockTicket(ticket, userId);
+    if (!consumed) {
+      res.status(401).json({ error: 'Unlock verification expired. Please tap Verify again.' });
+      return;
+    }
+    const state = await getUserE2eeSyncState(userId);
+    if (!state) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    const rawEncrypted = state.e2eePasskeyVault || state.e2eeSyncedBundle;
+    if (!rawEncrypted) {
+      res.status(404).json({ error: 'No saved encryption key found to unlock.' });
+      return;
+    }
+    const decrypted = decryptSecret(rawEncrypted);
+    if (!decrypted) {
+      res.status(500).json({ error: 'Could not unlock the saved encryption key.' });
+      return;
+    }
+    let validatedBundle: ValidatedE2eeBundle;
+    try {
+      const parsed = JSON.parse(decrypted);
+      const checked = validateE2eeBundlePayload(parsed);
+      if (!checked.ok) {
+        res.status(500).json({ error: 'Saved encryption key data is invalid.' });
+        return;
+      }
+      validatedBundle = checked.bundle;
+    } catch {
+      res.status(500).json({ error: 'Saved encryption key data could not be read.' });
+      return;
+    }
+
+    res.json({
+      bundle: validatedBundle,
+      syncMode: state.e2eeSyncMode,
+      e2eeKeyFingerprint: validatedBundle.active.fingerprint || state.e2eeKeyFingerprint || '',
     });
   } catch (err) {
     next(err);
@@ -7424,6 +7498,91 @@ app.post('/api/livekit/token', requireAuth, async (req: AuthenticatedRequest, re
   } catch (err) {
     next(err);
   }
+});
+
+// Secure one-time mobile call session ticket so /mobile-call never puts Bearer or LiveKit JWTs in URLs
+app.post('/api/calls/mobile-session', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const roomId = typeof req.body?.roomId === 'string' ? req.body.roomId.trim().toUpperCase() : '';
+    const callId = typeof req.body?.callId === 'string' ? req.body.callId.trim().slice(0, 64) : '';
+    const roomName = typeof req.body?.roomName === 'string' ? req.body.roomName.trim().slice(0, 120) : 'Call';
+    const kind: 'audio' | 'video' = req.body?.kind === 'video' ? 'video' : 'audio';
+    const peerName = typeof req.body?.peerName === 'string' ? req.body.peerName.trim().slice(0, 120) : roomName;
+    const peerAvatar = typeof req.body?.peerAvatar === 'string' ? req.body.peerAvatar.trim().slice(0, 500) : undefined;
+
+    if (!roomId) {
+      res.status(400).json({ error: 'roomId is required' });
+      return;
+    }
+
+    const member = await isRoomMember(roomId, req.auth!.user.id);
+    const activeCall = callId ? activeCalls.get(callId) : undefined;
+    const invitedToCall = Boolean(
+      activeCall &&
+        activeCall.roomId === roomId &&
+        (activeCall.callerId === req.auth!.user.id || activeCall.invitedUserIds.has(req.auth!.user.id))
+    );
+    if (!member && !invitedToCall) {
+      res.status(403).json({ error: 'You are not a member of this room' });
+      return;
+    }
+
+    const displayName = req.auth!.user.username
+      ? `@${req.auth!.user.username}`
+      : req.auth!.user.name;
+
+    const lkResult = await createLiveKitCallToken({
+      roomId,
+      userId: req.auth!.user.id,
+      displayName,
+    });
+    if (!lkResult.ok && 'error' in lkResult) {
+      res.status(lkResult.configured ? 500 : 503).json({
+        error: lkResult.error,
+        unconfigured: !lkResult.configured,
+      });
+      return;
+    }
+
+    const ticket = createMobileCallSession({
+      userId: req.auth!.user.id,
+      roomId,
+      roomName,
+      callId,
+      kind,
+      livekitUrl: lkResult.url,
+      livekitToken: lkResult.token,
+      displayName,
+      peerName,
+      peerAvatar,
+    });
+
+    res.json({ ticket });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/calls/mobile-session/claim', authRateLimit, (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const ticket = typeof req.body?.ticket === 'string' ? req.body.ticket.trim() : '';
+  const session = consumeMobileCallSession(ticket);
+  if (!session) {
+    res.status(401).json({ error: 'Call session expired. Please try calling again.' });
+    return;
+  }
+  res.json({
+    roomId: session.roomId,
+    roomName: session.roomName,
+    callId: session.callId,
+    kind: session.kind,
+    url: session.livekitUrl,
+    token: session.livekitToken,
+    displayName: session.displayName,
+    peerName: session.peerName,
+    peerAvatar: session.peerAvatar,
+  });
 });
 
 // Create HTTP + WebSocket Server

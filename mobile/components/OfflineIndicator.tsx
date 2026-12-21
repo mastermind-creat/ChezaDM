@@ -1,58 +1,118 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Animated, StyleSheet, Text, View } from 'react-native';
-import { WifiOff } from 'lucide-react-native';
-import { useTheme } from '../context/ThemeContext';
-import { useWS } from '../hooks/useWS';
-import { isConnected } from '../services/wsClient';
+import { Animated, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { RefreshCw, WifiOff } from 'lucide-react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  checkServerReachable,
+  forceReconnect,
+  getConnectionState,
+  subscribeConnectionState,
+  type WsConnectionState,
+} from '../services/wsClient';
 
+/**
+ * Unobtrusive connectivity indicator.
+ *
+ * Never flashes during cold start or brief WebSocket handshakes. Only appears
+ * when the connection stays down AND `/api/health` confirms the server is
+ * genuinely unreachable (or multiple reconnect attempts fail).
+ */
 export default function OfflineIndicator() {
-  const { theme } = useTheme();
-  const [online, setOnline] = useState(isConnected());
-  const translateY = useRef(new Animated.Value(online ? -48 : 0)).current;
-  const lastPongRef = useRef<number>(Date.now());
+  const insets = useSafeAreaInsets();
+  const [bannerMode, setBannerMode] = useState<'hidden' | 'reconnecting' | 'offline'>('hidden');
+  const translateY = useRef(new Animated.Value(-80)).current;
+  const checkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
 
-  // Track WebSocket events
-  useWS('AUTH_OK', () => {
-    lastPongRef.current = Date.now();
-    setOnline(true);
-  });
-  useWS('AUTH_ERROR', () => setOnline(false));
-  useWS('PONG', () => {
-    lastPongRef.current = Date.now();
-    setOnline(true);
-  });
-
-  // Interval to detect stale connection (no PONG for >32s)
   useEffect(() => {
-    const interval = setInterval(() => {
-      if (Date.now() - lastPongRef.current > 32000) {
-        setOnline(false);
+    mountedRef.current = true;
+
+    const clearTimer = () => {
+      if (checkTimerRef.current) {
+        clearTimeout(checkTimerRef.current);
+        checkTimerRef.current = null;
       }
-    }, 35000);
-    return () => clearInterval(interval);
+    };
+
+    const handleState = (state: WsConnectionState) => {
+      clearTimer();
+
+      if (state === 'connected' || state === 'idle') {
+        setBannerMode('hidden');
+        return;
+      }
+
+      // Grace period before ever showing anything — keeps startup & foreground resume seamless
+      const graceMs = state === 'offline' ? 1200 : state === 'reconnecting' ? 4500 : 7500;
+      checkTimerRef.current = setTimeout(async () => {
+        if (!mountedRef.current) return;
+        const latest = getConnectionState();
+        if (latest === 'connected' || latest === 'idle') {
+          setBannerMode('hidden');
+          return;
+        }
+        const reachable = await checkServerReachable(3500);
+        if (!mountedRef.current) return;
+        const afterProbe = getConnectionState();
+        if (afterProbe === 'connected' || afterProbe === 'idle') {
+          setBannerMode('hidden');
+          return;
+        }
+        if (reachable) {
+          // Internet & server are healthy — silently retry WebSocket without alarming the user
+          forceReconnect();
+          setBannerMode('hidden');
+        } else {
+          setBannerMode('offline');
+        }
+      }, graceMs);
+    };
+
+    const unsubscribe = subscribeConnectionState(handleState);
+    return () => {
+      mountedRef.current = false;
+      clearTimer();
+      unsubscribe();
+    };
   }, []);
 
-  // Animate bar in/out
+  const visible = bannerMode !== 'hidden';
+
   useEffect(() => {
     Animated.spring(translateY, {
-      toValue: online ? -48 : 0,
+      toValue: visible ? 0 : -80,
       useNativeDriver: true,
       bounciness: 0,
+      speed: 20,
     }).start();
-  }, [online, translateY]);
+  }, [visible, translateY]);
 
-  if (online) return null;
+  if (!visible) return null;
 
   return (
     <Animated.View
-      style={[styles.container, { transform: [{ translateY }] }]}
-      // Suppress unused theme warning — theme is kept for potential future use
-      // but only the fixed amber color is used per spec.
+      pointerEvents="box-none"
+      style={[
+        styles.container,
+        { paddingTop: Math.max(insets.top + 6, 12), transform: [{ translateY }] },
+      ]}
     >
-      <View style={styles.bar}>
-        <WifiOff size={16} color="#fff" />
-        <Text style={styles.text}>No connection — reconnecting…</Text>
-      </View>
+      <TouchableOpacity
+        activeOpacity={0.85}
+        onPress={() => forceReconnect()}
+        style={styles.pill}
+      >
+        {bannerMode === 'offline' ? (
+          <WifiOff size={13} color="#FEF3C7" />
+        ) : (
+          <RefreshCw size={13} color="#FEF3C7" />
+        )}
+        <Text style={styles.text}>
+          {bannerMode === 'offline'
+            ? 'Offline · Showing saved chats — tap to retry'
+            : 'Updating connection…'}
+        </Text>
+      </TouchableOpacity>
     </Animated.View>
   );
 }
@@ -64,18 +124,26 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     zIndex: 999,
-  },
-  bar: {
-    backgroundColor: '#F59E0B',
-    paddingVertical: 10,
+    alignItems: 'center',
     paddingHorizontal: 16,
+  },
+  pill: {
+    backgroundColor: 'rgba(180, 83, 9, 0.94)',
+    borderRadius: 999,
+    paddingVertical: 7,
+    paddingHorizontal: 14,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 7,
+    shadowColor: '#000',
+    shadowOpacity: 0.28,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 6,
   },
   text: {
-    color: '#fff',
+    color: '#FFFBEB',
     fontWeight: '600',
-    fontSize: 13,
+    fontSize: 12,
   },
 });

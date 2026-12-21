@@ -43,6 +43,11 @@ import type { Moment, MomentAudience, MomentReplyMeta, MomentViewer } from '@sha
 import { useTheme } from '../context/ThemeContext';
 import { useToast } from '../context/ToastContext';
 import { useWS } from '../hooks/useWS';
+import {
+  getCachedMomentsList,
+  hydrateMomentsListFromDisk,
+  setCachedMomentsList,
+} from '../services/roomCache';
 import { readFileAsBytes, uploadRaw, extFromUri } from '../utils/binary';
 
 export const MOMENT_REACTIONS = ['\u2764\uFE0F', '\uD83D\uDE02', '\uD83D\uDE2E', '\uD83D\uDE4C', '\uD83D\uDD25'];
@@ -109,7 +114,7 @@ export default function MomentsBar({
   const { theme, accent } = useTheme();
   const { showToast } = useToast();
   const insets = useSafeAreaInsets();
-  const [moments, setMoments] = useState<Moment[]>([]);
+  const [moments, setMoments] = useState<Moment[]>(() => getCachedMomentsList(currentUserId));
   const [loading, setLoading] = useState(false);
   const [viewerOpen, setViewerOpen] = useState(false);
   const [groupIdx, setGroupIdx] = useState(0);
@@ -125,6 +130,24 @@ export default function MomentsBar({
   const [replySending, setReplySending] = useState(false);
   const [reactionBanner, setReactionBanner] = useState<string | null>(null);
   const recordedViews = useRef<Set<string>>(new Set());
+
+  // Instant disk hydration on cold start
+  useEffect(() => {
+    let active = true;
+    if (!currentUserId) return;
+    const mem = getCachedMomentsList(currentUserId);
+    if (mem.length > 0) {
+      setMoments(mem);
+      return;
+    }
+    hydrateMomentsListFromDisk(currentUserId).then((cached) => {
+      if (!active || cached.length === 0) return;
+      setMoments((prev) => (prev.length === 0 ? cached : prev));
+    });
+    return () => {
+      active = false;
+    };
+  }, [currentUserId]);
 
   const authHeaders = useCallback(
     () => ({ Authorization: `Bearer ${token ?? ''}` }),
@@ -144,12 +167,13 @@ export default function MomentsBar({
           ? data
           : [];
       setMoments(list);
+      setCachedMomentsList(list, currentUserId);
     } catch {
-      // keep last known list
+      // keep last known cached list
     } finally {
       setLoading(false);
     }
-  }, [token, authHeaders]);
+  }, [token, authHeaders, currentUserId]);
 
   useFocusEffect(
     useCallback(() => {
@@ -157,7 +181,11 @@ export default function MomentsBar({
     }, [refresh])
   );
 
-  // Live WebSocket updates for Moments and reaction counts
+  // Live WebSocket updates for Moments, reaction counts, and post-reconnect sync
+  useWS('AUTH_OK', useCallback(() => {
+    void refresh();
+  }, [refresh]));
+
   useWS('MOMENTS_UPDATED', useCallback(() => {
     void refresh();
   }, [refresh]));
@@ -663,8 +691,9 @@ export default function MomentsBar({
         </View>
 
         {loading && moments.length === 0 ? (
-          <View style={[styles.storyCard, styles.loadingCard, { borderColor: theme.border }]}>
-            <ActivityIndicator color={theme.muted} />
+          <View style={[styles.storyCard, styles.loadingCard, { borderColor: theme.border, backgroundColor: theme.card }]}>
+            <View style={{ width: 38, height: 38, borderRadius: 19, backgroundColor: theme.border, opacity: 0.45, marginBottom: 8 }} />
+            <View style={{ width: 52, height: 8, borderRadius: 4, backgroundColor: theme.border, opacity: 0.45 }} />
           </View>
         ) : null}
 

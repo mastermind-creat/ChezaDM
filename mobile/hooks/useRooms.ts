@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AppState } from 'react-native';
 import type { Room, RoomReadReceipt } from '@shared/types';
 import { getApiBase } from '@shared/services/apiClient';
 import { useAuth } from '../context/AuthContext';
 import { useWS } from './useWS';
 import {
   getCachedRoomsList,
+  hydrateRoomsListFromDisk,
   prefetchRoom,
   setCachedRoomsList,
 } from '../services/roomCache';
@@ -37,46 +39,96 @@ interface ChatMessageWsEvent {
 export function useRooms(): {
   rooms: Room[];
   loading: boolean;
+  refreshing: boolean;
   error: string | null;
   typingByRoom: Record<string, string>;
-  refresh: () => void;
+  refresh: (opts?: { manual?: boolean }) => void;
 } {
   const { token, user } = useAuth();
-  const [rooms, setRooms] = useState<Room[]>(() => getCachedRoomsList());
-  const [loading, setLoading] = useState(false);
+  const [rooms, setRooms] = useState<Room[]>(() => getCachedRoomsList(user?.id));
+  const [loading, setLoading] = useState<boolean>(
+    () => getCachedRoomsList(user?.id).length === 0
+  );
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [typingMap, setTypingMap] = useState<Record<string, Record<string, string>>>({});
   const typingTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const inflightRef = useRef(false);
 
-  const fetchRooms = useCallback(async () => {
-    if (!token) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch(`${getApiBase()}/api/rooms`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = (await res.json()) as { rooms: Room[] } | Room[];
-      // Server returns { rooms: [...] } — handle both shapes defensively
-      const list = Array.isArray(data) ? data : (data as { rooms: Room[] }).rooms ?? [];
-      setCachedRoomsList(list);
-      setRooms(list);
-
-      // Quietly prefetch the top 5 most recent rooms so tapping any chat opens instantaneously
-      const topRooms = list.slice(0, 5);
-      for (const r of topRooms) {
-        void prefetchRoom(r.id, token);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load rooms');
-    } finally {
+  // Instant disk hydration on cold start before network finishes
+  useEffect(() => {
+    let active = true;
+    if (!user?.id) return;
+    const mem = getCachedRoomsList(user.id);
+    if (mem.length > 0) {
+      setRooms(mem);
       setLoading(false);
+      return;
     }
-  }, [token]);
+    hydrateRoomsListFromDisk(user.id).then((cached) => {
+      if (!active) return;
+      if (cached.length > 0) {
+        setRooms((prev) => (prev.length === 0 ? cached : prev));
+        setLoading(false);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [user?.id]);
+
+  const fetchRooms = useCallback(
+    async (opts?: { manual?: boolean }) => {
+      if (!token) return;
+      const isManual = Boolean(opts?.manual);
+      if (isManual) {
+        setRefreshing(true);
+      } else if (inflightRef.current) {
+        return;
+      }
+      inflightRef.current = true;
+      setError(null);
+      try {
+        const res = await fetch(`${getApiBase()}/api/rooms`, {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'X-Requested-With': 'ChezaDM',
+          },
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = (await res.json()) as { rooms: Room[] } | Room[];
+        const list = Array.isArray(data) ? data : (data as { rooms: Room[] }).rooms ?? [];
+        setCachedRoomsList(list, user?.id);
+        setRooms(list);
+
+        // Quietly prefetch the top 6 most recent rooms so tapping any chat opens instantaneously
+        for (const r of list.slice(0, 6)) {
+          void prefetchRoom(r.id, token);
+        }
+      } catch (err) {
+        // Keep cached rooms intact on transient network blips
+        setError(err instanceof Error ? err.message : 'Failed to load rooms');
+      } finally {
+        inflightRef.current = false;
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [token, user?.id]
+  );
 
   useEffect(() => {
-    fetchRooms();
+    void fetchRooms();
+  }, [fetchRooms]);
+
+  // Silently re-sync when app comes back to foreground
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        void fetchRooms();
+      }
+    });
+    return () => sub.remove();
   }, [fetchRooms]);
 
   useEffect(() => {
@@ -87,18 +139,17 @@ export function useRooms(): {
     };
   }, []);
 
-  // Refresh on relevant WS events
   const handleRoomEvent = useCallback(() => {
-    fetchRooms();
+    void fetchRooms();
   }, [fetchRooms]);
 
+  useWS<WsRoomEvent>('AUTH_OK', handleRoomEvent);
   useWS<WsRoomEvent>('ROOM_UPDATED', handleRoomEvent);
   useWS<WsRoomEvent>('ADDED_TO_ROOM', handleRoomEvent);
   useWS<WsRoomEvent>('ROOM_ENDED', handleRoomEvent);
   useWS<WsRoomEvent>('DISCOVER_ROOMS_UPDATED', handleRoomEvent);
   useWS<WsRoomEvent>('ROOM_NOTIFICATION', handleRoomEvent);
 
-  // Live update read & delivery ticks in inbox rows
   useWS<ReadReceiptWsEvent>(
     'READ_RECEIPT_UPDATED',
     useCallback(
@@ -127,7 +178,7 @@ export function useRooms(): {
               peerLastReadAt: nextRead,
             };
           });
-          if (changed) setCachedRoomsList(next);
+          if (changed) setCachedRoomsList(next, user?.id);
           return changed ? next : prev;
         });
       },
@@ -135,7 +186,6 @@ export function useRooms(): {
     )
   );
 
-  // Live typing indicator across inbox rows
   useWS<TypingWsEvent>(
     'TYPING_INDICATOR',
     useCallback(
@@ -187,7 +237,6 @@ export function useRooms(): {
     )
   );
 
-  // Clear typing when sender's message lands
   useWS<ChatMessageWsEvent>(
     'CHAT_MESSAGE',
     useCallback((data) => {
@@ -227,5 +276,5 @@ export function useRooms(): {
     return out;
   }, [typingMap]);
 
-  return { rooms, loading, error, typingByRoom, refresh: fetchRooms };
+  return { rooms, loading, refreshing, error, typingByRoom, refresh: fetchRooms };
 }

@@ -1121,7 +1121,7 @@ export const Home: React.FC = () => {
         {/* Scrollable Content */}
         <div
           ref={listScrollRef}
-          className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain pb-24"
+          className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain pb-28"
         >
           {/* TAB 1: CHATS */}
           {activeTab === 'main' && (
@@ -2794,94 +2794,163 @@ export const Home: React.FC = () => {
           )}
         </div>
 
-        {/* Restyled Floating Action Button -> Opens Start / Join Quick Actions Sheet */}
-        <motion.button
-          type="button"
-          whileHover={{ scale: 1.05 }}
-          whileTap={{ scale: 0.92 }}
-          transition={{ type: 'spring', stiffness: 420, damping: 24 }}
-          onClick={() => {
-            triggerHaptic('light');
-            setShowQuickActionsSheet(true);
-          }}
-          aria-label="New conversation, group, or join with code"
-          title="Start or join"
-          className="absolute right-4 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-30 w-14 h-14 rounded-full text-white flex items-center justify-center ring-1 ring-white/25 overflow-hidden group"
-          style={{
-            backgroundColor: 'var(--cheza-accent, #007BFF)',
-            boxShadow: '0 12px 28px -6px var(--cheza-accent-glow, rgba(0, 123, 255, 0.55))',
-          }}
-        >
-          <span
-            aria-hidden="true"
-            className="absolute inset-0 bg-gradient-to-br from-white/25 via-transparent to-black/20 pointer-events-none"
-          />
-          <Plus className="relative w-6 h-6 stroke-[2.4] transition-transform duration-200 group-hover:rotate-90" />
-        </motion.button>
-
-        {/* Bottom Tab Bar (Chats, Calls, Live, Friends with pill highlight & safe-area-inset-bottom) */}
+        {/* Neumorphic Center-FAB Bottom Navigation (Style #06) */}
         <nav
           aria-label="Main sections"
-          className={`shrink-0 z-20 ${t.card} border-t ${t.border} px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]`}
+          className={`relative shrink-0 z-20 px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] overflow-visible ${
+            theme === 'amoled'
+              ? 'cheza-neu-nav-amoled'
+              : t.isDark
+                ? 'cheza-neu-nav-dark'
+                : 'cheza-neu-nav-light'
+          }`}
         >
-          <div className="grid grid-cols-4 gap-1">
-            {navTabs.map((tab) => {
-              const Icon = tab.icon;
-              const isActive = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => {
-                    triggerHaptic('selection');
-                    if (tab.id === 'main' && activeTab === 'main') {
-                      listScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
-                    }
-                    setActiveTab(tab.id);
-                    if (tab.id === 'calls') {
-                      refreshCalls();
-                      if (unseenMissedCalls > 0) markCallsSeen();
-                    }
-                    if (tab.id === 'broadcasts') refreshRooms();
-                    if (tab.id === 'friends') {
-                      setFriendError(null);
-                      refreshFriends().catch((err) =>
-                        setFriendError(err?.message || 'Could not load friends.')
-                      );
-                    }
-                  }}
-                  className={`min-h-[46px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors ${
-                    isActive ? '' : `${t.muted} hover:opacity-85`
-                  }`}
-                  style={isActive ? { color: 'var(--cheza-accent, #007BFF)' } : undefined}
-                >
-                  <span
-                    className={`relative px-3 py-1 rounded-full flex items-center justify-center transition-colors ${
-                      isActive ? 'bg-[var(--cheza-accent-soft,rgba(0,123,255,0.14))]' : ''
+          {/* Subtle curved top saddle behind the raised center FAB */}
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 128 26"
+            className="pointer-events-none absolute left-1/2 -translate-x-1/2 -top-[24px] w-[124px] h-[26px] overflow-visible"
+          >
+            <path
+              d="M0 26 C24 26 30 2 64 2 C98 2 104 26 128 26 Z"
+              fill={
+                theme === 'amoled'
+                  ? '#101218'
+                  : t.isDark
+                    ? '#192338'
+                    : '#f6f8fc'
+              }
+            />
+            <path
+              d="M0 24.5 C24 24.5 30 2 64 2 C98 2 104 24.5 128 24.5"
+              fill="none"
+              stroke={
+                theme === 'amoled'
+                  ? 'rgba(255,255,255,0.11)'
+                  : t.isDark
+                    ? 'rgba(255,255,255,0.09)'
+                    : 'rgba(255,255,255,0.95)'
+              }
+              strokeWidth="1.5"
+            />
+          </svg>
+
+          <div className="relative z-10 grid grid-cols-[1fr_1fr_64px_1fr_1fr] items-center gap-0.5">
+            {(() => {
+              const renderNavTab = (tab: (typeof navTabs)[number]) => {
+                const Icon = tab.icon;
+                const isActive = activeTab === tab.id;
+                const activeKeycapClass =
+                  theme === 'amoled'
+                    ? 'cheza-neu-tab-active-amoled'
+                    : t.isDark
+                      ? 'cheza-neu-tab-active-dark'
+                      : 'cheza-neu-tab-active-light';
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    aria-current={isActive ? 'page' : undefined}
+                    onClick={() => {
+                      triggerHaptic('selection');
+                      if (tab.id === 'main' && activeTab === 'main') {
+                        listScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+                      }
+                      setActiveTab(tab.id);
+                      if (tab.id === 'calls') {
+                        refreshCalls();
+                        if (unseenMissedCalls > 0) markCallsSeen();
+                      }
+                      if (tab.id === 'broadcasts') refreshRooms();
+                      if (tab.id === 'friends') {
+                        setFriendError(null);
+                        refreshFriends().catch((err) =>
+                          setFriendError(err?.message || 'Could not load friends.')
+                        );
+                      }
+                    }}
+                    className={`cheza-neu-tab-inactive min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-2xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cheza-accent,#007BFF)] ${
+                      isActive ? '' : `${t.muted} hover:opacity-90`
                     }`}
+                    style={isActive ? { color: 'var(--cheza-accent, #007BFF)' } : undefined}
                   >
-                    <Icon className="w-4 h-4" />
-                    {tab.badge > 0 && (
-                      <span
-                        className={`absolute -top-1 -right-0.5 min-w-[16px] h-[16px] px-1 rounded-full text-white text-[9px] font-bold tabular-nums flex items-center justify-center ${
-                          tab.id === 'broadcasts' || tab.id === 'calls' ? 'bg-rose-500' : ''
-                        }`}
-                        style={
-                          tab.id !== 'broadcasts' && tab.id !== 'calls'
-                            ? { backgroundColor: 'var(--cheza-accent, #007BFF)' }
-                            : undefined
-                        }
+                    <span
+                      className={`relative w-10 h-7 rounded-xl flex items-center justify-center transition-all duration-150 ${
+                        isActive ? activeKeycapClass : ''
+                      }`}
+                    >
+                      <Icon className={`w-[18px] h-[18px] ${isActive ? 'stroke-[2.3]' : 'stroke-[1.9]'}`} />
+                      {tab.badge > 0 && (
+                        <span
+                          className={`absolute -top-1 -right-1 min-w-[16px] h-[16px] px-1 rounded-full text-white text-[9px] font-bold tabular-nums flex items-center justify-center ring-2 ${
+                            theme === 'amoled'
+                              ? 'ring-[#0b0d12]'
+                              : t.isDark
+                                ? 'ring-[#151e31]'
+                                : 'ring-[#f0f3f9]'
+                          } ${tab.id === 'broadcasts' || tab.id === 'calls' ? 'bg-rose-500' : ''}`}
+                          style={
+                            tab.id !== 'broadcasts' && tab.id !== 'calls'
+                              ? { backgroundColor: 'var(--cheza-accent, #007BFF)' }
+                              : undefined
+                          }
+                        >
+                          {tab.badge > 9 ? '9+' : tab.badge}
+                        </span>
+                      )}
+                    </span>
+                    <span className={`text-[10px] leading-tight whitespace-nowrap ${isActive ? 'font-bold' : 'font-medium'}`}>
+                      {tab.label}
+                    </span>
+                  </button>
+                );
+              };
+
+              return (
+                <>
+                  {navTabs.slice(0, 2).map(renderNavTab)}
+
+                  {/* Center Raised Neumorphic FAB Cradle (Style #06) */}
+                  <div className="flex items-center justify-center -mt-7">
+                    <div
+                      className={`p-[5px] rounded-full ${
+                        theme === 'amoled'
+                          ? 'cheza-neu-cradle-amoled'
+                          : t.isDark
+                            ? 'cheza-neu-cradle-dark'
+                            : 'cheza-neu-cradle-light'
+                      }`}
+                    >
+                      <motion.button
+                        type="button"
+                        whileHover={{ scale: 1.05 }}
+                        whileTap={{ scale: 0.92 }}
+                        transition={{ type: 'spring', stiffness: 440, damping: 24 }}
+                        onClick={() => {
+                          triggerHaptic('light');
+                          setShowQuickActionsSheet((open) => !open);
+                        }}
+                        aria-label="New conversation, group, or join with code"
+                        aria-expanded={showQuickActionsSheet}
+                        title="Start or join"
+                        className="cheza-neu-fab relative w-[52px] h-[52px] rounded-full text-white flex items-center justify-center overflow-hidden group focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[var(--cheza-accent,#007BFF)]"
+                        style={{
+                          backgroundColor: 'var(--cheza-accent, #007BFF)',
+                        }}
                       >
-                        {tab.badge > 9 ? '9+' : tab.badge}
-                      </span>
-                    )}
-                  </span>
-                  <span className={`text-[10px] leading-tight whitespace-nowrap ${isActive ? 'font-bold' : 'font-medium'}`}>
-                    {tab.label}
-                  </span>
-                </button>
+                        <Plus
+                          className={`relative w-6 h-6 stroke-[2.5] transition-transform duration-200 ${
+                            showQuickActionsSheet ? 'rotate-45' : 'group-hover:rotate-90'
+                          }`}
+                        />
+                      </motion.button>
+                    </div>
+                  </div>
+
+                  {navTabs.slice(2, 4).map(renderNavTab)}
+                </>
               );
-            })}
+            })()}
           </div>
         </nav>
       </div>

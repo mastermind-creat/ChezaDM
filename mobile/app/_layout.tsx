@@ -7,6 +7,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import { setApiBase } from '@shared/services/apiClient';
 import { AuthProvider, useAuth } from '../context/AuthContext';
+import { E2eeProvider } from '../context/E2eeContext';
 import { ThemeProvider } from '../context/ThemeContext';
 import { WalletProvider } from '../context/WalletContext';
 import { NotificationProvider } from '../context/NotificationContext';
@@ -343,11 +344,13 @@ export default function RootLayout() {
         <ThemeProvider>
           <NotificationProvider>
             <AuthProvider>
-              <WalletProvider>
-                <ToastProvider>
-                  <AppShell />
-                </ToastProvider>
-              </WalletProvider>
+              <E2eeProvider>
+                <WalletProvider>
+                  <ToastProvider>
+                    <AppShell />
+                  </ToastProvider>
+                </WalletProvider>
+              </E2eeProvider>
             </AuthProvider>
           </NotificationProvider>
         </ThemeProvider>

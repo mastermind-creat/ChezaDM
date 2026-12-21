@@ -260,7 +260,10 @@ export default function CallsScreen() {
             <Text style={[styles.emptyText, { color: theme.muted }]}>No calls yet</Text>
           </View>
         }
-        contentContainerStyle={filtered.length === 0 ? { flexGrow: 1 } : undefined}
+        contentContainerStyle={[
+          { paddingBottom: 108 + insets.bottom },
+          filtered.length === 0 ? { flexGrow: 1 } : null,
+        ]}
       />
     </View>
   );

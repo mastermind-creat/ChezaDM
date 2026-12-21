@@ -11,6 +11,9 @@
   },
   "dependencies": {
     "@babel/runtime": "^7.25.2",
+    "@noble/ciphers": "^1.2.1",
+    "@noble/curves": "^1.8.1",
+    "@noble/hashes": "^1.7.1",
     "@react-native/virtualized-lists": "0.79.6",
     "@shopify/flash-list": "1.7.6",
     "expo": "~53.0.0",
@@ -38,7 +41,8 @@
     "react-native-reanimated": "~3.17.4",
     "react-native-safe-area-context": "5.4.0",
     "react-native-screens": "~4.11.1",
-    "react-native-svg": "15.11.2"
+    "react-native-svg": "15.11.2",
+    "react-native-webview": "13.13.5"
   },
   "devDependencies": {
     "@babel/core": "^7.25.2",

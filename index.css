@@ -148,6 +148,130 @@
   animation: cheza-token-gradient-drift 6.5s ease-in-out infinite;
 }
 
+.cheza-neu-nav-light {
+  background:
+    radial-gradient(rgba(15, 23, 42, 0.025) 1px, transparent 1px),
+    linear-gradient(180deg, #f6f8fc 0%, #eaedf5 100%);
+  background-size: 6px 6px, 100% 100%;
+  box-shadow:
+    0 -12px 28px -8px rgba(15, 23, 42, 0.12),
+    0 -2px 6px rgba(15, 23, 42, 0.04),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.96),
+    inset 0 -1px 2px rgba(148, 163, 184, 0.16);
+  border-top: 1px solid rgba(255, 255, 255, 0.85);
+}
+
+.cheza-neu-nav-dark {
+  background:
+    radial-gradient(rgba(255, 255, 255, 0.028) 1px, transparent 1px),
+    linear-gradient(180deg, #192338 0%, #101726 100%);
+  background-size: 6px 6px, 100% 100%;
+  box-shadow:
+    0 -14px 32px -6px rgba(0, 0, 0, 0.62),
+    0 -2px 8px rgba(0, 0, 0, 0.35),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.10),
+    inset 0 -1px 2px rgba(0, 0, 0, 0.55);
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.cheza-neu-nav-amoled {
+  background:
+    radial-gradient(rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+    linear-gradient(180deg, #101218 0%, #050608 100%);
+  background-size: 6px 6px, 100% 100%;
+  box-shadow:
+    0 -14px 32px -4px rgba(0, 0, 0, 0.88),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.11),
+    inset 0 -1px 2px rgba(0, 0, 0, 0.85);
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.cheza-neu-cradle-light {
+  background: linear-gradient(180deg, #e5e9f2 0%, #f5f7fb 100%);
+  box-shadow:
+    inset 0 3px 6px rgba(15, 23, 42, 0.13),
+    inset 0 -2px 5px rgba(255, 255, 255, 0.94),
+    0 2px 6px rgba(255, 255, 255, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.82);
+}
+
+.cheza-neu-cradle-dark {
+  background: linear-gradient(180deg, #0b111e 0%, #162033 100%);
+  box-shadow:
+    inset 0 4px 8px rgba(0, 0, 0, 0.65),
+    inset 0 -2px 4px rgba(255, 255, 255, 0.07),
+    0 1px 0 rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.cheza-neu-cradle-amoled {
+  background: linear-gradient(180deg, #020304 0%, #0d0f14 100%);
+  box-shadow:
+    inset 0 4px 9px rgba(0, 0, 0, 0.92),
+    inset 0 -2px 4px rgba(255, 255, 255, 0.08),
+    0 1px 0 rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.cheza-neu-fab {
+  background-image:
+    radial-gradient(circle at 30% 22%, rgba(255, 255, 255, 0.36) 0%, rgba(255, 255, 255, 0) 56%),
+    linear-gradient(155deg, rgba(255, 255, 255, 0.16) 0%, rgba(0, 0, 0, 0.22) 100%);
+  box-shadow:
+    0 12px 24px -6px var(--cheza-accent-glow, rgba(0, 123, 255, 0.56)),
+    0 4px 10px -2px rgba(15, 23, 42, 0.28),
+    inset 0 2px 3px rgba(255, 255, 255, 0.44),
+    inset 0 -3px 6px rgba(0, 0, 0, 0.24);
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.cheza-neu-fab:hover {
+  box-shadow:
+    0 16px 28px -6px var(--cheza-accent-glow, rgba(0, 123, 255, 0.65)),
+    0 6px 12px -2px rgba(15, 23, 42, 0.32),
+    inset 0 2px 4px rgba(255, 255, 255, 0.5),
+    inset 0 -3px 6px rgba(0, 0, 0, 0.22);
+}
+
+.cheza-neu-fab:active {
+  box-shadow:
+    0 4px 10px -4px var(--cheza-accent-glow, rgba(0, 123, 255, 0.45)),
+    inset 0 3px 8px rgba(0, 0, 0, 0.32),
+    inset 0 -1px 2px rgba(255, 255, 255, 0.22);
+}
+
+.cheza-neu-tab-active-light {
+  background: linear-gradient(145deg, #ffffff 0%, #edf0f7 100%);
+  box-shadow:
+    3px 3px 7px rgba(15, 23, 42, 0.11),
+    -3px -3px 7px rgba(255, 255, 255, 0.96),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+.cheza-neu-tab-active-dark {
+  background: linear-gradient(145deg, #1f2b44 0%, #131c2e 100%);
+  box-shadow:
+    3px 3px 8px rgba(0, 0, 0, 0.52),
+    -2px -2px 6px rgba(255, 255, 255, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.09);
+}
+
+.cheza-neu-tab-active-amoled {
+  background: linear-gradient(145deg, #181b24 0%, #0b0d12 100%);
+  box-shadow:
+    3px 3px 8px rgba(0, 0, 0, 0.85),
+    -2px -2px 5px rgba(255, 255, 255, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.10);
+}
+
+.cheza-neu-tab-inactive {
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), color 150ms ease, background-color 150ms ease;
+}
+
+.cheza-neu-tab-inactive:active {
+  transform: scale(0.94);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .cheza-bubble-sheen::after,
   .cheza-bubble-anim-neon_pulse,
@@ -157,5 +281,10 @@
   .cheza-theme-motion-glow_pulse,
   .cheza-theme-motion-gradient_drift {
     animation: none !important;
+  }
+
+  .cheza-neu-fab,
+  .cheza-neu-tab-inactive {
+    transition: none !important;
   }
 }

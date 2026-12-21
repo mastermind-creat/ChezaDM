@@ -37,6 +37,7 @@ export interface MobilePollResult {
   error?: string;
   passkeyName?: string;
   e2eeSyncMode?: E2eeSyncMode;
+  e2eeUnlockTicket?: string;
 }
 
 export interface PasskeySummary {
@@ -61,6 +62,7 @@ export interface E2eeSyncState {
   hasPasskeyVault: boolean;
   hasPasskey: boolean;
   hasBackup: boolean;
+  bundle?: unknown;
 }
 
 function apiBase(): string {
@@ -496,6 +498,32 @@ export async function fetchE2eeSyncState(token: string): Promise<E2eeSyncState> 
     hasPasskeyVault: Boolean(data.hasPasskeyVault),
     hasPasskey: Boolean(data.hasPasskey),
     hasBackup: Boolean(data.hasBackup),
+    bundle: data.bundle,
+  };
+}
+
+export async function claimMobileE2eeUnlock(
+  token: string,
+  ticket: string
+): Promise<{ bundle: unknown; syncMode: E2eeSyncMode; e2eeKeyFingerprint: string }> {
+  const res = await fetch(`${apiBase()}/api/users/me/e2ee-passkey/mobile-claim`, {
+    method: 'POST',
+    headers: authHeaders(token, true),
+    body: JSON.stringify({ ticket }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    bundle?: unknown;
+    syncMode?: E2eeSyncMode;
+    e2eeKeyFingerprint?: string;
+    error?: string;
+  };
+  if (!res.ok || !data.bundle) {
+    throw new Error(data.error ?? 'Could not unlock encrypted chat keys.');
+  }
+  return {
+    bundle: data.bundle,
+    syncMode: data.syncMode === 'current_device' ? 'current_device' : 'all_devices',
+    e2eeKeyFingerprint: data.e2eeKeyFingerprint || '',
   };
 }
 

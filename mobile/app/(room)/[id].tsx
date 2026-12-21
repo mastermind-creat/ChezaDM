@@ -120,6 +120,7 @@ import {
   resolveAccentHex,
   resolveThemeOption,
 } from '../../context/ThemeContext';
+import { useE2ee } from '../../context/E2eeContext';
 import { useRooms } from '../../hooks/useRooms';
 import AvatarWithRings from '../../components/AvatarWithRings';
 import CallModal from '../../components/CallModal';
@@ -394,6 +395,7 @@ export default function RoomScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { user, token } = useAuth();
+  const { decryptMessageContent, startPasskeyUnlock, unlocking: e2eeUnlocking } = useE2ee();
   const sendWS = useSendWS();
   const { theme: globalTheme, accent, backdrop, videoChatBg } = useTheme();
   const { rooms } = useRooms();
@@ -1507,11 +1509,11 @@ export default function RoomScreen() {
       roomId: id,
       roomName: room?.directParticipant?.name ?? room?.name ?? 'Call',
       kind,
-      callerName: user?.name ?? '',
-      callerAvatar: undefined,
+      callerName: room?.directParticipant?.name ?? room?.name ?? 'Call',
+      callerAvatar: room?.directParticipant?.avatarUrl,
       isIncoming: false,
     });
-  }, [id, room, user?.name]);
+  }, [id, room]);
 
   // ---------------------------------------------------------------------------
   // Helpers
@@ -1642,21 +1644,34 @@ export default function RoomScreen() {
       return <Text style={[styles.deletedText, { color: theme.muted }]}>This message was deleted.</Text>;
     }
 
-    // E2EE: mobile cannot decrypt web-encrypted direct messages yet — show the
-    // same lock placeholder web shows instead of ciphertext (see utils/e2ee.ts).
-    if (
-      message.e2eeError ||
-      message.e2eeEncrypted ||
-      message.content.startsWith('e2ee:v1:')
-    ) {
+    // E2EE: decrypt on-device when unlocked; otherwise offer one-tap passkey unlock.
+    const dec = decryptMessageContent(
+      message,
+      normalizedRoomId,
+      room?.directParticipant?.e2eePublicKey
+    );
+    if (dec.isEncrypted && dec.isLocked) {
       return (
-        <View style={styles.e2eeRow}>
+        <TouchableOpacity
+          style={styles.e2eeRow}
+          onPress={() => void startPasskeyUnlock()}
+          disabled={e2eeUnlocking}
+          activeOpacity={0.75}
+        >
           <Lock color={hasLightText ? '#ffffff' : theme.muted} size={15} />
           <Text style={[styles.e2eeText, { color: hasLightText ? 'rgba(255,255,255,0.85)' : theme.muted }]}>
-            Encrypted message · Unlock in Settings
+            {e2eeUnlocking ? 'Verifying passkey…' : 'Encrypted message · Tap to unlock'}
           </Text>
-        </View>
+        </TouchableOpacity>
       );
+    }
+    if (dec.isEncrypted && !dec.isLocked) {
+      message = {
+        ...message,
+        content: dec.text,
+        e2eeEncrypted: false,
+        e2eeError: undefined,
+      };
     }
 
     switch (message.type) {
@@ -3596,17 +3611,30 @@ export default function RoomScreen() {
                 <Text style={[styles.msgActionLabel, { color: theme.muted }]}>Reply</Text>
               </TouchableOpacity>
               {/* Share / Copy */}
-              {!isEncryptedMessage(reactionTargetMessage) && !reactionTargetMessage.isDeleted && (
+              {!reactionTargetMessage.isDeleted &&
+                !decryptMessageContent(
+                  reactionTargetMessage,
+                  normalizedRoomId,
+                  room?.directParticipant?.e2eePublicKey
+                ).isLocked && (
                 <TouchableOpacity
                   style={styles.msgActionBtn}
                   onPress={() => {
+                    const decTarget = decryptMessageContent(
+                      reactionTargetMessage,
+                      normalizedRoomId,
+                      room?.directParticipant?.e2eePublicKey
+                    );
+                    const effectiveTarget = decTarget.isEncrypted
+                      ? { ...reactionTargetMessage, content: decTarget.text, e2eeEncrypted: false, e2eeError: undefined }
+                      : reactionTargetMessage;
                     const mediaSrc =
-                      reactionTargetMessage.meta?.file?.url ||
-                      reactionTargetMessage.meta?.gif?.url ||
-                      (reactionTargetMessage.type !== MessageType.TEXT
-                        ? reactionTargetMessage.content
+                      effectiveTarget.meta?.file?.url ||
+                      effectiveTarget.meta?.gif?.url ||
+                      (effectiveTarget.type !== MessageType.TEXT
+                        ? effectiveTarget.content
                         : '');
-                    const sharePayload = mediaSrc || formatSafeMessagePreview(reactionTargetMessage).text;
+                    const sharePayload = mediaSrc || formatSafeMessagePreview(effectiveTarget).text;
                     Share.share({ message: sharePayload });
                     setReactionPickerMessageId(null);
                   }}

@@ -31,9 +31,11 @@ import {
 } from 'lucide-react-native';
 import type { E2eeSyncMode } from '@shared/types';
 import { useAuth } from '../context/AuthContext';
+import { useE2ee } from '../context/E2eeContext';
 import { useTheme } from '../context/ThemeContext';
 import * as authService from '../services/auth';
 import type { E2eeSyncState, LinkedAccountSummary, PasskeySummary } from '../services/auth';
+import { formatFingerprintShort } from '../services/e2ee';
 
 function withAlpha(hex: string, alpha: number): string {
   const h = hex.replace('#', '');
@@ -45,6 +47,16 @@ function withAlpha(hex: string, alpha: number): string {
 
 export default function SecurityAndE2eeSection() {
   const { user, token, updateUserLocal } = useAuth();
+  const {
+    isUnlocked,
+    unlocking: e2eeUnlocking,
+    fingerprint: unlockedFingerprint,
+    lastError: e2eeContextError,
+    lastUnlockedAt,
+    startPasskeyUnlock,
+    applyRemoteBundle,
+    clearLastError,
+  } = useE2ee();
   const { theme, accent } = useTheme();
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -95,7 +107,12 @@ export default function SecurityAndE2eeSection() {
       authService.fetchPasskeys(token),
       authService.fetchLinkedAccounts(token),
     ]);
-    if (e2ee.status === 'fulfilled') setE2eeState(e2ee.value);
+    if (e2ee.status === 'fulfilled') {
+      setE2eeState(e2ee.value);
+      if (e2ee.value.syncMode === 'all_devices' && e2ee.value.bundle) {
+        void applyRemoteBundle(e2ee.value.bundle);
+      }
+    }
     if (twoFa.status === 'fulfilled') {
       setTotpEnabled(twoFa.value.enabled);
       setBackupRemaining(twoFa.value.backupCodesRemaining);
@@ -106,11 +123,27 @@ export default function SecurityAndE2eeSection() {
       setHasPassword(linkedRes.value.hasPassword);
       setConfiguredProviders(linkedRes.value.providers);
     }
-  }, [token]);
+  }, [token, applyRemoteBundle]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    if (lastUnlockedAt) {
+      setE2eeNote({
+        ok: true,
+        text: 'Passkey verified — encrypted chats are now unlocked on this device.',
+      });
+      void loadAll();
+    }
+  }, [lastUnlockedAt, loadAll]);
+
+  useEffect(() => {
+    if (e2eeContextError) {
+      setE2eeNote({ ok: false, text: e2eeContextError });
+    }
+  }, [e2eeContextError]);
 
   function startBrowserHandoffPolling(
     pollId: string,
@@ -163,23 +196,11 @@ export default function SecurityAndE2eeSection() {
 
   async function handlePasskeyUnlock() {
     if (!token) return;
-    setE2eeBusy('unlock');
     setE2eeNote(null);
-    try {
-      const handoff = await authService.startMobileHandoff({ kind: 'passkey_unlock_e2ee' }, token);
-      await Linking.openURL(handoff.url);
-      startBrowserHandoffPolling(handoff.pollId, (res) => {
-        if (res.type === 'E2EE_UNLOCK_SUCCESS') {
-          setE2eeNote({ ok: true, text: 'Passkey verified — encrypted chat sync is unlocked.' });
-          void loadAll();
-        } else {
-          setE2eeNote({ ok: false, text: res.error || 'Passkey verification cancelled.' });
-        }
-        setE2eeBusy(null);
-      });
-    } catch (err) {
-      setE2eeNote({ ok: false, text: err instanceof Error ? err.message : 'Could not open passkey prompt.' });
-      setE2eeBusy(null);
+    clearLastError();
+    const res = await startPasskeyUnlock();
+    if (!res.ok && res.error) {
+      setE2eeNote({ ok: false, text: res.error });
     }
   }
 
@@ -414,34 +435,40 @@ export default function SecurityAndE2eeSection() {
           </TouchableOpacity>
         </View>
 
-        <View style={[styles.subRow, { borderColor: theme.border, backgroundColor: theme.bg }]}>
-          <Fingerprint size={16} color={accent.hex} />
+        <View style={[styles.subRow, { borderColor: isUnlocked ? 'rgba(16,185,129,0.45)' : theme.border, backgroundColor: isUnlocked ? 'rgba(16,185,129,0.08)' : theme.bg }]}>
+          <Fingerprint size={16} color={isUnlocked ? '#10B981' : accent.hex} />
           <View style={{ flex: 1 }}>
             <Text style={[styles.subTitle, { color: theme.text }]}>
-              {e2eeState.hasPasskeyVault ? 'Passkey unlock enabled' : 'Unlock chats with passkey'}
+              {isUnlocked
+                ? 'Chats unlocked on this device'
+                : e2eeState.hasPasskeyVault
+                  ? 'Passkey unlock enabled'
+                  : 'Unlock chats with passkey'}
             </Text>
             <Text style={[styles.subDesc, { color: theme.muted }]}>
-              {hasAnyPasskey
-                ? 'Verify with your passkey to unlock & sync encrypted chat keys.'
-                : 'Add a passkey below to unlock encrypted chats in one tap.'}
+              {isUnlocked && unlockedFingerprint
+                ? `Key: ${formatFingerprintShort(unlockedFingerprint)}`
+                : hasAnyPasskey
+                  ? 'Verify with your passkey to unlock & decrypt encrypted chats.'
+                  : 'Add a passkey below to unlock encrypted chats in one tap.'}
             </Text>
           </View>
           {hasAnyPasskey && (
             <View style={{ flexDirection: 'row', gap: 6 }}>
               <TouchableOpacity
-                disabled={e2eeBusy !== null}
+                disabled={e2eeBusy !== null || e2eeUnlocking}
                 onPress={handlePasskeyUnlock}
-                style={[styles.miniBtn, { backgroundColor: accent.hex }]}
+                style={[styles.miniBtn, { backgroundColor: isUnlocked ? '#10B981' : accent.hex }]}
               >
-                {e2eeBusy === 'unlock' ? (
+                {e2eeUnlocking ? (
                   <ActivityIndicator size="small" color="#fff" />
                 ) : (
-                  <Text style={styles.miniBtnText}>Verify</Text>
+                  <Text style={styles.miniBtnText}>{isUnlocked ? 'Re-verify' : 'Verify'}</Text>
                 )}
               </TouchableOpacity>
               {e2eeState.hasPasskeyVault && (
                 <TouchableOpacity
-                  disabled={e2eeBusy !== null}
+                  disabled={e2eeBusy !== null || e2eeUnlocking}
                   onPress={handleRemovePasskeyVault}
                   style={[styles.miniBtnOutline, { borderColor: theme.border }]}
                 >

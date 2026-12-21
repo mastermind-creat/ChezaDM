@@ -4,6 +4,7 @@ import type { User } from '@shared/types';
 import * as auth from '../services/auth';
 import type { LoginOutcome } from '../services/auth';
 import { clearRoomCache } from '../services/roomCache';
+import { clearMobileIdentityBundle } from '../services/e2ee';
 
 interface AuthContextValue {
   user: User | null;
@@ -93,7 +94,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   async function logout() {
-    clearRoomCache();
+    const currentUserId = user?.id;
+    await clearMobileIdentityBundle(currentUserId);
+    clearRoomCache(currentUserId);
     if (token) await auth.logout(token);
     setUser(null);
     setToken(null);
