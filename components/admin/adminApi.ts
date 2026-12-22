@@ -31,6 +31,30 @@ function readCookie(name: string): string {
 
 let lastKnownCsrfToken = '';
 
+const ADMIN_SESSION_EXPIRED_EVENT = 'chezadm:admin-session-expired';
+
+function emitAdminSessionExpired(message: string): void {
+  lastKnownCsrfToken = '';
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(
+    new CustomEvent<{ message: string }>(ADMIN_SESSION_EXPIRED_EVENT, {
+      detail: {
+        message: message || 'Your admin session expired. Please sign in again.',
+      },
+    })
+  );
+}
+
+export function onAdminSessionExpired(handler: (message: string) => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const listener = (ev: Event) => {
+    const detail = (ev as CustomEvent<{ message?: string }>).detail;
+    handler(detail?.message || 'Your admin session expired. Please sign in again.');
+  };
+  window.addEventListener(ADMIN_SESSION_EXPIRED_EVENT, listener);
+  return () => window.removeEventListener(ADMIN_SESSION_EXPIRED_EVENT, listener);
+}
+
 export async function adminFetch<T = unknown>(
   path: string,
   options: RequestInit = {}
@@ -66,11 +90,19 @@ export async function adminFetch<T = unknown>(
     lastKnownCsrfToken = data.csrfToken;
   }
   if (!res.ok) {
+    const errorMessage =
+      typeof data.error === 'string' ? data.error : `Request failed (${res.status})`;
     if (res.status === 401) {
       lastKnownCsrfToken = '';
+      // Wrong password inside ReauthModal also returns 401 on /api/admin/reauth;
+      // keep the modal open for that case instead of triggering a full session redirect.
+      const isReauthPasswordCheck = path === '/api/admin/reauth' || path.startsWith('/api/admin/reauth?');
+      if (!isReauthPasswordCheck) {
+        emitAdminSessionExpired(errorMessage);
+      }
     }
     throw new AdminApiError(
-      typeof data.error === 'string' ? data.error : `Request failed (${res.status})`,
+      errorMessage,
       res.status,
       typeof data.code === 'string' ? data.code : undefined
     );
@@ -88,10 +120,12 @@ export async function adminDownloadCsv(path: string, fallbackFilename: string): 
   });
   if (!res.ok) {
     const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-    throw new AdminApiError(
-      typeof data.error === 'string' ? data.error : `Export failed (${res.status})`,
-      res.status
-    );
+    const errorMessage =
+      typeof data.error === 'string' ? data.error : `Export failed (${res.status})`;
+    if (res.status === 401) {
+      emitAdminSessionExpired(errorMessage);
+    }
+    throw new AdminApiError(errorMessage, res.status);
   }
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
@@ -143,11 +177,13 @@ export async function uploadAdminAppRelease(
 
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
+    const errorMessage =
+      typeof data.error === 'string' ? data.error : `Upload failed (${res.status})`;
     if (res.status === 401) {
-      lastKnownCsrfToken = '';
+      emitAdminSessionExpired(errorMessage);
     }
     throw new AdminApiError(
-      typeof data.error === 'string' ? data.error : `Upload failed (${res.status})`,
+      errorMessage,
       res.status,
       typeof data.code === 'string' ? data.code : undefined
     );
@@ -971,11 +1007,13 @@ export async function adminDownloadFile(path: string, fallbackFilename: string):
   });
   if (!res.ok) {
     const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    const errorMessage =
+      typeof data.error === 'string' ? data.error : `Download failed (${res.status})`;
     if (res.status === 401) {
-      lastKnownCsrfToken = '';
+      emitAdminSessionExpired(errorMessage);
     }
     throw new AdminApiError(
-      typeof data.error === 'string' ? data.error : `Download failed (${res.status})`,
+      errorMessage,
       res.status,
       typeof data.code === 'string' ? data.code : undefined
     );
@@ -1021,11 +1059,13 @@ export async function uploadDbRestoreArchive(
 
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
+    const errorMessage =
+      typeof data.error === 'string' ? data.error : `Restore failed (${res.status})`;
     if (res.status === 401) {
-      lastKnownCsrfToken = '';
+      emitAdminSessionExpired(errorMessage);
     }
     throw new AdminApiError(
-      typeof data.error === 'string' ? data.error : `Restore failed (${res.status})`,
+      errorMessage,
       res.status,
       typeof data.code === 'string' ? data.code : undefined
     );
