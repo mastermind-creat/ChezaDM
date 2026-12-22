@@ -760,6 +760,9 @@ export interface MobileAppVersionData {
   publishedAt?: number | null;
   ephemeralStorageWarning?: boolean;
   uploadedFilePresent?: boolean;
+  manifestVersionName?: string | null;
+  manifestVersionCode?: number | null;
+  manifestMismatchWarning?: string | null;
   source: 'database' | 'env_default';
   updatedAt: number;
   updatedBy: string;
@@ -874,3 +877,159 @@ export interface AdminSystemStatusData {
     checkedAt: number;
   };
 }
+
+export type DbBackupMode = 'full' | 'lightweight';
+export type DbRestoreMode = 'merge' | 'replace';
+export type DbMaintenanceAction =
+  | 'prune_expired_sessions'
+  | 'prune_expired_moments'
+  | 'prune_used_otps'
+  | 'vacuum_analyze'
+  | 'integrity_check';
+
+export interface StoredDbBackupMeta {
+  id: string;
+  filename: string;
+  createdAt: number;
+  createdBy: string;
+  createdById: string;
+  engine: 'postgres' | 'sqlite';
+  mode: DbBackupMode;
+  appVersion: string;
+  note: string;
+  tableCount: number;
+  totalRows: number;
+  sizeBytes: number;
+  uncompressedBytes: number;
+  checksumSha256: string;
+  tables: string[];
+  kind: 'manual' | 'pre_restore';
+}
+
+export interface DbTableHealthInfo {
+  table: string;
+  rowCount: number;
+  hasBinaryColumns: boolean;
+  deadTuples: number | null;
+}
+
+export interface AdminDbOpsOverview {
+  engine: 'postgres' | 'sqlite';
+  ephemeralStorageWarning: boolean;
+  backupsDirLabel: string;
+  maxRestoreUploadMb: number;
+  backups: StoredDbBackupMeta[];
+  tables: DbTableHealthInfo[];
+  cleanupCandidates: {
+    expiredSessions: number;
+    expiredMoments: number;
+    usedOrExpiredOtps: number;
+  };
+}
+
+export interface DbBackupVerifyResult {
+  ok: boolean;
+  id: string;
+  checksumMatch: boolean;
+  expectedSha256: string;
+  actualSha256: string;
+  engine: string;
+  formatVersion: number;
+  tableCount: number;
+  totalRows: number;
+  unknownTables: string[];
+  error: string | null;
+}
+
+export interface DbMaintenanceResult {
+  action: DbMaintenanceAction;
+  ok: boolean;
+  affectedRows: number;
+  durationMs: number;
+  summary: string;
+  details?: Record<string, unknown>;
+}
+
+export interface DbRestoreResult {
+  ok: boolean;
+  mode: DbRestoreMode;
+  durationMs: number;
+  tablesRestored: number;
+  rowsInserted: number;
+  rowsSkipped: number;
+  tablesCleared: number;
+  preRestoreBackupId: string | null;
+  skippedUnknownTables: string[];
+}
+
+export async function adminDownloadFile(path: string, fallbackFilename: string): Promise<void> {
+  const res = await fetch(path, {
+    method: 'GET',
+    credentials: 'include',
+    cache: 'no-store',
+    headers: { 'X-Requested-With': 'ChezaDM' },
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (res.status === 401) {
+      lastKnownCsrfToken = '';
+    }
+    throw new AdminApiError(
+      typeof data.error === 'string' ? data.error : `Download failed (${res.status})`,
+      res.status,
+      typeof data.code === 'string' ? data.code : undefined
+    );
+  }
+  const blob = await res.blob();
+  const disposition = res.headers.get('Content-Disposition') || '';
+  const match = disposition.match(/filename="([^"]+)"/i);
+  const filename = match?.[1] || fallbackFilename;
+
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+export async function uploadDbRestoreArchive(
+  file: File,
+  mode: DbRestoreMode,
+  confirmPhrase: string
+): Promise<DbRestoreResult> {
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'ChezaDM',
+    'Content-Type': file.name.endsWith('.gz') ? 'application/gzip' : 'application/json',
+    'X-Restore-Mode': mode,
+    'X-Restore-Confirm': confirmPhrase.trim(),
+  };
+  const csrf = readCookie('chezadm_csrf') || lastKnownCsrfToken;
+  if (csrf) {
+    headers['X-CSRF-Token'] = csrf;
+  }
+
+  const res = await fetch('/api/admin/system/db/restore/upload', {
+    method: 'POST',
+    credentials: 'include',
+    cache: 'no-store',
+    headers,
+    body: file,
+  });
+
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    if (res.status === 401) {
+      lastKnownCsrfToken = '';
+    }
+    throw new AdminApiError(
+      typeof data.error === 'string' ? data.error : `Restore failed (${res.status})`,
+      res.status,
+      typeof data.code === 'string' ? data.code : undefined
+    );
+  }
+  return data as unknown as DbRestoreResult;
+}
+

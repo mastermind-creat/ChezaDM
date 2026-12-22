@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
+  Camera,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -13,11 +14,12 @@ import {
   Play,
   Plus,
   Repeat2,
+  RotateCcw,
   Scissors,
   Send,
-  Sparkles,
   Star,
   Trash2,
+  Type,
   Users,
   Volume2,
   VolumeX,
@@ -46,16 +48,25 @@ import { useNotifications } from '../context/NotificationContext';
 import { CircularUploadProgress } from './CircularUploadProgress';
 
 const MOMENT_REACTIONS = ['❤️', '😂', '😮', '🙌', '🔥'];
+const QUICK_EMOJIS = ['🔥', '❤️', '😂', '✨', '🙌', '😍', '🎉', '💯'];
+const FONT_STYLES = [
+  { id: 'bold', label: 'Bold', className: 'font-extrabold tracking-tight' },
+  { id: 'clean', label: 'Clean', className: 'font-medium' },
+  { id: 'serif', label: 'Serif', className: 'font-bold font-serif' },
+  { id: 'mono', label: 'Mono', className: 'font-bold font-mono' },
+] as const;
+type StudioMode = 'text' | 'photo' | 'video';
+
 const ALLOWED_VIDEO_MIMES = new Set(['video/mp4', 'video/webm', 'video/quicktime']);
 const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
 const STATIC_MOMENT_DURATION_MS = 6500;
 
 function formatRelativeTime(timestamp: number): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
-  if (diffSec < 60) return 'Just now';
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
-  if (diffSec < 86_400) return `${Math.floor(diffSec / 3600)}h ago`;
-  return new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  if (diffSec < 60) return 'now';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m`;
+  if (diffSec < 86_400) return `${Math.floor(diffSec / 3600)}h`;
+  return `${Math.floor(diffSec / 86_400)}d`;
 }
 
 function StatusAvatarRing({
@@ -145,6 +156,10 @@ export const MomentsBar: React.FC = () => {
 
   // Composer state
   const [showComposer, setShowComposer] = useState(false);
+  const [studioMode, setStudioMode] = useState<StudioMode>('text');
+  const [fontIdx, setFontIdx] = useState(0);
+  const [composerError, setComposerError] = useState<string | null>(null);
+  const [showTrimPanel, setShowTrimPanel] = useState(false);
   const [closeFriendIds, setCloseFriendIds] = useState<string[]>([]);
   const [draftText, setDraftText] = useState('');
   const [draftBgColor, setDraftBgColor] = useState<string>(MOMENT_BG_PRESETS[0].id);
@@ -186,6 +201,7 @@ export const MomentsBar: React.FC = () => {
   const [isReposting, setIsReposting] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const composerVideoRef = useRef<HTMLVideoElement | null>(null);
   const viewerVideoRef = useRef<HTMLVideoElement | null>(null);
   const trimAbortRef = useRef<AbortController | null>(null);
@@ -539,13 +555,7 @@ export const MomentsBar: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [activeMoment?.id, activeMoment?.expiresAt]);
 
-  const resetComposer = () => {
-    if (trimAbortRef.current) {
-      trimAbortRef.current.abort();
-      trimAbortRef.current = null;
-    }
-    setDraftText('');
-    setDraftBgColor(MOMENT_BG_PRESETS[0].id);
+  const clearDraftMedia = () => {
     setDraftMediaFile(null);
     setDraftMediaKind(null);
     setDraftMediaPreviewUrl('');
@@ -554,36 +564,74 @@ export const MomentsBar: React.FC = () => {
     setTrimStartSec(0);
     setTrimEndSec(0);
     setAutoTrimNotice('');
+    setShowTrimPanel(false);
+  };
+
+  const resetComposer = useCallback(() => {
+    if (trimAbortRef.current) {
+      trimAbortRef.current.abort();
+      trimAbortRef.current = null;
+    }
+    setDraftText('');
+    setDraftBgColor(MOMENT_BG_PRESETS[0].id);
+    setFontIdx(0);
+    setComposerError(null);
+    setStudioMode('text');
+    clearDraftMedia();
     setTrimProgressPct(null);
     setUploadProgressPct(null);
     setDraftAudience('FRIENDS');
     setShowComposer(false);
+  }, []);
+
+  const openStudio = useCallback((mode: StudioMode = 'text') => {
+    setComposerError(null);
+    setStudioMode(mode);
+    if (mode === 'text') {
+      clearDraftMedia();
+    } else if (mode === 'photo' && draftMediaKind === 'video') {
+      clearDraftMedia();
+    } else if (mode === 'video' && draftMediaKind === 'image') {
+      clearDraftMedia();
+    }
+    setShowComposer(true);
+  }, [draftMediaKind]);
+
+  const switchStudioMode = (next: StudioMode) => {
+    if (isSubmitting) return;
+    setComposerError(null);
+    setStudioMode(next);
+    if (next === 'text') {
+      clearDraftMedia();
+    } else if (next === 'photo' && draftMediaKind === 'video') {
+      clearDraftMedia();
+    } else if (next === 'video' && draftMediaKind === 'image') {
+      clearDraftMedia();
+    }
   };
 
   const handleMediaSelect = async (file?: File) => {
     if (!file) return;
+    setComposerError(null);
     const mime = normalizeMediaMime(file.type || '', file.name);
     if (ALLOWED_IMAGE_MIMES.has(mime)) {
       try {
         const compressed = await compressImageFile(file);
         if (compressed.size > MAX_MEDIA_UPLOAD_BYTES) {
-          throw new Error('Status photos must be 10 MB or smaller.');
+          throw new Error('Max photo size is 10 MB.');
         }
         setDraftMediaFile(compressed);
         setDraftMediaKind('image');
+        setStudioMode('photo');
         setDraftVideoPlayable(true);
         setDraftMediaPreviewUrl(URL.createObjectURL(compressed));
         setVideoDurationSec(0);
         setTrimStartSec(0);
         setTrimEndSec(0);
         setAutoTrimNotice('');
+        setShowTrimPanel(false);
       } catch (error) {
-        notify({
-          kind: 'error',
-          title: 'Could not add photo',
-          body: error instanceof Error ? error.message : 'Choose another photo.',
-          skipInbox: true,
-        });
+        setComposerError(error instanceof Error ? error.message : 'Could not load photo.');
       }
       return;
     }
@@ -600,6 +648,7 @@ export const MomentsBar: React.FC = () => {
         const defaultEnd = Math.min(duration, MAX_MOMENT_VIDEO_SECONDS);
         setDraftMediaFile(file);
         setDraftMediaKind('video');
+        setStudioMode('video');
         setDraftVideoPlayable(meta.playableInBrowser);
         setDraftMediaPreviewUrl(URL.createObjectURL(file));
         setVideoDurationSec(duration);
@@ -608,38 +657,33 @@ export const MomentsBar: React.FC = () => {
 
         if (!meta.playableInBrowser && (duration > MAX_MOMENT_VIDEO_SECONDS || file.size > MAX_MEDIA_UPLOAD_BYTES)) {
           setAutoTrimNotice(
-            `This MP4 codec cannot be trimmed in your browser. Choose a clip ${MAX_MOMENT_VIDEO_SECONDS}s or shorter under 10 MB, or convert to H.264 MP4.`
+            `Codec can't be trimmed here. Pick a clip ≤ ${MAX_MOMENT_VIDEO_SECONDS}s under 10 MB.`
           );
+          setShowTrimPanel(false);
         } else if (duration > MAX_MOMENT_VIDEO_SECONDS) {
           setAutoTrimNotice(
-            `Video is ${Math.ceil(duration)}s — automatically trimmed to ${MAX_MOMENT_VIDEO_SECONDS}s (adjust below).`
+            `Trimmed from ${Math.ceil(duration)}s to ${MAX_MOMENT_VIDEO_SECONDS}s.`
           );
+          setShowTrimPanel(true);
         } else if (file.size > MAX_MEDIA_UPLOAD_BYTES) {
           setAutoTrimNotice(
-            `Video is ${formatFileSize(file.size)} — it will be trimmed & compressed below 10 MB when posted.`
+            `${formatFileSize(file.size)} — auto-compressed below 10 MB.`
           );
+          setShowTrimPanel(true);
         } else if (!meta.playableInBrowser) {
-          setAutoTrimNotice('Preview codec is unsupported in this browser, but the MP4 file is ready to upload.');
+          setAutoTrimNotice('Preview unavailable, ready to upload.');
+          setShowTrimPanel(false);
         } else {
           setAutoTrimNotice('');
+          setShowTrimPanel(false);
         }
       } catch (error) {
-        notify({
-          kind: 'error',
-          title: 'Could not load video',
-          body: error instanceof Error ? error.message : 'Choose an MP4, WebM, or MOV video.',
-          skipInbox: true,
-        });
+        setComposerError(error instanceof Error ? error.message : 'Could not load video.');
       }
       return;
     }
 
-    notify({
-      kind: 'error',
-      title: 'Unsupported media',
-      body: 'Choose a JPEG, PNG, WebP, GIF photo or MP4, WebM, MOV short video.',
-      skipInbox: true,
-    });
+    setComposerError('Use JPG, PNG, WebP, GIF, MP4, WebM, or MOV.');
   };
 
   // Loop preview video inside selected trim window
@@ -674,17 +718,16 @@ export const MomentsBar: React.FC = () => {
   );
 
   const publishMoment = async () => {
-    if (isSubmitting || (!draftText.trim() && !draftMediaFile)) return;
+    if (isSubmitting) return;
+    if (studioMode === 'text' ? !draftText.trim() : !draftMediaFile) return;
     if (unsupportedVideoNeedsTrim) {
-      notify({
-        kind: 'error',
-        title: 'Video cannot be trimmed',
-        body: `Choose a clip ${MAX_MOMENT_VIDEO_SECONDS}s or shorter under 10 MB, or convert it to a browser-playable H.264 MP4.`,
-        skipInbox: true,
-      });
+      setComposerError(
+        `Pick a clip ≤ ${MAX_MOMENT_VIDEO_SECONDS}s under 10 MB, or use H.264 MP4.`
+      );
       return;
     }
     const requestedAccountId = currentUser?.id;
+    setComposerError(null);
     setIsSubmitting(true);
     try {
       let mediaToUpload = draftMediaFile;
@@ -800,18 +843,13 @@ export const MomentsBar: React.FC = () => {
       resetComposer();
       notify({
         kind: 'success',
-        title: 'Status posted',
-        body: 'Visible to your selected audience for 24 hours.',
+        title: 'Moment live',
+        body: 'Visible for 24h.',
         skipInbox: true,
       });
     } catch (error) {
       if ((error as Error)?.name !== 'AbortError') {
-        notify({
-          kind: 'error',
-          title: 'Could not post status',
-          body: error instanceof Error ? error.message : 'Try again.',
-          skipInbox: true,
-        });
+        setComposerError(error instanceof Error ? error.message : 'Upload failed. Try again.');
       }
     } finally {
       trimAbortRef.current = null;
@@ -1090,6 +1128,18 @@ export const MomentsBar: React.FC = () => {
     return () => window.removeEventListener('chezadm:open-moment', onOpenMoment);
   }, [openMomentGroup]);
 
+  // Escape closes Studio Composer when not submitting
+  useEffect(() => {
+    if (!showComposer) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isSubmitting) {
+        resetComposer();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isSubmitting, resetComposer, showComposer]);
+
   // Keyboard navigation in full-screen viewer
   useEffect(() => {
     if (!activeMoment) return;
@@ -1146,6 +1196,19 @@ export const MomentsBar: React.FC = () => {
 
   const activeClipLength = Math.max(0, trimEndSec - trimStartSec);
   const [textBg1, textBg2, textBg3] = getMomentBgGradient(draftBgColor);
+  const activeFont = FONT_STYLES[fontIdx % FONT_STYLES.length];
+  const canPost = Boolean(
+    !isSubmitting &&
+      !unsupportedVideoNeedsTrim &&
+      (studioMode === 'text' ? draftText.trim() : draftMediaFile) &&
+      !(draftAudience === 'CLOSE_FRIENDS' && !closeFriendIds.length)
+  );
+  const mediaAccept =
+    studioMode === 'video'
+      ? 'video/mp4,video/webm,video/quicktime,.mp4,.m4v,.mov,.webm'
+      : studioMode === 'photo'
+        ? 'image/jpeg,image/png,image/webp,image/gif'
+        : 'image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime,.mp4,.m4v,.mov,.webm';
 
   return (
     <>
@@ -1156,22 +1219,18 @@ export const MomentsBar: React.FC = () => {
               Moments
             </h2>
             {totalUnviewedFriends > 0 ? (
-              <span className="text-[11px] font-semibold text-[var(--cheza-accent,#007BFF)] tabular-nums">
-                · {totalUnviewedFriends} new
-              </span>
-            ) : totalFriendMoments + ownMomentCount > 0 ? (
-              <span className={`text-[11px] font-medium tabular-nums ${t.muted}`}>
-                · {totalFriendMoments + ownMomentCount} live
+              <span className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-[var(--cheza-accent,#007BFF)] text-white text-[10px] font-extrabold flex items-center justify-center tabular-nums">
+                {totalUnviewedFriends}
               </span>
             ) : null}
           </div>
           <button
             type="button"
-            onClick={() => setShowComposer(true)}
-            className={`inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-lg transition-colors ${t.surface} border ${t.border} ${t.text} hover:opacity-85`}
+            onClick={() => openStudio('text')}
+            className={`inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-[10px] transition-colors ${t.surface} border ${t.border} ${t.text} hover:opacity-85`}
           >
-            <Plus className="w-3.5 h-3.5 text-[var(--cheza-accent,#007BFF)]" />
-            <span>New</span>
+            <Plus className="w-3.5 h-3.5 text-[var(--cheza-accent,#007BFF)]" strokeWidth={2.75} />
+            <span>Add</span>
           </button>
         </div>
 
@@ -1181,13 +1240,13 @@ export const MomentsBar: React.FC = () => {
             <button
               type="button"
               onClick={() =>
-                ownMomentCount ? openMomentGroup(currentUser.id) : setShowComposer(true)
+                ownMomentCount ? openMomentGroup(currentUser.id) : openStudio('text')
               }
-              aria-label={ownMomentCount ? 'View your status updates' : 'Post a status update'}
-              className={`relative w-full h-full rounded-2xl overflow-hidden text-left transition-transform active:scale-[0.97] border ${
+              aria-label={ownMomentCount ? 'View your moments' : 'Add a moment'}
+              className={`relative w-full h-full rounded-2xl overflow-hidden text-left transition-transform active:scale-[0.97] ${
                 ownMomentCount
-                  ? 'border-[var(--cheza-accent,#007BFF)]/60 shadow-sm'
-                  : `${t.border} ${t.surface} hover:border-[var(--cheza-accent,#007BFF)]/50`
+                  ? 'border-2 border-[var(--cheza-accent,#007BFF)] shadow-sm bg-slate-900'
+                  : `border ${t.border} ${t.surface} hover:border-[var(--cheza-accent,#007BFF)]/60`
               }`}
             >
               {ownMomentCount > 0 && ownLatest ? (
@@ -1211,10 +1270,10 @@ export const MomentsBar: React.FC = () => {
                           }}
                         >
                           {ownLatest.mediaType?.startsWith('video/') ? (
-                            <Film className="w-6 h-6 text-white/85" />
+                            <Film className="w-6 h-6 text-white/90" />
                           ) : (
-                            <p className="text-[10px] font-semibold text-white/95 text-center line-clamp-3 leading-snug">
-                              {ownLatest.text || 'Status'}
+                            <p className="text-[11px] font-bold text-white/95 text-center line-clamp-3 leading-snug">
+                              {ownLatest.text || 'Moment'}
                             </p>
                           )}
                         </div>
@@ -1225,7 +1284,7 @@ export const MomentsBar: React.FC = () => {
                     className="absolute inset-0 pointer-events-none"
                     style={{
                       background:
-                        'linear-gradient(to bottom, rgba(0,0,0,0.35) 0%, transparent 38%, rgba(0,0,0,0.82) 100%)',
+                        'linear-gradient(to bottom, rgba(0,0,0,0.28) 0%, transparent 40%, rgba(0,0,0,0.78) 100%)',
                     }}
                   />
                   <div className="relative h-full flex flex-col justify-between p-2 text-white">
@@ -1241,22 +1300,18 @@ export const MomentsBar: React.FC = () => {
                       />
                     </div>
                     <div>
-                      <p className="text-[11px] font-bold leading-tight truncate">My Status</p>
-                      <p className="text-[10px] text-white/85 tabular-nums mt-0.5 flex items-center gap-1.5">
-                        <span className="inline-flex items-center gap-0.5">
-                          <Eye className="w-2.5 h-2.5" />
-                          {ownTotalViews}
-                        </span>
-                        {ownTotalReactions > 0 && (
-                          <span>· ❤️ {ownTotalReactions}</span>
-                        )}
+                      <p className="text-[12px] font-bold leading-tight truncate">You</p>
+                      <p className="text-[10px] text-white/85 tabular-nums mt-0.5 truncate">
+                        {ownTotalViews}
+                        {ownTotalReactions > 0 ? ` · ${ownTotalReactions}` : ''}{' '}
+                        {ownTotalViews === 1 ? 'view' : 'views'}
                       </p>
                     </div>
                   </div>
                 </>
               ) : (
-                <div className="h-full flex flex-col items-center justify-between p-2.5 text-center">
-                  <div className="relative mt-1">
+                <div className="h-full flex flex-col items-center justify-center gap-2.5 px-1.5 text-center">
+                  <div className="relative">
                     <img
                       src={
                         currentUser?.avatarUrl ||
@@ -1264,16 +1319,13 @@ export const MomentsBar: React.FC = () => {
                       }
                       alt=""
                       referrerPolicy="no-referrer"
-                      className="w-11 h-11 rounded-full object-cover ring-2 ring-black/10 dark:ring-white/15"
+                      className="w-12 h-12 rounded-full object-cover ring-2 ring-black/10 dark:ring-white/15"
                     />
-                    <span className="absolute -right-1 -bottom-1 w-6 h-6 rounded-full bg-[var(--cheza-accent,#007BFF)] text-white flex items-center justify-center shadow border-2 border-white dark:border-slate-900">
-                      <Plus className="w-3.5 h-3.5" />
+                    <span className="absolute -right-0.5 -bottom-0.5 w-[21px] h-[21px] rounded-full bg-[var(--cheza-accent,#007BFF)] text-white flex items-center justify-center shadow border-2 border-white dark:border-slate-900">
+                      <Plus className="w-3 h-3" strokeWidth={3} />
                     </span>
                   </div>
-                  <div className="w-full">
-                    <p className={`text-[11px] font-bold leading-tight ${t.text}`}>Add Moment</p>
-                    <p className={`text-[10px] mt-0.5 ${t.muted}`}>24h update</p>
-                  </div>
+                  <p className={`text-[11px] font-bold leading-tight ${t.text}`}>My Moment</p>
                 </div>
               )}
             </button>
@@ -1282,15 +1334,43 @@ export const MomentsBar: React.FC = () => {
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  setShowComposer(true);
+                  openStudio('text');
                 }}
-                aria-label="Add another status update"
-                className="absolute top-1.5 right-1.5 w-7 h-7 rounded-full bg-[var(--cheza-accent,#007BFF)] text-white flex items-center justify-center shadow-md border border-white/40 hover:scale-105 transition-transform"
+                aria-label="Add another moment"
+                className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-[var(--cheza-accent,#007BFF)] text-white flex items-center justify-center shadow-md border border-white/65 hover:scale-105 transition-transform"
               >
-                <Plus className="w-3.5 h-3.5" />
+                <Plus className="w-3 h-3" strokeWidth={3} />
               </button>
             )}
           </div>
+
+          {/* Quick Create Tiles when strip is quiet */}
+          {orderedFriendGroups.length === 0 && !isLoading && (
+            <>
+              <button
+                type="button"
+                onClick={() => openStudio('photo')}
+                className={`relative w-[82px] h-[126px] shrink-0 rounded-2xl overflow-hidden border ${t.border} flex flex-col items-center justify-center gap-2 text-white transition-transform active:scale-[0.96] hover:opacity-95 shadow-sm`}
+                style={{ background: 'linear-gradient(145deg, #0284C7, #4F46E5, #7C3AED)' }}
+              >
+                <span className="w-[38px] h-[38px] rounded-full bg-white/20 backdrop-blur-sm flex items-center justify-center">
+                  <Camera className="w-[18px] h-[18px]" />
+                </span>
+                <span className="text-[12px] font-bold">Photo</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openStudio('text')}
+                className={`relative w-[82px] h-[126px] shrink-0 rounded-2xl overflow-hidden border ${t.border} flex flex-col items-center justify-center gap-2 text-white transition-transform active:scale-[0.96] hover:opacity-95 shadow-sm`}
+                style={{ background: 'linear-gradient(145deg, #F97316, #E11D48, #C026D3)' }}
+              >
+                <span className="w-[38px] h-[38px] rounded-full bg-white/20 backdrop-blur-sm flex items-center justify-center">
+                  <Type className="w-[18px] h-[18px]" />
+                </span>
+                <span className="text-[12px] font-bold">Text</span>
+              </button>
+            </>
+          )}
 
           {/* Friends' Live Story Preview Cards */}
           {orderedFriendGroups.map(({ userId, group, unviewedCount, hasUnviewed }) => {
@@ -1391,167 +1471,250 @@ export const MomentsBar: React.FC = () => {
             );
           })}
 
-          {orderedFriendGroups.length === 0 && !isLoading && (
-            <div
-              className={`min-w-[170px] h-[126px] rounded-2xl border border-dashed ${t.border} px-3.5 py-3 flex flex-col justify-center gap-1 ${t.muted}`}
-            >
-              <Sparkles className="w-4 h-4 text-[var(--cheza-accent,#007BFF)]" />
-              <p className={`text-xs font-semibold ${t.text}`}>Share what you're up to</p>
-              <p className="text-[11px] leading-snug">
-                Friend status updates appear here for 24h.
-              </p>
-            </div>
-          )}
-
-          {isLoading && (
-            <div className="flex items-center justify-center px-3">
-              <Loader2 className={`w-5 h-5 animate-spin ${t.muted}`} />
+          {isLoading && visibleMoments.length === 0 && (
+            <div className={`w-[92px] h-[126px] shrink-0 rounded-2xl border ${t.border} ${t.card} flex flex-col items-center justify-center gap-2`}>
+              <span className={`w-8 h-8 rounded-full animate-pulse ${t.surface}`} />
+              <span className={`w-12 h-2 rounded animate-pulse ${t.surface}`} />
             </div>
           )}
         </div>
       </section>
 
-      {/* Post Status Composer */}
+      {/* Full-Screen Moments Studio Composer */}
       {showComposer && (
         <div
-          className="fixed inset-0 z-[260] bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
-          onClick={resetComposer}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Create Moment"
+          className="fixed inset-0 z-[260] bg-slate-950 text-white flex flex-col overflow-hidden"
         >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Post a status update"
-            onClick={(event) => event.stopPropagation()}
-            className={`w-full sm:max-w-md max-h-[92dvh] overflow-y-auto ${t.card} rounded-t-3xl sm:rounded-3xl border ${t.border} p-4 sm:p-5 space-y-3.5 shadow-2xl`}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <h3 className={`text-base font-bold ${t.text}`}>Create Moment</h3>
-                <p className={`text-[11px] ${t.muted}`}>
-                  Visible for 24 hours · Photo, 30s video, or card
-                </p>
+          {/* Full-bleed live canvas background */}
+          {studioMode === 'text' || !draftMediaPreviewUrl ? (
+            <div
+              className="absolute inset-0 transition-all duration-300"
+              style={{
+                background: `linear-gradient(145deg, ${textBg1}, ${textBg2}, ${textBg3})`,
+              }}
+            />
+          ) : draftMediaKind === 'video' && draftVideoPlayable ? (
+            <video
+              ref={composerVideoRef}
+              src={draftMediaPreviewUrl}
+              playsInline
+              autoPlay
+              muted
+              loop
+              onError={() => {
+                setDraftVideoPlayable(false);
+                setAutoTrimNotice(
+                  draftMediaFile &&
+                    (videoDurationSec > MAX_MOMENT_VIDEO_SECONDS ||
+                      draftMediaFile.size > MAX_MEDIA_UPLOAD_BYTES)
+                    ? `Codec can't be trimmed here. Pick a clip ≤ ${MAX_MOMENT_VIDEO_SECONDS}s under 10 MB.`
+                    : 'Preview unavailable, ready to upload.'
+                );
+              }}
+              className="absolute inset-0 w-full h-full object-contain bg-black"
+            />
+          ) : draftMediaKind === 'video' ? (
+            <div className="absolute inset-0 bg-gradient-to-br from-slate-900 via-slate-800 to-sky-950 flex flex-col items-center justify-center text-center px-6">
+              <div className="w-16 h-16 rounded-2xl bg-white/10 flex items-center justify-center mb-3">
+                <Film className="w-8 h-8 text-[var(--cheza-accent,#007BFF)]" />
               </div>
-              <button
-                type="button"
-                onClick={resetComposer}
-                aria-label="Close"
-                className={`min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center ${t.surface} ${t.muted} hover:opacity-80`}
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <p className="text-sm font-semibold max-w-xs truncate">
+                {draftMediaFile?.name || 'Video selected'}
+              </p>
+              <p className="text-xs text-white/70 font-mono tabular-nums mt-1">
+                {formatFileSize(draftMediaFile?.size || 0)}
+              </p>
             </div>
+          ) : (
+            <img
+              src={draftMediaPreviewUrl}
+              alt="Moment preview"
+              className="absolute inset-0 w-full h-full object-contain bg-black"
+            />
+          )}
 
-            {!draftMediaPreviewUrl && (
-              <div
-                className="rounded-3xl p-5 min-h-[156px] flex flex-col justify-center items-center shadow-lg transition-colors relative overflow-hidden"
-                style={{
-                  background: `linear-gradient(135deg, ${textBg1}, ${textBg2}, ${textBg3})`,
-                }}
-              >
-                <textarea
-                  value={draftText}
-                  onChange={(event) => setDraftText(event.target.value.slice(0, 500))}
-                  maxLength={500}
-                  rows={4}
-                  placeholder="What's happening right now?"
-                  className="w-full resize-none bg-transparent text-white placeholder:text-white/70 text-center text-lg font-semibold leading-snug outline-none"
-                />
-                <span className="absolute bottom-2.5 right-3.5 text-[10px] font-mono tabular-nums text-white/75">
-                  {draftText.length}/500
-                </span>
-              </div>
-            )}
+          {/* Top & bottom readability scrims */}
+          <div
+            className="pointer-events-none absolute inset-x-0 top-0 h-28 z-[1]"
+            style={{ background: 'linear-gradient(to bottom, rgba(0,0,0,0.6), transparent)' }}
+          />
+          <div
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-60 z-[1]"
+            style={{ background: 'linear-gradient(to top, rgba(0,0,0,0.78), transparent)' }}
+          />
 
-            {!draftMediaPreviewUrl && (
-              <div className="flex items-center justify-between gap-2 pt-0.5">
-                <div className="flex items-center gap-2.5" role="radiogroup" aria-label="Background style">
-                  {MOMENT_BG_PRESETS.map((preset) => {
-                    const selected = draftBgColor === preset.id;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => setDraftBgColor(preset.id)}
-                        aria-label={`${preset.label} background`}
-                        aria-pressed={selected}
-                        className={`w-8 h-8 rounded-full flex items-center justify-center transition-transform ${
-                          selected ? 'ring-2 ring-offset-2 ring-[var(--cheza-accent,#007BFF)] scale-110' : 'hover:scale-105'
-                        }`}
-                        style={{
-                          background: `linear-gradient(135deg, ${preset.gradient[0]}, ${preset.gradient[1]}, ${preset.gradient[2]})`,
-                        }}
-                      >
-                        {selected && <Check className="w-3.5 h-3.5 text-white drop-shadow" />}
-                      </button>
-                    );
-                  })}
-                </div>
-                <span className={`text-[11px] font-medium ${t.muted}`}>Backdrop</span>
-              </div>
-            )}
+          {/* Top Bar: Close | Segmented Mode Pills | Audience Toggle */}
+          <div className="relative z-10 flex items-center justify-between gap-2 px-4 pt-4 pb-2 max-w-2xl w-full mx-auto">
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onClick={resetComposer}
+              aria-label="Close studio"
+              className="w-10 h-10 rounded-full bg-black/40 hover:bg-black/60 backdrop-blur-md border border-white/15 flex items-center justify-center transition-colors disabled:opacity-40 shrink-0"
+            >
+              <X className="w-5 h-5" />
+            </button>
 
-            {draftMediaPreviewUrl && (
-              <>
-                <div className="relative max-h-64 min-h-[168px] rounded-2xl overflow-hidden bg-black flex items-center justify-center">
-                  {draftMediaKind === 'video' && draftVideoPlayable ? (
-                    <video
-                      ref={composerVideoRef}
-                      src={draftMediaPreviewUrl}
-                      controls
-                      playsInline
-                      muted
-                      loop
-                      onError={() => {
-                        setDraftVideoPlayable(false);
-                        setAutoTrimNotice(
-                          draftMediaFile &&
-                            (videoDurationSec > MAX_MOMENT_VIDEO_SECONDS ||
-                              draftMediaFile.size > MAX_MEDIA_UPLOAD_BYTES)
-                            ? `This video cannot be trimmed in your browser. Choose a clip ${MAX_MOMENT_VIDEO_SECONDS}s or shorter under 10 MB, or convert to H.264 MP4.`
-                            : 'Preview codec is unsupported in this browser, but the video file is ready to upload.'
-                        );
-                      }}
-                      className="w-full max-h-64 object-contain"
-                    />
-                  ) : draftMediaKind === 'video' ? (
-                    <div className="py-8 px-5 flex flex-col items-center justify-center text-center text-white">
-                      <div className="w-12 h-12 rounded-2xl bg-white/10 flex items-center justify-center mb-2">
-                        <Film className="w-6 h-6 text-[var(--cheza-accent,#007BFF)]" />
-                      </div>
-                      <p className="text-xs font-semibold max-w-[220px] truncate">
-                        {draftMediaFile?.name || 'Video selected'}
-                      </p>
-                      <p className="text-[11px] text-white/70 font-mono tabular-nums mt-1">
-                        {formatFileSize(draftMediaFile?.size || 0)}
-                      </p>
-                    </div>
-                  ) : (
-                    <img
-                      src={draftMediaPreviewUrl}
-                      alt="Status preview"
-                      className="w-full max-h-64 object-contain"
-                    />
-                  )}
+            <div className="inline-flex items-center p-1 rounded-full bg-black/40 backdrop-blur-md border border-white/15">
+              {(['text', 'photo', 'video'] as const).map((m) => {
+                const active = studioMode === m;
+                return (
                   <button
+                    key={m}
                     type="button"
                     disabled={isSubmitting}
-                    onClick={() => {
-                      setDraftMediaFile(null);
-                      setDraftMediaKind(null);
-                      setDraftMediaPreviewUrl('');
-                      setDraftVideoPlayable(true);
-                      setVideoDurationSec(0);
-                      setTrimStartSec(0);
-                      setTrimEndSec(0);
-                      setAutoTrimNotice('');
-                    }}
-                    aria-label="Remove media"
-                    className="absolute top-2.5 right-2.5 w-10 h-10 rounded-full bg-black/75 text-white flex items-center justify-center disabled:opacity-40"
+                    onClick={() => switchStudioMode(m)}
+                    className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all disabled:opacity-50 ${
+                      active
+                        ? 'bg-white/95 text-slate-900 shadow-sm'
+                        : 'text-white/85 hover:text-white'
+                    }`}
                   >
-                    <X className="w-4 h-4" />
+                    {m === 'text' ? 'Text' : m === 'photo' ? 'Photo' : 'Video'}
                   </button>
+                );
+              })}
+            </div>
 
-                  {(trimProgressPct !== null || uploadProgressPct !== null) && (
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onClick={() =>
+                setDraftAudience((a) => (a === 'FRIENDS' ? 'CLOSE_FRIENDS' : 'FRIENDS'))
+              }
+              title={
+                draftAudience === 'CLOSE_FRIENDS'
+                  ? `Close Friends (${closeFriendIds.length})`
+                  : 'All Friends'
+              }
+              className={`h-10 px-3 rounded-full backdrop-blur-md border text-xs font-bold flex items-center gap-1.5 transition-all shrink-0 disabled:opacity-50 ${
+                draftAudience === 'CLOSE_FRIENDS'
+                  ? 'bg-emerald-600/95 border-emerald-300 text-white'
+                  : 'bg-black/40 hover:bg-black/60 border-white/15 text-white'
+              }`}
+            >
+              {draftAudience === 'CLOSE_FRIENDS' ? (
+                <Star className="w-3.5 h-3.5 fill-white" />
+              ) : (
+                <Users className="w-3.5 h-3.5" />
+              )}
+              <span>{draftAudience === 'CLOSE_FRIENDS' ? 'Close' : 'All'}</span>
+            </button>
+          </div>
+
+          {/* Center Live Stage */}
+          <div className="relative z-10 flex-1 flex flex-col items-center justify-center px-5 max-w-2xl w-full mx-auto min-h-0">
+            {studioMode === 'text' ? (
+              <div className="w-full flex flex-col items-center justify-center">
+                <textarea
+                  value={draftText}
+                  onChange={(e) => setDraftText(e.target.value.slice(0, 500))}
+                  maxLength={500}
+                  rows={5}
+                  placeholder="Type a moment…"
+                  className={`w-full max-w-lg resize-none bg-transparent text-white placeholder:text-white/55 text-center leading-snug outline-none drop-shadow ${activeFont.className} ${
+                    draftText.length > 180
+                      ? 'text-xl sm:text-2xl'
+                      : draftText.length > 90
+                        ? 'text-2xl sm:text-3xl'
+                        : 'text-3xl sm:text-4xl'
+                  }`}
+                />
+                {draftText.length >= 380 && (
+                  <span className="mt-2 text-xs font-mono tabular-nums text-white/75">
+                    {500 - draftText.length}
+                  </span>
+                )}
+              </div>
+            ) : !draftMediaPreviewUrl ? (
+              <div className="flex flex-col items-center gap-4">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="w-56 h-44 rounded-3xl bg-black/30 hover:bg-black/45 backdrop-blur-md border border-white/20 flex flex-col items-center justify-center gap-2 transition-transform active:scale-95 shadow-xl"
+                >
+                  {studioMode === 'video' ? (
+                    <Film className="w-8 h-8 text-white" />
+                  ) : (
+                    <ImagePlus className="w-8 h-8 text-white" />
+                  )}
+                  <span className="text-sm font-bold">
+                    {studioMode === 'video' ? 'Choose video' : 'Choose photo'}
+                  </span>
+                  <span className="text-[11px] text-white/70">
+                    {studioMode === 'video' ? `Up to ${MAX_MOMENT_VIDEO_SECONDS}s · 10 MB` : 'Max 10 MB'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => cameraInputRef.current?.click()}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-white/15 hover:bg-white/25 backdrop-blur-md border border-white/20 text-xs font-bold transition-colors"
+                >
+                  <Camera className="w-4 h-4" />
+                  <span>{studioMode === 'video' ? 'Record' : 'Camera'}</span>
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="w-full flex items-center justify-between gap-2 mb-auto pt-1">
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/50 backdrop-blur-md border border-white/15 text-[11px] font-semibold tabular-nums">
+                    {draftMediaKind === 'video' ? (
+                      <Film className="w-3.5 h-3.5" />
+                    ) : (
+                      <ImagePlus className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {draftMediaKind === 'video' && videoDurationSec > 0
+                        ? `${Math.max(1, Math.round(activeClipLength))}s`
+                        : draftMediaKind === 'video'
+                          ? 'Video'
+                          : 'Photo'}
+                      {draftMediaFile ? ` · ${formatFileSize(draftMediaFile.size)}` : ''}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {draftMediaKind === 'video' && draftVideoPlayable && videoDurationSec > 0 && (
+                      <button
+                        type="button"
+                        disabled={isSubmitting}
+                        onClick={() => setShowTrimPanel((prev) => !prev)}
+                        className={`h-8 px-3 rounded-full backdrop-blur-md border text-[11px] font-bold flex items-center gap-1 transition-colors disabled:opacity-40 ${
+                          showTrimPanel
+                            ? 'bg-[var(--cheza-accent,#007BFF)] border-white/30 text-white'
+                            : 'bg-black/50 hover:bg-black/70 border-white/15 text-white'
+                        }`}
+                      >
+                        <Scissors className="w-3.5 h-3.5" />
+                        <span>Trim</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={isSubmitting}
+                      onClick={() => fileInputRef.current?.click()}
+                      className="h-8 px-3 rounded-full bg-black/50 hover:bg-black/70 backdrop-blur-md border border-white/15 text-[11px] font-bold transition-colors disabled:opacity-40"
+                    >
+                      Swap
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSubmitting}
+                      onClick={clearDraftMedia}
+                      aria-label="Remove media"
+                      className="w-8 h-8 rounded-full bg-black/50 hover:bg-black/70 backdrop-blur-md border border-white/15 flex items-center justify-center transition-colors disabled:opacity-40"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Circular upload/trim progress overlay */}
+                {(trimProgressPct !== null || uploadProgressPct !== null) && (
+                  <div className="my-auto">
                     <CircularUploadProgress
                       variant="overlay"
                       theme={theme}
@@ -1559,182 +1722,254 @@ export const MomentsBar: React.FC = () => {
                       label={
                         uploadProgressPct !== null
                           ? draftMediaKind === 'video'
-                            ? 'Uploading video...'
-                            : 'Uploading photo...'
-                          : 'Trimming & preparing clip...'
+                            ? 'Uploading video…'
+                            : 'Uploading photo…'
+                          : 'Trimming clip…'
                       }
                       sublabel={draftMediaFile?.name}
                       onCancel={() => trimAbortRef.current?.abort()}
                     />
-                  )}
-                </div>
-
-                {draftMediaKind === 'video' && draftVideoPlayable && videoDurationSec > 0 && (
-                  <div className={`p-3 rounded-2xl ${t.surface} border ${t.border} space-y-2`}>
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className={`font-semibold flex items-center gap-1.5 ${t.text}`}>
-                        <Scissors className="w-3.5 h-3.5 text-[var(--cheza-accent,#007BFF)]" />
-                        Trim Clip
-                      </span>
-                      <span className={`font-mono text-[11px] tabular-nums ${t.muted}`}>
-                        {formatClipTimestamp(trimStartSec)} – {formatClipTimestamp(trimEndSec)} (
-                        {Math.max(1, Math.round(activeClipLength))}s / {MAX_MOMENT_VIDEO_SECONDS}s max)
-                      </span>
-                    </div>
-
-                    {autoTrimNotice && (
-                      <p className="text-[11px] text-amber-500 font-medium">{autoTrimNotice}</p>
-                    )}
-
-                    <div className="space-y-1.5">
-                      <label className={`flex items-center justify-between text-[11px] ${t.muted}`}>
-                        <span>Start ({formatClipTimestamp(trimStartSec)})</span>
-                        <input
-                          type="range"
-                          min={0}
-                          max={Math.max(0, videoDurationSec - 1)}
-                          step={0.5}
-                          value={trimStartSec}
-                          disabled={isSubmitting}
-                          onChange={(ev) => {
-                            const nextStart = Number(ev.target.value);
-                            setTrimStartSec(nextStart);
-                            if (trimEndSec <= nextStart + 0.5) {
-                              setTrimEndSec(
-                                Math.min(videoDurationSec, nextStart + Math.min(5, videoDurationSec - nextStart))
-                              );
-                            } else if (trimEndSec - nextStart > MAX_MOMENT_VIDEO_SECONDS) {
-                              setTrimEndSec(nextStart + MAX_MOMENT_VIDEO_SECONDS);
-                            }
-                            if (composerVideoRef.current) {
-                              composerVideoRef.current.currentTime = nextStart;
-                            }
-                          }}
-                          className="w-44 accent-[var(--cheza-accent,#007BFF)]"
-                        />
-                      </label>
-                      <label className={`flex items-center justify-between text-[11px] ${t.muted}`}>
-                        <span>End ({formatClipTimestamp(trimEndSec)})</span>
-                        <input
-                          type="range"
-                          min={Math.min(videoDurationSec, trimStartSec + 1)}
-                          max={Math.min(videoDurationSec, trimStartSec + MAX_MOMENT_VIDEO_SECONDS)}
-                          step={0.5}
-                          value={trimEndSec}
-                          disabled={isSubmitting}
-                          onChange={(ev) => {
-                            const nextEnd = Number(ev.target.value);
-                            setTrimEndSec(
-                              Math.max(trimStartSec + 1, Math.min(nextEnd, trimStartSec + MAX_MOMENT_VIDEO_SECONDS))
-                            );
-                          }}
-                          className="w-44 accent-[var(--cheza-accent,#007BFF)]"
-                        />
-                      </label>
-                    </div>
                   </div>
                 )}
-
-                {draftMediaKind === 'video' && !draftVideoPlayable && autoTrimNotice && (
-                  <p className="text-[11px] text-amber-500 font-medium">{autoTrimNotice}</p>
-                )}
-
-                <textarea
-                  value={draftText}
-                  onChange={(event) => setDraftText(event.target.value.slice(0, 500))}
-                  maxLength={500}
-                  rows={2}
-                  placeholder="Add a caption (optional)…"
-                  className={`w-full resize-none rounded-2xl px-3.5 py-2.5 ${t.input} border ${t.border} ${t.text} outline-none focus:border-[var(--cheza-accent,#007BFF)] text-sm`}
-                />
-                <div className={`flex justify-between text-[10px] ${t.muted}`}>
-                  <span>{draftText.length}/500</span>
-                  {draftMediaFile && <span>{formatFileSize(draftMediaFile.size)}</span>}
-                </div>
               </>
             )}
+          </div>
 
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime,.mp4,.m4v,.mov,.webm"
-              className="hidden"
-              onChange={(event) => {
-                void handleMediaSelect(event.target.files?.[0]);
-                event.target.value = '';
-              }}
-            />
-
-            <div className="space-y-2">
-              <button
-                type="button"
-                disabled={isSubmitting}
-                onClick={() => fileInputRef.current?.click()}
-                className={`w-full min-h-[44px] px-3.5 rounded-xl ${t.surface} border ${t.border} ${t.text} text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50 hover:opacity-90`}
-              >
-                {draftMediaKind === 'video' ? (
-                  <Film className="w-4 h-4 text-[var(--cheza-accent,#007BFF)]" />
-                ) : (
-                  <ImagePlus className="w-4 h-4 text-[var(--cheza-accent,#007BFF)]" />
+          {/* Bottom Controls Dock */}
+          <div className="relative z-10 w-full max-w-2xl mx-auto px-4 pb-5 pt-2 space-y-2.5">
+            {composerError && (
+              <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-2xl bg-rose-950/90 border border-rose-500/50 backdrop-blur-md text-xs text-rose-100">
+                <span className="font-medium truncate">{composerError}</span>
+                {canPost && (
+                  <button
+                    type="button"
+                    onClick={() => void publishMoment()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-600 hover:bg-rose-500 text-white font-bold shrink-0 transition-colors"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Retry</span>
+                  </button>
                 )}
-                <span>{draftMediaFile ? 'Change photo or video' : 'Attach photo or video'}</span>
-              </button>
-
-              <div className={`grid grid-cols-2 gap-1.5 p-1 rounded-xl ${t.surface} border ${t.border}`}>
-                <button
-                  type="button"
-                  disabled={isSubmitting}
-                  onClick={() => setDraftAudience('FRIENDS')}
-                  className={`min-h-[40px] px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
-                    draftAudience === 'FRIENDS'
-                      ? 'bg-[var(--cheza-accent,#007BFF)] text-white shadow-sm'
-                      : t.muted
-                  }`}
-                >
-                  <Users className="w-3.5 h-3.5" />
-                  <span>All Friends</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={isSubmitting}
-                  onClick={() => setDraftAudience('CLOSE_FRIENDS')}
-                  className={`min-h-[40px] px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
-                    draftAudience === 'CLOSE_FRIENDS'
-                      ? 'bg-emerald-600 text-white shadow-sm'
-                      : t.muted
-                  }`}
-                >
-                  <Star className="w-3.5 h-3.5" />
-                  <span>Close Friends ({closeFriendIds.length})</span>
-                </button>
               </div>
-            </div>
+            )}
 
             {draftAudience === 'CLOSE_FRIENDS' && !closeFriendIds.length && (
-              <p className="text-[11px] text-amber-500 font-medium">
-                Add Close Friends in Settings before posting to Close Friends only.
+              <p className="text-[11px] font-medium text-amber-300 text-center">
+                Add Close Friends in Settings first.
               </p>
             )}
 
+            {autoTrimNotice && draftMediaKind === 'video' && (
+              <p className="text-[11px] font-medium text-amber-300 text-center">
+                {autoTrimNotice}
+              </p>
+            )}
+
+            {/* Collapsible Video Trim Drawer */}
+            {showTrimPanel &&
+              draftMediaKind === 'video' &&
+              draftVideoPlayable &&
+              videoDurationSec > 0 && (
+                <div className="p-3 rounded-2xl bg-black/60 backdrop-blur-md border border-white/15 space-y-2">
+                  <div className="flex items-center justify-between text-[11px] font-semibold">
+                    <span className="flex items-center gap-1.5 text-white">
+                      <Scissors className="w-3.5 h-3.5 text-[var(--cheza-accent,#007BFF)]" />
+                      Trim
+                    </span>
+                    <span className="font-mono tabular-nums text-white/75">
+                      {formatClipTimestamp(trimStartSec)} – {formatClipTimestamp(trimEndSec)} (
+                      {Math.max(1, Math.round(activeClipLength))}s / {MAX_MOMENT_VIDEO_SECONDS}s)
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <label className="flex items-center justify-between gap-2 text-[11px] text-white/80">
+                      <span className="tabular-nums shrink-0">
+                        Start {formatClipTimestamp(trimStartSec)}
+                      </span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={Math.max(0, videoDurationSec - 1)}
+                        step={0.5}
+                        value={trimStartSec}
+                        disabled={isSubmitting}
+                        onChange={(ev) => {
+                          const nextStart = Number(ev.target.value);
+                          setTrimStartSec(nextStart);
+                          if (trimEndSec <= nextStart + 0.5) {
+                            setTrimEndSec(
+                              Math.min(
+                                videoDurationSec,
+                                nextStart + Math.min(5, videoDurationSec - nextStart)
+                              )
+                            );
+                          } else if (trimEndSec - nextStart > MAX_MOMENT_VIDEO_SECONDS) {
+                            setTrimEndSec(nextStart + MAX_MOMENT_VIDEO_SECONDS);
+                          }
+                          if (composerVideoRef.current) {
+                            composerVideoRef.current.currentTime = nextStart;
+                          }
+                        }}
+                        className="w-full accent-[var(--cheza-accent,#007BFF)]"
+                      />
+                    </label>
+                    <label className="flex items-center justify-between gap-2 text-[11px] text-white/80">
+                      <span className="tabular-nums shrink-0">
+                        End {formatClipTimestamp(trimEndSec)}
+                      </span>
+                      <input
+                        type="range"
+                        min={Math.min(videoDurationSec, trimStartSec + 1)}
+                        max={Math.min(videoDurationSec, trimStartSec + MAX_MOMENT_VIDEO_SECONDS)}
+                        step={0.5}
+                        value={trimEndSec}
+                        disabled={isSubmitting}
+                        onChange={(ev) => {
+                          const nextEnd = Number(ev.target.value);
+                          setTrimEndSec(
+                            Math.max(
+                              trimStartSec + 1,
+                              Math.min(nextEnd, trimStartSec + MAX_MOMENT_VIDEO_SECONDS)
+                            )
+                          );
+                        }}
+                        className="w-full accent-[var(--cheza-accent,#007BFF)]"
+                      />
+                    </label>
+                  </div>
+                </div>
+              )}
+
+            {studioMode === 'text' ? (
+              <>
+                {/* Quick emoji strip */}
+                <div className="flex items-center justify-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+                  {QUICK_EMOJIS.map((em) => (
+                    <button
+                      key={em}
+                      type="button"
+                      onClick={() => setDraftText((prev) => (prev + em).slice(0, 500))}
+                      className="w-9 h-9 rounded-full bg-white/12 hover:bg-white/25 backdrop-blur-sm flex items-center justify-center text-lg transition-transform active:scale-90 shrink-0"
+                    >
+                      {em}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Font toggle + Gradient Swatches */}
+                <div className="flex items-center justify-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setFontIdx((i) => (i + 1) % FONT_STYLES.length)}
+                    title={`Font: ${activeFont.label}`}
+                    className={`h-9 px-3 rounded-full bg-black/45 hover:bg-black/65 border border-white/25 backdrop-blur-md text-sm shrink-0 transition-colors ${activeFont.className}`}
+                  >
+                    Aa
+                  </button>
+                  <div
+                    className="flex items-center gap-2 overflow-x-auto no-scrollbar"
+                    role="radiogroup"
+                    aria-label="Background style"
+                  >
+                    {MOMENT_BG_PRESETS.map((preset) => {
+                      const selected = draftBgColor === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => setDraftBgColor(preset.id)}
+                          aria-label={`${preset.label} background`}
+                          aria-pressed={selected}
+                          className={`w-8 h-8 rounded-full flex items-center justify-center transition-transform shrink-0 ${
+                            selected
+                              ? 'ring-2 ring-white ring-offset-2 ring-offset-black/40 scale-110'
+                              : 'border border-white/30 hover:scale-105'
+                          }`}
+                          style={{
+                            background: `linear-gradient(135deg, ${preset.gradient[0]}, ${preset.gradient[1]}, ${preset.gradient[2]})`,
+                          }}
+                        >
+                          {selected && <Check className="w-3.5 h-3.5 text-white drop-shadow" strokeWidth={3} />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={() => cameraInputRef.current?.click()}
+                  aria-label={studioMode === 'video' ? 'Record video' : 'Take photo'}
+                  className="w-11 h-11 rounded-full bg-black/45 hover:bg-black/65 backdrop-blur-md border border-white/20 flex items-center justify-center shrink-0 transition-colors disabled:opacity-40"
+                >
+                  <Camera className="w-[19px] h-[19px]" />
+                </button>
+                <input
+                  value={draftText}
+                  onChange={(e) => setDraftText(e.target.value.slice(0, 500))}
+                  maxLength={500}
+                  placeholder="Caption…"
+                  className="flex-1 min-w-0 h-11 px-4 rounded-full bg-black/45 backdrop-blur-md border border-white/20 text-sm text-white placeholder:text-white/65 outline-none focus:border-white/60"
+                />
+              </div>
+            )}
+
+            {/* Share Moment Button with horizontal progress fill */}
             <button
               type="button"
-              onClick={publishMoment}
-              disabled={
-                isSubmitting ||
-                unsupportedVideoNeedsTrim ||
-                (!draftText.trim() && !draftMediaFile) ||
-                (draftAudience === 'CLOSE_FRIENDS' && !closeFriendIds.length)
-              }
-              className="w-full min-h-[46px] rounded-2xl bg-[var(--cheza-accent,#007BFF)] text-white font-semibold text-sm flex items-center justify-center gap-2 disabled:opacity-50 shadow-md"
+              onClick={() => void publishMoment()}
+              disabled={!canPost}
+              className="relative w-full h-12 rounded-2xl bg-[var(--cheza-accent,#007BFF)] hover:brightness-110 text-white font-bold text-sm flex items-center justify-center gap-2 overflow-hidden shadow-lg transition-all active:scale-[0.99] disabled:opacity-45 disabled:hover:brightness-100"
             >
-              {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-              {uploadProgressPct !== null
-                ? `Uploading (${uploadProgressPct}%)…`
-                : trimProgressPct !== null
-                  ? `Trimming (${trimProgressPct}%)…`
-                  : 'Share Moment'}
+              {isSubmitting && (
+                <span
+                  className="absolute inset-y-0 left-0 bg-white/25 transition-all duration-150"
+                  style={{
+                    width: `${Math.max(10, uploadProgressPct ?? trimProgressPct ?? 25)}%`,
+                  }}
+                />
+              )}
+              <span className="relative z-[1] inline-flex items-center gap-2">
+                {isSubmitting ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Send className="w-4 h-4" />
+                )}
+                <span>
+                  {uploadProgressPct !== null
+                    ? `Posting ${uploadProgressPct}%`
+                    : trimProgressPct !== null
+                      ? `Trimming ${trimProgressPct}%`
+                      : 'Share Moment'}
+                </span>
+              </span>
             </button>
           </div>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept={mediaAccept}
+            className="hidden"
+            onChange={(event) => {
+              void handleMediaSelect(event.target.files?.[0]);
+              event.target.value = '';
+            }}
+          />
+          <input
+            ref={cameraInputRef}
+            type="file"
+            accept={studioMode === 'video' ? 'video/*' : 'image/*'}
+            capture="environment"
+            className="hidden"
+            onChange={(event) => {
+              void handleMediaSelect(event.target.files?.[0]);
+              event.target.value = '';
+            }}
+          />
         </div>
       )}
 
@@ -1914,6 +2149,14 @@ export const MomentsBar: React.FC = () => {
               </div>
             )}
 
+            {reactionPulseEmoji && !activeIsMine && (
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center z-10">
+                <div className="p-4 rounded-full bg-black/35 backdrop-blur-sm animate-bounce">
+                  <span className="text-5xl leading-none">{reactionPulseEmoji}</span>
+                </div>
+              </div>
+            )}
+
             <button
               type="button"
               onClick={(ev) => {
@@ -1945,12 +2188,6 @@ export const MomentsBar: React.FC = () => {
             className="absolute inset-x-0 bottom-0 z-10 p-3 sm:p-5 space-y-2.5 bg-gradient-to-t from-black/95 via-black/80 to-transparent"
             onPointerDown={(ev) => ev.stopPropagation()}
           >
-            {reactionPulseEmoji && !activeIsMine && (
-              <p className="text-center text-xs font-semibold text-emerald-300">
-                Sent {reactionPulseEmoji} · {activeMoment.userName} notified
-              </p>
-            )}
-
             <div className="flex items-center justify-center gap-2 flex-wrap">
               {!activeIsMine &&
                 MOMENT_REACTIONS.map((emoji) => (
@@ -1978,7 +2215,7 @@ export const MomentsBar: React.FC = () => {
                 type="button"
                 onClick={() => void saveActiveMoment()}
                 disabled={isSavingMoment}
-                aria-label="Save status"
+                aria-label="Save moment"
                 className="min-h-[44px] px-3.5 rounded-full bg-white/12 hover:bg-white/20 text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
               >
                 {isSavingMoment ? (
@@ -1999,7 +2236,7 @@ export const MomentsBar: React.FC = () => {
                     setRepostAudience('FRIENDS');
                     setRepostNote('');
                   }}
-                  aria-label="Repost status"
+                  aria-label="Repost moment"
                   className="min-h-[44px] px-3.5 rounded-full bg-white/12 hover:bg-white/20 text-xs font-semibold flex items-center gap-1.5"
                 >
                   <Repeat2 className="w-4 h-4" />
@@ -2011,11 +2248,14 @@ export const MomentsBar: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setShowViewersSheet(true)}
-                  aria-label={`Seen by ${activeMoment.viewCount || 0} people`}
+                  aria-label={`${activeMoment.viewCount || 0} views`}
                   className="min-h-[44px] px-4 rounded-full bg-white/15 hover:bg-white/25 text-xs font-semibold flex items-center gap-2 tabular-nums"
                 >
                   <Eye className="w-4 h-4" />
-                  <span>Viewed by {activeMoment.viewCount || 0}</span>
+                  <span>
+                    {activeMoment.viewCount || 0}{' '}
+                    {(activeMoment.viewCount || 0) === 1 ? 'view' : 'views'}
+                  </span>
                   {viewersReactionSummary.length > 0 && (
                     <span className="text-white/80">
                       · {viewersReactionSummary.slice(0, 3).map(([em]) => em).join(' ')}
@@ -2040,14 +2280,14 @@ export const MomentsBar: React.FC = () => {
                     onFocus={() => setIsViewerPaused(true)}
                     onBlur={() => setIsViewerPaused(false)}
                     maxLength={500}
-                    placeholder={`Reply to ${activeMoment.userName.split(' ')[0]}'s status...`}
-                    aria-label="Reply privately to status"
+                    placeholder={`Reply to ${activeMoment.userName.split(' ')[0]}…`}
+                    aria-label="Reply privately"
                     className="flex-1 min-w-0 h-11 px-4 rounded-full bg-white/15 border border-white/30 text-sm text-white placeholder:text-white/65 outline-none focus:border-white"
                   />
                   <button
                     type="submit"
                     disabled={!replyText.trim() || isSendingReply}
-                    aria-label="Send private reply"
+                    aria-label="Send reply"
                     className="w-11 h-11 rounded-full bg-[var(--cheza-accent,#007BFF)] text-white flex items-center justify-center disabled:opacity-50 shrink-0"
                   >
                     {isSendingReply ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
@@ -2062,7 +2302,7 @@ export const MomentsBar: React.FC = () => {
               ) : (
                 <Eye className="w-3 h-3" />
               )}
-              <span>{activeMoment.audience === 'CLOSE_FRIENDS' ? 'Close Friends' : 'Friends'}</span>
+              <span>{activeMoment.audience === 'CLOSE_FRIENDS' ? 'Close' : 'All'}</span>
               <span>·</span>
               <span>{Math.max(0, Math.ceil((activeMoment.expiresAt - Date.now()) / 3_600_000))}h left</span>
             </p>

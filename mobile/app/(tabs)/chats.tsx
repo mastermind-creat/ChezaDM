@@ -169,13 +169,207 @@ function PreviewIcon({ name }: { name: string }) {
   }
 }
 
+interface RoomRowProps {
+  item: Room;
+  typingText?: string;
+  userId: string;
+  theme: ReturnType<typeof useTheme>['theme'];
+  accentHex: string;
+  token: string | null;
+  decryptMessageContent: ReturnType<typeof useE2ee>['decryptMessageContent'];
+  onOpenRoom: (roomId: string) => void;
+  onLongPressRoom: (room: Room) => void;
+  onTipPeer: (roomId: string, target: TipTarget) => void;
+}
+
+const RoomRow = React.memo(function RoomRow({
+  item,
+  typingText,
+  userId,
+  theme,
+  accentHex,
+  token,
+  decryptMessageContent,
+  onOpenRoom,
+  onLongPressRoom,
+  onTipPeer,
+}: RoomRowProps) {
+  const decLast = item.lastMessage
+    ? decryptMessageContent(item.lastMessage, item.id, item.directParticipant?.e2eePublicKey)
+    : null;
+  const effectiveLast =
+    item.lastMessage && decLast && decLast.isEncrypted && !decLast.isLocked
+      ? {
+          ...item.lastMessage,
+          content: decLast.text,
+          e2eeEncrypted: false,
+          e2eeError: undefined,
+        }
+      : item.lastMessage;
+  const preview = buildSmartPreview(effectiveLast, item.isDirect ?? false, userId);
+  const isUnread = (item.unreadCount ?? 0) > 0;
+  const title = item.isDirect ? item.directParticipant?.name ?? item.name : item.name;
+  const timestamp = item.lastMessage?.timestamp ?? item.createdAt;
+  const tsFormatted = formatConversationTimestamp(timestamp);
+
+  const peerOnline = item.isDirect
+    ? item.directParticipant?.isOnline ?? false
+    : (item.onlineCount ?? 0) > 0;
+
+  let statusLine: string;
+  if (item.isDirect) {
+    statusLine = item.directParticipant?.isOnline
+      ? 'Online'
+      : formatLastSeen(item.directParticipant?.lastSeen);
+  } else if (item.isBroadcast) {
+    statusLine = `Live · ${item.onlineCount ?? 0}`;
+  } else {
+    statusLine = `${item.onlineCount ?? 0} online`;
+  }
+
+  let previewColor = theme.muted;
+  let previewFontWeight: '400' | '700' = '400';
+  if (preview.tone === 'missed') {
+    previewColor = '#E11D48';
+    previewFontWeight = isUnread ? '700' : '400';
+  } else if (isUnread) {
+    previewColor = theme.text;
+    previewFontWeight = '700';
+  }
+
+  const lastMsg = item.lastMessage;
+  const isOwnLast = Boolean(lastMsg && lastMsg.senderId === userId && !lastMsg.isBot);
+  const hasRead = Boolean(lastMsg && (item.peerLastReadAt ?? 0) >= lastMsg.timestamp);
+  const hasDelivered = Boolean(lastMsg && (item.peerLastDeliveredAt ?? 0) >= lastMsg.timestamp);
+  const isPending = lastMsg?.status === 'PENDING';
+
+  return (
+    <TouchableOpacity
+      style={[styles.row, { backgroundColor: theme.bg }]}
+      onPressIn={() => {
+        if (token) void prefetchRoom(item.id, token);
+      }}
+      onPress={() => onOpenRoom(item.id)}
+      onLongPress={() => onLongPressRoom(item)}
+      activeOpacity={0.75}
+    >
+      <AvatarWithRings
+        name={title}
+        avatarUrl={item.isDirect ? item.directParticipant?.avatarUrl : undefined}
+        size="md"
+        expiresAt={item.expiresAt}
+        isBroadcast={item.isBroadcast}
+        isOnline={peerOnline}
+        style={styles.avatarContainer}
+      />
+
+      <View style={styles.rowCenter}>
+        <View style={styles.row1}>
+          <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 4, minWidth: 0 }}>
+            <Text
+              style={[
+                styles.roomName,
+                { color: theme.text, flex: 0, flexShrink: 1 },
+                isUnread && styles.roomNameUnread,
+              ]}
+              numberOfLines={1}
+            >
+              {title}
+              {item.isPinned ? '  📌' : ''}
+            </Text>
+            {item.isDirect && item.directParticipant?.isVerified && <VerifiedBadge size="xs" />}
+          </View>
+          <Text
+            style={[
+              styles.timestamp,
+              { color: isUnread ? accentHex : theme.muted },
+              isUnread && { fontWeight: '700' },
+            ]}
+          >
+            {tsFormatted}
+          </Text>
+        </View>
+
+        <Text style={[styles.statusLine, { color: theme.muted }]} numberOfLines={1}>
+          {statusLine}
+        </Text>
+
+        <View style={styles.row3}>
+          <View style={styles.previewLeft}>
+            {typingText ? (
+              <Text
+                style={[styles.previewText, { color: '#10B981', fontWeight: '600' }]}
+                numberOfLines={1}
+              >
+                {item.isDirect ? 'typing…' : `${typingText} typing…`}
+              </Text>
+            ) : (
+              <>
+                {preview.icon ? <PreviewIcon name={preview.icon} /> : null}
+                <Text
+                  style={[
+                    styles.previewText,
+                    { color: previewColor, fontWeight: previewFontWeight, marginLeft: preview.icon ? 4 : 0 },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {preview.text}
+                </Text>
+              </>
+            )}
+          </View>
+          <View style={styles.row3Right}>
+            {item.isDirect && (
+              <TouchableOpacity
+                style={styles.tipBtn}
+                onPress={() => {
+                  const peer = item.directParticipant;
+                  if (peer) {
+                    onTipPeer(item.id, {
+                      id: peer.id,
+                      name: peer.name,
+                      username: peer.username,
+                      avatarUrl: peer.avatarUrl,
+                    });
+                  }
+                }}
+                hitSlop={4}
+              >
+                <Text style={styles.tipBtnText}>Tip</Text>
+              </TouchableOpacity>
+            )}
+            {isOwnLast && !isUnread && (
+              hasRead ? (
+                <CheckCheck size={14} color="#10B981" strokeWidth={2.5} />
+              ) : hasDelivered ? (
+                <CheckCheck size={14} color="#64748B" />
+              ) : isPending ? (
+                <Clock size={13} color="#64748B" />
+              ) : (
+                <Check size={14} color="#64748B" />
+              )
+            )}
+            {isUnread && (
+              <View style={[styles.badge, { backgroundColor: accentHex }]}>
+                <Text style={styles.badgeText}>
+                  {(item.unreadCount ?? 0) > 99 ? '99+' : item.unreadCount}
+                </Text>
+              </View>
+            )}
+          </View>
+        </View>
+      </View>
+    </TouchableOpacity>
+  );
+});
+
 export default function ChatsScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { user, logout, token } = useAuth();
   const { decryptMessageContent } = useE2ee();
   const { wallet } = useWallet();
-  const { rooms, loading, refreshing, typingByRoom, refresh } = useRooms();
+  const { rooms, loading, refreshing, typingByRoom, refresh, updateRoomLocal } = useRooms();
   const { theme, accent } = useTheme();
   const { unreadCount } = useNotifications();
 
@@ -193,6 +387,7 @@ export default function ChatsScreen() {
   const [notifBlocked, setNotifBlocked] = useState(false);
   const [availableApkRelease, setAvailableApkRelease] = useState<NativeAndroidRelease | null>(null);
   const lastUpdateCheckRef = React.useRef<number>(0);
+  const pendingDownloadRef = React.useRef<boolean>(false);
 
   useFocusEffect(
     React.useCallback(() => {
@@ -216,14 +411,17 @@ export default function ChatsScreen() {
         setAvailableApkRelease(result.release);
       } else {
         setAvailableApkRelease(null);
+        pendingDownloadRef.current = false;
       }
     };
     void checkNotif();
     void checkAppUpdate(true);
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
+        const shouldForce = pendingDownloadRef.current;
+        pendingDownloadRef.current = false;
         void checkNotif();
-        void checkAppUpdate(false);
+        void checkAppUpdate(shouldForce);
       }
     });
     return () => {
@@ -232,233 +430,135 @@ export default function ChatsScreen() {
     };
   }, []);
 
-  async function patchRoomPrefs(room: Room, updates: { isPinned?: boolean; isMuted?: boolean }) {
-    if (!token) return;
-    try {
-      const res = await fetch(`${getApiBase()}/api/rooms/${encodeURIComponent(String(room.id).toUpperCase())}/prefs`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify(updates),
-      });
-      if (!res.ok) throw new Error('prefs failed');
+  const patchRoomPrefs = React.useCallback(
+    async (room: Room, updates: { isPinned?: boolean; isMuted?: boolean }) => {
+      if (!token) return;
+      updateRoomLocal(room.id, updates);
       setPeekRoom(null);
-      void refresh();
-    } catch {
-      Alert.alert('Could not update', 'Please try again.');
-    }
-  }
+      try {
+        const res = await fetch(`${getApiBase()}/api/rooms/${encodeURIComponent(String(room.id).toUpperCase())}/prefs`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'ChezaDM',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(updates),
+        });
+        if (!res.ok) throw new Error('prefs failed');
+      } catch {
+        Alert.alert('Could not update', 'Please try again.');
+        void refresh({ force: true });
+      }
+    },
+    [token, updateRoomLocal, refresh]
+  );
 
-  async function roomAction(room: Room, path: 'mark-read' | 'mark-unread' | 'extend') {
-    if (!token) return;
-    try {
-      const res = await fetch(`${getApiBase()}/api/rooms/${encodeURIComponent(String(room.id).toUpperCase())}/${path}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({}),
-      });
-      if (!res.ok) throw new Error('action failed');
+  const roomAction = React.useCallback(
+    async (room: Room, path: 'mark-read' | 'mark-unread' | 'extend') => {
+      if (!token) return;
+      if (path === 'mark-read') updateRoomLocal(room.id, { unreadCount: 0 });
       setPeekRoom(null);
-      void refresh();
-    } catch {
-      Alert.alert('Could not update', 'Please try again.');
+      try {
+        const res = await fetch(`${getApiBase()}/api/rooms/${encodeURIComponent(String(room.id).toUpperCase())}/${path}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'ChezaDM',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({}),
+        });
+        if (!res.ok) throw new Error('action failed');
+        void refresh({ force: true });
+      } catch {
+        Alert.alert('Could not update', 'Please try again.');
+        void refresh({ force: true });
+      }
+    },
+    [token, updateRoomLocal, refresh]
+  );
+
+  const filtered = React.useMemo(() => {
+    let list: Room[] = rooms;
+    if (activeFilter === 'Unread') list = list.filter((r) => (r.unreadCount ?? 0) > 0);
+    else if (activeFilter === 'Groups') list = list.filter((r) => !r.isDirect && !r.isBroadcast);
+    else if (activeFilter === 'Live') list = list.filter((r) => r.isBroadcast === true);
+    else if (activeFilter === 'Expiring soon') {
+      const cutoff = Date.now() + FORTY_EIGHT_H;
+      list = list.filter((r) => r.expiresAt !== undefined && r.expiresAt < cutoff);
     }
-  }
-
-  let filtered: Room[] = rooms;
-  if (activeFilter === 'Unread') filtered = rooms.filter((r) => (r.unreadCount ?? 0) > 0);
-  if (activeFilter === 'Groups') filtered = rooms.filter((r) => !r.isDirect && !r.isBroadcast);
-  if (activeFilter === 'Live') filtered = rooms.filter((r) => r.isBroadcast === true);
-  if (activeFilter === 'Expiring soon')
-    filtered = rooms.filter(
-      (r) => r.expiresAt !== undefined && r.expiresAt < Date.now() + FORTY_EIGHT_H
-    );
-  if (searchQuery.trim()) {
-    const q = searchQuery.toLowerCase();
-    filtered = filtered.filter(
-      (r) =>
-        r.name.toLowerCase().includes(q) ||
-        (r.directParticipant?.name ?? '').toLowerCase().includes(q)
-    );
-  }
-
-  function RoomRow({ item }: { item: Room }) {
-    const decLast = item.lastMessage
-      ? decryptMessageContent(item.lastMessage, item.id, item.directParticipant?.e2eePublicKey)
-      : null;
-    const effectiveLast =
-      item.lastMessage && decLast && decLast.isEncrypted && !decLast.isLocked
-        ? {
-            ...item.lastMessage,
-            content: decLast.text,
-            e2eeEncrypted: false,
-            e2eeError: undefined,
-          }
-        : item.lastMessage;
-    const preview = buildSmartPreview(effectiveLast, item.isDirect ?? false, user?.id ?? '');
-    const isUnread = (item.unreadCount ?? 0) > 0;
-    const title = item.isDirect ? item.directParticipant?.name ?? item.name : item.name;
-    const timestamp = item.lastMessage?.timestamp ?? item.createdAt;
-    const tsFormatted = formatConversationTimestamp(timestamp);
-
-    const peerOnline = item.isDirect
-      ? item.directParticipant?.isOnline ?? false
-      : (item.onlineCount ?? 0) > 0;
-
-    let statusLine: string;
-    if (item.isDirect) {
-      statusLine = item.directParticipant?.isOnline
-        ? 'Online'
-        : formatLastSeen(item.directParticipant?.lastSeen);
-    } else if (item.isBroadcast) {
-      statusLine = `Live room · ${item.onlineCount ?? 0} active`;
-    } else {
-      statusLine = `${item.onlineCount ?? 0} online · ${
-        item.type === RoomType.GROUP ? 'Group' : 'Private'
-      }`;
+    const q = searchQuery.trim().toLowerCase();
+    if (q) {
+      list = list.filter(
+        (r) =>
+          r.name.toLowerCase().includes(q) ||
+          (r.directParticipant?.name ?? '').toLowerCase().includes(q)
+      );
     }
+    return list;
+  }, [rooms, activeFilter, searchQuery]);
 
-    let previewColor = theme.muted;
-    let previewFontWeight: '400' | '700' = '400';
-    if (preview.tone === 'missed') {
-      previewColor = '#E11D48';
-      previewFontWeight = isUnread ? '700' : '400';
-    } else if (isUnread) {
-      previewColor = theme.text;
-      previewFontWeight = '700';
-    }
+  const liveRooms = React.useMemo(
+    () => (activeFilter === 'All' && !searchQuery.trim() ? rooms.filter((r) => r.isBroadcast === true) : []),
+    [rooms, activeFilter, searchQuery]
+  );
 
-    return (
-      <TouchableOpacity
-        style={[styles.row, { backgroundColor: theme.bg }]}
-        onPressIn={() => {
-          if (token) void prefetchRoom(item.id, token);
-        }}
-        onPress={() => router.push(`/${item.id}` as never)}
-        onLongPress={() => setPeekRoom(item)}
-        activeOpacity={0.75}
-      >
-        {/* Avatar */}
-        <AvatarWithRings
-          name={title}
-          avatarUrl={item.isDirect ? item.directParticipant?.avatarUrl : undefined}
-          size="md"
-          expiresAt={item.expiresAt}
-          isBroadcast={item.isBroadcast}
-          isOnline={peerOnline}
-          style={styles.avatarContainer}
-        />
+  const pinnedRooms = React.useMemo(
+    () => (activeFilter === 'All' && !searchQuery.trim() ? rooms.filter((r) => r.isPinned === true) : []),
+    [rooms, activeFilter, searchQuery]
+  );
 
-        {/* Center content */}
-        <View style={styles.rowCenter}>
-          {/* Row 1: name + verified + pin + timestamp */}
-          <View style={styles.row1}>
-            <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 4, minWidth: 0 }}>
-              <Text
-                style={[styles.roomName, { color: theme.text, flex: 0, flexShrink: 1 }, isUnread && styles.roomNameUnread]}
-                numberOfLines={1}
-              >
-                {title}
-                {item.isPinned ? '  📌' : ''}
-              </Text>
-              {item.isDirect && item.directParticipant?.isVerified && <VerifiedBadge size="xs" />}
-            </View>
-            <Text
-              style={[
-                styles.timestamp,
-                { color: isUnread ? accent.hex : theme.muted },
-                isUnread && { fontWeight: '700' },
-              ]}
-            >
-              {tsFormatted}
-            </Text>
-          </View>
+  const handleOpenRoom = React.useCallback(
+    (roomId: string) => {
+      router.push(`/${roomId}` as never);
+    },
+    [router]
+  );
 
-          {/* Row 2: presence subtitle */}
-          <Text style={[styles.statusLine, { color: theme.muted }]} numberOfLines={1}>
-            {statusLine}
-          </Text>
+  const handleLongPressRoom = React.useCallback((room: Room) => {
+    setPeekRoom(room);
+  }, []);
 
-          {/* Row 3: preview / typing indicator + tip + ticks + badge */}
-          <View style={styles.row3}>
-            <View style={styles.previewLeft}>
-              {(() => {
-                const typingText = typingByRoom[item.id.toUpperCase()];
-                if (typingText) {
-                  return (
-                    <Text
-                      style={[
-                        styles.previewText,
-                        { color: '#10B981', fontWeight: '600' },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {item.isDirect ? 'typing…' : `${typingText} is typing…`}
-                    </Text>
-                  );
-                }
-                return (
-                  <>
-                    {preview.icon ? <PreviewIcon name={preview.icon} /> : null}
-                    <Text
-                      style={[
-                        styles.previewText,
-                        { color: previewColor, fontWeight: previewFontWeight, marginLeft: preview.icon ? 4 : 0 },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {preview.text}
-                    </Text>
-                  </>
-                );
-              })()}
-            </View>
-            <View style={styles.row3Right}>
-              {item.isDirect && (
-                <TouchableOpacity
-                  style={styles.tipBtn}
-                  onPress={() => {
-                    const peer = item.directParticipant;
-                    if (peer) {
-                      setTipRoomId(item.id);
-                      setTipTarget({
-                        id: peer.id,
-                        name: peer.name,
-                        username: peer.username,
-                        avatarUrl: peer.avatarUrl,
-                      });
-                    }
-                  }}
-                  hitSlop={4}
-                >
-                  <Text style={styles.tipBtnText}>💰 Tip</Text>
-                </TouchableOpacity>
-              )}
-              {/* Delivery/read ticks for own last message (green when read) */}
-              {(() => {
-                const lastMsg = item.lastMessage;
-                const isOwn = lastMsg && lastMsg.senderId === user?.id && !lastMsg.isBot;
-                if (!isOwn || isUnread) return null;
-                const hasRead = Boolean(lastMsg && (item.peerLastReadAt ?? 0) >= lastMsg.timestamp);
-                const hasDelivered = Boolean(lastMsg && (item.peerLastDeliveredAt ?? 0) >= lastMsg.timestamp);
-                const isPending = lastMsg?.status === 'PENDING';
-                if (hasRead) return <CheckCheck size={14} color="#10B981" strokeWidth={2.5} />;
-                if (hasDelivered) return <CheckCheck size={14} color="#64748B" />;
-                if (isPending) return <Clock size={13} color="#64748B" />;
-                return <Check size={14} color="#64748B" />;
-              })()}
-              {isUnread && (
-                <View style={[styles.badge, { backgroundColor: accent.hex }]}>
-                  <Text style={styles.badgeText}>
-                    {(item.unreadCount ?? 0) > 99 ? '99+' : item.unreadCount}
-                  </Text>
-                </View>
-              )}
-            </View>
-          </View>
-        </View>
-      </TouchableOpacity>
-    );
-  }
+  const handleTipPeer = React.useCallback((roomId: string, target: TipTarget) => {
+    setTipRoomId(roomId);
+    setTipTarget(target);
+  }, []);
+
+  const keyExtractor = React.useCallback((item: Room) => item.id, []);
+
+  const renderRoomItem = React.useCallback(
+    ({ item }: { item: Room }) => (
+      <RoomRow
+        item={item}
+        typingText={typingByRoom[item.id.toUpperCase()]}
+        userId={user?.id ?? ''}
+        theme={theme}
+        accentHex={accent.hex}
+        token={token}
+        decryptMessageContent={decryptMessageContent}
+        onOpenRoom={handleOpenRoom}
+        onLongPressRoom={handleLongPressRoom}
+        onTipPeer={handleTipPeer}
+      />
+    ),
+    [
+      typingByRoom,
+      user?.id,
+      theme,
+      accent.hex,
+      token,
+      decryptMessageContent,
+      handleOpenRoom,
+      handleLongPressRoom,
+      handleTipPeer,
+    ]
+  );
+
+  const renderSeparator = React.useCallback(
+    () => <View style={[styles.separator, { backgroundColor: theme.border }]} />,
+    [theme.border]
+  );
 
   const isAmoled = theme.id === 'amoled';
   const isDark = theme.isDark;
@@ -576,10 +676,10 @@ export default function ChatsScreen() {
           <BellOff size={16} color="#F43F5E" />
           <View style={{ flex: 1 }}>
             <Text style={[styles.notifBannerTitle, { color: theme.text }]}>
-              Notifications are blocked by Android
+              Notifications off
             </Text>
             <Text style={[styles.notifBannerSub, { color: theme.muted }]}>
-              Tap Enable to turn on message, call, and screen-wake alerts.
+              Tap to enable alerts
             </Text>
           </View>
           <View style={[styles.notifBannerBtn, { backgroundColor: '#F43F5E' }]}>
@@ -598,18 +698,21 @@ export default function ChatsScreen() {
           <Download size={16} color="#10B981" />
           <View style={{ flex: 1 }}>
             <Text style={[styles.notifBannerTitle, { color: theme.text }]}>
-              App update available · v{availableApkRelease.versionName}
+              Update v{availableApkRelease.versionName}
             </Text>
             <Text style={[styles.notifBannerSub, { color: theme.muted }]}>
-              Tap Download to install the latest Android APK.
+              Ready to install
             </Text>
           </View>
           <TouchableOpacity
             activeOpacity={0.85}
-            onPress={() => void openApkDownload(availableApkRelease)}
+            onPress={() => {
+              pendingDownloadRef.current = true;
+              void openApkDownload(availableApkRelease);
+            }}
             style={[styles.notifBannerBtn, { backgroundColor: '#10B981' }]}
           >
-            <Text style={styles.notifBannerBtnText}>Download</Text>
+            <Text style={styles.notifBannerBtnText}>Install</Text>
           </TouchableOpacity>
           <TouchableOpacity
             hitSlop={8}
@@ -736,15 +839,15 @@ export default function ChatsScreen() {
       </ScrollView>
 
       {/* Live rooms strip */}
-      {activeFilter === 'All' && !searchQuery.trim() && rooms.some((r) => r.isBroadcast === true) && (
+      {liveRooms.length > 0 && (
         <View>
           <View style={styles.stripHeader}>
             <LiveDot />
             <Text style={[styles.stripLabel, { color: theme.text }]}>
-              {`Live now · ${rooms.filter((r) => r.isBroadcast).length}`}
+              {`Live · ${liveRooms.length}`}
             </Text>
             <TouchableOpacity onPress={() => router.push('/(tabs)/live' as never)} hitSlop={6}>
-              <Text style={[styles.stripLink, { color: accent.hex }]}>Directory</Text>
+              <Text style={[styles.stripLink, { color: accent.hex }]}>All</Text>
             </TouchableOpacity>
           </View>
           <ScrollView
@@ -753,34 +856,26 @@ export default function ChatsScreen() {
             style={{ flexGrow: 0, flexShrink: 0 }}
             contentContainerStyle={styles.stripScroll}
           >
-            {rooms
-              .filter((r) => r.isBroadcast === true)
-              .map((r) => (
-                <TouchableOpacity
-                  key={r.id}
-                  style={styles.stripItem}
-                  onPress={() => router.push(`/${r.id}` as never)}
-                  activeOpacity={0.75}
-                >
-                  <AvatarWithRings
-                    name={r.name}
-                    size="sm"
-                    isBroadcast
-                  />
-                  <Text style={[styles.stripName, { color: theme.text }]} numberOfLines={1}>
-                    {r.name.slice(0, 7)}
-                  </Text>
-                  <Text style={styles.stripActiveCount}>
-                    {`${r.onlineCount ?? 0} active`}
-                  </Text>
-                </TouchableOpacity>
-              ))}
+            {liveRooms.map((r) => (
+              <TouchableOpacity
+                key={r.id}
+                style={styles.stripItem}
+                onPress={() => handleOpenRoom(r.id)}
+                activeOpacity={0.75}
+              >
+                <AvatarWithRings name={r.name} size="sm" isBroadcast />
+                <Text style={[styles.stripName, { color: theme.text }]} numberOfLines={1}>
+                  {r.name.slice(0, 7)}
+                </Text>
+                <Text style={styles.stripActiveCount}>{`${r.onlineCount ?? 0}`}</Text>
+              </TouchableOpacity>
+            ))}
           </ScrollView>
         </View>
       )}
 
       {/* Pinned rooms strip */}
-      {activeFilter === 'All' && !searchQuery.trim() && rooms.some((r) => r.isPinned === true) && (
+      {pinnedRooms.length > 0 && (
         <View>
           <View style={styles.stripHeader}>
             <Pin size={13} color={theme.muted} />
@@ -792,29 +887,27 @@ export default function ChatsScreen() {
             style={{ flexGrow: 0, flexShrink: 0 }}
             contentContainerStyle={styles.stripScroll}
           >
-            {rooms
-              .filter((r) => r.isPinned === true)
-              .map((r) => {
-                const rTitle = r.isDirect ? (r.directParticipant?.name ?? r.name) : r.name;
-                return (
-                  <TouchableOpacity
-                    key={r.id}
-                    style={styles.stripItem}
-                    onPress={() => router.push(`/${r.id}` as never)}
-                    activeOpacity={0.75}
-                  >
-                    <AvatarWithRings
-                      name={rTitle}
-                      avatarUrl={r.isDirect ? r.directParticipant?.avatarUrl : undefined}
-                      size="sm"
-                      expiresAt={r.expiresAt}
-                    />
-                    <Text style={[styles.stripName, { color: theme.text }]} numberOfLines={1}>
-                      {rTitle.slice(0, 7)}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
+            {pinnedRooms.map((r) => {
+              const rTitle = r.isDirect ? (r.directParticipant?.name ?? r.name) : r.name;
+              return (
+                <TouchableOpacity
+                  key={r.id}
+                  style={styles.stripItem}
+                  onPress={() => handleOpenRoom(r.id)}
+                  activeOpacity={0.75}
+                >
+                  <AvatarWithRings
+                    name={rTitle}
+                    avatarUrl={r.isDirect ? r.directParticipant?.avatarUrl : undefined}
+                    size="sm"
+                    expiresAt={r.expiresAt}
+                  />
+                  <Text style={[styles.stripName, { color: theme.text }]} numberOfLines={1}>
+                    {rTitle.slice(0, 7)}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
           </ScrollView>
         </View>
       )}
@@ -823,11 +916,12 @@ export default function ChatsScreen() {
       <View style={{ flex: 1, minHeight: 0 }}>
         <FlashList
           data={filtered}
-          keyExtractor={(item) => item.id}
-          renderItem={({ item }) => <RoomRow item={item} />}
+          keyExtractor={keyExtractor}
+          renderItem={renderRoomItem}
+          extraData={typingByRoom}
           estimatedItemSize={76}
           contentContainerStyle={{ paddingBottom: 112 + insets.bottom }}
-          ItemSeparatorComponent={() => <View style={[styles.separator, { backgroundColor: theme.border }]} />}
+          ItemSeparatorComponent={renderSeparator}
           ListEmptyComponent={
             loading && rooms.length === 0 ? (
               <View style={styles.skeletonList}>
@@ -858,7 +952,14 @@ export default function ChatsScreen() {
               </View>
             ) : (
               <View style={styles.emptyState}>
-                <Text style={[styles.emptyText, { color: theme.muted }]}>No conversations yet</Text>
+                <Text style={[styles.emptyText, { color: theme.muted }]}>No chats yet</Text>
+                <TouchableOpacity
+                  onPress={() => router.push('/(tabs)/friends' as never)}
+                  activeOpacity={0.85}
+                  style={[styles.emptyCta, { backgroundColor: accent.hex }]}
+                >
+                  <Text style={styles.emptyCtaText}>Find people</Text>
+                </TouchableOpacity>
               </View>
             )
           }
@@ -1038,7 +1139,7 @@ export default function ChatsScreen() {
           onClose={() => setThemeRoom(null)}
           onUpdateRoom={(patch) => {
             setThemeRoom((prev) => (prev ? { ...prev, ...patch } : prev));
-            void refresh();
+            updateRoomLocal(themeRoom.id, patch);
           }}
           token={token}
         />
@@ -1284,6 +1385,17 @@ const styles = StyleSheet.create({
   emptyText: {
     fontSize: 15,
     textAlign: 'center',
+    marginBottom: 12,
+  },
+  emptyCta: {
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    borderRadius: 14,
+  },
+  emptyCtaText: {
+    color: '#ffffff',
+    fontSize: 13,
+    fontWeight: '700',
   },
   fab: {
     position: 'absolute',

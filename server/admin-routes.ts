@@ -137,6 +137,21 @@ import {
   type ReportTargetType,
 } from './admin-ops.ts';
 import { getAdminSystemStatus } from './admin-system.ts';
+import {
+  MAX_RESTORE_UPLOAD_BYTES,
+  createDatabaseBackup,
+  deleteStoredBackup,
+  exportDatabaseSnapshotStream,
+  exportTableAsCsv,
+  getDatabaseOpsOverview,
+  getStoredBackupFile,
+  restoreDatabaseFromBuffer,
+  runDatabaseMaintenance,
+  verifyStoredBackup,
+  type BackupMode,
+  type MaintenanceAction,
+  type RestoreMode,
+} from './admin-db-ops.ts';
 import type { WalletPayoutMethod } from '../types.ts';
 import { isEmailDeliveryConfigured, sendPasswordResetOtpEmail } from './email.ts';
 import {
@@ -2456,6 +2471,404 @@ router.get('/system', requirePermission('flags:write'), async (_req, res, next) 
     next(err);
   }
 });
+
+// =========================================================================
+// Database Operations (Backups, Exports, Maintenance, Verified Restore)
+// =========================================================================
+
+const ALLOWED_MAINTENANCE_ACTIONS = new Set<MaintenanceAction>([
+  'prune_expired_sessions',
+  'prune_expired_moments',
+  'prune_used_otps',
+  'vacuum_analyze',
+  'integrity_check',
+]);
+
+router.get('/system/db', requirePermission('flags:write'), async (_req, res, next) => {
+  try {
+    const overview = await getDatabaseOpsOverview();
+    res.json(overview);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post(
+  '/system/db/backups',
+  requirePermission('settings:write'),
+  requireRecentPasswordAuth(),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const mode: BackupMode = req.body?.mode === 'full' ? 'full' : 'lightweight';
+      const note = typeof req.body?.note === 'string' ? req.body.note.slice(0, 240) : '';
+      const selectedTables = Array.isArray(req.body?.tables)
+        ? req.body.tables.filter((t: unknown): t is string => typeof t === 'string')
+        : undefined;
+
+      const meta = await createDatabaseBackup({
+        mode,
+        createdBy: ctx.record.user.username || ctx.record.user.name || ctx.record.user.id,
+        createdById: ctx.record.user.id,
+        note,
+        selectedTables,
+      });
+
+      await recordAuditLog({
+        actorId: ctx.record.user.id,
+        actorUsername: ctx.record.user.username || ctx.record.user.id,
+        action: 'db.backup_create',
+        targetType: 'database',
+        targetId: meta.id,
+        after: {
+          mode: meta.mode,
+          tableCount: meta.tableCount,
+          totalRows: meta.totalRows,
+          sizeBytes: meta.sizeBytes,
+          checksumSha256: meta.checksumSha256.slice(0, 16),
+        },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      res.status(201).json({ backup: meta });
+    } catch (err: any) {
+      if (err instanceof Error && err.message.includes('No valid database tables')) {
+        res.status(400).json({ error: err.message });
+        return;
+      }
+      next(err);
+    }
+  }
+);
+
+router.get(
+  '/system/db/backups/:backupId/download',
+  requirePermission('settings:write'),
+  requireRecentPasswordAuth(),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const backupId = String(req.params.backupId || '').trim();
+      const found = getStoredBackupFile(backupId);
+      if (!found) {
+        res.status(404).json({ error: 'Backup not found.' });
+        return;
+      }
+
+      await recordAuditLog({
+        actorId: ctx.record.user.id,
+        actorUsername: ctx.record.user.username || ctx.record.user.id,
+        action: 'db.backup_download',
+        targetType: 'database',
+        targetId: found.meta.id,
+        after: { filename: found.meta.filename, sizeBytes: found.meta.sizeBytes },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      const safeDownloadName = found.meta.filename.replace(/[^a-zA-Z0-9._-]/g, '_');
+      res.setHeader('Content-Type', 'application/gzip');
+      res.setHeader('Content-Disposition', `attachment; filename="${safeDownloadName}"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'no-store');
+      res.sendFile(found.filePath);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/system/db/backups/:backupId/verify',
+  requirePermission('settings:write'),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const backupId = String(req.params.backupId || '').trim();
+      const result = await verifyStoredBackup(backupId);
+      await recordAuditLog({
+        actorId: ctx.record.user.id,
+        actorUsername: ctx.record.user.username || ctx.record.user.id,
+        action: 'db.backup_verify',
+        targetType: 'database',
+        targetId: backupId,
+        after: { ok: result.ok, checksumMatch: result.checksumMatch, totalRows: result.totalRows },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+      res.status(result.error === 'Backup file not found.' ? 404 : 200).json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.delete(
+  '/system/db/backups/:backupId',
+  requirePermission('settings:write'),
+  requireRecentPasswordAuth(),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const backupId = String(req.params.backupId || '').trim();
+      const deleted = deleteStoredBackup(backupId);
+      if (!deleted.ok) {
+        res.status(404).json({ error: 'Backup not found.' });
+        return;
+      }
+
+      await recordAuditLog({
+        actorId: ctx.record.user.id,
+        actorUsername: ctx.record.user.username || ctx.record.user.id,
+        action: 'db.backup_delete',
+        targetType: 'database',
+        targetId: backupId,
+        before: deleted.meta
+          ? { filename: deleted.meta.filename, sizeBytes: deleted.meta.sizeBytes, totalRows: deleted.meta.totalRows }
+          : undefined,
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      res.json({ ok: true, id: backupId });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.get(
+  '/system/db/export',
+  requirePermission('settings:write'),
+  requireRecentPasswordAuth(),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const format = String(req.query.format || 'json.gz').toLowerCase();
+      const table = typeof req.query.table === 'string' ? req.query.table.trim() : '';
+
+      if (format === 'csv') {
+        if (!table) {
+          res.status(400).json({ error: 'Specify a table name for CSV export.' });
+          return;
+        }
+        const exported = await exportTableAsCsv(table);
+        await recordAuditLog({
+          actorId: ctx.record.user.id,
+          actorUsername: ctx.record.user.username || ctx.record.user.id,
+          action: 'db.export_csv',
+          targetType: 'database',
+          targetId: table,
+          after: { rowCount: exported.rowCount },
+          ip: getClientIp(req),
+          userAgent: String(req.headers['user-agent'] || ''),
+          requestId: getRequestId(req),
+        });
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename="${exported.filename}"`);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Cache-Control', 'no-store');
+        res.send(exported.csv);
+        return;
+      }
+
+      const mode: BackupMode = req.query.mode === 'full' ? 'full' : 'lightweight';
+      const selectedTables = table ? table.split(',').map((s) => s.trim()).filter(Boolean) : undefined;
+      const exported = await exportDatabaseSnapshotStream({
+        mode,
+        createdBy: ctx.record.user.username || ctx.record.user.name || ctx.record.user.id,
+        selectedTables,
+      });
+
+      await recordAuditLog({
+        actorId: ctx.record.user.id,
+        actorUsername: ctx.record.user.username || ctx.record.user.id,
+        action: 'db.export_snapshot',
+        targetType: 'database',
+        targetId: mode,
+        after: { tableCount: exported.tableCount, totalRows: exported.totalRows, sizeBytes: exported.buffer.byteLength },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      res.setHeader('Content-Type', exported.contentType);
+      res.setHeader('Content-Disposition', `attachment; filename="${exported.filename}"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(exported.buffer);
+    } catch (err: any) {
+      if (err instanceof Error && (err.message.includes('not allowed') || err.message.includes('No valid database') || err.message.includes('No exportable'))) {
+        res.status(400).json({ error: err.message });
+        return;
+      }
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/system/db/maintenance',
+  requirePermission('settings:write'),
+  requireRecentPasswordAuth(),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const action = String(req.body?.action || '').trim() as MaintenanceAction;
+      if (!ALLOWED_MAINTENANCE_ACTIONS.has(action)) {
+        res.status(400).json({ error: 'Unsupported database maintenance action.' });
+        return;
+      }
+
+      const result = await runDatabaseMaintenance(action);
+      await recordAuditLog({
+        actorId: ctx.record.user.id,
+        actorUsername: ctx.record.user.username || ctx.record.user.id,
+        action: `db.maintenance_${action}`,
+        targetType: 'database',
+        targetId: action,
+        after: { ok: result.ok, affectedRows: result.affectedRows, durationMs: result.durationMs },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/system/db/restore',
+  requirePermission('settings:write'),
+  requireRecentPasswordAuth(),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const backupId = typeof req.body?.backupId === 'string' ? req.body.backupId.trim() : '';
+      const mode: RestoreMode = req.body?.mode === 'replace' ? 'replace' : 'merge';
+      const confirmPhrase = String(req.body?.confirmPhrase || '').trim();
+      const selectedTables = Array.isArray(req.body?.tables)
+        ? req.body.tables.filter((t: unknown): t is string => typeof t === 'string')
+        : undefined;
+
+      if (confirmPhrase !== 'RESTORE') {
+        res.status(400).json({ error: 'Type RESTORE to confirm database restoration.' });
+        return;
+      }
+      const found = getStoredBackupFile(backupId);
+      if (!found) {
+        res.status(404).json({ error: 'Stored backup not found.' });
+        return;
+      }
+
+      const buffer = await import('node:fs').then((fsMod) => fsMod.readFileSync(found.filePath));
+      const result = await restoreDatabaseFromBuffer({
+        buffer,
+        mode,
+        actorName: ctx.record.user.username || ctx.record.user.name || ctx.record.user.id,
+        actorId: ctx.record.user.id,
+        selectedTables,
+        createSafetyBackup: true,
+      });
+
+      await recordAuditLog({
+        actorId: ctx.record.user.id,
+        actorUsername: ctx.record.user.username || ctx.record.user.id,
+        action: 'db.restore_stored',
+        targetType: 'database',
+        targetId: backupId,
+        after: {
+          mode: result.mode,
+          tablesRestored: result.tablesRestored,
+          rowsInserted: result.rowsInserted,
+          rowsSkipped: result.rowsSkipped,
+          tablesCleared: result.tablesCleared,
+          preRestoreBackupId: result.preRestoreBackupId,
+        },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      res.json(result);
+    } catch (err: any) {
+      if (err instanceof Error && (err.message.includes('Invalid backup') || err.message.includes('no matching tables'))) {
+        res.status(400).json({ error: err.message });
+        return;
+      }
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/system/db/restore/upload',
+  requirePermission('settings:write'),
+  requireRecentPasswordAuth(),
+  express.raw({
+    type: ['application/gzip', 'application/x-gzip', 'application/json', 'application/octet-stream'],
+    limit: MAX_RESTORE_UPLOAD_BYTES,
+  }),
+  async (req: AdminAuthenticatedRequest, res, next) => {
+    try {
+      const ctx = req.adminAuth!;
+      const mode: RestoreMode = String(req.headers['x-restore-mode'] || '').trim() === 'replace' ? 'replace' : 'merge';
+      const confirmPhrase = String(req.headers['x-restore-confirm'] || '').trim();
+      if (confirmPhrase !== 'RESTORE') {
+        res.status(400).json({ error: 'Type RESTORE to confirm database restoration.' });
+        return;
+      }
+      if (!Buffer.isBuffer(req.body) || req.body.byteLength === 0) {
+        res.status(400).json({ error: 'Upload a valid .json or .json.gz backup archive.' });
+        return;
+      }
+
+      const result = await restoreDatabaseFromBuffer({
+        buffer: req.body,
+        mode,
+        actorName: ctx.record.user.username || ctx.record.user.name || ctx.record.user.id,
+        actorId: ctx.record.user.id,
+        createSafetyBackup: true,
+      });
+
+      await recordAuditLog({
+        actorId: ctx.record.user.id,
+        actorUsername: ctx.record.user.username || ctx.record.user.id,
+        action: 'db.restore_upload',
+        targetType: 'database',
+        targetId: 'upload',
+        after: {
+          mode: result.mode,
+          uploadBytes: req.body.byteLength,
+          tablesRestored: result.tablesRestored,
+          rowsInserted: result.rowsInserted,
+          rowsSkipped: result.rowsSkipped,
+          tablesCleared: result.tablesCleared,
+          preRestoreBackupId: result.preRestoreBackupId,
+        },
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        requestId: getRequestId(req),
+      });
+
+      res.json(result);
+    } catch (err: any) {
+      if (err instanceof Error && (err.message.includes('Invalid backup') || err.message.includes('no matching tables') || err.message.includes('JSON'))) {
+        res.status(400).json({ error: err.message });
+        return;
+      }
+      next(err);
+    }
+  }
+);
 
 router.use('/trust', createTrustAdminRouter());
 

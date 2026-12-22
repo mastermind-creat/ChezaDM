@@ -228,7 +228,13 @@ const AdminApp: React.FC<{ onExitAdmin: () => void }> = ({ onExitAdmin }) => {
       );
     }
     if (activeSection === 'system' && perms.has('flags:write')) {
-      return <AdminSystemPage />;
+      return (
+        <AdminSystemPage
+          permissions={me.permissions}
+          withReauth={withReauth}
+          onToast={pushToast}
+        />
+      );
     }
     if (activeSection === 'team' && perms.has('admins:manage')) {
       return (

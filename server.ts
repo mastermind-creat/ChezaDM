@@ -3959,7 +3959,30 @@ app.post(
         return;
       }
       const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-      const mimeType = normalizeAllowedMime(String(req.headers['x-file-mime'] || ''));
+      const rawName = String(req.headers['x-file-name'] || 'status-media');
+      let fileName = rawName;
+      try {
+        fileName = decodeURIComponent(rawName);
+      } catch {
+        fileName = rawName;
+      }
+      let mimeType = normalizeAllowedMime(String(req.headers['x-file-mime'] || ''));
+      if (!ALLOWED_MOMENT_MEDIA_MIMES.has(mimeType) && (!mimeType || mimeType === 'application/octet-stream')) {
+        const extMatch = /\.([a-z0-9]+)$/i.exec(fileName);
+        const ext = extMatch ? extMatch[1].toLowerCase() : '';
+        const inferredMap: Record<string, string> = {
+          jpg: 'image/jpeg',
+          jpeg: 'image/jpeg',
+          png: 'image/png',
+          webp: 'image/webp',
+          gif: 'image/gif',
+          mp4: 'video/mp4',
+          m4v: 'video/mp4',
+          webm: 'video/webm',
+          mov: 'video/quicktime',
+        };
+        if (ext && inferredMap[ext]) mimeType = inferredMap[ext];
+      }
       if (!ALLOWED_MOMENT_MEDIA_MIMES.has(mimeType)) {
         res.status(400).json({ error: 'Choose a JPEG, PNG, WebP, GIF, MP4, WebM, or MOV file.' });
         return;
@@ -3967,13 +3990,6 @@ app.post(
       if (buffer.length === 0 || buffer.length > MAX_UPLOAD_BYTES) {
         res.status(400).json({ error: 'Status media must be between 1 byte and 10 MB.' });
         return;
-      }
-      const rawName = String(req.headers['x-file-name'] || 'status-media');
-      let fileName = rawName;
-      try {
-        fileName = decodeURIComponent(rawName);
-      } catch {
-        fileName = rawName;
       }
 
       let meta: { text?: string; audience?: MomentAudience; bgColor?: string; durationSec?: number } = {};

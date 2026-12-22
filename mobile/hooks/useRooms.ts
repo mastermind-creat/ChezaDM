@@ -43,7 +43,8 @@ export function useRooms(): {
   refreshing: boolean;
   error: string | null;
   typingByRoom: Record<string, string>;
-  refresh: (opts?: { manual?: boolean }) => void;
+  refresh: (opts?: { manual?: boolean; force?: boolean }) => void;
+  updateRoomLocal: (roomId: string, patch: Partial<Room>) => void;
 } {
   const { token, user } = useAuth();
   const [rooms, setRooms] = useState<Room[]>(() => getCachedRoomsList(user?.id));
@@ -55,6 +56,7 @@ export function useRooms(): {
   const [typingMap, setTypingMap] = useState<Record<string, Record<string, string>>>({});
   const typingTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const inflightRef = useRef(false);
+  const lastFetchAtRef = useRef(0);
 
   // Instant disk hydration on cold start before network finishes
   useEffect(() => {
@@ -78,10 +80,33 @@ export function useRooms(): {
     };
   }, [user?.id]);
 
+  const updateRoomLocal = useCallback(
+    (roomId: string, patch: Partial<Room>) => {
+      const target = String(roomId || '').trim().toUpperCase();
+      if (!target) return;
+      setRooms((prev) => {
+        let changed = false;
+        const next = prev.map((r) => {
+          if (r.id.toUpperCase() !== target) return r;
+          changed = true;
+          return { ...r, ...patch };
+        });
+        if (changed) setCachedRoomsList(next, user?.id);
+        return changed ? next : prev;
+      });
+    },
+    [user?.id]
+  );
+
   const fetchRooms = useCallback(
-    async (opts?: { manual?: boolean }) => {
+    async (opts?: { manual?: boolean; force?: boolean }) => {
       if (!token) return;
       const isManual = Boolean(opts?.manual);
+      const isForce = Boolean(opts?.force);
+      const now = Date.now();
+      if (!isManual && !isForce && lastFetchAtRef.current > 0 && now - lastFetchAtRef.current < 3000) {
+        return;
+      }
       if (isManual) {
         setRefreshing(true);
       } else if (inflightRef.current) {
@@ -99,6 +124,7 @@ export function useRooms(): {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = (await res.json()) as { rooms: Room[] } | Room[];
         const list = Array.isArray(data) ? data : (data as { rooms: Room[] }).rooms ?? [];
+        lastFetchAtRef.current = Date.now();
         setCachedRoomsList(list, user?.id);
         setRooms(list);
 
@@ -151,7 +177,7 @@ export function useRooms(): {
   }, []);
 
   const handleRoomEvent = useCallback(() => {
-    void fetchRooms();
+    void fetchRooms({ force: true });
   }, [fetchRooms]);
 
   useWS<WsRoomEvent>('AUTH_OK', handleRoomEvent);
@@ -287,5 +313,13 @@ export function useRooms(): {
     return out;
   }, [typingMap]);
 
-  return { rooms, loading, refreshing, error, typingByRoom, refresh: fetchRooms };
+  return {
+    rooms,
+    loading,
+    refreshing,
+    error,
+    typingByRoom,
+    refresh: fetchRooms,
+    updateRoomLocal,
+  };
 }

@@ -302,6 +302,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const [themeId,     setThemeId]      = useState<AppTheme>('dark');
   const [backdropId,  setBackdropId]   = useState('clean');
   const [videoChatBg, setVideoBgState] = useState('');
+  const backdropIdRef = React.useRef(backdropId);
+  backdropIdRef.current = backdropId;
 
   useEffect(() => {
     (async () => {
@@ -318,32 +320,43 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     })();
   }, []);
 
-  const theme    = THEME_OPTIONS.find((o) => o.id === themeId) ?? THEME_OPTIONS[1];
-  const presetAccent = ACCENT_OPTIONS.find((o) => o.id === accentId);
-  const accent: AccentOption = presetAccent
-    ? presetAccent
-    : accentId.startsWith('#')
-      ? { id: accentId, label: 'Custom', hex: accentId }
-      : ACCENT_OPTIONS[0];
-  const backdrop = BACKDROP_OPTIONS.find((o) => o.id === backdropId || o.url === backdropId) ?? BACKDROP_OPTIONS[0];
+  const theme = React.useMemo(
+    () => THEME_OPTIONS.find((o) => o.id === themeId) ?? THEME_OPTIONS[1],
+    [themeId]
+  );
 
-  function setAccent(id: string) {
+  const accent: AccentOption = React.useMemo(() => {
+    const presetAccent = ACCENT_OPTIONS.find((o) => o.id === accentId);
+    if (presetAccent) return presetAccent;
+    if (accentId.startsWith('#')) return { id: accentId, label: 'Custom', hex: accentId };
+    return ACCENT_OPTIONS[0];
+  }, [accentId]);
+
+  const backdrop = React.useMemo(
+    () => BACKDROP_OPTIONS.find((o) => o.id === backdropId || o.url === backdropId) ?? BACKDROP_OPTIONS[0],
+    [backdropId]
+  );
+
+  const setAccent = React.useCallback((id: string) => {
     setAccentId(id);
     SecureStore.setItemAsync(STORE_KEY_ACCENT, id).catch(() => {});
-  }
-  function setTheme(id: AppTheme) {
+  }, []);
+
+  const setTheme = React.useCallback((id: AppTheme) => {
     setThemeId(id);
     SecureStore.setItemAsync(STORE_KEY_THEME, id).catch(() => {});
-  }
-  function setBackdrop(id: string) {
+  }, []);
+
+  const setBackdrop = React.useCallback((id: string) => {
     setBackdropId(id);
     SecureStore.setItemAsync(STORE_KEY_BACKDROP, id).catch(() => {});
     if (extractChatBgMedia(id)) {
       setVideoBgState(id);
       SecureStore.setItemAsync(STORE_KEY_VIDEO_CHAT_BG, id).catch(() => {});
     }
-  }
-  function setVideoChatBg(val: string) {
+  }, []);
+
+  const setVideoChatBg = React.useCallback((val: string) => {
     const clean = (val || '').trim();
     setVideoBgState(clean);
     if (clean) {
@@ -352,29 +365,30 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       SecureStore.setItemAsync(STORE_KEY_BACKDROP, clean).catch(() => {});
     } else {
       SecureStore.deleteItemAsync(STORE_KEY_VIDEO_CHAT_BG).catch(() => {});
-      if (extractChatBgMedia(backdropId)) {
+      if (extractChatBgMedia(backdropIdRef.current)) {
         setBackdropId('clean');
         SecureStore.setItemAsync(STORE_KEY_BACKDROP, 'clean').catch(() => {});
       }
     }
-  }
+  }, []);
 
-  const effectiveChatBg = videoChatBg || backdropId;
+  const value = React.useMemo<ThemeContextValue>(() => {
+    const effectiveChatBg = videoChatBg || backdropId;
+    return {
+      accent,
+      theme,
+      backdrop,
+      chatBg: effectiveChatBg,
+      videoChatBg: extractChatBgMedia(effectiveChatBg) ? effectiveChatBg : '',
+      setAccent,
+      setTheme,
+      setBackdrop,
+      setVideoChatBg,
+    };
+  }, [accent, theme, backdrop, videoChatBg, backdropId, setAccent, setTheme, setBackdrop, setVideoChatBg]);
 
   return (
-    <ThemeContext.Provider
-      value={{
-        accent,
-        theme,
-        backdrop,
-        chatBg: effectiveChatBg,
-        videoChatBg: extractChatBgMedia(effectiveChatBg) ? effectiveChatBg : '',
-        setAccent,
-        setTheme,
-        setBackdrop,
-        setVideoChatBg,
-      }}
-    >
+    <ThemeContext.Provider value={value}>
       {children}
     </ThemeContext.Provider>
   );

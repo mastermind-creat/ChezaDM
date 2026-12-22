@@ -240,7 +240,7 @@ class ChezaNotificationsModule(private val reactContext: ReactApplicationContext
         @Suppress("DEPRECATION")
         pm.getPackageInfo(pkgName, 0)
       }
-      val versionName = info.versionName ?: "2.5.4"
+      val versionName = info.versionName ?: ""
       val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
         info.longVersionCode.toInt()
       } else {
@@ -256,6 +256,32 @@ class ChezaNotificationsModule(private val reactContext: ReactApplicationContext
     } catch (t: Throwable) {
       promise.reject("VERSION_READ_ERROR", t.message, t)
     }
+  }
+
+  @ReactMethod
+  fun getApkSha256(promise: Promise) {
+    Thread {
+      try {
+        val apkPath = reactContext.applicationInfo.sourceDir
+        if (apkPath.isNullOrEmpty()) {
+          promise.resolve("")
+          return@Thread
+        }
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        java.io.FileInputStream(apkPath).use { fis ->
+          val buffer = ByteArray(64 * 1024)
+          while (true) {
+            val read = fis.read(buffer)
+            if (read <= 0) break
+            digest.update(buffer, 0, read)
+          }
+        }
+        val hex = digest.digest().joinToString("") { "%02x".format(it) }
+        promise.resolve(hex)
+      } catch (_: Throwable) {
+        promise.resolve("")
+      }
+    }.start()
   }
 
   private fun sendVendorBadgeBroadcasts(count: Int) {

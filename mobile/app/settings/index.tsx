@@ -1917,7 +1917,7 @@ export default function SettingsScreen() {
                       source={{ uri: activeVideoThemeUri }}
                       style={StyleSheet.absoluteFill}
                       resizeMode={ResizeMode.COVER}
-                      shouldPlay
+                      shouldPlay={!showVideoThemeModal && !showBubbleStyleModal}
                       isLooping
                       isMuted
                     />
@@ -1945,10 +1945,10 @@ export default function SettingsScreen() {
                   </Text>
                   <Text style={[styles.rowSub, { color: theme.muted }]} numberOfLines={1}>
                     {activeVideoThemeUri
-                      ? 'Looping as your default across chats'
+                      ? 'Looping in chats'
                       : activeImageThemeUri
-                        ? 'Custom wallpaper in your chats'
-                        : '8 curated looping video themes (1 free) or custom upload'}
+                        ? 'Custom chat wallpaper'
+                        : '8 live video themes or custom upload'}
                   </Text>
                 </View>
               </View>
@@ -1961,7 +1961,7 @@ export default function SettingsScreen() {
                 >
                   <Film size={13} color="#ffffff" />
                   <Text style={styles.videoUploadBtnText}>
-                    {activeBgMedia ? 'Change Theme' : 'Choose Video Theme'}
+                    {activeBgMedia ? 'Change' : 'Browse Themes'}
                   </Text>
                 </TouchableOpacity>
                 {activeBgMedia && (
@@ -2129,9 +2129,9 @@ export default function SettingsScreen() {
       <VideoThemePickerModal
         visible={showVideoThemeModal}
         onClose={() => setShowVideoThemeModal(false)}
-        onSelect={async (themeValue) => {
+        onSelect={(themeValue) => {
           setVideoChatBg(themeValue);
-          await persistChatBgToServer(themeValue);
+          void persistChatBgToServer(themeValue);
         }}
         authToken={token}
         title="Default Video Theme"

@@ -70,3 +70,95 @@ export function extFromUri(uri: string, fallback = 'bin'): string {
   const match = /\.([a-zA-Z0-9]+)(?:\?|#|$)/.exec(uri.split('/').pop() ?? '');
   return match ? match[1].toLowerCase() : fallback;
 }
+
+export interface FileUploadOptions {
+  url: string;
+  uri: string;
+  headers: Record<string, string>;
+  onProgress?: (fraction: number) => void;
+  timeoutMs?: number;
+}
+
+/**
+ * Stream a local file (file:// or content://) as raw binary bytes natively via
+ * expo-file-system without base64-decoding the whole file in JS memory.
+ * Throws a clear Error on non-2xx responses or network failures.
+ */
+export async function uploadFileBinary({
+  url,
+  uri,
+  headers,
+  onProgress,
+  timeoutMs = 60_000,
+}: FileUploadOptions): Promise<RawUploadResult> {
+  const mergedHeaders: Record<string, string> = {
+    'Content-Type': 'application/octet-stream',
+    'X-Requested-With': 'ChezaDM',
+    ...headers,
+  };
+
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const task = FileSystem.createUploadTask(
+    url,
+    uri,
+    {
+      httpMethod: 'POST',
+      uploadType: FileSystem.FileSystemUploadType.BINARY_CONTENT,
+      headers: mergedHeaders,
+    },
+    (data) => {
+      if (onProgress && data.totalBytesExpectedToSend > 0) {
+        onProgress(Math.min(1, Math.max(0, data.totalBytesSent / data.totalBytesExpectedToSend)));
+      }
+    }
+  );
+
+  try {
+    const uploadPromise = task.uploadAsync();
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        task.cancelAsync().catch(() => {});
+        reject(new Error('Upload timed out. Check your connection and retry.'));
+      }, timeoutMs);
+    });
+    const res = await Promise.race([uploadPromise, timeoutPromise]);
+    if (!res) throw new Error('Upload was cancelled.');
+
+    let json: Record<string, unknown> = {};
+    try {
+      json = JSON.parse(res.body || '{}') as Record<string, unknown>;
+    } catch {
+      json = {};
+    }
+    return { status: res.status, json };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/** Normalize image/video MIME type using explicit MIME or file extension fallback. */
+export function normalizeUploadMime(
+  mimeType?: string | null,
+  uriOrName?: string | null,
+  isVideoHint = false
+): string {
+  const raw = (mimeType || '').split(';')[0].trim().toLowerCase();
+  if (raw === 'image/jpg' || raw === 'image/pjpeg') return 'image/jpeg';
+  if (raw === 'video/x-mp4' || raw === 'video/mpeg4' || raw === 'application/mp4' || raw === 'video/m4v' || raw === 'video/x-m4v') {
+    return 'video/mp4';
+  }
+  if (raw === 'video/x-quicktime') return 'video/quicktime';
+  if (raw === 'video/x-webm') return 'video/webm';
+  if (raw && raw !== 'application/octet-stream') return raw;
+
+  const ext = uriOrName ? extFromUri(uriOrName, '').toLowerCase() : '';
+  if (ext === 'png') return 'image/png';
+  if (ext === 'webp') return 'image/webp';
+  if (ext === 'gif') return 'image/gif';
+  if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
+  if (ext === 'webm') return 'video/webm';
+  if (ext === 'mov' || ext === 'qt') return 'video/quicktime';
+  if (ext === 'mp4' || ext === 'm4v') return 'video/mp4';
+  return isVideoHint ? 'video/mp4' : 'image/jpeg';
+}
+

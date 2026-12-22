@@ -257,9 +257,13 @@ export const AdminOperationsPage: React.FC<{
         setAppVer(res);
         setApkFile(null);
         onToast({
-          kind: 'success',
-          title: `Published ChezaDM v${res.latest}`,
-          body: 'Users will now be prompted to download the uploaded APK.',
+          kind: res.manifestMismatchWarning ? 'error' : 'success',
+          title: res.manifestMismatchWarning
+            ? `Published as v${res.latest} (matched APK)`
+            : `Published ChezaDM v${res.latest}`,
+          body:
+            res.manifestMismatchWarning ||
+            'Users will now be prompted to download the uploaded APK.',
         });
       }
     } catch (err: any) {
@@ -767,6 +771,11 @@ export const AdminOperationsPage: React.FC<{
                 Selected: <span className="font-mono text-slate-200">{apkFile.name}</span> ({(apkFile.size / (1024 * 1024)).toFixed(2)} MB)
               </p>
             )}
+            {appVer.manifestMismatchWarning && (
+              <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-amber-200 text-[11px]">
+                {appVer.manifestMismatchWarning}
+              </div>
+            )}
             {appVer.uploadedReleaseId && (
               <div className="rounded-xl border border-slate-700/70 bg-[#0B111E] p-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                 <div className="space-y-0.5 min-w-0">
@@ -774,6 +783,12 @@ export const AdminOperationsPage: React.FC<{
                     Current upload: {appVer.fileName || `ChezaDM-v${appVer.latest}.apk`}
                     {appVer.fileSize ? ` · ${(appVer.fileSize / (1024 * 1024)).toFixed(2)} MB` : ''}
                   </div>
+                  {appVer.manifestVersionName && (
+                    <div className="text-emerald-300 font-mono truncate">
+                      APK manifest: v{appVer.manifestVersionName}
+                      {appVer.manifestVersionCode ? ` (build ${appVer.manifestVersionCode})` : ''}
+                    </div>
+                  )}
                   {appVer.sha256 && (
                     <div className="font-mono text-slate-400 truncate">
                       SHA-256: {appVer.sha256.slice(0, 16)}…{appVer.sha256.slice(-8)}

@@ -186,43 +186,49 @@ export default function RoomThemeModal({
 
   const applyThemeUpdate = useCallback(
     async (updates: { theme?: ThemeType | ''; accentColor?: string; wallpaper?: string }) => {
-      if (saving) return;
-      setSaving(true);
       setError(null);
-      try {
-        if (effectiveAudience === 'shared') {
-          emitPatch({
-            ...(updates.theme !== undefined ? { sharedTheme: updates.theme || undefined } : {}),
-            ...(updates.accentColor !== undefined
-              ? { sharedAccentColor: updates.accentColor || undefined }
-              : {}),
-            ...(updates.wallpaper !== undefined
-              ? { sharedWallpaper: updates.wallpaper || undefined }
-              : {}),
-            ...(updates.theme ? { theme: undefined } : {}),
-            ...(updates.accentColor ? { accentColor: undefined } : {}),
-            ...(updates.wallpaper ? { wallpaper: undefined } : {}),
-          });
+      if (effectiveAudience === 'shared') {
+        emitPatch({
+          ...(updates.theme !== undefined ? { sharedTheme: updates.theme || undefined } : {}),
+          ...(updates.accentColor !== undefined
+            ? { sharedAccentColor: updates.accentColor || undefined }
+            : {}),
+          ...(updates.wallpaper !== undefined
+            ? { sharedWallpaper: updates.wallpaper || undefined }
+            : {}),
+          ...(updates.theme ? { theme: undefined } : {}),
+          ...(updates.accentColor ? { accentColor: undefined } : {}),
+          ...(updates.wallpaper ? { wallpaper: undefined } : {}),
+        });
+        setSaving(true);
+        try {
           await patchSharedTheme(updates);
-        } else {
-          emitPatch({
-            ...(updates.theme !== undefined ? { theme: updates.theme || undefined } : {}),
-            ...(updates.accentColor !== undefined
-              ? { accentColor: updates.accentColor || undefined }
-              : {}),
-            ...(updates.wallpaper !== undefined
-              ? { wallpaper: updates.wallpaper || undefined }
-              : {}),
-          });
-          await patchPrefs(updates);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Unable to update chat theme');
+        } finally {
+          setSaving(false);
         }
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Unable to update chat theme');
-      } finally {
-        setSaving(false);
+      } else {
+        emitPatch({
+          ...(updates.theme !== undefined ? { theme: updates.theme || undefined } : {}),
+          ...(updates.accentColor !== undefined
+            ? { accentColor: updates.accentColor || undefined }
+            : {}),
+          ...(updates.wallpaper !== undefined
+            ? { wallpaper: updates.wallpaper || undefined }
+            : {}),
+        });
+        setSaving(true);
+        try {
+          await patchPrefs(updates);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Unable to update chat theme');
+        } finally {
+          setSaving(false);
+        }
       }
     },
-    [saving, effectiveAudience, emitPatch, patchSharedTheme, patchPrefs]
+    [effectiveAudience, emitPatch, patchSharedTheme, patchPrefs]
   );
 
   const handleSwitchAudience = useCallback(
@@ -315,16 +321,16 @@ export default function RoomThemeModal({
               <Text style={[styles.headerTitle, { color: theme.text }]} numberOfLines={1}>
                 {isDirect ? `Theme with ${peerLabel}` : 'Group Chat Theme'}
               </Text>
-              <Text style={[styles.headerSub, { color: theme.muted }]} numberOfLines={1}>
+                <Text style={[styles.headerSub, { color: theme.muted }]} numberOfLines={1}>
                 {isDirect
                   ? hasSharedTheme
-                    ? `Visible to both you and ${peerLabel}`
+                    ? `Shared with ${peerLabel}`
                     : hasPersonalOverride
-                      ? 'Customized privately for you'
-                      : 'Using your default chat theme'
+                      ? 'Only for you'
+                      : 'Default theme'
                   : hasSharedTheme
-                    ? 'Shared group theme active for members'
-                    : 'Customize colors, accent, and photo/video backdrop'}
+                    ? 'Shared group theme'
+                    : 'Colors & backdrop'}
               </Text>
             </View>
             {saving && <ActivityIndicator size="small" color={accent.hex} />}
@@ -340,9 +346,6 @@ export default function RoomThemeModal({
             {/* Visibility / Scope Switcher */}
             {canEditShared ? (
               <View style={[styles.sectionCard, { backgroundColor: theme.bg, borderColor: theme.border }]}>
-                <Text style={[styles.sectionCardTitle, { color: theme.text }]}>
-                  {isDirect ? 'Who sees this theme?' : 'Apply group theme to'}
-                </Text>
                 <View style={[styles.audienceToggle, { backgroundColor: theme.card, borderColor: theme.border }]}>
                   <TouchableOpacity
                     style={[
@@ -363,7 +366,7 @@ export default function RoomThemeModal({
                         { color: effectiveAudience === 'me' ? '#ffffff' : theme.muted },
                       ]}
                     >
-                      Only for me
+                      Only me
                     </Text>
                   </TouchableOpacity>
 
@@ -393,28 +396,16 @@ export default function RoomThemeModal({
                         { color: effectiveAudience === 'shared' ? '#ffffff' : theme.muted },
                       ]}
                     >
-                      {isDirect ? 'Both of us' : 'Everyone in group'}
+                      {isDirect ? 'Both' : 'Everyone'}
                     </Text>
                   </TouchableOpacity>
                 </View>
-
-                <Text style={[styles.helperText, { color: theme.muted }]}>
-                  {effectiveAudience === 'shared'
-                    ? isDirect
-                      ? `${peerLabel} will automatically see any color, accent, or media backdrop you set here.`
-                      : 'Every member in this group will see the theme you configure below.'
-                    : isDirect
-                      ? `Private to your screen. Turn on "Both of us" to share this look with ${peerLabel}.`
-                      : 'Applies only to your personal view of this group.'}
-                </Text>
               </View>
             ) : (
               <View style={[styles.infoBanner, { backgroundColor: theme.bg, borderColor: theme.border }]}>
-                <Lock size={15} color={theme.muted} style={{ marginTop: 1 }} />
+                <Lock size={14} color={theme.muted} style={{ marginTop: 1 }} />
                 <Text style={[styles.helperText, { color: theme.muted, flex: 1 }]}>
-                  {hasSharedTheme
-                    ? 'A group admin set a shared theme for everyone. Changes you make here apply only to your own view.'
-                    : 'Only group admins can set a theme for everyone. Changes below apply only to you.'}
+                  Changes apply only to your view.
                 </Text>
               </View>
             )}
@@ -449,7 +440,6 @@ export default function RoomThemeModal({
                       borderColor: !activeThemeChoice ? accent.hex : theme.border,
                     },
                   ]}
-                  disabled={saving}
                   onPress={() => void applyThemeUpdate({ theme: '' })}
                 >
                   <Text style={{ color: theme.text, fontSize: 12, fontWeight: '700' }}>Default</Text>
@@ -466,7 +456,6 @@ export default function RoomThemeModal({
                           borderColor: selected ? accent.hex : theme.border,
                         },
                       ]}
-                      disabled={saving}
                       onPress={() => void applyThemeUpdate({ theme: opt.id })}
                     >
                       <Text style={{ color: opt.text, fontSize: 12, fontWeight: '700' }}>
@@ -492,7 +481,6 @@ export default function RoomThemeModal({
                       borderColor: !activeAccentChoice ? accent.hex : theme.border,
                     },
                   ]}
-                  disabled={saving}
                   onPress={() => void applyThemeUpdate({ accentColor: '' })}
                 >
                   <Text style={{ color: theme.text, fontSize: 12, fontWeight: '700' }}>Default</Text>
@@ -508,7 +496,6 @@ export default function RoomThemeModal({
                         { backgroundColor: hex },
                         selected && { borderWidth: 2.5, borderColor: '#ffffff' },
                       ]}
-                      disabled={saving}
                       onPress={() => void applyThemeUpdate({ accentColor: hex })}
                     >
                       {selected && <Check size={14} color="#ffffff" />}
@@ -541,7 +528,6 @@ export default function RoomThemeModal({
                           borderColor: selected ? accent.hex : theme.border,
                         },
                       ]}
-                      disabled={saving}
                       onPress={() => void applyThemeUpdate({ wallpaper: roomVal })}
                     >
                       <Text
@@ -577,7 +563,7 @@ export default function RoomThemeModal({
                         source={{ uri: inheritedMedia.url }}
                         style={StyleSheet.absoluteFill}
                         resizeMode={ResizeMode.COVER}
-                        shouldPlay
+                        shouldPlay={visible && !showMediaPicker && !showBubblePicker}
                         isLooping
                         isMuted
                       />
@@ -697,13 +683,13 @@ export default function RoomThemeModal({
       <VideoThemePickerModal
         visible={showMediaPicker}
         onClose={() => setShowMediaPicker(false)}
-        onSelect={async (themeValue, scope) => {
+        onSelect={(themeValue, scope) => {
           if (effectiveAudience === 'shared') {
-            await applyThemeUpdate({ wallpaper: themeValue });
+            void applyThemeUpdate({ wallpaper: themeValue });
           } else if (scope === 'all') {
             setVideoChatBg(themeValue);
             if (token && baseUrl) {
-              await fetch(`${baseUrl}/api/users/me`, {
+              void fetch(`${baseUrl}/api/users/me`, {
                 method: 'PATCH',
                 headers: {
                   'Content-Type': 'application/json',
@@ -714,10 +700,10 @@ export default function RoomThemeModal({
               }).catch(() => {});
             }
             if (room.wallpaper) {
-              await applyThemeUpdate({ wallpaper: '' });
+              void applyThemeUpdate({ wallpaper: '' });
             }
           } else {
-            await applyThemeUpdate({ wallpaper: themeValue });
+            void applyThemeUpdate({ wallpaper: themeValue });
           }
         }}
         authToken={token}

@@ -11,6 +11,7 @@ import {
 import { updateAdminUserStatus } from './admin-phase2.ts';
 import { listDefaultBotDefinitions, registerBotPromptResolver } from './gemini.ts';
 import { getVapidPublicKey, sendWebPushBatch } from './mediaAndPush.ts';
+import { parseApkManifestMeta } from './apk-meta.ts';
 import type { UserRole } from '../types.ts';
 
 // =========================================================================
@@ -890,6 +891,9 @@ export interface MobileAppVersionConfig {
   updatedBy: string;
   ephemeralStorageWarning: boolean;
   uploadedFilePresent: boolean;
+  manifestVersionName?: string | null;
+  manifestVersionCode?: number | null;
+  manifestMismatchWarning?: string | null;
 }
 
 const DEFAULT_APK_URL = 'https://github.com/mastermind-creat/ChezaDM/releases/latest/download/ChezaDM.apk';
@@ -1022,6 +1026,20 @@ export async function getEffectiveAppVersion(): Promise<MobileAppVersionConfig> 
       const uploadedFilePresent = Boolean(
         uploadedFilePath && fs.existsSync(uploadedFilePath)
       );
+      const manifestVersionName =
+        typeof parsed.manifestVersionName === 'string' && parsed.manifestVersionName.trim()
+          ? parsed.manifestVersionName.trim()
+          : null;
+      const manifestVersionCode =
+        typeof parsed.manifestVersionCode === 'number' &&
+        Number.isInteger(parsed.manifestVersionCode) &&
+        parsed.manifestVersionCode > 0
+          ? parsed.manifestVersionCode
+          : null;
+      const manifestMismatchWarning =
+        typeof parsed.manifestMismatchWarning === 'string' && parsed.manifestMismatchWarning.trim()
+          ? parsed.manifestMismatchWarning.trim()
+          : null;
       return {
         latest,
         minSupported,
@@ -1038,6 +1056,9 @@ export async function getEffectiveAppVersion(): Promise<MobileAppVersionConfig> 
         updatedBy: String(row.updated_by || 'admin'),
         ephemeralStorageWarning: Boolean(uploadedReleaseId) && isEphemeralReleaseStorage(),
         uploadedFilePresent,
+        manifestVersionName,
+        manifestVersionCode,
+        manifestMismatchWarning,
       };
     } catch {
       // fall through
@@ -1188,6 +1209,34 @@ export async function saveUploadedAppRelease(
     };
   }
 
+  // Inspect the real AndroidManifest.xml baked inside the uploaded APK so we never
+  // publish a label higher than the binary's actual versionName/versionCode (which
+  // causes phones to stay stuck showing "App update available" after updating).
+  const manifestMeta = parseApkManifestMeta(input.buffer);
+  let effectiveLatest = latest;
+  let effectiveVersionCode = parsedCode;
+  let manifestMismatchWarning: string | null = null;
+
+  if (manifestMeta.versionName && SEMVER_RE.test(manifestMeta.versionName)) {
+    const labelDiffers = manifestMeta.versionName !== latest;
+    const codeDiffers =
+      typeof manifestMeta.versionCode === 'number' &&
+      parsedCode !== null &&
+      manifestMeta.versionCode !== parsedCode;
+    if (labelDiffers || codeDiffers) {
+      manifestMismatchWarning =
+        `APK binary contains v${manifestMeta.versionName}` +
+        (manifestMeta.versionCode ? ` (build ${manifestMeta.versionCode})` : '') +
+        `, not v${latest}` +
+        (parsedCode ? ` (build ${parsedCode})` : '') +
+        `. Published as v${manifestMeta.versionName} so users stop seeing repeat update prompts. Run "node mobile/bump-version.mjs ${latest}" before running "npx expo prebuild --clean" next time.`;
+      effectiveLatest = manifestMeta.versionName;
+    }
+  }
+  if (typeof manifestMeta.versionCode === 'number' && manifestMeta.versionCode > 0) {
+    effectiveVersionCode = manifestMeta.versionCode;
+  }
+
   const releaseId = crypto.randomUUID().toLowerCase();
   const targetPath = resolveReleaseFilePath(releaseId);
   if (!targetPath) {
@@ -1195,7 +1244,7 @@ export async function saveUploadedAppRelease(
   }
 
   const sha256 = crypto.createHash('sha256').update(input.buffer).digest('hex');
-  const fileName = sanitizeDownloadFilename(`ChezaDM-v${latest}.apk`, latest);
+  const fileName = sanitizeDownloadFilename(`ChezaDM-v${effectiveLatest}.apk`, effectiveLatest);
   const fileSize = input.buffer.length;
   const apkUrl = `/api/android-release/download/${releaseId}`;
 
@@ -1216,16 +1265,19 @@ export async function saveUploadedAppRelease(
 
   const now = Date.now();
   const payload = {
-    latest,
+    latest: effectiveLatest,
     minSupported,
     apkUrl,
     notes,
-    versionCode: parsedCode,
+    versionCode: effectiveVersionCode,
     sha256,
     fileSize,
     fileName,
     uploadedReleaseId: releaseId,
     publishedAt: now,
+    manifestVersionName: manifestMeta.versionName,
+    manifestVersionCode: manifestMeta.versionCode,
+    manifestMismatchWarning,
   };
 
   try {

@@ -16,6 +16,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import { Image } from 'expo-image';
 import { ResizeMode, Video } from 'expo-av';
+import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import {
   ArrowLeft,
   Check,
@@ -334,12 +335,15 @@ export default function VideoThemePickerModal({
     return () => clearInterval(timer);
   }, [visible, pendingStk?.mode, pendingStk?.reference, handleVerifyThemePayment]);
 
-  const handleApplyCurated = async (item: CuratedVideoTheme) => {
+  const handleApplyCurated = (item: CuratedVideoTheme) => {
     if (applyingCurated) return;
     setError(null);
     setApplyingCurated(true);
     try {
-      await onSelect(item.themeValue, applyScope);
+      const maybePromise = onSelect(item.themeValue, applyScope);
+      if (maybePromise && typeof (maybePromise as Promise<void>).catch === 'function') {
+        void (maybePromise as Promise<void>).catch(() => {});
+      }
       handleClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not apply video theme.');
@@ -1085,19 +1089,29 @@ export default function VideoThemePickerModal({
                               },
                             ]}
                           >
-                            <Video
-                              source={{ uri: resolveApiMediaUrl(item.path, baseUrl) }}
+                            <Svg
                               style={StyleSheet.absoluteFill}
-                              resizeMode={ResizeMode.COVER}
-                              shouldPlay
-                              isLooping
-                              isMuted
-                            />
+                              width="100%"
+                              height="100%"
+                              preserveAspectRatio="none"
+                            >
+                              <Defs>
+                                <LinearGradient id={`vt_${item.id}`} x1="0%" y1="0%" x2="100%" y2="100%">
+                                  <Stop offset="0%" stopColor={item.accentHex} stopOpacity="0.95" />
+                                  <Stop offset="55%" stopColor="#0F172A" stopOpacity="0.92" />
+                                  <Stop offset="100%" stopColor="#020617" stopOpacity="1" />
+                                </LinearGradient>
+                              </Defs>
+                              <Rect x="0" y="0" width="100%" height="100%" fill={`url(#vt_${item.id})`} />
+                            </Svg>
                             <View style={styles.themeCardTopRow}>
                               <View style={[styles.statusTag, { backgroundColor: statusBg }]}>
                                 {!unlocked && <Lock size={10} color="#F59E0B" />}
                                 <Text style={styles.statusTagText}>{statusLabel}</Text>
                               </View>
+                            </View>
+                            <View style={styles.themeCardCenterIcon}>
+                              <Film size={24} color="rgba(255,255,255,0.88)" />
                             </View>
                             <View style={styles.themeCardScrim}>
                               <Text style={styles.themeCardTitle} numberOfLines={1}>
@@ -1408,6 +1422,17 @@ const styles = StyleSheet.create({
     padding: 8,
     flexDirection: 'row',
     justifyContent: 'flex-end',
+  },
+  themeCardCenterIcon: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.28)',
+    alignSelf: 'center',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   statusTag: {
     flexDirection: 'row',

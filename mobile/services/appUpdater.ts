@@ -30,10 +30,11 @@ const DEFAULT_APK_URL = `${DEFAULT_RELEASES_URL}/latest/download/app-release.apk
 const DISMISSED_VERSION_KEY = 'chezadm_dismissed_apk_version';
 
 let cachedNativeVersion: { versionName: string; versionCode: number } | null = null;
+let cachedApkSha256: string | null = null;
 
 export function getInstalledAppVersion(): { versionName: string; versionCode: number } {
   if (cachedNativeVersion) return cachedNativeVersion;
-  const expoVer = String(Constants.expoConfig?.version ?? '2.5.4').trim().replace(/^v/i, '');
+  const expoVer = String(Constants.expoConfig?.version ?? '').trim().replace(/^v/i, '');
   const nativeVer =
     typeof (Constants as { nativeAppVersion?: unknown }).nativeAppVersion === 'string'
       ? String((Constants as { nativeAppVersion?: string }).nativeAppVersion).trim().replace(/^v/i, '')
@@ -41,9 +42,9 @@ export function getInstalledAppVersion(): { versionName: string; versionCode: nu
   const nativeBuild = Number(
     (Constants as { nativeBuildVersion?: unknown }).nativeBuildVersion ?? 0
   );
-  const expoBuild = Number(Constants.expoConfig?.android?.versionCode ?? 6) || 6;
+  const expoBuild = Number(Constants.expoConfig?.android?.versionCode ?? 0) || 0;
 
-  const versionName = nativeVer || expoVer || '2.5.4';
+  const versionName = nativeVer || expoVer || '0.0.0';
   const versionCode = Number.isFinite(nativeBuild) && nativeBuild > 0 ? nativeBuild : expoBuild;
   return { versionName, versionCode };
 }
@@ -78,6 +79,25 @@ export async function getInstalledAppVersionAsync(): Promise<{
     }
   }
   return getInstalledAppVersion();
+}
+
+async function getInstalledApkSha256(): Promise<string> {
+  if (cachedApkSha256 !== null) return cachedApkSha256;
+  if (Platform.OS !== 'android') return '';
+  const native = NativeModules?.ChezaNotifications as
+    | { getApkSha256?: () => Promise<string> }
+    | undefined;
+  if (!native?.getApkSha256) return '';
+  try {
+    const hash = String(await native.getApkSha256()).trim().toLowerCase();
+    if (/^[0-9a-f]{64}$/.test(hash)) {
+      cachedApkSha256 = hash;
+      return hash;
+    }
+  } catch {
+    // ignore
+  }
+  return '';
 }
 
 function parseSemverParts(version: string): number[] {
@@ -210,7 +230,10 @@ export async function checkForAndroidAppUpdate(): Promise<AndroidUpdateCheckResu
     };
   }
 
-  const backend = await fetchFromBackend();
+  const [backend, installedSha256] = await Promise.all([
+    fetchFromBackend(),
+    getInstalledApkSha256(),
+  ]);
   // Only fall back to GitHub directly when no backend API URL is configured.
   const release = backend.release ?? (backend.baseConfigured ? null : await fetchFromGitHubDirectly());
   if (!release) {
@@ -224,12 +247,18 @@ export async function checkForAndroidAppUpdate(): Promise<AndroidUpdateCheckResu
     };
   }
 
+  // Exact binary match: this phone already has the exact published APK installed,
+  // even if the release label in Admin was typed differently from AndroidManifest.xml.
+  const releaseSha = typeof release.sha256 === 'string' ? release.sha256.trim().toLowerCase() : '';
+  const isSameBinary = Boolean(releaseSha && installedSha256 && releaseSha === installedSha256);
+
   const cmp = compareVersions(release.versionName, installedVersion);
   const hasUpdate =
-    cmp > 0 ||
-    (cmp === 0 &&
-      typeof release.versionCode === 'number' &&
-      release.versionCode > installedBuildCode);
+    !isSameBinary &&
+    (cmp > 0 ||
+      (cmp === 0 &&
+        typeof release.versionCode === 'number' &&
+        release.versionCode > installedBuildCode));
 
   let dismissed = false;
   if (hasUpdate) {
@@ -238,6 +267,12 @@ export async function checkForAndroidAppUpdate(): Promise<AndroidUpdateCheckResu
       dismissed = dismissedVer === release.versionName;
     } catch {
       dismissed = false;
+    }
+  } else {
+    try {
+      await SecureStore.deleteItemAsync(DISMISSED_VERSION_KEY);
+    } catch {
+      // ignore storage errors
     }
   }
 
