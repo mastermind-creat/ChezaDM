@@ -9,6 +9,7 @@ import {
 } from 'react-native';
 import { findBubbleStyleById } from '@shared/constants/bubbleStyles';
 import { hexToRgba, type ThemeOption } from '../context/ThemeContext';
+import BubbleFrameDecoration from './BubbleFrameDecoration';
 
 interface ChatBubbleSurfaceProps {
   isOwn: boolean;
@@ -37,8 +38,11 @@ export default function ChatBubbleSurface({
 }: ChatBubbleSurfaceProps) {
   const activeStyle =
     !isDeleted && !isMediaOnly ? findBubbleStyleById(bubbleStyleId) : undefined;
+  const isIllustratedStyle = Boolean(activeStyle?.isIllustrated);
   const isAnimatedStyle = Boolean(
-    activeStyle && activeStyle.animationKind !== 'glass'
+    activeStyle &&
+      activeStyle.animationKind !== 'glass' &&
+      activeStyle.animationKind !== 'illustrated'
   );
 
   const sweepAnim = useRef(new Animated.Value(0)).current;
@@ -107,6 +111,45 @@ export default function ChatBubbleSurface({
       glowLoop.stop();
     };
   }, [isAnimatedStyle, animate, activeStyle, sweepAnim, glowAnim]);
+
+  if (isIllustratedStyle && activeStyle) {
+    const r = activeStyle.borderRadiusPx ?? 16;
+    return (
+      <View
+        style={[
+          styles.illustratedBase,
+          {
+            backgroundColor: activeStyle.bgRgba,
+            borderColor: activeStyle.borderRgba,
+            borderWidth: activeStyle.borderWidth ?? 1.5,
+            borderStyle: activeStyle.borderStyle ?? 'solid',
+            borderRadius: r,
+            shadowColor: '#000000',
+            shadowOffset: { width: 0, height: 1 },
+            shadowOpacity: 0.08,
+            shadowRadius: 4,
+            elevation: 2,
+          },
+          style,
+          {
+            borderRadius: r,
+            borderTopLeftRadius: r,
+            borderTopRightRadius: r,
+            borderBottomLeftRadius: r,
+            borderBottomRightRadius: r,
+            overflow: 'visible',
+            paddingLeft: 13 + (activeStyle.padLeftPx ?? 0),
+            paddingRight: 13 + (activeStyle.padRightPx ?? 0),
+            paddingTop: 9 + (activeStyle.padTopPx ?? 0),
+            paddingBottom: 9 + (activeStyle.padBottomPx ?? 0),
+          },
+        ]}
+      >
+        <BubbleFrameDecoration kind={activeStyle.decorationKind} />
+        <View style={styles.contentWrap}>{children}</View>
+      </View>
+    );
+  }
 
   if (isAnimatedStyle && activeStyle) {
     const sheenTranslateX = sweepAnim.interpolate({
@@ -218,6 +261,10 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     overflow: 'hidden',
     position: 'relative',
+  },
+  illustratedBase: {
+    position: 'relative',
+    overflow: 'visible',
   },
   glowRim: {
     ...StyleSheet.absoluteFillObject,

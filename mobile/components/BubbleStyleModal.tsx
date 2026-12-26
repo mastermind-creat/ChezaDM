@@ -21,9 +21,7 @@ import {
   ExternalLink,
   Lock,
   Smartphone,
-  Sparkles,
   Wallet,
-  X,
 } from 'lucide-react-native';
 import {
   BUBBLE_STYLES,
@@ -32,12 +30,12 @@ import {
   type BubbleStyleId,
   type CuratedBubbleStyle,
 } from '@shared/constants/bubbleStyles';
-import { MONETIZATION_PRICING } from '@shared/constants/videoThemes';
 import { getApiBase } from '@shared/services/apiClient';
 import { isPaystackCheckoutUrl } from '@shared/utils/safeUrl';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { useWallet } from '../context/WalletContext';
+import BubbleFrameDecoration from './BubbleFrameDecoration';
 import ChatBackdropView from './ChatBackdropView';
 import ChatBubbleSurface from './ChatBubbleSurface';
 import MonetizationModal from './MonetizationModal';
@@ -48,6 +46,16 @@ interface BubbleStyleModalProps {
   activeBackdrop?: string;
   onEquipped?: (bubbleStyle: BubbleStyleId) => void;
 }
+
+type BubbleFilter = 'all' | 'free' | 'exclusive' | 'playful' | 'seasonal';
+
+const FILTER_OPTIONS: { id: BubbleFilter; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'free', label: 'Free' },
+  { id: 'exclusive', label: 'Exclusive' },
+  { id: 'playful', label: 'Playful' },
+  { id: 'seasonal', label: 'Seasonal' },
+];
 
 export default function BubbleStyleModal({
   visible,
@@ -71,6 +79,7 @@ export default function BubbleStyleModal({
     findBubbleStyleById(user?.bubbleStyle)?.id ?? DEFAULT_BUBBLE_STYLE_ID;
 
   const [selectedId, setSelectedId] = useState<BubbleStyleId>(currentEquippedId);
+  const [filter, setFilter] = useState<BubbleFilter>('all');
   const [phone, setPhone] = useState(
     wallet?.payoutSettings.method === 'MPESA'
       ? wallet.payoutSettings.accountNumber
@@ -90,6 +99,7 @@ export default function BubbleStyleModal({
   const [showVerifiedModal, setShowVerifiedModal] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
+  const scrollRef = useRef<ScrollView | null>(null);
   const verifyingRef = useRef(false);
   const baseUrl = (getApiBase() || process.env.EXPO_PUBLIC_API_URL || '').replace(/\/+$/, '');
 
@@ -106,9 +116,17 @@ export default function BubbleStyleModal({
     return set;
   }, [monetization?.unlockedBubbleIds]);
 
+  const filteredStyles = useMemo(() => {
+    if (filter === 'all') return BUBBLE_STYLES;
+    if (filter === 'free') return BUBBLE_STYLES.filter((b) => b.isFree);
+    if (filter === 'exclusive') return BUBBLE_STYLES.filter((b) => !b.isFree);
+    return BUBBLE_STYLES.filter((b) => b.category === filter);
+  }, [filter]);
+
   useEffect(() => {
     if (!visible) return;
     setSelectedId(currentEquippedId);
+    setFilter('all');
     setFeedback(null);
     setPendingSession(null);
     setOpenedCheckout(false);
@@ -133,6 +151,7 @@ export default function BubbleStyleModal({
     selectedStyle.isFree || isVerified || unlockedSet.has(selectedStyle.id)
   );
   const isEquipped = currentEquippedId === selectedStyle.id;
+  const canSave = isStyleUnlocked && !isEquipped && !equipping && !busyMethod;
   const walletBalanceKes = wallet?.balanceKes ?? 0;
 
   const equipStyleOnServer = useCallback(
@@ -258,7 +277,7 @@ export default function BubbleStyleModal({
     if (!user || user.isAnonymous) {
       setFeedback({
         kind: 'err',
-        text: 'Save a username & password in Settings first to unlock animated bubble styles.',
+        text: 'Save a username & password in Settings first to unlock Exclusive bubble styles.',
       });
       return;
     }
@@ -303,6 +322,7 @@ export default function BubbleStyleModal({
   };
 
   const previewBackdropSource = activeBackdrop || chatBg;
+  const hasBackdrop = Boolean(previewBackdropSource || backdrop.id !== 'clean');
 
   return (
     <>
@@ -317,392 +337,470 @@ export default function BubbleStyleModal({
           style={styles.overlay}
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         >
-          <TouchableOpacity style={StyleSheet.absoluteFill} activeOpacity={1} onPress={onClose} />
           <View
             style={[
-              styles.sheet,
+              styles.fullSheet,
               {
                 backgroundColor: theme.card,
-                borderColor: theme.border,
-                paddingBottom: Math.max(20, insets.bottom + 12),
+                paddingTop: Math.max(12, insets.top),
               },
             ]}
           >
-            <View style={[styles.handle, { backgroundColor: theme.border }]} />
-
-            {/* Header */}
-            <View style={[styles.header, { borderBottomColor: theme.border }]}>
-              <View style={[styles.headerIconBox, { backgroundColor: `${accent.hex}22` }]}>
-                <Sparkles size={19} color={accent.hex} />
-              </View>
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <Text style={[styles.headerTitle, { color: theme.text }]} numberOfLines={1}>
-                  Animated Chat Bubbles
+            {/* Cancel | Select bubble style | Save */}
+            <View style={[styles.topBar, { borderBottomColor: theme.border }]}>
+              <TouchableOpacity
+                onPress={onClose}
+                style={styles.topActionBtn}
+                hitSlop={8}
+              >
+                <Text style={[styles.cancelText, { color: theme.text }]}>Cancel</Text>
+              </TouchableOpacity>
+              <Text style={[styles.headerTitle, { color: theme.text }]} numberOfLines={1}>
+                Select bubble style
+              </Text>
+              <TouchableOpacity
+                onPress={() => void handleEquipSelected()}
+                disabled={!canSave}
+                style={[styles.topActionBtn, { alignItems: 'flex-end', opacity: canSave ? 1 : 0.35 }]}
+                hitSlop={8}
+              >
+                <Text style={[styles.saveText, { color: accent.hex }]}>
+                  {equipping ? 'Saving…' : 'Save'}
                 </Text>
-                <Text style={[styles.headerSub, { color: theme.muted }]} numberOfLines={1}>
-                  Translucent glass &amp; premium animated effects
-                </Text>
-              </View>
-              <TouchableOpacity onPress={onClose} style={styles.closeBtn} hitSlop={8}>
-                <X size={20} color={theme.muted} />
               </TouchableOpacity>
             </View>
 
-            <ScrollView
-              style={{ flexGrow: 0 }}
-              contentContainerStyle={styles.body}
-              keyboardShouldPersistTaps="handled"
-              showsVerticalScrollIndicator={false}
-            >
-              {/* Live translucent & animated preview stage */}
-              <View style={[styles.previewStage, { borderColor: theme.border, backgroundColor: theme.bg }]}>
-                {previewBackdropSource ? (
-                  <ChatBackdropView wallpaper={previewBackdropSource} opacity={0.75} />
-                ) : (
-                  <ChatBackdropView backdrop={backdrop} opacity={0.72} />
-                )}
-                <View style={styles.previewScrim} />
-                <View style={styles.previewContent}>
+            {/* Live Conversation Preview Stage */}
+            <View style={[styles.previewStage, { backgroundColor: theme.bg }]}>
+              {previewBackdropSource ? (
+                <ChatBackdropView wallpaper={previewBackdropSource} opacity={0.75} />
+              ) : backdrop.id !== 'clean' ? (
+                <ChatBackdropView backdrop={backdrop} opacity={0.72} />
+              ) : null}
+              {hasBackdrop ? <View style={styles.previewScrim} /> : null}
+              <View style={styles.previewContent}>
+                <ChatBubbleSurface
+                  isOwn
+                  bubbleStyleId={selectedStyle.id}
+                  accentHex={accent.hex}
+                  theme={theme}
+                  hasMediaBackdrop={hasBackdrop}
+                  style={[styles.previewBubbleRight, { maxWidth: '84%' }]}
+                >
+                  <Text
+                    style={{
+                      color:
+                        selectedStyle.animationKind !== 'glass'
+                          ? selectedStyle.textColor
+                          : '#FFFFFF',
+                      fontSize: 13,
+                      lineHeight: 18,
+                      fontWeight: '500',
+                    }}
+                  >
+                    Did you know you can change your bubble style and all your chats get the new look?
+                  </Text>
+                </ChatBubbleSurface>
+
+                <View style={styles.incomingRow}>
+                  <View style={[styles.previewAvatar, { backgroundColor: theme.border }]} />
                   <ChatBubbleSurface
                     isOwn={false}
                     accentHex={accent.hex}
                     theme={theme}
-                    hasMediaBackdrop
-                    style={[styles.previewBubbleLeft, { maxWidth: '80%' }]}
+                    hasMediaBackdrop={hasBackdrop}
+                    style={[styles.previewBubbleLeft, { maxWidth: '78%' }]}
                   >
-                    <Text style={{ color: theme.id === 'kenya' ? '#FFFFFF' : theme.text, fontSize: 12 }}>
-                      Your video theme peeks right through! ✨
+                    <Text style={{ color: theme.id === 'kenya' ? '#FFFFFF' : theme.text, fontSize: 13 }}>
+                      Looks awesome! I&apos;m changing mine.
                     </Text>
                   </ChatBubbleSurface>
+                </View>
+              </View>
+            </View>
 
-                  <ChatBubbleSurface
-                    isOwn
-                    bubbleStyleId={selectedStyle.id}
-                    accentHex={accent.hex}
-                    theme={theme}
-                    hasMediaBackdrop
-                    style={[styles.previewBubbleRight, { maxWidth: '82%' }]}
+            {/* Rounded White/Dark Bottom Drawer */}
+            <View
+              style={[
+                styles.pickerSurface,
+                {
+                  backgroundColor: theme.card,
+                  borderTopColor: theme.border,
+                },
+              ]}
+            >
+              <View style={[styles.handle, { backgroundColor: theme.border }]} />
+
+              <ScrollView
+                ref={scrollRef}
+                style={{ flex: 1 }}
+                contentContainerStyle={[
+                  styles.body,
+                  { paddingBottom: Math.max(24, insets.bottom + 14) },
+                ]}
+                keyboardShouldPersistTaps="handled"
+                showsVerticalScrollIndicator={false}
+              >
+                <View style={styles.suggestedHeader}>
+                  <Text style={[styles.suggestedTitle, { color: theme.text }]}>Suggested</Text>
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.filterRow}
+                  >
+                    {FILTER_OPTIONS.map((opt) => {
+                      const active = filter === opt.id;
+                      return (
+                        <TouchableOpacity
+                          key={opt.id}
+                          onPress={() => setFilter(opt.id)}
+                          activeOpacity={0.8}
+                          style={[
+                            styles.filterChip,
+                            {
+                              backgroundColor: active ? theme.surface : 'transparent',
+                              borderColor: active ? theme.border : 'transparent',
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.filterChipText,
+                              { color: active ? theme.text : theme.muted },
+                            ]}
+                          >
+                            {opt.label}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </ScrollView>
+                </View>
+
+                {/* 3-Column Illustrated Mini-Bubble Grid */}
+                <View style={styles.grid}>
+                  {filteredStyles.map((item) => {
+                    const selected = selectedId === item.id;
+                    const equipped = currentEquippedId === item.id;
+                    const unlocked = Boolean(item.isFree || isVerified || unlockedSet.has(item.id));
+                    const caption = equipped
+                      ? 'Active'
+                      : item.isFree
+                        ? 'Free'
+                        : isVerified
+                          ? 'Verified free'
+                          : unlocked
+                            ? 'Owned'
+                            : `Exclusive`;
+
+                    return (
+                      <TouchableOpacity
+                        key={item.id}
+                        onPress={() => {
+                          setSelectedId(item.id);
+                          setPendingSession(null);
+                          setFeedback(null);
+                          if (!unlocked) {
+                            setTimeout(() => {
+                              scrollRef.current?.scrollToEnd({ animated: true });
+                            }, 80);
+                          }
+                        }}
+                        activeOpacity={0.82}
+                        style={[
+                          styles.gridTile,
+                          {
+                            backgroundColor: selected ? theme.surface : 'transparent',
+                            borderColor: selected ? accent.hex : 'transparent',
+                            borderWidth: selected ? 1.5 : 1,
+                          },
+                        ]}
+                      >
+                        <View style={styles.miniBubbleWrap}>
+                          <View
+                            style={[
+                              styles.miniBubble,
+                              item.animationKind === 'glass'
+                                ? {
+                                    backgroundColor: accent.hex,
+                                    borderRadius: 99,
+                                  }
+                                : item.isIllustrated
+                                  ? {
+                                      backgroundColor: item.bgRgba,
+                                      borderColor: item.borderRgba,
+                                      borderWidth: item.borderWidth ?? 1.5,
+                                      borderStyle: item.borderStyle ?? 'solid',
+                                      borderRadius: Math.min(item.borderRadiusPx ?? 12, 13),
+                                    }
+                                  : {
+                                      backgroundColor: item.bgRgba,
+                                      borderColor: item.borderRgba,
+                                      borderWidth: 1.5,
+                                      borderRadius: 99,
+                                    },
+                            ]}
+                          >
+                            {item.isIllustrated ? (
+                              <BubbleFrameDecoration kind={item.decorationKind} compact />
+                            ) : null}
+                          </View>
+                        </View>
+
+                        <View style={styles.tileLabelRow}>
+                          {!unlocked ? <Lock size={10} color={theme.muted} /> : null}
+                          <Text
+                            style={[
+                              styles.tileTitle,
+                              { color: theme.text, opacity: unlocked ? 1 : 0.7 },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {item.shortTitle}
+                          </Text>
+                        </View>
+                        <Text
+                          style={[
+                            styles.tileSub,
+                            {
+                              color: equipped
+                                ? '#10B981'
+                                : unlocked && !item.isFree
+                                  ? '#0EA5E9'
+                                  : theme.muted,
+                              fontWeight: equipped || (!item.isFree && unlocked) ? '700' : '500',
+                            },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {caption}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                {feedback ? (
+                  <View
+                    style={[
+                      styles.feedbackBox,
+                      {
+                        backgroundColor:
+                          feedback.kind === 'ok'
+                            ? 'rgba(16,185,129,0.14)'
+                            : 'rgba(244,63,94,0.14)',
+                        borderColor:
+                          feedback.kind === 'ok'
+                            ? 'rgba(16,185,129,0.35)'
+                            : 'rgba(244,63,94,0.35)',
+                      },
+                    ]}
                   >
                     <Text
                       style={{
-                        color:
-                          selectedStyle.animationKind !== 'glass'
-                            ? selectedStyle.textColor
-                            : '#FFFFFF',
+                        color: feedback.kind === 'ok' ? '#10B981' : '#F43F5E',
                         fontSize: 12,
                         fontWeight: '600',
                       }}
                     >
-                      {selectedStyle.title} · {selectedStyle.badgeLabel}
-                    </Text>
-                  </ChatBubbleSurface>
-                </View>
-              </View>
-
-              {!isVerified && !user?.isAnonymous ? (
-                <TouchableOpacity
-                  style={styles.verifiedPromo}
-                  onPress={() => setShowVerifiedModal(true)}
-                  activeOpacity={0.85}
-                >
-                  <Crown size={15} color="#F59E0B" />
-                  <Text style={[styles.verifiedPromoText, { color: theme.text }]}>
-                    Verified gets all 5 animated bubbles free (KES {MONETIZATION_PRICING.VERIFIED_BADGE_KES} / 30d)
-                  </Text>
-                  <Text style={styles.verifiedPromoLink}>Upgrade</Text>
-                </TouchableOpacity>
-              ) : null}
-
-              {/* Style Grid */}
-              <View style={styles.grid}>
-                {BUBBLE_STYLES.map((item) => {
-                  const selected = selectedId === item.id;
-                  const equipped = currentEquippedId === item.id;
-                  const unlocked = Boolean(item.isFree || isVerified || unlockedSet.has(item.id));
-                  const badgeText = equipped
-                    ? 'Active'
-                    : item.isFree
-                      ? 'Free'
-                      : isVerified
-                        ? 'Verified'
-                        : unlocked
-                          ? 'Owned'
-                          : `KES ${item.priceKes}`;
-                  return (
-                    <TouchableOpacity
-                      key={item.id}
-                      onPress={() => {
-                        setSelectedId(item.id);
-                        setPendingSession(null);
-                        setFeedback(null);
-                      }}
-                      activeOpacity={0.85}
-                      style={[
-                        styles.styleCard,
-                        {
-                          backgroundColor: theme.surface,
-                          borderColor: selected ? accent.hex : theme.border,
-                          borderWidth: selected ? 2 : 1,
-                        },
-                      ]}
-                    >
-                      <View style={styles.styleCardTop}>
-                        <View
-                          style={[
-                            styles.swatchPill,
-                            {
-                              backgroundColor: item.bgRgba,
-                              borderColor: item.borderRgba,
-                            },
-                          ]}
-                        >
-                          <View style={[styles.swatchDot, { backgroundColor: item.glowHex }]} />
-                        </View>
-                        <View
-                          style={[
-                            styles.badgePill,
-                            {
-                              backgroundColor: equipped
-                                ? accent.hex
-                                : unlocked
-                                  ? 'rgba(16,185,129,0.16)'
-                                  : 'rgba(15,23,42,0.75)',
-                            },
-                          ]}
-                        >
-                          {!unlocked ? <Lock size={9} color="#F59E0B" /> : null}
-                          <Text
-                            style={[
-                              styles.badgePillText,
-                              { color: equipped ? '#ffffff' : unlocked ? '#10B981' : '#ffffff' },
-                            ]}
-                          >
-                            {badgeText}
-                          </Text>
-                        </View>
-                      </View>
-                      <Text style={[styles.styleCardTitle, { color: theme.text }]} numberOfLines={1}>
-                        {item.title}
-                      </Text>
-                      <Text style={[styles.styleCardSub, { color: theme.muted }]} numberOfLines={2}>
-                        {item.subtitle}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-
-              {feedback ? (
-                <View
-                  style={[
-                    styles.feedbackBox,
-                    {
-                      backgroundColor:
-                        feedback.kind === 'ok' ? 'rgba(16,185,129,0.14)' : 'rgba(244,63,94,0.14)',
-                      borderColor:
-                        feedback.kind === 'ok' ? 'rgba(16,185,129,0.35)' : 'rgba(244,63,94,0.35)',
-                    },
-                  ]}
-                >
-                  <Text
-                    style={{
-                      color: feedback.kind === 'ok' ? '#10B981' : '#F43F5E',
-                      fontSize: 12,
-                      fontWeight: '600',
-                    }}
-                  >
-                    {feedback.text}
-                  </Text>
-                </View>
-              ) : null}
-
-              {/* Action panel for selected bubble style */}
-              {isStyleUnlocked ? (
-                <TouchableOpacity
-                  onPress={() => void handleEquipSelected()}
-                  disabled={equipping || isEquipped}
-                  activeOpacity={0.85}
-                  style={[
-                    styles.primaryBtn,
-                    {
-                      backgroundColor: isEquipped ? '#10B981' : accent.hex,
-                      opacity: equipping ? 0.65 : 1,
-                    },
-                  ]}
-                >
-                  {equipping ? (
-                    <ActivityIndicator size="small" color="#ffffff" />
-                  ) : (
-                    <Check size={16} color="#ffffff" />
-                  )}
-                  <Text style={styles.primaryBtnText}>
-                    {isEquipped ? `${selectedStyle.title} Equipped` : `Use ${selectedStyle.title}`}
-                  </Text>
-                </TouchableOpacity>
-              ) : pendingSession ? (
-                <View
-                  style={[
-                    styles.unlockCard,
-                    { backgroundColor: theme.surface, borderColor: theme.border },
-                  ]}
-                >
-                  <View style={styles.unlockRow}>
-                    <Smartphone size={16} color="#10B981" />
-                    <Text style={[styles.unlockTitle, { color: theme.text }]}>
-                      {pendingSession.mode === 'STK_PUSH'
-                        ? 'M-Pesa STK Push Sent'
-                        : 'Complete Paystack Checkout'}
+                      {feedback.text}
                     </Text>
                   </View>
-                  <Text style={[styles.unlockSub, { color: theme.muted }]}>
-                    {pendingSession.displayText ||
-                      `Approve KES ${selectedStyle.priceKes} for ChezaDM via Paystack on ${phone}.`}
-                  </Text>
-                  {pendingSession.mode === 'CHECKOUT' &&
-                  pendingSession.authorizationUrl &&
-                  isPaystackCheckoutUrl(pendingSession.authorizationUrl) ? (
-                    <TouchableOpacity
-                      style={[styles.primaryBtn, { backgroundColor: accent.hex }]}
-                      onPress={async () => {
-                        setOpenedCheckout(true);
-                        await Linking.openURL(pendingSession.authorizationUrl!);
-                      }}
-                    >
-                      <ExternalLink size={15} color="#ffffff" />
-                      <Text style={styles.primaryBtnText}>Open Paystack Checkout</Text>
-                    </TouchableOpacity>
-                  ) : null}
+                ) : null}
+
+                {/* Inline Action / Unlock Card */}
+                {isStyleUnlocked ? (
                   <TouchableOpacity
-                    style={[styles.primaryBtn, { backgroundColor: '#10B981', opacity: verifying ? 0.65 : 1 }]}
-                    disabled={verifying}
-                    onPress={() => void handleVerifyPending(false)}
+                    onPress={() => void handleEquipSelected()}
+                    disabled={equipping || isEquipped}
+                    activeOpacity={0.85}
+                    style={[
+                      styles.primaryBtn,
+                      {
+                        backgroundColor: isEquipped ? '#10B981' : accent.hex,
+                        opacity: equipping ? 0.65 : 1,
+                      },
+                    ]}
                   >
-                    {verifying ? (
+                    {equipping ? (
                       <ActivityIndicator size="small" color="#ffffff" />
                     ) : (
-                      <CheckCircle2 size={16} color="#ffffff" />
+                      <Check size={16} color="#ffffff" />
                     )}
                     <Text style={styles.primaryBtnText}>
-                      {verifying ? 'Checking...' : "I've Paid · Equip Now"}
+                      {isEquipped ? `${selectedStyle.title} Active` : `Use ${selectedStyle.title}`}
                     </Text>
                   </TouchableOpacity>
-                </View>
-              ) : (
-                <View
-                  style={[
-                    styles.unlockCard,
-                    { backgroundColor: theme.surface, borderColor: theme.border },
-                  ]}
-                >
-                  <View style={styles.unlockHeader}>
+                ) : pendingSession ? (
+                  <View
+                    style={[
+                      styles.unlockCard,
+                      { backgroundColor: theme.surface, borderColor: theme.border },
+                    ]}
+                  >
                     <View style={styles.unlockRow}>
-                      <Lock size={15} color="#F59E0B" />
+                      <Smartphone size={16} color="#10B981" />
                       <Text style={[styles.unlockTitle, { color: theme.text }]}>
-                        Unlock {selectedStyle.title} forever
+                        {pendingSession.mode === 'STK_PUSH'
+                          ? 'M-Pesa STK Push Sent'
+                          : 'Complete Paystack Checkout'}
                       </Text>
                     </View>
-                    <Text style={styles.priceText}>KES {selectedStyle.priceKes}</Text>
-                  </View>
-
-                  {!user || user.isAnonymous ? (
                     <Text style={[styles.unlockSub, { color: theme.muted }]}>
-                      Save your account in Settings first to purchase animated chat bubbles.
+                      {pendingSession.displayText ||
+                        `Approve KES ${selectedStyle.priceKes} on ${phone}.`}
                     </Text>
-                  ) : (
-                    <>
-                      <TextInput
-                        style={[
-                          styles.phoneInput,
-                          {
-                            backgroundColor: theme.card,
-                            borderColor: theme.border,
-                            color: theme.text,
-                          },
-                        ]}
-                        value={phone}
-                        onChangeText={setPhone}
-                        keyboardType="phone-pad"
-                        placeholder="M-Pesa number (0712345678)"
-                        placeholderTextColor={theme.muted}
-                      />
-
+                    {pendingSession.mode === 'CHECKOUT' &&
+                    pendingSession.authorizationUrl &&
+                    isPaystackCheckoutUrl(pendingSession.authorizationUrl) ? (
                       <TouchableOpacity
-                        style={[
-                          styles.primaryBtn,
-                          { backgroundColor: '#10B981', opacity: busyMethod ? 0.6 : 1 },
-                        ]}
-                        disabled={Boolean(busyMethod)}
-                        onPress={() => void handlePurchase('STK_PUSH')}
+                        style={[styles.primaryBtn, { backgroundColor: accent.hex }]}
+                        onPress={async () => {
+                          setOpenedCheckout(true);
+                          await Linking.openURL(pendingSession.authorizationUrl!);
+                        }}
                       >
-                        {busyMethod === 'STK_PUSH' ? (
-                          <ActivityIndicator size="small" color="#ffffff" />
-                        ) : (
-                          <Smartphone size={16} color="#ffffff" />
-                        )}
-                        <Text style={styles.primaryBtnText}>
-                          Pay via M-Pesa (KES {selectedStyle.priceKes})
-                        </Text>
+                        <ExternalLink size={15} color="#ffffff" />
+                        <Text style={styles.primaryBtnText}>Open Paystack Checkout</Text>
                       </TouchableOpacity>
+                    ) : null}
+                    <TouchableOpacity
+                      style={[
+                        styles.primaryBtn,
+                        { backgroundColor: '#10B981', opacity: verifying ? 0.65 : 1 },
+                      ]}
+                      disabled={verifying}
+                      onPress={() => void handleVerifyPending(false)}
+                    >
+                      {verifying ? (
+                        <ActivityIndicator size="small" color="#ffffff" />
+                      ) : (
+                        <CheckCircle2 size={16} color="#ffffff" />
+                      )}
+                      <Text style={styles.primaryBtnText}>
+                        {verifying ? 'Checking...' : "I've Paid · Equip Now"}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : (
+                  <View
+                    style={[
+                      styles.unlockCard,
+                      { backgroundColor: theme.surface, borderColor: theme.border },
+                    ]}
+                  >
+                    <View style={styles.unlockHeader}>
+                      <View style={styles.unlockRow}>
+                        <Lock size={15} color="#F59E0B" />
+                        <Text style={[styles.unlockTitle, { color: theme.text }]}>
+                          Unlock {selectedStyle.title}
+                        </Text>
+                      </View>
+                      <Text style={styles.priceText}>KES {selectedStyle.priceKes}</Text>
+                    </View>
 
-                      <View style={styles.rowBtns}>
-                        <TouchableOpacity
+                    {!user || user.isAnonymous ? (
+                      <Text style={[styles.unlockSub, { color: theme.muted }]}>
+                        Save your account in Settings first to unlock Exclusive chat bubbles.
+                      </Text>
+                    ) : (
+                      <>
+                        <TextInput
                           style={[
-                            styles.secondaryBtn,
+                            styles.phoneInput,
                             {
                               backgroundColor: theme.card,
                               borderColor: theme.border,
-                              opacity:
-                                busyMethod || walletBalanceKes < selectedStyle.priceKes ? 0.45 : 1,
+                              color: theme.text,
                             },
                           ]}
-                          disabled={
-                            Boolean(busyMethod) || walletBalanceKes < selectedStyle.priceKes
-                          }
-                          onPress={() => void handlePurchase('WALLET')}
-                        >
-                          {busyMethod === 'WALLET' ? (
-                            <ActivityIndicator size="small" color={accent.hex} />
-                          ) : (
-                            <Wallet size={14} color="#10B981" />
-                          )}
-                          <Text style={[styles.secondaryBtnText, { color: theme.text }]}>
-                            Wallet ({walletBalanceKes.toLocaleString()})
-                          </Text>
-                        </TouchableOpacity>
+                          value={phone}
+                          onChangeText={setPhone}
+                          keyboardType="phone-pad"
+                          placeholder="M-Pesa number (0712345678)"
+                          placeholderTextColor={theme.muted}
+                        />
 
                         <TouchableOpacity
                           style={[
-                            styles.secondaryBtn,
-                            {
-                              backgroundColor: 'rgba(14,165,233,0.14)',
-                              borderColor: 'rgba(14,165,233,0.35)',
-                            },
+                            styles.primaryBtn,
+                            { backgroundColor: '#10B981', opacity: busyMethod ? 0.6 : 1 },
                           ]}
-                          onPress={() => setShowVerifiedModal(true)}
+                          disabled={Boolean(busyMethod)}
+                          onPress={() => void handlePurchase('STK_PUSH')}
                         >
-                          <Crown size={14} color="#0EA5E9" />
-                          <Text style={[styles.secondaryBtnText, { color: '#0EA5E9' }]}>
-                            Verified · Free
+                          {busyMethod === 'STK_PUSH' ? (
+                            <ActivityIndicator size="small" color="#ffffff" />
+                          ) : (
+                            <Smartphone size={16} color="#ffffff" />
+                          )}
+                          <Text style={styles.primaryBtnText}>
+                            Pay via M-Pesa (KES {selectedStyle.priceKes})
                           </Text>
                         </TouchableOpacity>
-                      </View>
 
-                      <TouchableOpacity
-                        style={styles.checkoutLink}
-                        disabled={Boolean(busyMethod)}
-                        onPress={() => void handlePurchase('CHECKOUT')}
-                      >
-                        <Text style={[styles.checkoutLinkText, { color: theme.muted }]}>
-                          {busyMethod === 'CHECKOUT'
-                            ? 'Preparing Paystack link...'
-                            : 'Or pay with Card / Paystack Checkout'}
-                        </Text>
-                      </TouchableOpacity>
-                    </>
-                  )}
-                </View>
-              )}
-            </ScrollView>
+                        <View style={styles.rowBtns}>
+                          <TouchableOpacity
+                            style={[
+                              styles.secondaryBtn,
+                              {
+                                backgroundColor: theme.card,
+                                borderColor: theme.border,
+                                opacity:
+                                  busyMethod || walletBalanceKes < selectedStyle.priceKes
+                                    ? 0.45
+                                    : 1,
+                              },
+                            ]}
+                            disabled={
+                              Boolean(busyMethod) || walletBalanceKes < selectedStyle.priceKes
+                            }
+                            onPress={() => void handlePurchase('WALLET')}
+                          >
+                            {busyMethod === 'WALLET' ? (
+                              <ActivityIndicator size="small" color={accent.hex} />
+                            ) : (
+                              <Wallet size={14} color="#10B981" />
+                            )}
+                            <Text style={[styles.secondaryBtnText, { color: theme.text }]}>
+                              Wallet ({walletBalanceKes.toLocaleString()})
+                            </Text>
+                          </TouchableOpacity>
+
+                          <TouchableOpacity
+                            style={[
+                              styles.secondaryBtn,
+                              {
+                                backgroundColor: 'rgba(14,165,233,0.14)',
+                                borderColor: 'rgba(14,165,233,0.35)',
+                              },
+                            ]}
+                            onPress={() => setShowVerifiedModal(true)}
+                          >
+                            <Crown size={14} color="#0EA5E9" />
+                            <Text style={[styles.secondaryBtnText, { color: '#0EA5E9' }]}>
+                              Verified · Free
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+
+                        <TouchableOpacity
+                          style={styles.checkoutLink}
+                          disabled={Boolean(busyMethod)}
+                          onPress={() => void handlePurchase('CHECKOUT')}
+                        >
+                          <Text style={[styles.checkoutLinkText, { color: theme.muted }]}>
+                            {busyMethod === 'CHECKOUT'
+                              ? 'Preparing Paystack link...'
+                              : 'Or pay with Card / Paystack Checkout'}
+                          </Text>
+                        </TouchableOpacity>
+                      </>
+                    )}
+                  </View>
+                )}
+              </ScrollView>
+            </View>
           </View>
         </KeyboardAvoidingView>
       </Modal>
@@ -718,14 +816,78 @@ export default function BubbleStyleModal({
 const styles = StyleSheet.create({
   overlay: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.62)',
-    justifyContent: 'flex-end',
   },
-  sheet: {
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    borderTopWidth: 1,
-    maxHeight: '90%',
+  fullSheet: {
+    flex: 1,
+  },
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  topActionBtn: {
+    minWidth: 64,
+    minHeight: 38,
+    justifyContent: 'center',
+  },
+  cancelText: {
+    fontSize: 15,
+    fontWeight: '500',
+  },
+  headerTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  saveText: {
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  previewStage: {
+    minHeight: 162,
+    justifyContent: 'center',
+    overflow: 'hidden',
+    position: 'relative',
+  },
+  previewScrim: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(2,6,23,0.2)',
+  },
+  previewContent: {
+    paddingHorizontal: 16,
+    paddingVertical: 18,
+    gap: 12,
+  },
+  previewBubbleRight: {
+    alignSelf: 'flex-end',
+    borderRadius: 18,
+    borderBottomRightRadius: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  incomingRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 8,
+  },
+  previewAvatar: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+  },
+  previewBubbleLeft: {
+    borderRadius: 18,
+    borderBottomLeftRadius: 6,
+    paddingHorizontal: 13,
+    paddingVertical: 9,
+  },
+  pickerSurface: {
+    flex: 1,
+    borderTopLeftRadius: 26,
+    borderTopRightRadius: 26,
+    borderTopWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
   },
   handle: {
@@ -736,139 +898,83 @@ const styles = StyleSheet.create({
     marginTop: 10,
     marginBottom: 4,
   },
-  header: {
+  body: {
+    paddingHorizontal: 14,
+    paddingTop: 10,
+    gap: 14,
+  },
+  suggestedHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderBottomWidth: 1,
+    justifyContent: 'space-between',
     gap: 10,
   },
-  headerIconBox: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
+  suggestedTitle: {
+    fontSize: 19,
+    fontWeight: '800',
+    letterSpacing: -0.3,
   },
-  headerTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-  },
-  headerSub: {
-    fontSize: 11,
-    marginTop: 1,
-  },
-  closeBtn: {
-    minWidth: 44,
-    minHeight: 44,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  body: {
-    padding: 16,
-    gap: 12,
-  },
-  previewStage: {
-    height: 152,
-    borderRadius: 18,
-    borderWidth: 1,
-    overflow: 'hidden',
-    justifyContent: 'flex-end',
-    position: 'relative',
-  },
-  previewScrim: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(2,6,23,0.22)',
-  },
-  previewContent: {
-    padding: 12,
-    gap: 8,
-  },
-  previewBubbleLeft: {
-    alignSelf: 'flex-start',
-    borderRadius: 16,
-    borderBottomLeftRadius: 4,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-  },
-  previewBubbleRight: {
-    alignSelf: 'flex-end',
-    borderRadius: 16,
-    borderBottomRightRadius: 4,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-  },
-  verifiedPromo: {
+  filterRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderRadius: 14,
-    backgroundColor: 'rgba(14,165,233,0.12)',
+    gap: 4,
+  },
+  filterChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 10,
     borderWidth: 1,
-    borderColor: 'rgba(14,165,233,0.32)',
   },
-  verifiedPromoText: {
-    flex: 1,
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  verifiedPromoLink: {
-    fontSize: 12,
+  filterChipText: {
+    fontSize: 11,
     fontWeight: '700',
-    color: '#0EA5E9',
   },
   grid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 10,
+    marginHorizontal: -4,
   },
-  styleCard: {
-    width: '48.3%',
+  gridTile: {
+    width: '31.33%',
+    marginHorizontal: '1%',
+    marginBottom: 10,
     borderRadius: 16,
-    padding: 12,
-    gap: 6,
-  },
-  styleCardTop: {
-    flexDirection: 'row',
+    paddingHorizontal: 6,
+    paddingTop: 16,
+    paddingBottom: 10,
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 6,
+    minHeight: 102,
   },
-  swatchPill: {
-    width: 34,
-    height: 22,
-    borderRadius: 11,
-    borderWidth: 1.5,
+  miniBubbleWrap: {
+    width: '100%',
+    height: 42,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  swatchDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
+  miniBubble: {
+    width: '82%',
+    maxWidth: 84,
+    height: 32,
+    position: 'relative',
+    overflow: 'visible',
   },
-  badgePill: {
+  tileLabelRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 7,
-    paddingVertical: 3,
-    borderRadius: 99,
+    justifyContent: 'center',
+    gap: 3,
+    marginTop: 8,
+    maxWidth: '100%',
   },
-  badgePillText: {
+  tileTitle: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    flexShrink: 1,
+  },
+  tileSub: {
     fontSize: 10,
-    fontWeight: '700',
-  },
-  styleCardTitle: {
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  styleCardSub: {
-    fontSize: 11,
-    lineHeight: 15,
+    marginTop: 2,
   },
   feedbackBox: {
     borderRadius: 12,

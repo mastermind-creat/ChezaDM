@@ -1638,8 +1638,13 @@ export default function RoomScreen() {
   // Render helpers
   // ---------------------------------------------------------------------------
 
-  function renderBubbleBody(message: Message, isOwn: boolean, animatedTextColor?: string) {
-    const hasLightText = isOwn || Boolean(animatedTextColor);
+  function renderBubbleBody(
+    message: Message,
+    isOwn: boolean,
+    animatedTextColor?: string,
+    isLightBubbleSurface = false
+  ) {
+    const hasLightText = (isOwn || Boolean(animatedTextColor)) && !isLightBubbleSurface;
     if (message.isDeleted) {
       return <Text style={[styles.deletedText, { color: theme.muted }]}>This message was deleted.</Text>;
     }
@@ -2301,8 +2306,9 @@ export default function RoomScreen() {
     const isAnimatedBubble = Boolean(
       activeBubbleStyle && activeBubbleStyle.animationKind !== 'glass'
     );
+    const isLightIllustratedBubble = Boolean(activeBubbleStyle?.isLightSurface);
     const animatedTextColor = isAnimatedBubble ? activeBubbleStyle?.textColor : undefined;
-    const hasLightSurface = isOwn || isAnimatedBubble;
+    const hasLightSurface = (isOwn || isAnimatedBubble) && !isLightIllustratedBubble;
 
     return (
       <TouchableOpacity
@@ -2479,7 +2485,7 @@ export default function RoomScreen() {
                 </View>
               );
             })()}
-            {renderBubbleBody(message, isOwn, animatedTextColor)}
+            {renderBubbleBody(message, isOwn, animatedTextColor, isLightIllustratedBubble)}
           </ChatBubbleSurface>
 
           {/* Timestamp row */}

@@ -1051,7 +1051,7 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({ onClose }) => {
                         'Animated Bubbles'}
                     </p>
                     <p className={`text-[10px] truncate ${t.muted}`}>
-                      Translucent glass &amp; animated bubble effects
+                      Illustrated frames, glass &amp; animated effects
                     </p>
                   </div>
                 </div>

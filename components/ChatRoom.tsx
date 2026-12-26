@@ -105,6 +105,7 @@ import {
   resolveAccentHex,
   withAlpha,
 } from '../constants';
+import { BubbleFrameDecoration } from './BubbleFrameDecoration';
 import { playSoundEffect } from '../utils/soundEffects';
 import { getDefaultAvatarUrl } from '../utils/avatar';
 import { formatLastSeen } from '../utils/presence';
@@ -4020,8 +4021,14 @@ export const ChatRoom: React.FC = () => {
             !tokenPres && !msg.isDeleted && !isMediaType
               ? findBubbleStyleById(rawSenderBubbleId)
               : undefined;
+          const isIllustratedBubble = Boolean(activeBubbleStyle?.isIllustrated);
+          const isLightIllustratedBubble = Boolean(
+            isIllustratedBubble && activeBubbleStyle?.isLightSurface
+          );
           const isAnimatedBubble = Boolean(
-            (activeBubbleStyle && activeBubbleStyle.animationKind !== 'glass') ||
+            (activeBubbleStyle &&
+              activeBubbleStyle.animationKind !== 'glass' &&
+              activeBubbleStyle.animationKind !== 'illustrated') ||
               (tokenPres && tokenPres.motion === 'shimmer_sweep')
           );
           const tokenMotionClass =
@@ -4042,20 +4049,31 @@ export const ChatRoom: React.FC = () => {
                     }
                   : {}),
               } as React.CSSProperties)
-            : isAnimatedBubble && activeBubbleStyle
+            : isIllustratedBubble && activeBubbleStyle
               ? ({
-                  background: `linear-gradient(135deg, ${activeBubbleStyle.bgRgba}, ${activeBubbleStyle.secondaryBgRgba})`,
-                  border: `1px solid ${activeBubbleStyle.borderRgba}`,
+                  background: `linear-gradient(180deg, ${activeBubbleStyle.bgRgba}, ${activeBubbleStyle.secondaryBgRgba})`,
+                  border: `${activeBubbleStyle.borderWidth ?? 1.5}px ${activeBubbleStyle.borderStyle ?? 'solid'} ${activeBubbleStyle.borderRgba}`,
+                  borderRadius: activeBubbleStyle.borderRadiusPx ?? 16,
                   color: activeBubbleStyle.textColor,
-                  '--cheza-sheen-color': activeBubbleStyle.shimmerHex,
+                  paddingLeft: 14 + (activeBubbleStyle.padLeftPx ?? 0),
+                  paddingRight: 14 + (activeBubbleStyle.padRightPx ?? 0),
+                  paddingTop: 11 + (activeBubbleStyle.padTopPx ?? 0),
+                  paddingBottom: 11 + (activeBubbleStyle.padBottomPx ?? 0),
                 } as React.CSSProperties)
-              : isMe && effectiveAccentHex && (currentRoom?.accentColor || effectiveTheme === 'light' || effectiveTheme === 'dark' || effectiveTheme === 'amoled')
-                ? {
-                    backgroundColor: withAlpha(effectiveAccentHex, defaultMeBgAlpha),
-                    color: '#ffffff',
-                    border: '1px solid rgba(255,255,255,0.20)',
-                  }
-                : undefined;
+              : isAnimatedBubble && activeBubbleStyle
+                ? ({
+                    background: `linear-gradient(135deg, ${activeBubbleStyle.bgRgba}, ${activeBubbleStyle.secondaryBgRgba})`,
+                    border: `1px solid ${activeBubbleStyle.borderRgba}`,
+                    color: activeBubbleStyle.textColor,
+                    '--cheza-sheen-color': activeBubbleStyle.shimmerHex,
+                  } as React.CSSProperties)
+                : isMe && effectiveAccentHex && (currentRoom?.accentColor || effectiveTheme === 'light' || effectiveTheme === 'dark' || effectiveTheme === 'amoled')
+                  ? {
+                      backgroundColor: withAlpha(effectiveAccentHex, defaultMeBgAlpha),
+                      color: '#ffffff',
+                      border: '1px solid rgba(255,255,255,0.20)',
+                    }
+                  : undefined;
 
           return (
             <React.Fragment key={itemKey}>
@@ -4217,11 +4235,13 @@ export const ChatRoom: React.FC = () => {
                   className={`relative max-w-full min-w-0 ${isMediaType ? 'p-[3px]' : 'px-4 py-3'} rounded-2xl transition-shadow duration-300 ${
                     tokenPres
                       ? `overflow-hidden ${tokenMotionClass}`
-                      : isAnimatedBubble && activeBubbleStyle
-                        ? `cheza-bubble-animated cheza-bubble-anim-${activeBubbleStyle.id}`
-                        : isMe
-                          ? t.bubbleMe
-                          : t.bubbleThem
+                      : isIllustratedBubble
+                        ? 'overflow-visible shadow-sm'
+                        : isAnimatedBubble && activeBubbleStyle
+                          ? `cheza-bubble-animated cheza-bubble-anim-${activeBubbleStyle.id}`
+                          : isMe
+                            ? t.bubbleMe
+                            : t.bubbleThem
                   } ${bubbleCornerClass} ${
                     highlightedMsgId === msg.id || activeSearchMatchId === msg.id
                       ? 'ring-2 ring-amber-400 shadow-lg'
@@ -4238,6 +4258,9 @@ export const ChatRoom: React.FC = () => {
                     />
                   )}
                   {isAnimatedBubble && <span aria-hidden="true" className="cheza-bubble-sheen" />}
+                  {isIllustratedBubble && activeBubbleStyle && (
+                    <BubbleFrameDecoration kind={activeBubbleStyle.decorationKind} />
+                  )}
                   <div className="relative z-[1] min-w-0">
                   {!isMe && !isSamePrev && (
                     <div className={`flex items-center gap-1.5 ${isMediaType ? 'px-2.5 pt-1.5 pb-1' : 'mb-1'}`}>
@@ -4299,9 +4322,11 @@ export const ChatRoom: React.FC = () => {
                           );
                         }}
                         className={`w-full max-w-full min-w-0 text-left mb-2 p-2 rounded-xl border transition-colors flex items-center gap-2.5 ${
-                          isMe
+                          isMe && !isLightIllustratedBubble
                             ? 'bg-black/15 hover:bg-black/25 border-white/20 text-white'
-                            : `bg-black/[0.04] dark:bg-white/[0.05] hover:bg-black/[0.08] border-black/10 dark:border-white/10 ${t.text}`
+                            : isLightIllustratedBubble
+                              ? 'bg-black/[0.06] hover:bg-black/[0.1] border-black/15'
+                              : `bg-black/[0.04] dark:bg-white/[0.05] hover:bg-black/[0.08] border-black/10 dark:border-white/10 ${t.text}`
                         }`}
                       >
                         <div
@@ -4335,9 +4360,11 @@ export const ChatRoom: React.FC = () => {
                       type="button"
                       onClick={() => scrollToMessage(repliedMsg.id)}
                       className={`w-full max-w-full min-w-0 overflow-hidden text-left ${isMediaType ? 'mb-1 px-2.5 py-1.5 rounded-[12px]' : 'mb-2 px-3 py-2 rounded-xl'} border transition-colors block ${
-                        isMe
+                        isMe && !isLightIllustratedBubble
                           ? 'bg-black/15 hover:bg-black/25 border-white/20 text-white'
-                          : `bg-black/5 dark:bg-white/5 hover:bg-black/10 border-black/10 dark:border-white/10 ${t.text}`
+                          : isLightIllustratedBubble
+                            ? 'bg-black/[0.06] hover:bg-black/[0.1] border-black/15'
+                            : `bg-black/5 dark:bg-white/5 hover:bg-black/10 border-black/10 dark:border-white/10 ${t.text}`
                       }`}
                     >
                       <p className="text-[11px] font-bold flex items-center gap-1 opacity-90 min-w-0">
@@ -4504,7 +4531,10 @@ export const ChatRoom: React.FC = () => {
                           {isPending ? (
                             <Clock className="w-3.5 h-3.5 opacity-75" />
                           ) : hasRead ? (
-                            <CheckCheck className="w-3.5 h-3.5 text-emerald-300" strokeWidth={2.5} />
+                            <CheckCheck
+                              className={`w-3.5 h-3.5 ${isLightIllustratedBubble ? 'text-emerald-700' : 'text-emerald-300'}`}
+                              strokeWidth={2.5}
+                            />
                           ) : hasDelivered ? (
                             <CheckCheck className="w-3.5 h-3.5 opacity-80" />
                           ) : (

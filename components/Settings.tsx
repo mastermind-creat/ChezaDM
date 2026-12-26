@@ -2425,13 +2425,14 @@ export const Settings: React.FC<SettingsProps> = ({ onClose, onOpenWallet }) => 
                   <div className={`mt-3 p-3 rounded-2xl border ${t.border} ${t.card} flex items-center justify-between gap-3 flex-wrap`}>
                     <div className="flex items-center gap-3 min-w-0 flex-1">
                       <div
-                        className="w-11 h-11 rounded-xl flex items-center justify-center text-white shrink-0 border"
+                        className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0 border"
                         style={{
                           background:
                             activeBubbleStyle && activeBubbleStyle.animationKind !== 'glass'
                               ? `linear-gradient(135deg, ${activeBubbleStyle.bgRgba}, ${activeBubbleStyle.secondaryBgRgba})`
                               : withAlpha(resolveAccentHex(accentColor, theme), 0.78),
                           borderColor: activeBubbleStyle?.borderRgba || 'rgba(255,255,255,0.2)',
+                          color: activeBubbleStyle?.textColor || '#FFFFFF',
                         }}
                       >
                         <Sparkles className="w-5 h-5" />
@@ -2441,7 +2442,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose, onOpenWallet }) => 
                           {activeBubbleStyle ? `Bubbles: ${activeBubbleStyle.title}` : 'Chat Bubble Style'}
                         </p>
                         <p className={`text-[11px] truncate ${t.muted}`}>
-                          Translucent glass + 5 animated premium styles (free w/ Verified)
+                          Free illustrated frames, glass &amp; exclusive styles
                         </p>
                       </div>
                     </div>

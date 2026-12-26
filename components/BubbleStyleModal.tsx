@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   Check,
@@ -8,15 +8,12 @@ import {
   Loader2,
   Lock,
   Smartphone,
-  Sparkles,
   Wallet,
-  X,
 } from 'lucide-react';
 import {
   BUBBLE_STYLES,
   CuratedBubbleStyle,
   DEFAULT_BUBBLE_STYLE_ID,
-  MONETIZATION_PRICING,
   THEMES,
   extractChatBgMedia,
   findBubbleStyleById,
@@ -30,12 +27,23 @@ import { isPaystackCheckoutUrl } from '../utils/safeUrl';
 import { MonetizationModal } from './MonetizationModal';
 import { useCatalogThemes } from '../hooks/useCatalogThemes';
 import { TokenStyledBubble } from './ThemeBubbleRenderer';
+import { BubbleFrameDecoration } from './BubbleFrameDecoration';
 
 interface BubbleStyleModalProps {
   isOpen: boolean;
   onClose: () => void;
   accentHex?: string;
 }
+
+type BubbleFilter = 'all' | 'free' | 'exclusive' | 'playful' | 'seasonal';
+
+const FILTER_OPTIONS: { id: BubbleFilter; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'free', label: 'Free' },
+  { id: 'exclusive', label: 'Exclusive' },
+  { id: 'playful', label: 'Playful' },
+  { id: 'seasonal', label: 'Seasonal' },
+];
 
 export const BubbleStyleModal: React.FC<BubbleStyleModalProps> = ({
   isOpen,
@@ -65,6 +73,7 @@ export const BubbleStyleModal: React.FC<BubbleStyleModalProps> = ({
 
   const equippedId = currentUser?.bubbleStyle || DEFAULT_BUBBLE_STYLE_ID;
   const [selectedId, setSelectedId] = useState<string>(equippedId);
+  const [filter, setFilter] = useState<BubbleFilter>('all');
   const [phone, setPhone] = useState(
     wallet?.payoutSettings?.method === 'MPESA'
       ? wallet.payoutSettings.accountNumber
@@ -85,10 +94,12 @@ export const BubbleStyleModal: React.FC<BubbleStyleModalProps> = ({
   const [verifying, setVerifying] = useState(false);
   const [showVerifiedModal, setShowVerifiedModal] = useState(false);
   const verifyingRef = useRef(false);
+  const unlockRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
     setSelectedId(currentUser?.bubbleStyle || DEFAULT_BUBBLE_STYLE_ID);
+    setFilter('all');
     setError('');
     setSuccessMsg('');
     setPendingSession(null);
@@ -128,9 +139,7 @@ export const BubbleStyleModal: React.FC<BubbleStyleModalProps> = ({
         if (res.status === 'SUCCESS') {
           triggerHaptic('success');
           const unlockedStyle = findBubbleStyleById(pendingSession?.bubbleId);
-          setSuccessMsg(
-            `${unlockedStyle?.title || 'Animated bubble'} unlocked and equipped!`
-          );
+          setSuccessMsg(`${unlockedStyle?.title || 'Bubble style'} unlocked and equipped!`);
           setPendingSession(null);
           setOpenedLink(false);
           await refreshMonetization().catch(() => {});
@@ -184,6 +193,13 @@ export const BubbleStyleModal: React.FC<BubbleStyleModalProps> = ({
     return () => window.clearInterval(timer);
   }, [pendingSession?.mode, pendingSession?.reference, successMsg, handleVerifyPending]);
 
+  const filteredStyles = useMemo(() => {
+    if (filter === 'all') return BUBBLE_STYLES;
+    if (filter === 'free') return BUBBLE_STYLES.filter((b) => b.isFree);
+    if (filter === 'exclusive') return BUBBLE_STYLES.filter((b) => !b.isFree);
+    return BUBBLE_STYLES.filter((b) => b.category === filter);
+  }, [filter]);
+
   if (!isOpen) return null;
 
   const isGuest = !currentUser || currentUser.isAnonymous;
@@ -199,12 +215,13 @@ export const BubbleStyleModal: React.FC<BubbleStyleModalProps> = ({
   const selectedStyle = findBubbleStyleById(selectedId) || BUBBLE_STYLES[0];
   const selectedUnlocked = isBubbleUnlocked(selectedStyle);
   const isAlreadyEquipped = equippedId === selectedStyle.id;
+  const canSave = selectedUnlocked && !isAlreadyEquipped && !busyMethod;
   const walletBalanceKes = wallet?.balanceKes ?? 0;
 
   const bgMedia = extractChatBgMedia(chatBg);
   const bgStyle = getChatBgStyle(chatBg);
 
-  const handleEquip = async (style: CuratedBubbleStyle) => {
+  const handleEquip = async (style: CuratedBubbleStyle, closeAfter = false) => {
     if (busyMethod) return;
     setBusyMethod('EQUIP');
     setError('');
@@ -212,7 +229,11 @@ export const BubbleStyleModal: React.FC<BubbleStyleModalProps> = ({
     try {
       await updateUser({ bubbleStyle: style.id });
       triggerHaptic('success');
-      setSuccessMsg(`"${style.title}" is now active on your sent bubbles.`);
+      if (closeAfter) {
+        onClose();
+      } else {
+        setSuccessMsg(`"${style.title}" is now active on your chats.`);
+      }
     } catch (err: any) {
       triggerHaptic('warning');
       setError(err?.message || 'Could not apply chat bubble style.');
@@ -261,6 +282,39 @@ export const BubbleStyleModal: React.FC<BubbleStyleModalProps> = ({
     }
   };
 
+  const getPreviewBubbleCss = (style: CuratedBubbleStyle): React.CSSProperties => {
+    if (style.animationKind === 'glass') {
+      return {
+        backgroundColor: accentHex,
+        color: '#ffffff',
+        border: '1px solid rgba(255,255,255,0.22)',
+        borderRadius: 20,
+      };
+    }
+    if (style.isIllustrated) {
+      return {
+        background: `linear-gradient(180deg, ${style.bgRgba}, ${style.secondaryBgRgba})`,
+        border: `${style.borderWidth ?? 1.5}px ${style.borderStyle ?? 'solid'} ${style.borderRgba}`,
+        borderRadius: style.borderRadiusPx ?? 16,
+        color: style.textColor,
+        paddingLeft: 14 + (style.padLeftPx ?? 0),
+        paddingRight: 14 + (style.padRightPx ?? 0),
+        paddingTop: 10 + (style.padTopPx ?? 0),
+        paddingBottom: 10 + (style.padBottomPx ?? 0),
+      };
+    }
+    return {
+      background: `linear-gradient(135deg, ${style.bgRgba}, ${style.secondaryBgRgba})`,
+      border: `1px solid ${style.borderRgba}`,
+      borderRadius: 20,
+      color: style.textColor,
+      '--cheza-sheen-color': style.shimmerHex,
+    } as React.CSSProperties;
+  };
+
+  const isGlassAnim =
+    selectedStyle.animationKind !== 'glass' && selectedStyle.animationKind !== 'illustrated';
+
   return (
     <>
       <motion.div
@@ -268,119 +322,134 @@ export const BubbleStyleModal: React.FC<BubbleStyleModalProps> = ({
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
         onClick={onClose}
-        className="fixed inset-0 z-[230] bg-black/65 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
+        className="fixed inset-0 z-[230] bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
         role="dialog"
         aria-modal="true"
-        aria-label="Animated Chat Bubbles"
+        aria-label="Select bubble style"
       >
         <motion.div
-          initial={{ y: 36, opacity: 0, scale: 0.97 }}
+          initial={{ y: 36, opacity: 0, scale: 0.98 }}
           animate={{ y: 0, opacity: 1, scale: 1 }}
-          exit={{ y: 36, opacity: 0, scale: 0.97 }}
-          transition={{ type: 'spring', stiffness: 360, damping: 28 }}
+          exit={{ y: 36, opacity: 0, scale: 0.98 }}
+          transition={{ type: 'spring', stiffness: 360, damping: 30 }}
           onClick={(e) => e.stopPropagation()}
-          className={`w-full sm:max-w-xl max-h-[90dvh] flex flex-col rounded-t-3xl sm:rounded-3xl border shadow-2xl overflow-hidden ${t.card} ${t.border} ${t.text}`}
+          className={`w-full sm:max-w-xl max-h-[92dvh] flex flex-col rounded-t-3xl sm:rounded-3xl border shadow-2xl overflow-hidden ${t.card} ${t.border} ${t.text}`}
         >
-          {/* Header */}
-          <div className={`px-5 py-4 border-b ${t.border} flex items-center justify-between gap-3 shrink-0`}>
-            <div className="flex items-center gap-3 min-w-0">
-              <div
-                className="w-10 h-10 rounded-xl flex items-center justify-center text-white shrink-0"
-                style={{ backgroundColor: accentHex }}
-              >
-                <Sparkles className="w-5 h-5" />
-              </div>
-              <div className="min-w-0">
-                <h2 className="text-base font-bold leading-tight truncate">
-                  Animated Chat Bubbles
-                </h2>
-                <p className={`text-xs truncate ${t.muted}`}>
-                  Translucent glass bubbles · Verified users unlock all free
-                </p>
-              </div>
-            </div>
+          {/* Cancel | Select bubble style | Save */}
+          <div className={`px-4 py-3 border-b ${t.border} flex items-center justify-between gap-2 shrink-0`}>
             <button
               type="button"
               onClick={onClose}
-              aria-label="Close"
-              className={`min-w-[44px] min-h-[44px] -mr-2 rounded-xl flex items-center justify-center ${t.muted} hover:bg-black/5 dark:hover:bg-white/5`}
+              className={`min-h-[40px] px-2.5 text-sm font-medium rounded-xl transition-colors whitespace-nowrap shrink-0 hover:bg-black/5 dark:hover:bg-white/5 ${t.text}`}
             >
-              <X className="w-5 h-5" />
+              Cancel
+            </button>
+            <h2 className="text-base font-bold leading-tight truncate">
+              Select bubble style
+            </h2>
+            <button
+              type="button"
+              disabled={!canSave}
+              onClick={() => void handleEquip(selectedStyle, true)}
+              className="min-h-[40px] px-2.5 text-sm font-bold rounded-xl transition-opacity whitespace-nowrap shrink-0 disabled:opacity-35"
+              style={{ color: accentHex }}
+            >
+              {busyMethod === 'EQUIP' ? 'Saving…' : 'Save'}
             </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-5">
-            {/* Live Translucent Preview */}
-            <div
-              className={`relative rounded-2xl border ${t.border} overflow-hidden h-40 flex flex-col justify-end p-4 gap-2.5`}
-              style={
-                !bgMedia && bgStyle
+          {/* Live preview stage (mirrors real conversation view) */}
+          <div
+            className="relative shrink-0 px-5 pt-5 pb-4 flex flex-col gap-3 overflow-hidden"
+            style={
+              bgMedia
+                ? undefined
+                : bgStyle
                   ? bgStyle
-                  : !bgMedia
-                    ? { background: 'linear-gradient(135deg, #0F172A, #1E1B4B, #064E3B)' }
-                    : undefined
-              }
-            >
-              {bgMedia?.kind === 'video' && (
-                <video
-                  src={bgMedia.url}
-                  autoPlay
-                  loop
-                  muted
-                  playsInline
-                  className="absolute inset-0 w-full h-full object-cover"
-                />
-              )}
-              {bgMedia?.kind === 'image' && (
-                <img
-                  src={bgMedia.url}
-                  alt="Backdrop preview"
-                  className="absolute inset-0 w-full h-full object-cover"
-                />
-              )}
-              <div className="absolute inset-0 bg-black/20 pointer-events-none" />
+                  : { backgroundColor: theme === 'light' ? '#F8FAFC' : '#0B1220' }
+            }
+          >
+            {bgMedia?.kind === 'video' && (
+              <video
+                src={bgMedia.url}
+                autoPlay
+                loop
+                muted
+                playsInline
+                className="absolute inset-0 w-full h-full object-cover"
+              />
+            )}
+            {bgMedia?.kind === 'image' && (
+              <img
+                src={bgMedia.url}
+                alt="Chat backdrop preview"
+                className="absolute inset-0 w-full h-full object-cover"
+              />
+            )}
+            {bgMedia && <div className="absolute inset-0 bg-black/25 pointer-events-none" />}
 
-              <div className="relative z-10 flex justify-start">
-                <div className={`px-3.5 py-2 rounded-2xl rounded-bl-sm text-xs shadow-sm max-w-[78%] ${t.bubbleThem}`}>
-                  You can see the theme subtly through the bubbles!
-                </div>
-              </div>
-
-              <div className="relative z-10 flex justify-end">
-                <div
-                  className={`px-3.5 py-2 rounded-2xl rounded-br-sm text-xs font-medium shadow-md max-w-[82%] ${
-                    selectedStyle.animationKind !== 'glass'
-                      ? `cheza-bubble-animated cheza-bubble-anim-${selectedStyle.id}`
+            <div className="relative z-10 flex justify-end pt-1">
+              <div
+                className={`relative px-4 py-2.5 text-[13px] leading-snug font-medium shadow-md max-w-[82%] transition-all ${
+                  isGlassAnim
+                    ? `cheza-bubble-animated cheza-bubble-anim-${selectedStyle.id}`
+                    : selectedStyle.isIllustrated
+                      ? 'overflow-visible'
                       : 'backdrop-blur-md'
-                  }`}
-                  style={
-                    selectedStyle.animationKind === 'glass'
-                      ? {
-                          backgroundColor: withAlpha(accentHex, 0.78),
-                          color: '#ffffff',
-                          border: '1px solid rgba(255,255,255,0.24)',
-                        }
-                      : ({
-                          background: `linear-gradient(135deg, ${selectedStyle.bgRgba}, ${selectedStyle.secondaryBgRgba})`,
-                          border: `1px solid ${selectedStyle.borderRgba}`,
-                          color: selectedStyle.textColor,
-                          '--cheza-sheen-color': selectedStyle.shimmerHex,
-                        } as React.CSSProperties)
-                  }
-                >
-                  {selectedStyle.animationKind !== 'glass' && (
-                    <span aria-hidden="true" className="cheza-bubble-sheen" />
-                  )}
-                  <span className="relative z-[1]">
-                    {selectedStyle.title} looks sharp here ✨
-                  </span>
-                </div>
+                }`}
+                style={getPreviewBubbleCss(selectedStyle)}
+              >
+                {isGlassAnim && <span aria-hidden="true" className="cheza-bubble-sheen" />}
+                {selectedStyle.isIllustrated && (
+                  <BubbleFrameDecoration kind={selectedStyle.decorationKind} />
+                )}
+                <span className="relative z-[1]">
+                  Did you know you can change your bubble style and all your chats get the new look?
+                </span>
               </div>
             </div>
 
-            {/* Bubble Catalog Grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {BUBBLE_STYLES.map((style) => {
+            <div className="relative z-10 flex items-end gap-2 justify-start">
+              <div className="w-7 h-7 rounded-full bg-slate-400/35 shrink-0" aria-hidden="true" />
+              <div className={`px-3.5 py-2 rounded-2xl text-[13px] shadow-sm max-w-[76%] ${t.bubbleThem}`}>
+                Looks awesome! I&apos;m changing mine.
+              </div>
+            </div>
+          </div>
+
+          {/* Scrollable Sheet Body */}
+          <div className={`flex-1 overflow-y-auto px-4 pt-3 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-4 border-t ${t.border}`}>
+            <div className="w-10 h-1 rounded-full bg-slate-400/35 mx-auto" aria-hidden="true" />
+
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <h3 className="text-base font-extrabold tracking-tight">Suggested</h3>
+              <div className="flex items-center gap-1 p-0.5 rounded-xl bg-black/[0.05] dark:bg-white/[0.06] overflow-x-auto max-w-full">
+                {FILTER_OPTIONS.map((opt) => {
+                  const active = filter === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('selection');
+                        setFilter(opt.id);
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                        active
+                          ? `${t.card} ${t.text} shadow-sm`
+                          : `${t.muted} hover:opacity-90`
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* 3-Column Illustrated Bubble Grid */}
+            <div className="grid grid-cols-3 gap-2.5">
+              {filteredStyles.map((style) => {
                 const unlocked = isBubbleUnlocked(style);
                 const selected = selectedStyle.id === style.id;
                 const active = equippedId === style.id;
@@ -394,60 +463,78 @@ export const BubbleStyleModal: React.FC<BubbleStyleModalProps> = ({
                       setError('');
                       setSuccessMsg('');
                       setPendingSession(null);
+                      if (!unlocked) {
+                        window.requestAnimationFrame(() => {
+                          unlockRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                        });
+                      }
                     }}
-                    className={`p-3.5 rounded-2xl border text-left transition-all flex flex-col gap-2.5 ${
+                    className={`px-2 pt-4 pb-2.5 rounded-2xl transition-all flex flex-col items-center justify-between gap-2.5 ${
                       selected
-                        ? 'ring-2 ring-[var(--cheza-accent,#007BFF)] border-[var(--cheza-accent,#007BFF)]'
-                        : `${t.border} ${t.surface} hover:opacity-95`
+                        ? 'bg-black/[0.06] dark:bg-white/[0.1] ring-2 ring-[var(--cheza-accent,#007BFF)]'
+                        : 'hover:bg-black/[0.03] dark:hover:bg-white/[0.05]'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span
-                          className="w-7 h-7 rounded-xl border shrink-0 flex items-center justify-center"
-                          style={{
-                            background:
-                              style.animationKind === 'glass'
-                                ? withAlpha(accentHex, 0.78)
-                                : `linear-gradient(135deg, ${style.bgRgba}, ${style.secondaryBgRgba})`,
-                            borderColor: style.borderRgba,
-                            boxShadow:
-                              style.animationKind === 'glass'
-                                ? undefined
-                                : `0 0 10px ${withAlpha(style.glowHex, 0.45)}`,
-                          }}
-                        >
-                          {active ? (
-                            <Check className="w-3.5 h-3.5 text-white" />
-                          ) : !unlocked ? (
-                            <Lock className="w-3 h-3 text-white/90" />
-                          ) : (
-                            <Sparkles className="w-3 h-3 text-white" />
-                          )}
-                        </span>
-                        <span className="text-xs font-bold truncate">{style.title}</span>
+                    {/* Mini illustrated bubble preview */}
+                    <div className="w-full flex items-center justify-center min-h-[42px] px-1">
+                      <div
+                        className="relative w-full max-w-[88px] h-[34px] flex items-center justify-center"
+                        style={
+                          style.animationKind === 'glass'
+                            ? {
+                                backgroundColor: accentHex,
+                                borderRadius: 999,
+                              }
+                            : style.isIllustrated
+                              ? {
+                                  background: `linear-gradient(180deg, ${style.bgRgba}, ${style.secondaryBgRgba})`,
+                                  border: `${style.borderWidth ?? 1.5}px ${style.borderStyle ?? 'solid'} ${style.borderRgba}`,
+                                  borderRadius: Math.min(style.borderRadiusPx ?? 12, 14),
+                                }
+                              : {
+                                  background: `linear-gradient(135deg, ${style.bgRgba}, ${style.secondaryBgRgba})`,
+                                  border: `1.5px solid ${style.borderRgba}`,
+                                  borderRadius: 999,
+                                  boxShadow: `0 0 10px ${withAlpha(style.glowHex, 0.35)}`,
+                                }
+                        }
+                      >
+                        {style.isIllustrated && (
+                          <BubbleFrameDecoration kind={style.decorationKind} compact />
+                        )}
                       </div>
-
-                      {active ? (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-500 shrink-0">
-                          Active
-                        </span>
-                      ) : style.isFree ? (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-500 shrink-0">
-                          Free
-                        </span>
-                      ) : unlocked ? (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-500/15 text-sky-500 shrink-0">
-                          {isVerified ? 'Verified Free' : 'Owned'}
-                        </span>
-                      ) : (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-500 shrink-0 tabular-nums">
-                          KES {style.priceKes}
-                        </span>
-                      )}
                     </div>
 
-                    <p className={`text-[11px] leading-snug ${t.muted}`}>{style.subtitle}</p>
+                    {/* Clean unboxed title + status caption */}
+                    <div className="w-full text-center min-w-0">
+                      <p className="text-[11px] font-semibold leading-tight flex items-center justify-center gap-1 truncate">
+                        {!unlocked && <Lock className="w-2.5 h-2.5 opacity-60 shrink-0" />}
+                        <span className={!unlocked ? 'opacity-75 truncate' : 'truncate'}>
+                          {style.shortTitle}
+                        </span>
+                      </p>
+                      <p
+                        className={`text-[10px] leading-tight mt-0.5 tabular-nums ${
+                          active
+                            ? 'text-emerald-500 font-semibold'
+                            : style.isFree
+                              ? `${t.muted} opacity-70`
+                              : unlocked
+                                ? 'text-sky-500 font-semibold'
+                                : `${t.muted}`
+                        }`}
+                      >
+                        {active
+                          ? 'Active'
+                          : style.isFree
+                            ? 'Free'
+                            : isVerified
+                              ? 'Verified free'
+                              : unlocked
+                                ? 'Owned'
+                                : `Exclusive · KES ${style.priceKes}`}
+                      </p>
+                    </div>
                   </button>
                 );
               })}
@@ -462,171 +549,173 @@ export const BubbleStyleModal: React.FC<BubbleStyleModalProps> = ({
 
             {error && <p className="text-xs font-medium text-rose-500 text-center">{error}</p>}
 
-            {/* Action / Checkout Box */}
-            {selectedUnlocked ? (
-              <button
-                type="button"
-                disabled={isAlreadyEquipped || Boolean(busyMethod)}
-                onClick={() => void handleEquip(selectedStyle)}
-                className="w-full min-h-[46px] px-4 rounded-2xl text-white text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-55"
-                style={{ backgroundColor: accentHex }}
-              >
-                {busyMethod === 'EQUIP' ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Check className="w-4 h-4" />
-                )}
-                <span>
-                  {isAlreadyEquipped
-                    ? `${selectedStyle.title} is Active`
-                    : `Use ${selectedStyle.title}`}
-                </span>
-              </button>
-            ) : isGuest ? (
-              <div className={`p-4 rounded-2xl border ${t.border} ${t.surface} text-center space-y-1.5`}>
-                <p className="text-xs font-bold">Create an account to unlock animated bubbles</p>
-                <p className={`text-[11px] ${t.muted}`}>
-                  Add a username and password in Settings so your unlocked styles stay synced across Web &amp; Mobile.
-                </p>
-              </div>
-            ) : pendingSession ? (
-              <div className={`p-4 rounded-2xl border ${t.border} ${t.surface} space-y-3`}>
-                {pendingSession.mode === 'STK_PUSH' ? (
-                  <div className="space-y-1.5">
-                    <div className="flex items-center gap-2 text-emerald-500 text-xs font-bold">
-                      <Smartphone className="w-4 h-4" />
-                      <span>M-Pesa STK Push sent</span>
-                    </div>
-                    <p className="text-xs leading-relaxed">
-                      {pendingSession.displayText ||
-                        `Check ${phone} and enter your M-Pesa PIN to pay KES ${pendingSession.amountKes} to ChezaDM via Paystack.`}
-                    </p>
-                    <div className="flex items-center gap-2 text-[11px] text-emerald-500">
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      <span>Waiting for PIN confirmation…</span>
-                    </div>
-                  </div>
-                ) : (
-                  pendingSession.authorizationUrl &&
-                  isPaystackCheckoutUrl(pendingSession.authorizationUrl) && (
-                    <a
-                      href={pendingSession.authorizationUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={() => setOpenedLink(true)}
-                      className="w-full min-h-[44px] rounded-xl bg-sky-500 text-white text-xs font-semibold flex items-center justify-center gap-2"
-                    >
-                      <span>Pay KES {pendingSession.amountKes} on Paystack</span>
-                      <ExternalLink className="w-4 h-4" />
-                    </a>
-                  )
-                )}
-
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    disabled={verifying}
-                    onClick={() => void handleVerifyPending(false)}
-                    className="flex-1 min-h-[42px] rounded-xl text-white text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-60"
-                    style={{ backgroundColor: accentHex }}
-                  >
-                    {verifying ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <CheckCircle2 className="w-4 h-4" />
-                    )}
-                    <span>{verifying ? 'Verifying…' : "I've Paid · Verify"}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPendingSession(null);
-                      setOpenedLink(false);
-                    }}
-                    className={`min-h-[42px] px-3.5 rounded-xl border ${t.border} ${t.card} text-xs font-semibold`}
-                  >
-                    Back
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className={`p-4 rounded-2xl border ${t.border} ${t.surface} space-y-3`}>
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <p className="text-xs font-bold">Unlock {selectedStyle.title}</p>
-                    <p className={`text-[11px] ${t.muted}`}>
-                      Permanent unlock · Auto-equips immediately
-                    </p>
-                  </div>
-                  <span className="text-sm font-extrabold text-emerald-500 tabular-nums">
-                    KES {selectedStyle.priceKes}
-                  </span>
-                </div>
-
+            {/* Inline Unlock Drawer when selecting a locked Exclusive style */}
+            <div ref={unlockRef}>
+              {selectedUnlocked ? (
                 <button
                   type="button"
-                  disabled={Boolean(busyMethod) || walletBalanceKes < selectedStyle.priceKes}
-                  onClick={() => void handleUnlockAndEquip('WALLET')}
-                  className="w-full min-h-[42px] px-4 rounded-xl text-white text-xs font-semibold flex items-center justify-between gap-2 disabled:opacity-45"
+                  disabled={isAlreadyEquipped || Boolean(busyMethod)}
+                  onClick={() => void handleEquip(selectedStyle, true)}
+                  className="w-full min-h-[46px] px-4 rounded-2xl text-white text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
                   style={{ backgroundColor: accentHex }}
                 >
-                  <span className="inline-flex items-center gap-2">
-                    {busyMethod === 'WALLET' ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <Wallet className="w-4 h-4" />
-                    )}
-                    <span>Pay with Wallet (KES {selectedStyle.priceKes})</span>
-                  </span>
-                  <span className="text-[11px] opacity-90 tabular-nums">
-                    Bal: KES {walletBalanceKes.toLocaleString()}
+                  {busyMethod === 'EQUIP' ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Check className="w-4 h-4" />
+                  )}
+                  <span>
+                    {isAlreadyEquipped
+                      ? `${selectedStyle.title} is active`
+                      : `Use ${selectedStyle.title}`}
                   </span>
                 </button>
-
-                <div className="flex gap-2">
-                  <input
-                    type="tel"
-                    inputMode="tel"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="M-Pesa phone (0712...)"
-                    className={`flex-1 min-h-[42px] px-3 rounded-xl border text-xs font-semibold outline-none ${t.card} ${t.border} ${t.text}`}
-                  />
-                  <button
-                    type="button"
-                    disabled={Boolean(busyMethod)}
-                    onClick={() => void handleUnlockAndEquip('STK_PUSH')}
-                    className="min-h-[42px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-55 shrink-0"
-                  >
-                    {busyMethod === 'STK_PUSH' ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <Smartphone className="w-4 h-4" />
-                    )}
-                    <span>STK Push</span>
-                  </button>
+              ) : isGuest ? (
+                <div className={`p-4 rounded-2xl border ${t.border} ${t.surface} text-center space-y-1.5`}>
+                  <p className="text-xs font-bold">Sign in to unlock Exclusive bubbles</p>
+                  <p className={`text-[11px] ${t.muted}`}>
+                    Add a username and password in Settings so your unlocked styles sync across Web and Mobile.
+                  </p>
                 </div>
+              ) : pendingSession ? (
+                <div className={`p-4 rounded-2xl border ${t.border} ${t.surface} space-y-3`}>
+                  {pendingSession.mode === 'STK_PUSH' ? (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-2 text-emerald-500 text-xs font-bold">
+                        <Smartphone className="w-4 h-4" />
+                        <span>M-Pesa STK Push sent</span>
+                      </div>
+                      <p className="text-xs leading-relaxed">
+                        {pendingSession.displayText ||
+                          `Check ${phone} and enter your M-Pesa PIN to pay KES ${pendingSession.amountKes}.`}
+                      </p>
+                      <div className="flex items-center gap-2 text-[11px] text-emerald-500">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Waiting for PIN confirmation…</span>
+                      </div>
+                    </div>
+                  ) : (
+                    pendingSession.authorizationUrl &&
+                    isPaystackCheckoutUrl(pendingSession.authorizationUrl) && (
+                      <a
+                        href={pendingSession.authorizationUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => setOpenedLink(true)}
+                        className="w-full min-h-[44px] rounded-xl bg-sky-500 text-white text-xs font-semibold flex items-center justify-center gap-2"
+                      >
+                        <span>Pay KES {pendingSession.amountKes} on Paystack</span>
+                        <ExternalLink className="w-4 h-4" />
+                      </a>
+                    )
+                  )}
 
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    disabled={Boolean(busyMethod)}
-                    onClick={() => void handleUnlockAndEquip('CHECKOUT')}
-                    className={`min-h-[38px] px-3 rounded-xl border ${t.border} ${t.card} text-[11px] font-semibold ${t.muted} hover:opacity-90`}
-                  >
-                    Card / Checkout link
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowVerifiedModal(true)}
-                    className="min-h-[38px] px-3 rounded-xl border border-sky-500/40 bg-sky-500/10 text-sky-500 text-[11px] font-bold inline-flex items-center justify-center gap-1"
-                  >
-                    <Crown className="w-3.5 h-3.5" />
-                    <span>All Free w/ Verified</span>
-                  </button>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={verifying}
+                      onClick={() => void handleVerifyPending(false)}
+                      className="flex-1 min-h-[42px] rounded-xl text-white text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-60"
+                      style={{ backgroundColor: accentHex }}
+                    >
+                      {verifying ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <CheckCircle2 className="w-4 h-4" />
+                      )}
+                      <span>{verifying ? 'Verifying…' : "I've Paid · Verify"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPendingSession(null);
+                        setOpenedLink(false);
+                      }}
+                      className={`min-h-[42px] px-3.5 rounded-xl border ${t.border} ${t.card} text-xs font-semibold`}
+                    >
+                      Back
+                    </button>
+                  </div>
                 </div>
-              </div>
-            )}
+              ) : (
+                <div className={`p-4 rounded-2xl border ${t.border} ${t.surface} space-y-3`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold truncate">Unlock {selectedStyle.title}</p>
+                      <p className={`text-[11px] truncate ${t.muted}`}>
+                        Permanent unlock · Free for Verified accounts
+                      </p>
+                    </div>
+                    <span className="text-sm font-extrabold text-emerald-500 tabular-nums shrink-0">
+                      KES {selectedStyle.priceKes}
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={Boolean(busyMethod) || walletBalanceKes < selectedStyle.priceKes}
+                    onClick={() => void handleUnlockAndEquip('WALLET')}
+                    className="w-full min-h-[42px] px-4 rounded-xl text-white text-xs font-semibold flex items-center justify-between gap-2 disabled:opacity-45"
+                    style={{ backgroundColor: accentHex }}
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      {busyMethod === 'WALLET' ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Wallet className="w-4 h-4" />
+                      )}
+                      <span>Pay with Wallet (KES {selectedStyle.priceKes})</span>
+                    </span>
+                    <span className="text-[11px] opacity-90 tabular-nums">
+                      Bal: KES {walletBalanceKes.toLocaleString()}
+                    </span>
+                  </button>
+
+                  <div className="flex gap-2">
+                    <input
+                      type="tel"
+                      inputMode="tel"
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                      placeholder="M-Pesa phone (0712...)"
+                      className={`flex-1 min-h-[42px] px-3 rounded-xl border text-xs font-semibold outline-none ${t.card} ${t.border} ${t.text}`}
+                    />
+                    <button
+                      type="button"
+                      disabled={Boolean(busyMethod)}
+                      onClick={() => void handleUnlockAndEquip('STK_PUSH')}
+                      className="min-h-[42px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-55 shrink-0"
+                    >
+                      {busyMethod === 'STK_PUSH' ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Smartphone className="w-4 h-4" />
+                      )}
+                      <span>STK Push</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={Boolean(busyMethod)}
+                      onClick={() => void handleUnlockAndEquip('CHECKOUT')}
+                      className={`min-h-[38px] px-3 rounded-xl border ${t.border} ${t.card} text-[11px] font-semibold ${t.muted} hover:opacity-90`}
+                    >
+                      Card / Checkout
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowVerifiedModal(true)}
+                      className="min-h-[38px] px-3 rounded-xl border border-sky-500/40 bg-sky-500/10 text-sky-500 text-[11px] font-bold inline-flex items-center justify-center gap-1"
+                    >
+                      <Crown className="w-3.5 h-3.5" />
+                      <span>All Free w/ Verified</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
 
             {catalogThemes.length > 0 && (
               <div className={`pt-4 border-t ${t.border} space-y-3`}>
@@ -634,7 +723,7 @@ export const BubbleStyleModal: React.FC<BubbleStyleModalProps> = ({
                   <div>
                     <p className="text-xs font-bold">Curated Bubble Editions</p>
                     <p className={`text-[11px] ${t.muted}`}>
-                      Schema-validated Kenyan token themes (free or granted to your account)
+                      Limited token-styled editions
                     </p>
                   </div>
                   {(catalogSelectedThemeId || currentUser?.selectedThemeId) && (
@@ -647,12 +736,12 @@ export const BubbleStyleModal: React.FC<BubbleStyleModalProps> = ({
                       }}
                       className={`text-[11px] font-semibold px-2.5 py-1 rounded-lg border ${t.border}`}
                     >
-                      Clear Edition
+                      Clear
                     </button>
                   )}
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-2 gap-2.5">
                   {catalogThemes.map((ct) => {
                     const owned = ct.isFree || catalogOwnedIds.includes(ct.id);
                     const isEquipped =
@@ -664,7 +753,7 @@ export const BubbleStyleModal: React.FC<BubbleStyleModalProps> = ({
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-xs font-bold truncate">{ct.name}</span>
-                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-500/15 shrink-0">
+                          <span className={`text-[10px] font-semibold shrink-0 ${t.muted}`}>
                             {isEquipped
                               ? 'Active'
                               : ct.isFree
@@ -701,7 +790,7 @@ export const BubbleStyleModal: React.FC<BubbleStyleModalProps> = ({
                                 : `border ${t.border} ${t.muted} opacity-65 cursor-not-allowed`
                           }`}
                         >
-                          {isEquipped ? 'Active' : owned ? 'Use Edition' : 'Locked (Store soon)'}
+                          {isEquipped ? 'Active' : owned ? 'Use Edition' : 'Locked'}
                         </button>
                       </div>
                     );
